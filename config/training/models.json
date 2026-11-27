@@ -146,6 +146,7 @@
   },
   "thresholds": {
     "max_missing_fraction": 0.5,
+    "panel_max_missing_fraction": 0.05,
     "significance_level": 0.05
   }
 }

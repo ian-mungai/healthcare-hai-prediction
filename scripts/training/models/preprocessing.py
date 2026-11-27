@@ -94,18 +94,20 @@ def missing_masks(batch: FeatureBatch, features: tuple[Feature, ...]) -> dict[st
     }
 
 
-def select_by_missing(masks: Mapping[str, Any], features: tuple[Feature, ...], forced: tuple[str, ...] = ()) -> tuple[tuple[str, ...], dict[str, float]]:
-    """Apply the missing-predictor rule: keep the predictors missing in at most half of the rows and refuse a forced covariate that fails it."""
+def select_by_missing(
+    masks: Mapping[str, Any], features: tuple[Feature, ...], forced: tuple[str, ...] = (), maximum: float = MAX_MISSING_FRACTION
+) -> tuple[tuple[str, ...], dict[str, float]]:
+    """Apply the missing-predictor rule: keep the predictors missing in at most ``maximum`` of the rows and refuse a forced covariate that fails it."""
     rates = {reference: float(np.mean(mask)) for reference, mask in masks.items()}
-    kept = tuple(feature.reference for feature in features if rates[feature.reference] <= MAX_MISSING_FRACTION)
+    kept = tuple(feature.reference for feature in features if rates[feature.reference] <= maximum)
     if not set(forced).issubset(kept):
-        raise NotEstimable("forced covariate exceeds the half-missing threshold or is absent")
+        raise NotEstimable(f"forced covariate exceeds the missing-predictor threshold of {maximum * 100:g} percent or is absent")
     return kept, rates
 
 
-def missing_selection(values: Any, features: tuple[Feature, ...], forced: tuple[str, ...] = ()) -> tuple[tuple[str, ...], dict[str, float]]:
-    """Learn only the missing-predictor selection of the given rows, without any other fold statistic."""
-    return select_by_missing(missing_masks(FeatureBatch.from_records(values, features), features), features, forced)
+def missing_selection(values: Any, features: tuple[Feature, ...], forced: tuple[str, ...], maximum: float) -> tuple[tuple[str, ...], dict[str, float]]:
+    """Learn only the missing-predictor selection of the given rows at the caller's threshold, without any other fold statistic."""
+    return select_by_missing(missing_masks(FeatureBatch.from_records(values, features), features), features, forced, maximum)
 
 
 def column_kind(name: str) -> str:

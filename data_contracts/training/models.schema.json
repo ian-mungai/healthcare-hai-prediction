@@ -552,12 +552,16 @@
         "max_missing_fraction": {
           "const": 0.5
         },
+        "panel_max_missing_fraction": {
+          "const": 0.05
+        },
         "significance_level": {
           "const": 0.05
         }
       },
       "required": [
         "max_missing_fraction",
+        "panel_max_missing_fraction",
         "significance_level"
       ],
       "type": "object"

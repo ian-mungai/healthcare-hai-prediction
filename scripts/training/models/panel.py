@@ -15,6 +15,8 @@ from scripts.training.models.common import Array, ModelError, NotEstimable, Prep
 from scripts.training.models.preprocessing import column_kind, missing
 
 MINIMUM_FITTING_YEARS = 3
+# Fixed effects fits complete cases without missing flags, so it takes a much lower missing share per predictor than the shared preprocessing rule.
+MAXIMUM_MISSING_FRACTION = 0.05
 
 
 @dataclass(frozen=True)

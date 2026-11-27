@@ -348,6 +348,7 @@ def _guard_cases(report: Report, scratch: Path) -> None:
         ("wrong_seed_type", "models.json", lambda d: d.update(master_seed=True), "master_seed"),
         ("missing_model_slot", "models.json", lambda d: d["slots"].pop("m3_mixed"), "slots"),
         ("widened_missingness", "models.json", lambda d: d["thresholds"].update(max_missing_fraction=0.51), "max_missing_fraction"),
+        ("widened_panel_missingness", "models.json", lambda d: d["thresholds"].update(panel_max_missing_fraction=0.5), "panel_max_missing_fraction"),
         ("unshuffled_folds", "models.json", lambda d: d["cross_validation"].update(shuffle=False), "shuffle"),
         ("wrong_fold_group", "models.json", lambda d: d["cross_validation"].update(groups="county"), "groups"),
         ("analytic_moran_gate", "models.json", lambda d: d["moran"].update(p_value="p_norm"), "p_value"),

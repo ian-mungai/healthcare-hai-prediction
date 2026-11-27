@@ -1117,7 +1117,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         """The base panel plus an exact duplicate, an exact sum and a category level that mirrors a missing-value flag."""
         rows = []
         for row in req.data.rows:
-            gap = int(row["ccn"]) % 5 == 0 and row["window_year"] % 2 == 0
+            gap = int(row["ccn"]) % 16 == 0 and row["window_year"] % 2 == 0
             rows.append(
                 dict(
                     row,
@@ -1534,7 +1534,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         data = request(years=(2019, 2020, 2021, 2022), hospitals=60)
         rows = [dict(row) for row in data.data.rows]
         training_rows = [index for index, row in enumerate(rows) if row["window_year"] < 2022]
-        for position in training_rows[0:30:3]:
+        for position in training_rows[0:18:3]:
             rows[position]["process"] = None
         first_hospital = [index for index in training_rows if rows[index]["ccn"] == rows[training_rows[40]]["ccn"]]
         for position in first_hospital[:2]:
@@ -1615,13 +1615,79 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require(dropped["reference"].endswith(":late") and math.isclose(dropped["missing_fraction"], 2 / 3), f"wrong dropped record: {dropped}")
         require(result.details["panel_fitting_rows"] == 180 and result.details["dropped_incomplete_row_count"] == 0, "rows were lost to a dropped predictor")
 
+    def sparse_panel(years: Sequence[int] = range(2019, 2023)) -> Any:
+        """Five predictors, each missing for 12 of the 60 hospitals (20 percent of every year's rows), which together leave only the last three complete."""
+
+        def column(index: int, start: int) -> Callable[[Any], Any]:
+            def value(row: Any) -> Any:
+                if start <= int(row["ccn"]) - 990000 < start + 12:
+                    return None
+                return float(np.random.default_rng([int(row["ccn"]), row["window_year"], index]).normal())
+
+            return value
+
+        return panel_with(years, 60, **{f"sparse_{index}": column(index, start) for index, start in enumerate((0, 12, 24, 36, 45))})
+
+    def panel_learns_its_own_missing_threshold() -> None:
+        """The live failure: at the shared half-missing threshold all five stay and complete cases leave no residual degree of freedom."""
+        changed = sparse_panel()
+        result = fit_m6(changed)
+        require(result.status == "fitted", f"sparse predictors left m6 {result.status}: {result.reason}")
+        selection = result.details["panel_selection"]
+        declared = json.loads((Path(__file__).resolve().parents[2] / "config/training/models.json").read_text())["thresholds"]
+        require(
+            selection["maximum_missing_fraction"] == 0.05 == declared.get("panel_max_missing_fraction"), f"wrong recorded threshold: {selection} {declared}"
+        )
+        require(
+            [(entry["reference"].rsplit(":", 1)[1], entry["missing_fraction"]) for entry in selection["dropped"]] == [(f"sparse_{n}", 0.2) for n in range(5)],
+            f"wrong dropped predictors: {selection['dropped']}",
+        )
+        require(result.details["panel_fitting_rows"] == 180 and result.details["dropped_incomplete_row_count"] == 0, "rows were lost to a dropped predictor")
+
+    def panel_threshold_keeps_exactly_five_percent() -> None:
+        """Of 180 fitting rows, 9 missing is exactly 5 percent and stays, while 10 missing is above it and leaves."""
+
+        def lacks(count: int) -> Callable[[Any], Any]:
+            return lambda row: None if row["window_year"] == 2019 and int(row["ccn"]) - 990000 < count else value_of(row) + count * (int(row["ccn"]) % 5)
+
+        result = fit_m6(panel_with(range(2019, 2023), 60, at=lacks(9), above=lacks(10)))
+        require(result.status == "fitted", f"the boundary panel is {result.status}: {result.reason}")
+        selection = result.details["panel_selection"]
+        require([entry["reference"].rsplit(":", 1)[1] for entry in selection["dropped"]] == ["above"], f"wrong dropped predictors: {selection['dropped']}")
+        require("feature_matrix_county_context:at" in selection["kept_references"], "a predictor missing exactly 5 percent was dropped")
+        require(result.details["dropped_incomplete_row_count"] == 9, f"complete cases are wrong: {result.details['dropped_incomplete_row_count']}")
+
+    def panel_refuses_a_forced_covariate_above_its_threshold() -> None:
+        """CMI missing in 10 of 180 fitting rows passes the shared threshold and fails the panel's."""
+        base = request(range(2019, 2023), 60)
+        rows = tuple(dict(row, cmi=None) if row["window_year"] == 2019 and int(row["ccn"]) - 990000 < 10 else row for row in base.data.rows)
+        result = fit_m6(replace(base, data=replace(base.data, rows=rows)))
+        require(result.status == "not_estimable" and "forced covariate" in result.reason, f"sparse forced CMI: {result.status} {result.reason}")
+        require("5 percent" in result.reason, f"the refusal does not name the panel threshold: {result.reason}")
+
+    def other_models_keep_the_half_missing_threshold() -> None:
+        """The control: the same 20 percent predictors stay in the Elastic Net, and only a predictor missing in more than half of the rows leaves it."""
+        changed = sparse_panel()
+        references = changed.feature_lists["m6_fixed_effects"]
+        late = Feature("feature_matrix_county_context:late", "number", "C207", "county_context")
+        rows = tuple(dict(row, late=None if row["window_year"] < 2021 else value_of(row)) for row in changed.data.rows)
+        data = Dataset(rows, (*changed.data.features, late), "HAI_1")
+        changed = replace(changed, data=data, feature_lists={**changed.feature_lists, "m2_elastic_net": (*references, late.reference)})
+        with libraries():
+            result = suite.fit_slot(changed, "m2_elastic_net")
+        require(result.status == "fitted", f"the Elastic Net control is {result.status}: {result.reason}")
+        require(result.details["selected_references"] == list(references), f"the Elastic Net selection changed: {result.details['selected_references']}")
+        fractions = result.details["training_missing_fraction"]
+        require(all(fractions[f"feature_matrix_county_context:sparse_{n}"] == 0.2 for n in range(5)), f"wrong fractions: {fractions}")
+        require(math.isclose(fractions[late.reference], 2 / 3), f"the mostly missing predictor has the wrong fraction: {fractions}")
+
     def panel_final_fit_selects_before_complete_cases() -> None:
         """Rows missing the sparse predictor are the rows that hold the other one, so complete cases on the full list leave nothing."""
         changed = panel_with(
             range(2019, 2023),
             60,
-            sparse=lambda row: None if int(row["ccn"]) % 10 < 6 else value_of(row),
-            part=lambda row: None if int(row["ccn"]) % 10 >= 6 else value_of(row) + 1.0,
+            sparse=lambda row: None if int(row["ccn"]) % 60 >= 2 else value_of(row),
+            part=lambda row: None if int(row["ccn"]) % 60 < 2 else value_of(row) + 1.0,
         )
         training, _ = changed.data.split()
         result = fit_m6(changed)
@@ -1631,11 +1697,11 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require("feature_matrix_county_context:part" in selection["kept_references"], "the kept predictor was dropped")
         part = "feature_matrix_county_context:part"
         original = sum(row["part"] is None for row in training.rows) / len(training.rows)
-        require(0.3 < original < 0.5, f"the fixture does not hold a kept predictor with a nonzero original missing share: {original}")
+        require(0 < original <= 0.05, f"the fixture does not hold a kept predictor with a nonzero original missing share: {original}")
         kept_fractions = {entry["reference"]: entry["missing_fraction"] for entry in selection["kept"]}
         require(list(kept_fractions) == list(selection["kept_references"]), f"the kept fractions do not follow the kept references: {selection}")
         require(math.isclose(kept_fractions[part], original), f"a kept predictor lost its original missing fraction: {kept_fractions[part]} != {original}")
-        require(selection["dropped"][0]["missing_fraction"] > 0.5 >= max(kept_fractions.values()), "kept and dropped fractions do not meet at the threshold")
+        require(selection["dropped"][0]["missing_fraction"] > 0.05 >= max(kept_fractions.values()), "kept and dropped fractions do not meet at the threshold")
         require(result.details["training_missing_fraction"][part] == 0.0, "the complete-row fraction is not recorded separately from the original one")
         left = sum(row["part"] is not None for row in training.rows)
         require(result.details["panel_fitting_rows"] == left, f"complete cases were not kept on the kept set: {result.details['panel_fitting_rows']} != {left}")
@@ -1643,7 +1709,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require("part" in result.details["mundlak"]["tested_columns"], "the Mundlak test lost the kept predictor")
 
     def panel_fold_selection_ignores_validation_rows() -> None:
-        """Fold fitting rows 2018 to 2020: two of three missing drops the predictor, while counting the 2021 validation rows would keep it."""
+        """Fold fitting rows 2018 to 2020: 12 of 180 missing drops the predictor, while counting the 60 complete 2021 validation rows would keep it."""
 
         def tuned(late: Callable[[Any], Any]) -> list[dict[str, Any]]:
             changed = panel_with(range(2018, 2023), 60, late=late)
@@ -1653,8 +1719,11 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             require(audit and audit[0]["status"] == "fitted", f"the m6 tuning did not fit: {audit}")
             return audit[0]["folds"]
 
-        present = tuned(lambda row: None if row["window_year"] in (2018, 2019) else value_of(row))
-        absent = tuned(lambda row: None if row["window_year"] in (2018, 2019, 2021) else value_of(row))
+        def early_gap(row: Any) -> bool:
+            return row["window_year"] < 2021 and int(row["ccn"]) < 990004
+
+        present = tuned(lambda row: None if early_gap(row) else value_of(row))
+        absent = tuned(lambda row: None if early_gap(row) or row["window_year"] == 2021 else value_of(row))
         for folds in (present, absent):
             require(len(folds) == 1 and folds[0]["fitting_rows"] == 180, f"unexpected folds: {folds}")
             require(
@@ -1664,9 +1733,16 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require(any(reference.endswith(":late") for reference in kept[0]["selected_references"]), "validation rows removed a predictor the fitting rows keep")
         require(kept[0]["fitting_rows"] == 180, "validation rows changed which fitting rows are complete")
 
+    def thin_first_year(years: Sequence[int]) -> Any:
+        """Only six hospitals have a 2018 window and each lacks one predictor there: under 5 percent of every fitting set, so the selection keeps it and
+        complete cases remove the whole year."""
+        changed = panel_with(years, 60, early=lambda row: None if row["window_year"] == 2018 else value_of(row))
+        rows = tuple(row for row in changed.data.rows if row["window_year"] != 2018 or int(row["ccn"]) < 990006)
+        return replace(changed, data=replace(changed.data, rows=rows))
+
     def panel_tuning_drops_a_fold_that_loses_a_fitting_year() -> None:
         """Training years 2018 to 2022: the 2021 fold fits on 2018 to 2020, and complete cases remove 2018, leaving two years; the 2022 fold keeps three."""
-        changed = panel_with(range(2018, 2024), 60, early=lambda row: None if row["window_year"] == 2018 else value_of(row))
+        changed = thin_first_year(range(2018, 2024))
         result = fit_m6(changed)
         require(result.status == "fitted", f"a short first fold stopped the m6 tuning: {result.status} {result.reason}")
         tuning = result.details["tuning"]
@@ -1678,7 +1754,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
 
     def panel_tuning_with_every_fold_short_takes_the_first_option() -> None:
         """Training years 2018 to 2021 give one fold, and it loses 2018: the first option stands with a not_estimable record, and the final fit still runs."""
-        changed = panel_with(range(2018, 2023), 60, early=lambda row: None if row["window_year"] == 2018 else value_of(row))
+        changed = thin_first_year(range(2018, 2023))
         result = fit_m6(changed)
         require(result.status == "fitted", f"every short fold stopped the m6 fit: {result.status} {result.reason}")
         tuning = result.details["tuning"]
@@ -1726,7 +1802,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         each option's reason and the dropped fold with its validation year, fitting-year count and reason."""
         from scripts.training.models.common import NotEstimable
 
-        changed = panel_with(range(2018, 2024), 60, early=lambda row: None if row["window_year"] == 2018 else value_of(row))
+        changed = thin_first_year(range(2018, 2024))
         options = suite._grid(changed.config["slots"]["m6_fixed_effects"]["grid"])
         with libraries(), patch.object(panel, "native_fits", side_effect=NotEstimable("singular within design")):
             result = suite.fit_slot(changed, "m6_fixed_effects")
@@ -2907,7 +2983,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
     def kept_scenario(model: str) -> tuple[Any, tuple[str, ...], dict[str, Feature]]:
         """A request whose ``model`` list holds a complete constant, an exact duplicate, two predictors with one missing pattern (one constant where
         present), an all-missing one, a 60 % missing one and the ownership column. The fixed-effects model fits complete cases, so its list leaves out the two
-        predictors that are missing in most or all rows."""
+        predictors that are missing in most or all rows, and its twins share a pattern in 4 percent of the rows, under its 5 percent threshold."""
+        gap = 25 if model == "m6" else 5
         names = ("constant", "duplicate", "twin_a", "twin_b", "dead", "sparse")
         found = {name: Feature(f"feature_matrix_hospital:{name}", "number") for name in names}
         found["group"] = Feature("feature_matrix_hospital_window:control_type_code", "category", family="hospital_window")
@@ -2916,8 +2993,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 row,
                 constant=7.0,
                 duplicate=row["process"],
-                twin_a=None if index % 5 == 0 else 0.5 * row["extra"] + float(np.sin(index)),
-                twin_b=None if index % 5 == 0 else 7.0,
+                twin_a=None if index % gap == 0 else 0.5 * row["extra"] + float(np.sin(index)),
+                twin_b=None if index % gap == 0 else 7.0,
                 dead=None,
                 sparse=None if index % 5 < 3 else 1.0 + index % 7,
             )
@@ -3674,6 +3751,10 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("panel_fits_complete_cases", panel_fits_complete_cases),
         ("panel_fits_with_an_entirely_missing_predictor", panel_fits_with_an_entirely_missing_predictor),
         ("panel_drops_a_mostly_missing_predictor", panel_drops_a_mostly_missing_predictor),
+        ("panel_learns_its_own_missing_threshold", panel_learns_its_own_missing_threshold),
+        ("panel_threshold_keeps_exactly_five_percent", panel_threshold_keeps_exactly_five_percent),
+        ("panel_refuses_a_forced_covariate_above_its_threshold", panel_refuses_a_forced_covariate_above_its_threshold),
+        ("other_models_keep_the_half_missing_threshold", other_models_keep_the_half_missing_threshold),
         ("panel_final_fit_selects_before_complete_cases", panel_final_fit_selects_before_complete_cases),
         ("panel_fold_selection_ignores_validation_rows", panel_fold_selection_ignores_validation_rows),
         ("panel_tuning_drops_a_fold_that_loses_a_fitting_year", panel_tuning_drops_a_fold_that_loses_a_fitting_year),
