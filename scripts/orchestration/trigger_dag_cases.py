@@ -557,6 +557,8 @@ def drift_attempt_cases() -> dict[str, bool]:
     code, printed, _, _ = invoke(api, [*start, "--drift-attempt", "2"])
     named = Ends()
     named_code = invoke(named, [*start, "--drift-attempt", "2", "--run-id", second])[0]
+    later = Ends()
+    later_code = invoke(later, [*start[:7], f"{FEATURES_RUN}_2", *start[8:], "--drift-attempt", "3"])[0]
     return {
         "drift attempt 2 triggers the drift run of that attempt with the conf the features DAG builds and names the attempt": code == 0
         and printed is not None
@@ -571,6 +573,22 @@ def drift_attempt_cases() -> dict[str, bool]:
             [*start, "--drift-attempt", "2", "--run-id", RUN], "derived"
         )
         and refused_quietly([*start, "--drift-attempt", "2", "--run-id", contract.model_drift_run_id(FEATURES_RUN)], "derived"),
+        "an attempt that is not above the features run's own takes a first check's run ID and is refused before any call": all(
+            refused_quietly([*start[:7], f"{FEATURES_RUN}_{own}", *start[8:], "--drift-attempt", str(attempt)], "first drift check")
+            for own, attempt in ((2, 2), (3, 2), (3, 3), (99, 99))
+        ),
+        "an attempt above a later features run's own is triggered under that attempt's run ID": later_code == 0
+        and later.confs
+        == [
+            {
+                "run_id": contract.model_drift_run_id(f"{FEATURES_RUN}_2", 3),
+                "mode": "real",
+                "mlflow": "aws",
+                "model": "m6",
+                "features_run": f"{FEATURES_RUN}_2",
+                "drift_attempt": 3,
+            }
+        ],
         "a drift attempt needs a model of the contract and a features run ID": refused_quietly(
             ["--dag", DRIFT, "--mode", "real", "--features-run", FEATURES_RUN, "--drift-attempt", "2", "--wait-seconds", "5"], "model"
         )

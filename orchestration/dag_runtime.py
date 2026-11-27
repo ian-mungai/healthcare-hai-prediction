@@ -206,12 +206,8 @@ def dag_is_paused(dag_id: str) -> bool:
 OPEN_TASK_STATES = frozenset({"queued", "running", "scheduled", "deferred", "up_for_retry", "up_for_reschedule", "restarting"})
 
 
-def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
-    """What a task of a DAG run did, from its task instances (a mapped task has one for each mapped request): ``failed`` when any failed, ``running`` while
-    any is open, ``success`` when any succeeded and none failed. Otherwise every instance was skipped, and the map index says why: a mapped request that
-    was skipped (map index 0 or more) is a trigger that found its child run already there (``skip_when_already_exists``), so ``duplicate``; the one
-    instance of a task that mapped no request (map index -1) is ``skipped``. None when the run has no such task. An incomplete listing, or a skipped
-    instance that does not give its map index, raises."""
+def task_instances(dag_id: str, run_id: str, task_id: str) -> list[dict[str, Any]]:
+    """The task instances of one task of a DAG run (a mapped task has one for each mapped request). An incomplete or refused listing raises."""
     status, answer = airflow_call("GET", f"/api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances?limit=100")
     rows = answer.get("task_instances") if isinstance(answer, dict) else None
     total = answer.get("total_entries") if isinstance(answer, dict) else None
@@ -219,7 +215,53 @@ def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
         raise RuntimeError(f"the Airflow API answered {status} to the task list of {dag_id} run {run_id}")
     if total != len(rows):
         raise RuntimeError(f"the task list of {dag_id} run {run_id} is incomplete: {len(rows)} of {total}")
-    mine = [row for row in rows if row.get("task_id") == task_id]
+    return [row for row in rows if row.get("task_id") == task_id]
+
+
+def skipped_indexes(rows: Sequence[Mapping[str, Any]], dag_id: str, run_id: str, task_id: str) -> list[int]:
+    """The map indexes of the skipped instances in ``rows``. One that does not give its map index raises: a duplicate trigger could not be told from none."""
+    indexes = [row.get("map_index") for row in rows if row.get("state") == "skipped"]
+    if any(not isinstance(index, int) or isinstance(index, bool) for index in indexes):
+        raise RuntimeError(
+            f"the task list of {dag_id} run {run_id} does not give the map index of a skipped {task_id}: a duplicate trigger cannot be told from none"
+        )
+    return [index for index in indexes if isinstance(index, int)]
+
+
+def triggered_requests(drift_run: str) -> dict[str, dict[str, Any]]:
+    """The settings of each training run that the ``trigger_training`` task of a drift run created, or found already there, by run ID. The task is mapped
+    over the requests that ``decide`` returned, so an instance that succeeded, or was skipped with a map index of 0 or more (a duplicate), names the request at
+    that index. A drift run whose ``decide`` failed, or that mapped no request, has none and its return value is not read. A return value that cannot be read
+    or does not hold the request of an instance raises, so no run is followed unchecked."""
+    rows = task_instances(DRIFT_DAG, drift_run, "trigger_training")
+    done = [int(row["map_index"]) for row in rows if row.get("state") == "success" and isinstance(row.get("map_index"), int)]
+    indexes = sorted(index for index in (*done, *skipped_indexes(rows, DRIFT_DAG, drift_run, "trigger_training")) if index >= 0)
+    if not indexes:
+        return {}
+    name = f"the return value of decide in {DRIFT_DAG} run {drift_run}"
+    status, answer = airflow_call("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{drift_run}/taskInstances/decide/xcomEntries/return_value")
+    if status != 200 or not isinstance(answer, dict):
+        raise RuntimeError(f"the Airflow API answered {status} to the read of {name}")
+    requests = answer.get("value")
+    try:
+        requests = json.loads(requests) if isinstance(requests, str) else requests
+        if not isinstance(requests, list):
+            raise TypeError("the value is not a list of requests")
+        found = {str(requests[index]["trigger_run_id"]): dict(requests[index]["conf"]) for index in indexes}
+        if not all(isinstance(conf.get("hai_types"), list) for conf in found.values()):
+            raise ValueError("a request names no HAI types")
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise RuntimeError(f"{name} does not hold the training requests of its triggers ({type(error).__name__})") from None
+    return found
+
+
+def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
+    """What a task of a DAG run did, from its task instances (a mapped task has one for each mapped request): ``failed`` when any failed, ``running`` while
+    any is open, ``success`` when any succeeded and none failed. Otherwise every instance was skipped, and the map index says why: a mapped request that
+    was skipped (map index 0 or more) is a trigger that found its child run already there (``skip_when_already_exists``), so ``duplicate``; the one
+    instance of a task that mapped no request (map index -1) is ``skipped``. None when the run has no such task. An incomplete listing, or a skipped
+    instance that does not give its map index, raises."""
+    mine = task_instances(dag_id, run_id, task_id)
     states = [row.get("state") for row in mine]
     if not states:
         return None
@@ -229,12 +271,7 @@ def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
         return "running"
     if "success" in states:
         return "success"
-    indexes = [row.get("map_index") for row in mine if row.get("state") == "skipped"]
-    if any(not isinstance(index, int) or isinstance(index, bool) for index in indexes):
-        raise RuntimeError(
-            f"the task list of {dag_id} run {run_id} does not give the map index of a skipped {task_id}: a duplicate trigger cannot be told from none"
-        )
-    return "duplicate" if any(index >= 0 for index in indexes) else "skipped"
+    return "duplicate" if any(index >= 0 for index in skipped_indexes(mine, dag_id, run_id, task_id)) else "skipped"
 
 
 def require_active(dag_ids: Sequence[str]) -> str:
@@ -295,8 +332,10 @@ class ModelRoute:
     """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a promotion
     model, the research run that training starts. Each run is created by the DAG before it, so a route only reads them. The promotion models train together:
     the drift run that finds all three passed starts the three training runs, so a promotion route waits for the other promotion routes' drift runs (``peers``)
-    before it says whether it has a training run. A drift run that fails after its drift check passed can still have training runs started, by its own triggers
-    that succeeded or by another promotion drift run, so each route then follows its own training run when one exists and ends failed."""
+    before it says whether it has a training run. A route follows a training run only when a trigger of one of those drift runs created it or found it there,
+    and holds it to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift run that fails after its drift check passed
+    can still have started training runs, by its own triggers that succeeded or by another promotion drift run: the route then follows its own and ends failed.
+    When no trigger created or found it (a failed ``decide`` triggers nothing), the route fails at once, and a run that exists under its ID is not followed."""
 
     def __init__(self, model: str, base_run: str) -> None:
         self.model = model
@@ -314,6 +353,8 @@ class ModelRoute:
         self.cause = ""  # the drift run failures behind a training run that is still followed; the route then ends failed, naming them
         self.started: str | None = None  # what the trigger_training task of this route's drift run did
         self.drift_run_id = ""
+        self.asked: dict[str, dict[str, Any]] = {}  # the training runs that the triggers of this route's drift run created or found, with the asked settings
+        self.types: list[list[str]] = []  # the HAI types that the triggers asked this route's training run for: it and its research run must hold them
 
     def finish(self, outcome: str, detail: str) -> None:
         if self.cause:
@@ -338,8 +379,7 @@ class ModelRoute:
                 self.finish("failed", f"run {self.run} of {self.dag} was never created")
             return
         if self.checked != self.run:
-            fixed, free = route_run_conf(self.step, self.base, self.model)
-            problem = conf_problem(fixed, record.get("conf"), DAG_PARAM_DEFAULTS.get(self.dag), free)
+            problem = self.settings_problem(record.get("conf"))
             if problem is not None:
                 self.finish("failed", f"run {self.run} of {self.dag} was started with other settings than its route's: {problem}")
                 return
@@ -353,10 +393,23 @@ class ModelRoute:
         elif state == "success":
             self.after_success()
 
+    def settings_problem(self, found: Any) -> str | None:
+        """How the settings of the run this route waits for differ from its route's. The HAI types of a training or research run come from the drift gate, so
+        they are compared with the types that the triggers asked for."""
+        fixed, free = route_run_conf(self.step, self.base, self.model)
+        defaults = DAG_PARAM_DEFAULTS.get(self.dag)
+        if "hai_types" not in free:
+            return conf_problem(fixed, found, defaults, free)
+        problems = [conf_problem({**fixed, "hai_types": types}, found, defaults) for types in self.types]
+        return next((problem for problem in problems if problem is not None), None)
+
     def end_of_drift(self) -> None:
         self.passed, self.drift_run_id = True, self.run
         self.started = task_outcome(self.dag, self.run, "trigger_training")
+        self.asked = triggered_requests(self.run)
         if self.drift_failure:
+            if task_outcome(self.dag, self.run, "decide") == "failed":
+                self.drift_failure += ": its decide task failed, so it triggered nothing (the decide task log names the cause)"
             self.drift_failure += f" (trigger_training is {self.started})"
         self.after_drift()
 
@@ -391,21 +444,29 @@ class ModelRoute:
                     )
                 return
         failures = "; ".join(peer.drift_failure for peer in self.peers if peer.drift_failure)
-        if failures:
-            training = model_training_run_id(self.drift_run_id, self.model)
-            if dag_run("training_dag", training) is None:
-                self.finish("failed", f"no training run {training} exists; {failures}")
-            else:
-                self.cause = failures
-                self.move("training", "training_dag", training)
+        training = model_training_run_id(self.drift_run_id, self.model)
+        asked = [peer.asked[training]["hai_types"] for peer in self.peers if training in peer.asked]
+        if asked:
+            self.types, self.cause = asked, failures
+            self.move("training", "training_dag", training)
             return
         unclear = [peer for peer in self.peers if peer.started not in (*STARTED, "skipped")]
-        if unclear:
+        if failures:
+            self.finish("failed", f"no training run {training} was created or found by a trigger of the drift runs, so none is followed; {failures}")
+        elif unclear:
             self.finish("failed", f"drift run {unclear[0].drift_run_id} did not say whether it started training (trigger_training is {unclear[0].started})")
         elif any(peer.started in STARTED for peer in self.peers):
-            self.move("training", "training_dag", model_training_run_id(self.drift_run_id, self.model))
+            self.finish("failed", f"a drift run started training, but none of its triggers asked for the training run {training}")
         else:
             self.finish("done", "the drift gate trained no type, so no training run exists")
+
+
+def failures_so_far(routes: Sequence[ModelRoute]) -> str:
+    """The routes that had failed and the drift run failures that open routes carry, for the error of a wait that ends at its limit."""
+    ended = [route.detail for route in routes if route.outcome == "failed"]
+    carried = [route.cause or route.drift_failure for route in routes if route.outcome is None]
+    found = dict.fromkeys(text for text in (*ended, *carried) if text)
+    return f"; failures so far: {'; '.join(found)}" if found else ""
 
 
 def join_model_routes(base_run: str, limit: timedelta) -> str:
@@ -414,8 +475,9 @@ def join_model_routes(base_run: str, limit: timedelta) -> str:
     The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is
     left running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model whose drift
     gate trained no type has no training run, and a model that is not compared has no research run: those routes end there, and that is a success. A drift run
-    that failed after its check passed fails the routes it touches only once the training runs that exist for them ended. The catalog run is not part of a
-    route.
+    that failed after its check passed fails the routes it touches once the training runs that its triggers or a peer's triggers created or found for them
+    ended, and at once when there are none. The error of a wait that ends at ``limit`` also names the routes that failed and the drift runs that failed. The
+    catalog run is not part of a route.
     """
     routes = [ModelRoute(model, base_run) for model in MODELS]
     together = [route for route in routes if route.model in PROMOTION_MODELS]
@@ -433,6 +495,7 @@ def join_model_routes(base_run: str, limit: timedelta) -> str:
             raise ChildRunFailed(
                 f"the model routes still running after {limit}: "
                 + ", ".join(f"{route.model} ({route.step} run {route.run} of {route.dag})" for route in open_routes)
+                + failures_so_far(routes)
             )
         SLEEP(POLL_SECONDS)
     failed = [route.detail for route in routes if route.outcome == "failed"]

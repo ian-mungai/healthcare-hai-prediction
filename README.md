@@ -54,9 +54,11 @@ Accepted limits:
 
 - Only the first drift runs on a base can start this training. A later drift attempt (`trigger_dag --drift-attempt`) of m1, m2 or m4 checks the drift and starts no training of any of the three. After a failed feature build or drift check of one of them, start a new base run.
 - A drift run of one promotion model that you start by hand trains nothing until the other two passed on that base.
-- A sibling drift run that checked another features run than the one of this base fails the drift decision. Attempt 2 on one base can hold the run ID of the first check on a base with attempt 2. Start a new base run.
+- A sibling drift run that is not the first check of this base fails the drift decision. Such a run checked another features run or names a later drift attempt in its settings. Attempt 2 on one base can hold the run ID of the first check on a base with attempt 2. Start a new base run.
+- `trigger_dag --drift-attempt` takes only an attempt above the features run's own. The command and the launch refuse any other attempt. For a base with attempt 2, the first retry is 3.
 - A training run that already exists under one of the three run IDs with other settings, such as other HAI types, fails the drift decision before any of the three is triggered. Start a new base run. A run with the same settings is reused.
-- When a drift run fails after its drift check passed, for example because one of its training triggers failed, the pipeline run first waits for the training runs that exist and for their research. Then it fails.
+- When a drift run fails after its drift check passed, the pipeline run follows only the training runs that a drift run's training trigger created or found. It waits for them and for their research, then it fails. When the drift decision itself failed and no trigger created or found a run, the route fails at once. The `decide` task log names the cause.
+- The pipeline run refuses a training or research run whose HAI types differ from the types that the drift decision asked for.
 
 ## Web interfaces
 

@@ -193,14 +193,38 @@ MUTANTS = (
     Mutant(
         "a training run that exists after a failed drift run is followed to its end",
         RUNTIME,
-        '                self.move("training", "training_dag", training)\n',
-        '                self.finish("failed", "not followed")\n',
+        "        if asked:\n",
+        "        if asked and not failures:\n",
     ),
     Mutant(
         "a route that followed its training after a failed drift run ends failed",
         RUNTIME,
-        "                self.cause = failures\n",
-        '                self.cause = ""\n',
+        "            self.types, self.cause = asked, failures\n",
+        '            self.types, self.cause = asked, ""\n',
+    ),
+    Mutant(
+        "a route follows only a training run that a trigger created or found",
+        RUNTIME,
+        "        if asked:\n",
+        '        asked = asked or [run["conf"]["hai_types"] for run in [dag_run("training_dag", training)] if run]\n        if asked:\n',
+    ),
+    Mutant(
+        "a training and a research run are held to the HAI types that the decision asked for",
+        RUNTIME,
+        '        if "hai_types" not in free:\n',
+        "        if True:\n",
+    ),
+    Mutant(
+        "a failed decision is named",
+        RUNTIME,
+        '            if task_outcome(self.dag, self.run, "decide") == "failed":\n',
+        "            if False:\n",
+    ),
+    Mutant(
+        "a wait that ends at its limit names the failures so far",
+        RUNTIME,
+        '    return f"; failures so far: {\'; \'.join(found)}" if found else ""',
+        '    return ""',
     ),
     Mutant(
         "a drift run that does not say whether it trained fails the route",
@@ -223,7 +247,7 @@ MUTANTS = (
     Mutant(
         "a skipped trigger with a mapped request is told from one that mapped none",
         RUNTIME,
-        '    return "duplicate" if any(index >= 0 for index in indexes) else "skipped"',
+        '    return "duplicate" if any(index >= 0 for index in skipped_indexes(mine, dag_id, run_id, task_id)) else "skipped"',
         '    return "skipped"',
     ),
     Mutant(

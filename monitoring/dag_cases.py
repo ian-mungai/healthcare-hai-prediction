@@ -30,6 +30,7 @@ from unittest import mock
 from monitoring import drift_gate
 from monitoring.aws_cases import MemoryS3
 from orchestration.training_contract import (
+    DAG_PARAM_DEFAULTS,
     HAI_TYPES,
     LAUNCH_LANES,
     PROMOTION_MODELS,
@@ -619,7 +620,8 @@ class PromotionBase:
             handler, previous = Capture(level=logging.INFO), logger.level
             logger.addHandler(handler)
             logger.setLevel(logging.INFO)
-            CONTEXT["context"] = {"params": {"run_id": drift, "mode": "real", "mlflow": "aws", "model": model, "features_run": features}}
+            held = self.airflow.runs.get((DRIFT_DAG, drift), {}).get("conf") or {"run_id": drift, "mode": "real", "model": model, "features_run": features}
+            CONTEXT["context"] = {"params": {**DAG_PARAM_DEFAULTS[DRIFT_DAG], **held}}
             try:
                 with (
                     mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}),
@@ -889,6 +891,68 @@ def a_sibling_run_of_another_features_run_is_refused(folder: Path) -> Problems:
     return problems
 
 
+def an_explicit_attempt_under_a_first_check_id_starts_nothing(folder: Path) -> Problems:
+    """On the base features_<hex>_2, ``--drift-attempt 2`` derives the ID of the first check. The run's conf names the attempt, so it is a later attempt:
+    although the other two checks passed, it starts no training and logs that the group needs a new base run."""
+    problems = []
+    for retried in PROMOTION_MODELS:
+        world = PromotionBase(base="features_deadbeef_2")
+        for model in PROMOTION_MODELS:
+            if model != retried:
+                world.run(model)
+        world.lines.clear()
+        if drift_run_of_model(retried, 2, world.base) != drift_run_of_model(retried, base=world.base):
+            problems.append(f"{retried}: attempt 2 no longer takes the first check's run ID")
+        requests = world.run(retried, attempt=2)
+        if requests or world.trainings:
+            problems.append(f"{retried}: the explicit attempt started {[request['trigger_run_id'] for request in requests]}")
+        named = drift_run_of_model(retried, base=world.base)
+        if not any("later drift attempt" in line and named in line and "attempt 2" in line and "new base run" in line for line in world.lines):
+            problems.append(f"{retried}: the log does not name the later attempt and the new base run: {world.lines}")
+    return problems
+
+
+def an_explicit_attempt_is_not_a_sibling_first_check(folder: Path) -> Problems:
+    """A sibling run under a first check's ID whose conf names a later attempt is refused by name, whether its check passed or still runs: the first check
+    can no longer be created, so the group needs a new base run."""
+    problems = []
+    for retried in PROMOTION_MODELS:
+        for state in ("success", "running"):
+            world = PromotionBase(base="features_deadbeef_2")
+            taken = world.drift_task(retried, state, attempt=2)
+            first, last = (model for model in PROMOTION_MODELS if model != retried)
+            requests: list[dict[str, Any]] = []
+            refusals = []
+            for model in (first, last):
+                try:
+                    requests += world.run(model)
+                except RuntimeError as error:
+                    refusals.append(str(error))
+            if not refusals or not all(part in refusal for refusal in refusals for part in (taken, "drift attempt 2", "new base run")):
+                problems.append(f"{retried} {state}: the sibling was not refused by name: {refusals}")
+            if requests or world.trainings:
+                problems.append(f"{retried} {state}: training runs {sorted(world.trainings)}")
+    return problems
+
+
+def a_first_check_that_spells_out_attempt_one_takes_part(folder: Path) -> Problems:
+    """Attempt 1 named in the conf, as the Airflow form stores it, is the first check: it starts the training and counts as a sibling."""
+    problems = []
+    for spelled in PROMOTION_MODELS:
+        world = PromotionBase()
+        others = [model for model in PROMOTION_MODELS if model != spelled]
+        for order in ((spelled, *others), (*others, spelled)):
+            world = PromotionBase()
+            requests = []
+            for model in order:
+                drift = world.drift_task(model, "success")
+                if model == spelled:
+                    world.airflow.runs[(DRIFT_DAG, drift)]["conf"] |= {"drift_attempt": 1}
+                requests = world.decide(model)
+            problems += three_requests_problems(world, requests)
+    return problems
+
+
 def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable[[Path], Problems]:
     def case(folder: Path) -> Problems:
         world = PromotionBase()
@@ -1040,6 +1104,9 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_one_gate_of_the_three_trains_all_three", one_gate_of_the_three_trains_all_three),
         ("dag_a_later_drift_attempt_trains_none_of_the_three", a_later_drift_attempt_trains_none_of_the_three),
         ("dag_a_later_drift_attempt_after_the_training_starts_nothing", a_later_drift_attempt_after_the_training_starts_nothing),
+        ("dag_an_explicit_attempt_under_a_first_check_id_starts_nothing", an_explicit_attempt_under_a_first_check_id_starts_nothing),
+        ("dag_an_explicit_attempt_is_not_a_sibling_first_check", an_explicit_attempt_is_not_a_sibling_first_check),
+        ("dag_a_first_check_that_spells_out_attempt_one_takes_part", a_first_check_that_spells_out_attempt_one_takes_part),
         ("dag_a_later_base_attempt_trains_all_three", a_later_base_attempt_trains_all_three),
         ("dag_a_training_run_with_other_settings_stops_all_three", a_training_run_with_other_settings_stops_all_three),
         ("dag_a_training_run_with_the_same_settings_is_reused", a_training_run_with_the_same_settings_is_reused),

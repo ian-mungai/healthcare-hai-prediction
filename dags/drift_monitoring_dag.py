@@ -19,9 +19,11 @@ three passed reads and rechecks the others' markers as its own and starts the th
 repeat of any of the three asks for runs that exist and starts nothing new. Only the first drift runs on a base (the base run's attempt) take part:
 
 - a later drift attempt of one of the three starts no training of any of them and logs that the group needs a new base run, so after a failed feature build
-  or drift check of one of the three the next training needs a new base run;
+  or drift check of one of the three the next training needs a new base run. A run is a later attempt when its ID is not the first drift run's or when its
+  settings name a drift attempt above 1 (attempt 2 of a base's second attempt has the first run's ID);
 - a drift run of one promotion model started by hand trains nothing until the other two passed on that base;
-- a sibling drift run that checked another features run than the one of this base (attempt 2 of another base can hold its ID) fails ``decide`` by name;
+- a sibling drift run that checked another features run than the one of this base (attempt 2 of another base can hold its ID), or whose settings name a
+  later drift attempt, fails ``decide`` by name;
 - a training run that exists under one of the three IDs with other settings, such as other HAI types, fails ``decide`` by name before any of the three is
   triggered. A run with the same settings is the same run.
 
@@ -171,9 +173,10 @@ def skip_line(model: str, hai_type: str, reason: str) -> str:
 
 
 def drift_check_passed(drift_run: str, features_run: str, base: str) -> bool:
-    """Whether the ``drift_run`` task of a sibling's first drift run succeeded. A run that Airflow does not hold has not. A run under that ID that checked
-    another features run than ``features_run`` is refused by name: attempt 2 of the check of ``features_<model>_<hex>`` has the ID of the first check of
-    ``features_<model>_<hex>_2``. The marker names no features run, so the settings that Airflow holds for the run, which the drift job read, name it."""
+    """Whether the ``drift_run`` task of a sibling's first drift run succeeded. A run that Airflow does not hold has not. A run under that ID that is not the
+    first check of ``features_run`` is refused by name: attempt 2 of the check of ``features_<model>_<hex>`` has the ID of the first check of
+    ``features_<model>_<hex>_2``, and an explicit attempt 2 of ``features_<model>_<hex>_2`` has it too. The marker names neither the features run nor the
+    attempt, so the settings that Airflow holds for the run, which the drift job read, name them."""
     record = dag_runtime.dag_run(dag_runtime.DRIFT_DAG, drift_run)
     if record is None:
         return False
@@ -183,7 +186,18 @@ def drift_check_passed(drift_run: str, features_run: str, base: str) -> bool:
         raise RuntimeError(
             f"the drift run {drift_run} checked the features run {checked!r}, not {features_run}, so none of {GROUP} trains on {base}: they need a new base run"
         )
+    attempt = drift_attempt_named(conf)
+    if attempt != 1:
+        raise RuntimeError(
+            f"the drift run {drift_run} is drift attempt {attempt!r} of {features_run}, not its first drift check, so none of {GROUP} trains on {base}: "
+            "they need a new base run"
+        )
     return dag_runtime.task_outcome(dag_runtime.DRIFT_DAG, drift_run, "drift_run") == "success"
+
+
+def drift_attempt_named(settings: Any) -> Any:
+    """The drift attempt that a drift run's settings name: the form's default, 1 (a first check), when they leave it out."""
+    return settings.get("drift_attempt", DAG_PARAM_DEFAULTS["drift_monitoring_dag"]["drift_attempt"])
 
 
 def refuse_other_training_runs(requests: list[dict[str, Any]], base: str) -> None:
@@ -207,13 +221,14 @@ def promotion_requests(s3: Any, bucket: str, params: dict[str, Any], types: list
     on the base; otherwise one for each promotion model, from its own first drift run (this run for its own model), all for the union of the types the three
     gates train."""
     own, base = params["model"], base_run_of(params["features_run"])
-    first = model_drift_run_id(params["features_run"])
-    if params["run_id"] != first:
+    first, attempt = model_drift_run_id(params["features_run"]), drift_attempt_named(params)
+    if params["run_id"] != first or attempt != 1:
         LOG.warning(
-            "%s: %s is a later drift attempt (the first drift run of %s is %s), so it starts no training of %s: they train together from the first drift runs "
-            "on a base only, and the group needs a new base run",
+            "%s: %s is a later drift attempt (it names drift attempt %s; the first drift run of %s is %s and names attempt 1), so it starts no training of "
+            "%s: they train together from the first drift runs on a base only, and the group needs a new base run",
             model_label(own),
             params["run_id"],
+            attempt,
             params["features_run"],
             first,
             GROUP,

@@ -2682,6 +2682,32 @@ def drift_attempt_and_run_must_agree() -> None:
     require(rig.tasks_started() == started, "a refused drift run started a task")
 
 
+def drift_attempt_under_a_first_check_id_is_refused() -> None:
+    """On a base's second attempt, an explicit drift attempt 2 (a hand start in Airflow) derives the first check's run ID. The preflight refuses it before
+    any record, binding or task, so it never runs as the first check. The unnamed first check and attempt 3, a retry of its own, pass the same gate. The
+    features job of that base is taken as passed: the gate before this one is not under test."""
+    contract = importlib.import_module("orchestration.training_contract")
+    preflight = importlib.import_module("orchestration.ecs_preflight")
+    rig = Rig()
+    base, _ = model_chain_passed(rig, "m2")
+    run = model_run(f"{base}_2", "m2")
+    taken = contract.model_drift_run_id(run, 2)
+    require(taken == drift_run_of(run), f"attempt 2 no longer takes the first check's run ID: {taken}")
+    rig.stage_runs(taken)
+    before = (len(rig.stage.puts), rig.tasks_started(), sorted(rig.stage.objects))
+
+    def request(drift: str, **named: int) -> SubmissionRequest:
+        training = {"model": "m2", **named}
+        return SubmissionRequest("drift_run", drift, "real", 1, "drift_monitoring_dag", "drift_run", "manual__test", run, training=training)
+
+    with mock.patch.object(rig.preflight, "require_passed"):
+        error = refuses(LaunchRefused, partial(rig.preflight.prepare, request(taken, drift_attempt=2)))
+    require("first drift check" in str(error) and taken in str(error), f"the preflight refused for another cause: {error}")
+    require((len(rig.stage.puts), rig.tasks_started(), sorted(rig.stage.objects)) == before, "the refused attempt wrote or launched")
+    for allowed in (request(taken), request(contract.model_drift_run_id(run, 3), drift_attempt=3)):
+        require(preflight.drift_model(allowed) == "m2", f"{allowed.run_id} did not pass the drift gate")
+
+
 LIVE_RUN = "drift_elastic_net_1ee70001"
 LIVE_PARAMS = {"run_id": LIVE_RUN, "mode": "real", "model": "m2", "hai_type": "HAI_3"}
 
@@ -3592,6 +3618,7 @@ CASES: dict[str, Callable[[], None]] = {
     "promotion_drift_attempt_assigns_no_training_code": promotion_drift_attempt_assigns_no_training_code,
     "drift_attempt_without_staged_code_is_refused_by_name": drift_attempt_without_staged_code_is_refused_by_name,
     "drift_attempt_and_run_must_agree": drift_attempt_and_run_must_agree,
+    "drift_attempt_under_a_first_check_id_is_refused": drift_attempt_under_a_first_check_id_is_refused,
     "live_drift_job_takes_its_model_and_type": live_drift_job_takes_its_model_and_type,
     "live_drift_job_is_refused_by_name_before_any_launch": live_drift_job_is_refused_by_name_before_any_launch,
     "training_run_fits_its_model_only": training_run_fits_its_model_only,

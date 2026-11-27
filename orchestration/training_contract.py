@@ -235,6 +235,18 @@ def model_drift_run_id(features_run: str, attempt: int | None = None) -> str:
     return compose_run_id("drift", parts.hex, chosen, parts.qualifier)
 
 
+def retry_drift_run_id(features_run: str, attempt: int) -> str:
+    """The run ID of the later drift attempt ``attempt`` of a model set's run. The attempt must be above the features run's own: attempt N takes the ID of the
+    first drift check of the same set on base attempt N, so an attempt at or below the own one raises ``ValueError``."""
+    run = model_drift_run_id(features_run, attempt)
+    own = _parent(features_run, "features").attempt
+    if attempt <= own:
+        raise ValueError(
+            f"drift attempt {attempt} of {features_run} would take {run}, the run ID of a first drift check; a later attempt of this run is above {own}"
+        )
+    return run
+
+
 def model_training_run_id(drift_run: str, model: str) -> str:
     """The run ID of one model's training run for a drift run: the drift run's hex and attempt, and the model's name."""
     if model not in MODEL_NAMES:

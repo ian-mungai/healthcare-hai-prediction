@@ -1,11 +1,13 @@
 """The Airflow REST API of one pipeline run, in memory, and a loopback server that serves it to the DAG runtime's own signed requests.
 
-``Cluster`` stands in for the four Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run, read a DAG, list the task
-instances of a run). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG and, when
-a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to its drift
-run, a drift run to its training run when its gate trains, a promotion model's training run to its research run). The promotion models train together: the drift
-run that ends last of m1, m2 and m4 on a base starts all three training runs when any of the three gates trains, on ``trained_types`` (the union of the
-gates). It starts none and fails when a run exists under one of their IDs with other settings. A trigger passes on the types its training run holds.
+``Cluster`` stands in for the five Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run,
+read a DAG, list the task instances of a run, read the return value of a task). It keeps each run's state, moves it from queued to running to its end over
+fake clock ticks, never starts a run of a paused DAG and, when a run succeeds, creates the runs that the shipped DAGs create after it (the features base to
+the six model features runs, a model features run to its drift run, a drift run to its training run when its gate trains, a promotion model's training run to
+its research run). The promotion models train together: the drift run that ends last of m1, m2 and m4 on a base starts all three training runs when any of
+the three gates trains, on ``trained_types`` (the union of the gates). It starts none and fails when a run exists under one of their IDs with other
+settings. The ``decide`` task of a drift run leaves its requests as its return value, and its trigger has one instance for each in that order. A trigger
+passes on the types its training run holds.
 ``ApiServer`` serves one ``Cluster`` on the
 loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a request whose bearer token is not an HS512 token signed with the session's JWT
 secret for the Airflow audience, so the runtime's real request code runs. The offline cases (``pipeline_cases.py``) and the real-image DAG runs
@@ -47,6 +49,7 @@ class Cluster:
         self.refused: set[tuple[str, str]] = set()  # child runs whose mapped trigger instance fails and creates nothing
         self.failed_decides: set[tuple[str, str]] = set()  # drift runs whose drift check passes and whose decision then fails
         self.silent: set[tuple[str, str, str]] = set()  # task instances that the listing of a run leaves out
+        self.returned: dict[tuple[str, str, str], Any] = {}  # the return value that a task left (its XCom)
         self.task_states: dict[tuple[str, str, str], list[str]] = {}
         self.unmapped: set[tuple[str, str, str]] = set()  # trigger tasks that mapped no request: Airflow keeps one skipped instance with map index -1
         self.log: list[tuple[Any, ...]] = []
@@ -113,12 +116,14 @@ class Cluster:
                 self.fail_decide(dag, run)
                 return
             if not trained or set(trained) <= self.no_training:
+                self.decided(dag, run, [])
                 self.skip_unmapped(dag, run, "trigger_training")
                 return
             confs = [{**contract.route_run_conf("training", base, item)[0], "hai_types": list(self.trained_types)} for item in trained]
             if name in contract.PROMOTION_MODELS and any(self.holds_other_settings("training_dag", conf) for conf in confs):
                 self.fail_decide(dag, run)
                 return
+            self.decided(dag, run, [{"trigger_run_id": conf["run_id"], "conf": conf} for conf in confs])
             self.trigger(dag, run, "trigger_training", "training_dag", [(conf["run_id"], conf) for conf in confs])
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
@@ -145,9 +150,16 @@ class Cluster:
         if "failed" in states:
             self.runs[(dag, run)]["state"] = "failed"
 
+    def decided(self, dag: str, run: str, requests: list[dict[str, Any]]) -> None:
+        """A ``decide`` task that succeeded: its return value is the list of requests its trigger is mapped over, one instance for each in this order."""
+        self.task_states[(dag, run, "decide")] = ["success"]
+        self.returned[(dag, run, "decide")] = requests
+
     def fail_decide(self, dag: str, run: str) -> None:
         """A drift run whose ``decide`` task failed: no trigger instance runs and the DAG run ends failed."""
+        self.task_states[(dag, run, "decide")] = ["failed"]
         self.task_states[(dag, run, "trigger_training")] = ["upstream_failed"]
+        self.unmapped.add((dag, run, "trigger_training"))
         self.runs[(dag, run)]["state"] = "failed"
 
     def holds_other_settings(self, dag: str, conf: dict[str, Any]) -> bool:
@@ -164,9 +176,13 @@ class Cluster:
         self.task_states[(dag, run, task)] = ["skipped"]
         self.unmapped.add((dag, run, task))
 
-    # The four routes.
+    # The five routes.
     def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
         self.calls.append((method, path))
+        value = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)/dagRuns/([A-Za-z0-9_]+)/taskInstances/([A-Za-z0-9_]+)/xcomEntries/return_value", path)
+        if value is not None:
+            key = (value[1], value[2], value[3])
+            return (200, {"key": "return_value", "value": self.returned[key]}) if method == "GET" and key in self.returned else (404, {})
         route = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)(?:/dagRuns(?:/([A-Za-z0-9_]+)(?:/(taskInstances))?)?)?(?:\?.*)?", path)
         if route is None:
             return 404, {}

@@ -76,7 +76,8 @@ run's state and the cleared task IDs. It refuses a run that is absent, queued, r
 then. It takes ``--dag drift_monitoring_dag``, which only a features DAG starts, and the Airflow run ID of a run that a DAG started
 (``drift_ols_<hex>``). The trigger starts the drift DAG by hand only with ``--drift-attempt N`` (2 to 99): the launch of a drift run is
 terminal once it ended, so the drift check of a model run that failed starts again as a run of its own, with ``--model`` and the model run's ``--features-run``.
-The run ID derives from the features run and the attempt (``model_drift_run_id``), the conf carries the attempt, the run runs the code staged for its own run
+The attempt must be above the features run's own, or its ID would be the one of a first drift check. The run ID derives from the features run and the
+attempt (``model_drift_run_id``), the conf carries the attempt, the run runs the code staged for its own run
 (``lakehouse/run_stage/<run ID>/inputs/code.tar.gz`` and ``code.sha256``) and the training run it may start runs the same code. A later attempt of m1, m2
 or m4 starts no training, because those three train together from their first drift runs only. Attempt 1, the default, is the run the features DAG starts and
 is never started by hand.
@@ -115,12 +116,12 @@ from orchestration.training_contract import (
     compose_run_id,
     drift_attempt_of,
     model_choices,
-    model_drift_run_id,
     model_features_run_id,
     new_run_hex,
     parameters_for,
     research_attempt_of,
     research_run_id,
+    retry_drift_run_id,
     run_id_parts,
     serving_parameters_for,
     trained_run_id,
@@ -494,7 +495,10 @@ def drift_attempt_conf(args: argparse.Namespace) -> dict[str, Any]:
     extra = sorted(name for name, value in given.items() if value is not None)
     if extra:
         raise TriggerError(f"refused: {DRIFT_DAG} takes only --model, --features-run, --drift-attempt and --run-id, not {', '.join(extra)}")
-    derived = model_drift_run_id(args.features_run, attempt)
+    try:
+        derived = retry_drift_run_id(args.features_run, attempt)
+    except ValueError as error:
+        raise TriggerError(f"refused: --drift-attempt: {error}") from None
     if args.run_id is not None and args.run_id != derived:
         raise TriggerError(f"refused: the run of drift attempt {attempt} on {args.features_run} is {derived}, the derived run; --run-id may name only that run")
     return {"run_id": derived, "mode": args.mode, "mlflow": "aws", "model": args.model, "features_run": args.features_run, "drift_attempt": attempt}

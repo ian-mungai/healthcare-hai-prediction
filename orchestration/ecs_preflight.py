@@ -52,6 +52,7 @@ from orchestration.training_contract import (
     parameters_for,
     release_parameters_for,
     research_attempt_of,
+    retry_drift_run_id,
     run_id_parts,
     serving_parameters_for,
     stored_record_key,
@@ -189,6 +190,11 @@ def drift_model(request: SubmissionRequest) -> str:
         raise LaunchRefused(
             f"the drift run {request.run_id} does not derive from the model run {request.input_run_id} it checks and the drift attempt {named or 'of that run'}"
         )
+    if named is not None:
+        try:
+            retry_drift_run_id(str(request.input_run_id), named)
+        except ValueError as error:
+            raise LaunchRefused(str(error)) from None
     return str(model)
 
 

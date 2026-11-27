@@ -568,17 +568,16 @@ def the_route_settings_are_what_the_dags_send() -> None:
             require(free == ("hai_types",), f"{model}: the research settings the first DAG does not compare are {free}")
 
 
+# The model whose run of each route step proves the settings check. m3 trains alone, so its decision does not refuse a training run that exists.
+SETTINGS_MODEL = {"features": "m1", "drift": "m1", "training": "m3", "research": "m1"}
+
+
 def a_route_run_started_with_other_settings_fails_the_pipeline_naming_it() -> None:
     """The first DAG waits for each model's route runs, so it reads them as it reads a stage: a run of a route that exists under the right ID but was started
     with another value of a setting that the base run and the model fix (the run it reads, the MLflow lane, the trigger, the base run) ends that route failed,
-    naming the model, the step, the setting and both values, after every other route ended. A setting the DAG takes from data (the types) may differ."""
+    naming the model, the step, the setting and both values, after every other route ended. The types come from data: a run that holds the types the drift run
+    asked for passes. A training run is checked on m3, whose decision does not read the run that exists, so its trigger finds it there."""
     base = stage_run("features")
-    model = "m1"
-    features = contract.model_features_run_id(base, model)
-    drift = contract.model_drift_run_id(features)
-    training = contract.model_training_run_id(drift, model)
-    research = ("research_dag", contract.research_dag_run_id(training))
-    keys = {"features": (DAG_OF_MODEL[model], features), "drift": ("drift_monitoring_dag", drift), "training": ("training_dag", training), "research": research}
     wrong = {
         "features": ("base_snapshot_run", contract.chain_layer_run("features", OTHER_PIPELINE)),
         "drift": ("mlflow", "local"),
@@ -586,6 +585,8 @@ def a_route_run_started_with_other_settings_fails_the_pipeline_naming_it() -> No
         "research": ("base_run", contract.chain_layer_run("features", OTHER_PIPELINE)),
     }
     for step, (name, value) in wrong.items():
+        model = SETTINGS_MODEL[step]
+        keys = route_of(model)
         cluster = Cluster()
         fixed, _ = contract.route_run_conf(step, base, model)
         cluster.create(*keys[step], "earlier", {**fixed, name: value})
@@ -612,12 +613,12 @@ def a_route_run_started_with_other_settings_fails_the_pipeline_naming_it() -> No
     union = ["HAI_1"]
     for step, free in (
         ("training", {"hai_types": union}),
-        ("research", {"hai_types": ["HAI_2"]}),
-        ("research", {"hai_types": ["HAI_2"], "research_attempt": 1}),
+        ("research", {"hai_types": union}),
+        ("research", {"hai_types": union, "research_attempt": 1}),
     ):
+        model, keys = "m1", route_of("m1")
         cluster = Cluster()
-        if step == "training":
-            cluster.trained_types = union  # the union of the gates, which the run that exists already holds
+        cluster.trained_types = union  # the union of the gates, which the run that exists already holds
         fixed, _ = contract.route_run_conf(step, base, model)
         cluster.create(*keys[step], "earlier", {**fixed, **free})
         states, results, summary = whole(cluster, start="features")
@@ -640,9 +641,8 @@ def a_route_run_with_the_lineage_providers_parent_facets_is_followed_and_every_o
     all six routes on that setting. A route run that carries it is followed to its end, as the same run without it would be. Any other setting
     the route does not name, and a wrong value of a setting it names, still fail the route naming it, with or without the facets."""
     base = stage_run("features")
-    model = "m1"
-    keys = {step: route_of(model)[step] for step in ("features", "drift", "training", "research")}
-    for step in keys:
+    for step, model in SETTINGS_MODEL.items():
+        keys = route_of(model)
         fixed, _ = contract.route_run_conf(step, base, model)
         cluster = Cluster()
         cluster.create(*keys[step], "earlier", {**fixed, "openlineage": PROVIDER_LINEAGE_CONF})
@@ -710,25 +710,27 @@ def child_conf(step: str, model: str = "m1") -> dict[str, Any]:
     return dict(request["conf"])
 
 
-def duplicate_child(cluster: Cluster, step: str, state: str, conf: dict[str, Any] | None = None, ticks: int | None = None) -> tuple[str, str]:
-    """A training or research run of ``m1`` that exists before the DAG before it tries to trigger it, so that the trigger finds a duplicate. ``state`` is
+def duplicate_child(
+    cluster: Cluster, step: str, state: str, conf: dict[str, Any] | None = None, ticks: int | None = None, model: str = "m1"
+) -> tuple[str, str]:
+    """A training or research run of ``model`` that exists before the DAG before it tries to trigger it, so that the trigger finds a duplicate. ``state`` is
     ``failed``, or ``running`` (it then ends as ``cluster`` says after ``ticks`` polls)."""
-    key = route_of()[step]
+    key = route_of(model)[step]
     if ticks is not None:
         cluster.slow[key] = ticks
-    cluster.create(*key, "earlier", child_conf(step) if conf is None else conf)
+    cluster.create(*key, "earlier", child_conf(step, model) if conf is None else conf)
     if state == "failed":
         cluster.runs[key]["state"], cluster.runs[key]["left"] = "failed", 0
     return key
 
 
-def require_duplicate_untouched(cluster: Cluster, step: str, key: tuple[str, str], conf: dict[str, Any], label: str) -> None:
+def require_duplicate_untouched(cluster: Cluster, step: str, key: tuple[str, str], conf: dict[str, Any], label: str, model: str = "m1") -> None:
     """The instance of the trigger task before the step that found the child there ended skipped (a duplicate: one mapped instance with a map index of 0 or
     more, not a trigger that mapped no request), and the child was neither created again nor reset. m1's training run is started with m2's and m4's by the drift
-    run that ends last of the three, here m1's (OLS baseline), so only m1's instance of the three is skipped."""
+    run that ends last of the three, here m1's (OLS baseline), so only m1's instance of the three is skipped. m3 starts only its own."""
     task = TRIGGER_OF[step][1]
-    dag, run = route_of()[TRIGGER_OF[step][0]]
-    states = ["skipped", "success", "success"] if step == "training" else ["skipped"]
+    dag, run = route_of(model)[TRIGGER_OF[step][0]]
+    states = ["skipped", "success", "success"] if step == "training" and model in contract.PROMOTION_MODELS else ["skipped"]
     require(cluster.task_states[(dag, run, task)] == states and (dag, run, task) not in cluster.unmapped, f"{label}: the trigger was not a duplicate")
     require(
         sum(1 for item in cluster.log if item[0] == "create" and item[1:3] == key) == 1 and cluster.runs[key]["conf"] == conf,
@@ -806,16 +808,18 @@ def a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end() -> None:
 
 
 def a_duplicate_trigger_of_a_child_with_other_settings_fails_its_route() -> None:
-    """The check of a route run's settings holds for a child that the trigger found instead of created: a training run of another trigger and a research run
-    of another base run fail their route naming the model, the step, the setting and both values, and are not reused, reset or created again."""
+    """The check of a route run's settings holds for a child that the trigger found instead of created: a training run of another trigger (m3, whose
+    decision does not read it) and a research run of another base run fail their route naming the model, the step, the setting and both values, and are not
+    reused, reset or created again. The decision of a promotion model refuses such a training run, so nothing is triggered and no route follows it."""
     other = contract.chain_layer_run("features", OTHER_PIPELINE)
     wrong = {"training": ("trigger", "manual"), "research": ("base_run", other)}
 
     def check(step: str) -> None:
         name, value = wrong[step]
+        model = SETTINGS_MODEL[step]
         cluster = Cluster()
-        conf = {**child_conf(step), name: value}
-        key = duplicate_child(cluster, step, "failed" if step == "research" else "running", conf)
+        conf = {**child_conf(step, model), name: value}
+        key = duplicate_child(cluster, step, "failed" if step == "research" else "running", conf, model=model)
         states, results, summary = whole(cluster, start="features")
         message = str(results["await_downstream"])
         require(
@@ -823,16 +827,25 @@ def a_duplicate_trigger_of_a_child_with_other_settings_fails_its_route() -> None
             f"{step}: the child with other settings was reused: {states} {message}",
         )
         require(
-            f"m1 {step}" in message and key[1] in message and name in message and repr(value) in message and "expected" in message and "found" in message,
+            f"{model} {step}" in message and key[1] in message and name in message and repr(value) in message and "expected" in message and "found" in message,
             f"{step}: the refusal names too little: {message}",
         )
+        require_duplicate_untouched(cluster, step, key, conf, step, model)
         if step == "research":
-            require_duplicate_untouched(cluster, step, key, conf, step)
             return
+        cluster = Cluster()
+        conf = {**child_conf(step), name: value}
+        key = duplicate_child(cluster, step, "running", conf)
+        states, results, summary = whole(cluster, start="features")
+        message = str(results["await_downstream"])
         drift = route_of()["drift"]
-        require(cluster.task_states[(*drift, "trigger_training")] == ["upstream_failed"], f"{step}: the drift run triggered: {cluster.task_states}")
-        require(cluster.runs[key]["conf"] == conf and not {training_key(item) for item in ("m2", "m4")} & set(cluster.runs), f"{step}: {sorted(cluster.runs)}")
-        require(drift[1] in message and "trigger_training is failed" in message, f"{step}: the failure of the drift run is not named: {message}")
+        require(summary["run"] == "failed" and states["gate"] == "failed", f"m1: the pipeline passed: {states} {message}")
+        require(cluster.task_states[(*drift, "trigger_training")] == ["upstream_failed"], f"m1: the drift run triggered: {cluster.task_states}")
+        require(cluster.runs[key]["conf"] == conf and not {training_key(item) for item in ("m2", "m4")} & set(cluster.runs), f"m1: {sorted(cluster.runs)}")
+        require(
+            drift[1] in message and "trigger_training is failed" in message and f"no training run {key[1]}" in message,
+            f"m1: the failure of the drift run is not named: {message}",
+        )
 
     each_step(check)
 
@@ -984,6 +997,7 @@ def a_partial_trigger_failure_waits_for_the_training_runs_it_created() -> None:
 
 
 def a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline() -> None:
+    """The wait that ends at the deadline still names the trigger failure, and the route that had already failed."""
     cluster = Cluster()
     cluster.refused.add(training_key("m2"))
     cluster.slow[training_key("m4")] = 10**6
@@ -991,6 +1005,129 @@ def a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline() -> None:
     message = str(results["await_downstream"])
     require(summary["run"] == "failed" and "still running after" in message and training_key("m4")[1] in message, f"{states} {message}")
     require(cluster.now >= 30 * 3600, f"the wait ended before its limit: {message}")
+    require("trigger_training is failed" in message and drift_key("m1")[1] in message, f"the timeout drops the trigger failure: {message}")
+    require(f"no training run {training_key('m2')[1]}" in message, f"the timeout drops the route that had failed: {message}")
+
+
+def a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision() -> None:
+    first, last = sorted(contract.PROMOTION_MODELS, key=lambda model: drift_key(model)[1])[::2]
+    cluster = Cluster()
+    cluster.failed_decides.add(drift_key(first))
+    cluster.slow[drift_key(last)] = 10**6
+    states, results, summary = whole(cluster)
+    message = str(results["await_downstream"])
+    require(summary["run"] == "failed" and "still running after" in message and drift_key(last)[1] in message, f"{states} {message}")
+    require(f"drift run {drift_key(first)[1]}" in message and "decide task failed" in message, f"the timeout drops the failed decision: {message}")
+
+
+PROMPT = 3600  # a route that fails promptly ends within an hour of polls; the routes' wait is 30 hours
+
+
+def foreign_training(model: str, **changes: Any) -> dict[str, Any]:
+    fixed, _ = contract.route_run_conf("training", stage_run("features"), model)
+    return {**fixed, "hai_types": ["HAI_3"], **changes}
+
+
+def a_run_the_decision_refused_is_not_followed() -> None:
+    """A training run holds one promotion model's training run ID with HAI_3 while the gates train HAI_1, and stays open. The last drift run's decide refuses
+    it and starts nothing, so every promotion route fails at once, naming the failed decide task: none follows the run, which is left as it is."""
+    for taken in contract.PROMOTION_MODELS:
+        cluster = Cluster()
+        cluster.trained_types = ["HAI_1"]
+        key, conf = training_key(taken), foreign_training(taken)
+        cluster.slow[key] = 10**6
+        cluster.create(*key, "operator", dict(conf))
+        states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"{taken}: {states} {message}")
+        require(cluster.now < PROMPT and "still running after" not in message, f"{taken}: the pipeline waited {cluster.now} s: {message}")
+        require("decide task failed" in message and "trigger_training is failed" in message, f"{taken}: the failed decision is not named: {message}")
+        for model in contract.PROMOTION_MODELS:
+            require(f"no training run {training_key(model)[1]}" in message, f"{taken}: the route of {model} does not say it has no training run: {message}")
+        require(cluster.runs[key] | {"conf": conf, "state": "running"} == cluster.runs[key], f"{taken}: the run was changed: {cluster.runs[key]}")
+        require(open_runs(cluster) == [key], f"{taken}: other open runs: {open_runs(cluster)}")
+
+
+def runs_that_exist_are_not_followed_after_a_failed_decision() -> None:
+    """All three training runs exist with the settings the gates would give, and the last drift run's decide fails: no trigger reused them, so no route
+    follows them."""
+    cluster = Cluster()
+    last = max(contract.PROMOTION_MODELS, key=lambda model: drift_key(model)[1])
+    cluster.failed_decides.add(drift_key(last))
+    for model in contract.PROMOTION_MODELS:
+        cluster.slow[training_key(model)] = 10**6
+        cluster.create(*training_key(model), "earlier", foreign_training(model, hai_types=list(contract.HAI_TYPES)))
+    states, results, summary = whole(cluster)
+    message = str(results["await_downstream"])
+    require(summary["run"] == "failed" and cluster.now < PROMPT and "still running after" not in message, f"{cluster.now}: {states} {message}")
+    require("decide task failed" in message and drift_key(last)[1] in message, f"{message}")
+    require(not [dag for dag, _ in cluster.runs if dag == "research_dag"], f"research ran: {message}")
+
+
+def a_reused_training_run_with_other_types_fails_its_route() -> None:
+    """A training run with other HAI types appears after the decision and before the trigger, or exists before the check of a model that trains alone (whose
+    decision does not read it). The trigger reuses it, and the route refuses it naming the types asked for and found: it is not followed."""
+    for model in ("m1", "m2", "m4", "m3"):
+        cluster = Cluster()
+        cluster.trained_types = ["HAI_1"]
+        key, conf = training_key(model), foreign_training(model)
+        trigger = cluster.trigger
+
+        def raced(
+            dag: str,
+            run: str,
+            task: str,
+            child_dag: str,
+            children: list[tuple[str, dict[str, Any]]],
+            key: tuple[str, str] = key,
+            conf: dict[str, Any] = conf,
+            cluster: Cluster = cluster,
+            trigger: Callable[..., None] = trigger,
+        ) -> None:
+            if key[1] in [child for child, _ in children]:
+                cluster.create(*key, "operator", dict(conf))
+            trigger(dag, run, task, child_dag, children)
+
+        with mock.patch.object(cluster, "trigger", raced):
+            states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"{model}: the pipeline passed: {states} {message}")
+        require(
+            f"{model} training" in message and "hai_types: expected ['HAI_1'], found ['HAI_3']" in message,
+            f"{model}: the route does not name the types: {message}",
+        )
+        others = [item for item in contract.PROMOTION_MODELS if item != model]
+        require(all(cluster.runs[research_key(item)]["state"] == "success" for item in others), f"{model}: the other routes were not followed: {message}")
+
+
+def a_research_run_with_other_types_fails_its_route() -> None:
+    """A research run that exists under a promotion model's research ID with other HAI types than its training run holds is reused by the trigger and
+    refused by the route."""
+    for model in contract.PROMOTION_MODELS:
+        cluster = Cluster()
+        cluster.trained_types = ["HAI_1"]
+        conf, _ = contract.route_run_conf("research", stage_run("features"), model)
+        cluster.create(*research_key(model), "operator", {**conf, "hai_types": ["HAI_2"]})
+        states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        require(summary["run"] == "failed", f"{model}: research on other types passed: {states} {message}")
+        require(f"{model} research" in message and "hai_types: expected ['HAI_1'], found ['HAI_2']" in message, f"{model}: {message}")
+
+
+def a_decision_that_cannot_be_read_fails_the_wait() -> None:
+    """The route learns which training runs the triggers asked for, and with which types, from the return value of decide. A drift run whose triggers
+    started training but whose return value cannot be read fails the wait by name: no run is followed unchecked."""
+    cluster = Cluster()
+    decided = cluster.decided
+
+    def lost(dag: str, run: str, requests: list[dict[str, Any]]) -> None:
+        decided(dag, run, requests)
+        del cluster.returned[(dag, run, "decide")]
+
+    with mock.patch.object(cluster, "decided", lost):
+        states, results, summary = whole(cluster)
+    message = str(results["await_downstream"])
+    require(summary["run"] == "failed" and "return value of decide" in message and "404" in message, f"{states} {message}")
 
 
 def a_failed_decision_of_one_promotion_drift_run_waits_for_the_training_of_the_others() -> None:
@@ -1420,6 +1557,12 @@ CASES: dict[str, Callable[[], None]] = {
     "three_promotion_training_runs_that_exist_are_followed": three_promotion_training_runs_that_exist_are_followed,
     "a_partial_trigger_failure_waits_for_the_training_runs_it_created": a_partial_trigger_failure_waits_for_the_training_runs_it_created,
     "a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline": a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline,
+    "a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision": a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision,
+    "a_run_the_decision_refused_is_not_followed": a_run_the_decision_refused_is_not_followed,
+    "runs_that_exist_are_not_followed_after_a_failed_decision": runs_that_exist_are_not_followed_after_a_failed_decision,
+    "a_reused_training_run_with_other_types_fails_its_route": a_reused_training_run_with_other_types_fails_its_route,
+    "a_research_run_with_other_types_fails_its_route": a_research_run_with_other_types_fails_its_route,
+    "a_decision_that_cannot_be_read_fails_the_wait": a_decision_that_cannot_be_read_fails_the_wait,
     "a_failed_decision_of_one_promotion_drift_run_waits_for_the_training_of_the_others": (
         a_failed_decision_of_one_promotion_drift_run_waits_for_the_training_of_the_others
     ),
