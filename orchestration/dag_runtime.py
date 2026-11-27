@@ -37,6 +37,7 @@ from orchestration.training_contract import (
     LAUNCH_LANES,
     MODELS,
     PIPELINE_DAG,
+    PROMOTION_MODELS,
     drift_attempt_of,
     metadata_run_for_base,
     model_drift_run_id,
@@ -292,7 +293,9 @@ STARTED = ("success", "duplicate")
 
 class ModelRoute:
     """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a promotion
-    model, the research run that training starts. Each run is created by the DAG before it, so a route only reads them."""
+    model, the research run that training starts. Each run is created by the DAG before it, so a route only reads them. The promotion models train together:
+    the drift run that finds all three passed starts the three training runs, so a promotion route waits for the other promotion routes' drift runs (``peers``)
+    before it says whether it has a training run."""
 
     def __init__(self, model: str, base_run: str) -> None:
         self.model = model
@@ -304,6 +307,10 @@ class ModelRoute:
         self.seen: float | None = None
         self.base = base_run
         self.checked: str | None = None
+        self.peers: Sequence[ModelRoute] = (self,)  # the routes whose drift runs can start this route's training run
+        self.passed = False  # this route's drift run succeeded
+        self.started: str | None = None  # what the trigger_training task of this route's drift run did
+        self.drift_run_id = ""
 
     def finish(self, outcome: str, detail: str) -> None:
         self.outcome, self.detail = outcome, f"{self.model} {self.step}: {detail}"
@@ -314,6 +321,9 @@ class ModelRoute:
     def advance(self) -> None:
         """Read the run this route waits for once, check once that it was started with the settings the DAG before it gives it, and go on to the next run
         when it succeeded."""
+        if self.step == "drift" and self.passed:
+            self.after_drift()
+            return
         record = dag_run(self.dag, self.run)
         if record is None:
             now = CLOCK()
@@ -339,13 +349,9 @@ class ModelRoute:
         if self.step == "features":
             self.move("drift", DRIFT_DAG, model_drift_run_id(self.run))
         elif self.step == "drift":
-            started = task_outcome(self.dag, self.run, "trigger_training")
-            if started in STARTED:
-                self.move("training", "training_dag", model_training_run_id(self.run, self.model))
-            elif started == "skipped":
-                self.finish("done", "the drift gate trained no type, so no training run exists")
-            else:
-                self.finish("failed", f"drift run {self.run} did not say whether it started training (trigger_training is {started})")
+            self.passed, self.drift_run_id = True, self.run
+            self.started = task_outcome(self.dag, self.run, "trigger_training")
+            self.after_drift()
         elif self.step == "training":
             started = task_outcome(self.dag, self.run, "trigger_research")
             if started in STARTED:
@@ -357,6 +363,23 @@ class ModelRoute:
         else:
             self.finish("done", "researched")
 
+    def after_drift(self) -> None:
+        """Once the drift runs of every route in ``peers`` passed: go on to this route's training run when any of them started training, else end. A drift run
+        of a peer that did not pass holds this route's training."""
+        for peer in self.peers:
+            if not peer.passed:
+                if peer.outcome == "failed":
+                    held = ", ".join(item.model for item in self.peers)
+                    self.finish("failed", f"{peer.model} did not pass its drift check, so none of {held} trains")
+                return
+        unclear = [peer for peer in self.peers if peer.started not in (*STARTED, "skipped")]
+        if unclear:
+            self.finish("failed", f"drift run {unclear[0].drift_run_id} did not say whether it started training (trigger_training is {unclear[0].started})")
+        elif any(peer.started in STARTED for peer in self.peers):
+            self.move("training", "training_dag", model_training_run_id(self.drift_run_id, self.model))
+        else:
+            self.finish("done", "the drift gate trained no type, so no training run exists")
+
 
 def join_model_routes(base_run: str, limit: timedelta) -> str:
     """Wait for every model's route after the features base to end, in one task (so one executor slot), and fail when any route failed.
@@ -367,6 +390,9 @@ def join_model_routes(base_run: str, limit: timedelta) -> str:
     catalog run is not part of a route.
     """
     routes = [ModelRoute(model, base_run) for model in MODELS]
+    together = [route for route in routes if route.model in PROMOTION_MODELS]
+    for route in together:
+        route.peers = together
     deadline = CLOCK() + limit.total_seconds()
     while True:
         for route in routes:

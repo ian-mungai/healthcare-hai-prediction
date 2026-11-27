@@ -4,7 +4,8 @@ The Airflow package is not installed here, so these cases model exactly two thin
 Airflow 3 REST routes the DAG runtime calls (create a DAG run, read a DAG run, read a DAG, list the task instances of a run). It keeps each run's state,
 moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG and, when a run succeeds, creates the runs that the shipped
 DAGs create after it (features base to the six model features runs, a model features run to its drift run, a drift run to its training run when its gate
-trains, a promotion model's training run to its research run). Second, the scheduler: ``schedule`` runs the built tasks in order under the only two trigger
+trains, the last drift run of m1, m2 and m4 to all three training runs when any of their gates trains, a promotion model's training run to its research run).
+Second, the scheduler: ``schedule`` runs the built tasks in order under the only two trigger
 rules the DAG may use, ``all_success`` (a task runs when every upstream task succeeded; after a failed one it ends ``upstream_failed``) and ``all_done`` (it
 always runs). The DAG uses no skip, no branch and no other rule (a case checks its file and its tasks), so no state other than success, failed and
 upstream failed exists in a pipeline run and none of the rules that the real scheduler applies to a skipped task can change an outcome. The real scheduler,
@@ -718,11 +719,13 @@ def duplicate_child(cluster: Cluster, step: str, state: str, conf: dict[str, Any
 
 
 def require_duplicate_untouched(cluster: Cluster, step: str, key: tuple[str, str], conf: dict[str, Any], label: str) -> None:
-    """The trigger task of the DAG before the step ended skipped on a run that exists (a duplicate, one mapped instance with its map index 0: not a trigger
-    that mapped no request), and the child was neither created again nor reset."""
-    dag, run = route_of()[TRIGGER_OF[step][0]]
+    """The instance of the trigger task before the step that found the child there ended skipped (a duplicate: one mapped instance with a map index of 0 or
+    more, not a trigger that mapped no request), and the child was neither created again nor reset. m1's training run is started with m2's and m4's by the drift
+    run that ends last of the three, here m1's (OLS baseline), so only m1's instance of the three is skipped."""
     task = TRIGGER_OF[step][1]
-    require(cluster.task_states[(dag, run, task)] == ["skipped"] and (dag, run, task) not in cluster.unmapped, f"{label}: the trigger was not a duplicate")
+    dag, run = route_of()[TRIGGER_OF[step][0]]
+    states = ["skipped", "success", "success"] if step == "training" else ["skipped"]
+    require(cluster.task_states[(dag, run, task)] == states and (dag, run, task) not in cluster.unmapped, f"{label}: the trigger was not a duplicate")
     require(
         sum(1 for item in cluster.log if item[0] == "create" and item[1:3] == key) == 1 and cluster.runs[key]["conf"] == conf,
         f"{label}: the child was created again or changed",
@@ -854,6 +857,93 @@ def a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route() ->
         message = str(results["await_downstream"])
         require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"{step}: the pipeline passed: {states} {message}")
         require(f"m1 {step}" in message and "did not say whether" in message and key[2] in message, f"{step}: the failure names too little: {message}")
+
+
+def training_key(model: str) -> tuple[str, str]:
+    return ("training_dag", contract.trained_run_id(stage_run("features"), model))
+
+
+def research_key(model: str) -> tuple[str, str]:
+    return ("research_dag", contract.research_dag_run_id(training_key(model)[1]))
+
+
+def one_promotion_gate_trains_all_three_and_their_research_is_awaited() -> None:
+    """The gates of m1 and m2 train nothing and m4's trains: all three train, each is followed to its research, and the pipeline ends only after the slowest
+    research of the three ended, so no promotion route ends early on its own drift run's skip."""
+    for slow in contract.PROMOTION_MODELS:
+        cluster = Cluster()
+        cluster.no_training.update({"m1", "m2"})
+        cluster.slow[research_key(slow)] = 30
+        states, results, summary = whole(cluster)
+        require(summary["run"] == "success" and set(states.values()) == {"success"}, f"{slow}: {states} {results}")
+        for model in contract.PROMOTION_MODELS:
+            for key in (training_key(model), research_key(model)):
+                require(cluster.runs.get(key, {}).get("state") == "success", f"{slow}: {model}: {key} is {cluster.runs.get(key)}")
+        require(not [run for run in cluster.runs.values() if run["state"] != "success"], f"{slow}: the pipeline ended with an open run")
+
+
+def a_promotion_route_requires_its_own_training_run() -> None:
+    """When any promotion drift run started training, a promotion route whose own training run never appears fails: it does not end as a skip."""
+    for missing in contract.PROMOTION_MODELS:
+        cluster = Cluster()
+        cluster.no_training.update(set(contract.PROMOTION_MODELS) - {"m4"})
+        create = cluster.create
+
+        def withhold(
+            dag: str,
+            run: str,
+            by: str,
+            conf: dict[str, Any] | None = None,
+            lost: tuple[str, str] = training_key(missing),
+            create: Callable[..., bool] = create,
+        ) -> bool:
+            return True if (dag, run) == lost else create(dag, run, by, conf)
+
+        with mock.patch.object(cluster, "create", withhold):
+            states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        require(summary["run"] == "failed" and f"{missing} training" in message and "never created" in message, f"{missing}: {states} {message}")
+
+
+def three_quiet_promotion_gates_end_the_routes_with_no_training() -> None:
+    cluster = Cluster()
+    cluster.no_training.update(contract.PROMOTION_MODELS)
+    states, results, summary = whole(cluster)
+    require(summary["run"] == "success", f"{states} {results}")
+    require(not [dag for dag, _ in cluster.runs if dag == "research_dag"], "research ran although no promotion model trained")
+    started = {run for dag, run in cluster.runs if dag == "training_dag"}
+    require(not started & {training_key(model)[1] for model in contract.PROMOTION_MODELS}, f"a promotion model trained: {sorted(started)}")
+
+
+def a_failed_promotion_drift_check_holds_the_promotion_routes() -> None:
+    """A failed drift check of one promotion model holds the training of all three. Every promotion route fails naming that model's drift check, the other
+    models train and nothing is left running."""
+    for failed in contract.PROMOTION_MODELS:
+        cluster = Cluster()
+        cluster.failing.add(("drift_monitoring_dag", contract.model_drift_run_id(contract.model_features_run_id(stage_run("features"), failed))))
+        states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"{failed}: {states} {message}")
+        for model in contract.PROMOTION_MODELS:
+            require(f"{model} drift" in message, f"{failed}: the route of {model} is not named: {message}")
+            require(training_key(model) not in cluster.runs, f"{failed}: {model} trained")
+            require(model == failed or f"{failed} did not pass its drift check" in message, f"{failed}: the held routes name no cause: {message}")
+        require(training_key("m3") in cluster.runs, f"{failed}: m3 did not train")
+        require(not [run for run in cluster.runs.values() if run["state"] in ("queued", "running")], f"{failed}: the pipeline ended with an open run")
+
+
+def three_promotion_training_runs_that_exist_are_followed() -> None:
+    """All three promotion training runs exist already, so the last drift run's three trigger instances are all duplicates: every route follows its run."""
+    cluster = Cluster()
+    for model in contract.PROMOTION_MODELS:
+        fixed, _ = contract.route_run_conf("training", stage_run("features"), model)
+        cluster.create(*training_key(model), "earlier", {**fixed, "hai_types": list(contract.HAI_TYPES)})
+    cluster.slow.update({training_key(model): 12 for model in contract.PROMOTION_MODELS})
+    states, results, summary = whole(cluster, start="features")
+    require(summary["run"] == "success", f"{states} {results}")
+    last = route_of()["drift"]
+    require(cluster.task_states[(*last, "trigger_training")] == ["skipped"] * 3, f"{cluster.task_states}")
+    require(all(cluster.runs[research_key(model)]["state"] == "success" for model in contract.PROMOTION_MODELS), "a promotion route did not reach research")
 
 
 def a_failure_on_a_model_route_fails_the_pipeline_after_every_route_ended() -> None:
@@ -1250,6 +1340,11 @@ def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() 
 
 CASES: dict[str, Callable[[], None]] = {
     "a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route": a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route,
+    "one_promotion_gate_trains_all_three_and_their_research_is_awaited": one_promotion_gate_trains_all_three_and_their_research_is_awaited,
+    "a_promotion_route_requires_its_own_training_run": a_promotion_route_requires_its_own_training_run,
+    "three_quiet_promotion_gates_end_the_routes_with_no_training": three_quiet_promotion_gates_end_the_routes_with_no_training,
+    "a_failed_promotion_drift_check_holds_the_promotion_routes": a_failed_promotion_drift_check_holds_the_promotion_routes,
+    "three_promotion_training_runs_that_exist_are_followed": three_promotion_training_runs_that_exist_are_followed,
     "the_route_settings_are_what_the_dags_send": the_route_settings_are_what_the_dags_send,
     "a_skipped_duplicate_trigger_of_a_failed_child_fails_its_route": a_skipped_duplicate_trigger_of_a_failed_child_fails_its_route,
     "a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end": a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end,

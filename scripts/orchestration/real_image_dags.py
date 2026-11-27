@@ -872,9 +872,23 @@ def cases_catalog() -> dict[str, Scenario]:
 
     bound: dict[str, dict[str, bytes]] = {}
 
+    # m1 (OLS baseline) trains with m2 and m4: its decision asks the Airflow API whether their drift runs passed and reads their markers.
+    siblings = {model: training.model_drift_run_id(training.model_features_run_id(features, model)) for model in training.PROMOTION_MODELS if model != "m1"}
+
     def stage_drift(rig: Any, gated: bool = True) -> None:
         rig.stage.objects.update(drift_objects(drift, "m1", gated=gated))
+        for model, sibling in siblings.items():
+            rig.stage.objects.update(drift_objects(sibling, model))
         bound["before"] = code_bindings(rig)
+
+    def passed_siblings(rig: Any) -> Any:
+        from scripts.orchestration.airflow_api_fake import Cluster
+
+        api = Cluster()
+        for sibling in siblings.values():
+            api.create("drift_monitoring_dag", sibling, "earlier", {})
+            api.task_states[("drift_monitoring_dag", sibling, "drift_run")] = ["success"]
+        return api
 
     def drift_bound_nothing(rig: Any) -> None:
         require(code_bindings(rig) == bound["before"], "the drift launch bound a run: the binding gate binds every run of the pipeline")
@@ -1203,6 +1217,7 @@ def cases_catalog() -> dict[str, Scenario]:
                 prepare=stage_drift,
                 sent=drift_inputs_are("m1", features_m1, c.BRONZE_RUN),
                 after=drift_bound_nothing,
+                api=passed_siblings,
             ),
             # The same run's marker without the gate decision: the drift job joins its launch, and the decision step refuses the marker and trains nothing.
             Step(

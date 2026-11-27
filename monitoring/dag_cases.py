@@ -2,9 +2,11 @@
 
 The real DAG file runs against stand-ins for ``airflow.sdk``, the standard provider's ``TriggerDagRunOperator`` and ``AirflowSkipException``, as the other
 DAG cases do. The stand-ins record the graph the file declares and keep each task's function, so the cases run the real task bodies with a chosen DAG run
-context. The launch library is stood in by a captured ``launch_step``. What this proves: the declared graph, the trigger arguments, the decision from records,
-the training configuration against the real validators, and the skip for nothing to monitor. What it does not prove: that Airflow accepts the graph, maps the
-trigger over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
+context. The launch library is stood in by a captured ``launch_step``. The task states that ``decide`` reads of the other promotion models' drift runs come from
+the in-memory Airflow API of ``scripts/orchestration/airflow_api_fake.py`` through the real runtime readers. The generic cases use m3, which no other model
+waits for. What this proves: the declared graph, the trigger arguments, the decision from records, the training configuration against the real validators,
+the skip for nothing to monitor and that the three promotion models train together. What it does not prove: that Airflow accepts the graph, maps the trigger
+over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
 """
 
 from __future__ import annotations
@@ -27,12 +29,27 @@ from unittest import mock
 
 from monitoring import drift_gate
 from monitoring.aws_cases import MemoryS3
-from orchestration.training_contract import HAI_TYPES, LAUNCH_LANES, RUN_ID, SET_RUN, base_run_of, model_training_run_id, parameters_for, run_id_pattern
+from orchestration.training_contract import (
+    HAI_TYPES,
+    LAUNCH_LANES,
+    PROMOTION_MODELS,
+    RUN_ID,
+    SET_RUN,
+    base_run_of,
+    model_drift_run_id,
+    model_features_run_id,
+    model_training_run_id,
+    parameters_for,
+    run_id_pattern,
+    trained_run_id,
+)
+from scripts.orchestration.airflow_api_fake import Cluster
 
 ROOT = Path(__file__).resolve().parents[1]
 DAG_FILE = ROOT / "dags/drift_monitoring_dag.py"
-DRIFT_RUN = "drift_elastic_net_0a1b2c3d"
-FEATURES_RUN = "features_elastic_net_feed5eed"
+DRIFT_RUN = "drift_mixed_effects_0a1b2c3d"
+FEATURES_RUN = "features_mixed_effects_feed5eed"
+DRIFT_DAG = "drift_monitoring_dag"
 BUCKET = "bucket-for-tests"
 Problems = list[str]
 CONTEXT: dict[str, Any] = {}
@@ -183,21 +200,38 @@ def bucket_with(
     marker_run: str = DRIFT_RUN,
     raw: dict[str, bytes] | None = None,
     unmonitored: dict[str, str] | None = None,
-    model: str = "m2",
+    model: str = "m3",
     gated: bool = True,
 ) -> MemoryS3:
     """An in-memory bucket as the task's publish phase leaves it: the records, then the marker that names them and, for a run of one model, the gate's
     decision of that model (``monitoring.drift_gate``)."""
     s3 = MemoryS3()
+    publish(s3, records, marker=marker, marker_run=marker_run, raw=raw, unmonitored=unmonitored, model=model, gated=gated)
+    return s3
+
+
+def publish(
+    s3: MemoryS3,
+    records: list[dict[str, Any]],
+    *,
+    drift_run: str = DRIFT_RUN,
+    marker: bool = True,
+    marker_run: str | None = None,
+    raw: dict[str, bytes] | None = None,
+    unmonitored: dict[str, str] | None = None,
+    model: str = "m3",
+    gated: bool = True,
+) -> None:
+    """Add one drift run's records and marker to the bucket, as the task's publish phase does."""
     bodies = {f"drift_{item['hai_type']}.json": (json.dumps(item) + "\n").encode() for item in records}
     sums = {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}
     bodies.update(raw or {})
     for name, body in bodies.items():
-        s3.put_object(Bucket=BUCKET, Key=f"drift/{DRIFT_RUN}/{name}", Body=body)
+        s3.put_object(Bucket=BUCKET, Key=f"drift/{drift_run}/{name}", Body=body)
         sums.setdefault(name, hashlib.sha256(body).hexdigest())
     if marker:
         document: dict[str, Any] = {
-            "run_id": marker_run,
+            "run_id": marker_run or drift_run,
             "monitored": [item["hai_type"] for item in records],
             "unmonitored": dict(unmonitored or {}),
             "files": sums,
@@ -205,11 +239,10 @@ def bucket_with(
         if gated:
             baseline = {"monitored": document["monitored"], "unmonitored": document["unmonitored"]}
             document |= {"model": model, "gate": drift_gate.decide(model, baseline, {item["hai_type"]: item for item in records})}
-        s3.put_object(Bucket=BUCKET, Key=f"drift/{DRIFT_RUN}/_complete.json", Body=json.dumps(document).encode())
-    return s3
+        s3.put_object(Bucket=BUCKET, Key=f"drift/{drift_run}/_complete.json", Body=json.dumps(document).encode())
 
 
-def decide(module: Any, s3: MemoryS3, *, mlflow: str = "aws", model: str = "m2") -> list[dict[str, Any]]:
+def decide(module: Any, s3: MemoryS3, *, mlflow: str = "aws", model: str = "m3") -> list[dict[str, Any]]:
     """Run the real ``decide`` task body for the DRIFT_RUN of one model run's set against the in-memory bucket."""
     CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": mlflow, "model": model, "features_run": FEATURES_RUN}}
     with mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}), mock.patch.object(module, "s3_client", return_value=s3):
@@ -221,7 +254,7 @@ def decide(module: Any, s3: MemoryS3, *, mlflow: str = "aws", model: str = "m2")
 def decide_reads_the_launch_bucket(folder: Path) -> Problems:
     """The services environment names the data bucket in HAI_LAUNCH_BUCKET (infra/services/airflow.tf) and sets no DATA_BUCKET_NAME, so decide reads it."""
     with loaded_dag() as module:
-        CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": "aws", "model": "m2", "features_run": FEATURES_RUN}}
+        CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": "aws", "model": "m3", "features_run": FEATURES_RUN}}
         s3 = bucket_with([record("HAI_1")])
         with mock.patch.dict(os.environ, {"DATA_BUCKET_NAME": BUCKET}), mock.patch.object(module, "s3_client", return_value=s3):
             os.environ.pop("HAI_LAUNCH_BUCKET", None)
@@ -273,7 +306,7 @@ def one_drifted_type_starts_one_training_run(folder: Path) -> Problems:
             "hai_types": ["HAI_1"],
             "trigger": f"drift:{DRIFT_RUN}",
             "mlflow": "aws",
-            "model": "m2",
+            "model": "m3",
             "base_run": base_run_of(FEATURES_RUN),
         }
         problems = []
@@ -283,7 +316,7 @@ def one_drifted_type_starts_one_training_run(folder: Path) -> Problems:
             problems.append(f"the training conf is not the run, the real mode and the training parameters: {request['conf']}")
         if not re.fullmatch(RUN_ID, request["conf"]["run_id"]) or request["conf"]["run_id"] == DRIFT_RUN:
             problems.append("the training run id is malformed or equals the drift run id")
-        if request["conf"]["run_id"] != model_training_run_id(DRIFT_RUN, "m2"):
+        if request["conf"]["run_id"] != model_training_run_id(DRIFT_RUN, "m3"):
             problems.append("the training run id is not the model's own, derived from the drift run and the model (the chain gate binds that run)")
         return problems
 
@@ -451,13 +484,13 @@ def native_decision(objects: dict[str, bytes]) -> Problems:
 def reads_the_native_fixture_records(folder: Path) -> Problems:
     from scripts.orchestration import real_image_dags
 
-    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m2"))
+    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3"))
 
 
 def replays_the_native_fixture_in_its_legacy_shape(folder: Path) -> Problems:
     from scripts.orchestration import real_image_dags
 
-    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m2", legacy=True))
+    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3", legacy=True))
 
 
 def with_gate(s3: MemoryS3, **changes: Any) -> MemoryS3:
@@ -524,11 +557,271 @@ def launch_step(folder: Path) -> Problems:
 
     with loaded_dag() as module:
         instance = SimpleNamespace(try_number=1, dag_id="drift_monitoring_dag", task_id="drift_run", run_id="manual")
-        CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": "aws", "model": "m2", "features_run": FEATURES_RUN}, "ti": instance}
+        CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": "aws", "model": "m3", "features_run": FEATURES_RUN}, "ti": instance}
         with mock.patch.object(module.dag_runtime, "launch_module", return_value=SimpleNamespace(launch_step=launched)):
             module.dag.task_dict["drift_run"].function()
     shape = [(request.template, request.dag_id, request.mode, request.training) for request in sent]
-    return [] if shape == [("drift_run", "drift_monitoring_dag", "real", {"model": "m2"})] else [f"the launch library received {shape}"]
+    return [] if shape == [("drift_run", "drift_monitoring_dag", "real", {"model": "m3"})] else [f"the launch library received {shape}"]
+
+
+# The gate results of pipeline_c693ea4b: m2 (Elastic Net) trained HAI_2 to HAI_4 only and m4 (Gradient boosting) HAI_1, HAI_3, HAI_5 and HAI_6 only. The m1
+# (OLS baseline) gate is synthetic: quiet.
+LIVE_GATES: dict[str, tuple[str, ...]] = {"m1": (), "m2": ("HAI_2", "HAI_3", "HAI_4"), "m4": ("HAI_1", "HAI_3", "HAI_5", "HAI_6")}
+LIVE_BASE = "features_c693ea4b"
+QUIET_GATES: dict[str, tuple[str, ...]] = {model: () for model in PROMOTION_MODELS}
+
+
+def drift_run_of_model(model: str, attempt: int | None = None, base: str = LIVE_BASE) -> str:
+    return model_drift_run_id(model_features_run_id(base, model), attempt)
+
+
+class PromotionBase:
+    """The drift runs of the promotion models on one base: the bucket they publish to, the Airflow API that holds their task states and the training runs that
+    their triggers create. A repeated training run ID is dropped, as the trigger operator's ``skip_when_already_exists`` drops it."""
+
+    def __init__(self, gates: dict[str, tuple[str, ...]] | None = None, base: str = LIVE_BASE) -> None:
+        self.gates, self.base = gates or LIVE_GATES, base
+        self.s3, self.airflow = MemoryS3(), Cluster()
+        self.trainings: dict[str, dict[str, Any]] = {}
+        self.lines: list[str] = []
+
+    def publish_marker(self, model: str, drift: str) -> None:
+        records = [
+            record(hai_type, run=drift, triggered=True) if hai_type in self.gates[model] else record(hai_type, run=drift, status="skipped")
+            for hai_type in HAI_TYPES
+        ]
+        publish(self.s3, records, drift_run=drift, model=model)
+
+    def drift_task(self, model: str, state: str, attempt: int | None = None) -> str:
+        """The drift run of ``model`` as Airflow holds it once its ``drift_run`` task ended in ``state``. A success published its records and marker first."""
+        drift = drift_run_of_model(model, attempt, self.base)
+        self.airflow.create(DRIFT_DAG, drift, "dag", {})
+        self.airflow.task_states[(DRIFT_DAG, drift, "drift_run")] = [state]
+        if state == "success":
+            self.publish_marker(model, drift)
+        return drift
+
+    def decide(self, model: str, attempt: int | None = None) -> list[dict[str, Any]]:
+        """The real ``decide`` of the drift run of ``model``, against the bucket and the Airflow API, with its log lines kept."""
+        drift = drift_run_of_model(model, attempt, self.base)
+        features = model_features_run_id(self.base, model)
+        lines = self.lines
+
+        class Capture(logging.Handler):
+            def emit(self, entry: logging.LogRecord) -> None:
+                lines.append(entry.getMessage())
+
+        with loaded_dag() as module:
+            logger = logging.getLogger(module.__name__)
+            handler, previous = Capture(level=logging.INFO), logger.level
+            logger.addHandler(handler)
+            logger.setLevel(logging.INFO)
+            CONTEXT["context"] = {"params": {"run_id": drift, "mode": "real", "mlflow": "aws", "model": model, "features_run": features}}
+            try:
+                with (
+                    mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}),
+                    mock.patch.object(module, "s3_client", return_value=self.s3),
+                    mock.patch.object(module.dag_runtime, "airflow_call", self.airflow),
+                ):
+                    requests: list[dict[str, Any]] = module.dag.task_dict["decide"].function()
+            finally:
+                logger.removeHandler(handler)
+                logger.setLevel(previous)
+        for request in requests:
+            self.trainings.setdefault(request["trigger_run_id"], request["conf"])
+        return requests
+
+    def run(self, model: str, attempt: int | None = None, state: str = "success") -> list[dict[str, Any]]:
+        """One whole drift run: its ``drift_run`` task and, when it succeeded, ``decide``."""
+        self.drift_task(model, state, attempt)
+        return self.decide(model, attempt) if state == "success" else []
+
+
+def union_of(gates: dict[str, tuple[str, ...]]) -> list[str]:
+    return [hai_type for hai_type in HAI_TYPES if any(hai_type in types for types in gates.values())]
+
+
+def three_requests_problems(world: PromotionBase, requests: list[dict[str, Any]], attempts: dict[str, int] | None = None) -> Problems:
+    """The requests of the drift run that started the training: one for each promotion model, from its own drift run, all on the union and the one base."""
+    union = union_of(world.gates)
+    if sorted(request["conf"]["model"] for request in requests) != sorted(PROMOTION_MODELS):
+        return [f"the last drift run asked for {[request['conf']['model'] for request in requests]}, not m1, m2 and m4"]
+    problems = []
+    for request in requests:
+        model = request["conf"]["model"]
+        features = model_features_run_id(world.base, model)
+        drift = drift_run_of_model(model, (attempts or {}).get(model), world.base)
+        run = model_training_run_id(drift, model)
+        wanted = {
+            "run_id": run,
+            "mode": "real",
+            "features_run": features,
+            "population": "primary",
+            "hai_types": union,
+            "trigger": f"drift:{drift}",
+            "mlflow": "aws",
+            "model": model,
+            "base_run": world.base,
+        }
+        if request != {"trigger_run_id": run, "conf": wanted}:
+            problems.append(f"{model}: expected the request {wanted}, got {request}")
+    return problems
+
+
+def research_parent_problems(world: PromotionBase) -> Problems:
+    """The real research parent search for every type that any training run trains: it needs a run of m1, m2 and m4 on the base."""
+    from scripts.training import research, run_tracking
+    from scripts.training.job_failure import JobFailure
+
+    union = [hai_type for hai_type in HAI_TYPES if any(hai_type in conf["hai_types"] for conf in world.trainings.values())]
+    runs = [
+        SimpleNamespace(
+            info=SimpleNamespace(start_time=0),
+            data=SimpleNamespace(tags={"model": conf["model"], "population": "primary", "run_id": run, run_tracking.COMPLETE_TAG: "1"}),
+        )
+        for run, conf in world.trainings.items()
+    ]
+    problems = [] if union == union_of(world.gates) else [f"the training runs cover {union}, not every type a gate trained"]
+    for hai_type in union:
+        held = [item for item in runs if hai_type in world.trainings[item.data.tags["run_id"]]["hai_types"]]
+        store = SimpleNamespace(search_runs=lambda *arguments, found=held, **settings: found)
+        try:
+            research.parents_of(store, "1", hai_type, {"base_run": world.base, "population": "primary"})
+        except JobFailure as error:
+            problems.append(str(error))
+    return problems
+
+
+def the_last_promotion_drift_run_starts_all_three(order: tuple[str, ...]) -> Callable[[Path], Problems]:
+    """Whatever order the three drift runs end in, the first two start nothing and name the run they wait for, and the last one starts all three trainings."""
+
+    def case(folder: Path) -> Problems:
+        world = PromotionBase()
+        problems: Problems = []
+        for index, model in enumerate(order[:-1]):
+            if world.run(model):
+                problems.append(f"{model}, run {index + 1} of {order}, started training before the others' drift checks passed")
+            waited = [drift_run_of_model(other, base=world.base) for other in order[index + 1 :]]
+            if not any("waiting" in line and all(run in line for run in waited) for line in world.lines):
+                problems.append(f"{model} did not name the drift runs {waited} it waits for: {world.lines}")
+            world.lines.clear()
+        problems += three_requests_problems(world, world.run(order[-1]))
+        if sorted(world.trainings) != sorted(trained_run_id(world.base, model) for model in PROMOTION_MODELS):
+            problems.append(f"the training runs are {sorted(world.trainings)}")
+        if not any("union" in line and all(hai_type in line for hai_type in union_of(world.gates)) for line in world.lines):
+            problems.append(f"the log does not name the union of the three gates: {world.lines}")
+        return problems + research_parent_problems(world)
+
+    return case
+
+
+def a_failed_promotion_drift_check_holds_all_three(folder: Path) -> Problems:
+    problems = []
+    for failed in PROMOTION_MODELS:
+        for state in ("failed", "upstream_failed", "running"):
+            world = PromotionBase()
+            others = [model for model in PROMOTION_MODELS if model != failed]
+            world.run(failed, state=state)
+            for model in others:
+                if world.run(model):
+                    problems.append(f"{model} trained although the drift check of {failed} is {state}")
+            if world.trainings:
+                problems.append(f"{failed} {state}: training runs {sorted(world.trainings)}")
+    return problems
+
+
+def a_hand_started_drift_run_waits_for_the_others(folder: Path) -> Problems:
+    """A drift run of one promotion model with no run of the others on the base (Airflow holds no such run) trains nothing, whatever its own gate says."""
+    world = PromotionBase()
+    requests = world.run("m4")
+    named = [drift_run_of_model(model) for model in ("m1", "m2")]
+    problems = [] if requests == [] and not world.trainings else [f"a hand-started drift run trained: {requests}"]
+    return problems + ([] if any(all(run in line for run in named) for line in world.lines) else [f"the log names no run it waits for: {world.lines}"])
+
+
+def a_repeated_drift_run_starts_nothing_new(folder: Path) -> Problems:
+    """A retried ``decide`` of the last run, and of an earlier one once all three passed, asks for the same three training runs with the same settings, so the
+    trigger finds each there and starts nothing new."""
+    world = PromotionBase()
+    world.run("m2")
+    world.run("m1")
+    first = world.run("m4")
+    created = dict(world.trainings)
+    problems = three_requests_problems(world, first)
+    for model in ("m4", "m2", "m1"):
+        again = world.decide(model)
+        if again != first:
+            problems.append(f"the repeat of {model} asks for {again}, not the same requests")
+    return problems + ([] if world.trainings == created else [f"a repeat created more training runs: {sorted(world.trainings)}"])
+
+
+def quiet_promotion_gates_start_nothing(folder: Path) -> Problems:
+    world = PromotionBase(QUIET_GATES)
+    requests = [request for model in PROMOTION_MODELS for request in world.run(model)]
+    problems = [] if requests == [] else [f"three quiet gates started {requests}"]
+    named = [model for model in PROMOTION_MODELS if not any(f"no training of {model} " in line and "no_new_window" in line for line in world.lines)]
+    return problems + ([f"the log does not name the skip reasons of {named}: {world.lines}"] if named else [])
+
+
+def one_gate_of_the_three_trains_all_three(folder: Path) -> Problems:
+    """Only m4 trains HAI_6: m1 and m2, whose own gates are quiet, train it too, and no type that no gate trains is added."""
+    gates = {"m1": (), "m2": (), "m4": ("HAI_6",)}
+    world = PromotionBase(gates)
+    world.run("m4")
+    world.run("m1")
+    requests = world.run("m2")
+    return three_requests_problems(world, requests) + research_parent_problems(world)
+
+
+def a_later_drift_attempt_finds_the_others_first_runs(folder: Path) -> Problems:
+    """m2's first drift check failed. m1 and m4 passed and wait. Attempt 2 of m2 finds them under their first run IDs and starts all three."""
+    world = PromotionBase()
+    world.run("m2", state="failed")
+    waiting = world.run("m1") + world.run("m4")
+    requests = world.run("m2", attempt=2)
+    problems = [] if waiting == [] else [f"the first runs started {waiting} before attempt 2 passed"]
+    return problems + three_requests_problems(world, requests, attempts={"m2": 2}) + research_parent_problems(world)
+
+
+def two_later_drift_attempts_train_none(folder: Path) -> Problems:
+    """The documented restriction: siblings are looked for under their first run ID only, so when two promotion models need later attempts none of the three
+    trains, and recovery needs a new base run."""
+    world = PromotionBase()
+    world.run("m1", state="failed")
+    world.run("m2", state="failed")
+    requests = world.run("m4") + world.run("m1", attempt=2) + world.run("m2", attempt=2)
+    return [] if requests == [] and not world.trainings else [f"two later attempts trained: {requests}"]
+
+
+def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable[[Path], Problems]:
+    def case(folder: Path) -> Problems:
+        world = PromotionBase()
+        world.run("m1")
+        world.run("m2")
+        key = (BUCKET, f"drift/{drift_run_of_model('m2')}/_complete.json")
+        if damage == "missing":
+            del world.s3.objects[key]
+        else:
+            marker = json.loads(world.s3.objects[key])
+            marker["gate"] = {**marker["gate"], "train_types": [], "train": False}
+            world.s3.objects[key] = json.dumps(marker).encode()
+        try:
+            requests = world.run("m4")
+        except RuntimeError as error:
+            return [] if detail in str(error) else [f"the refusal does not say {detail!r}: {error}"]
+        return [f"a {damage} sibling marker started {requests}"]
+
+    return case
+
+
+def another_model_asks_airflow_nothing(folder: Path) -> Problems:
+    """m3, m5 and m6 train from their own gate only: ``decide`` reads no other run of Airflow's."""
+    with loaded_dag() as module:
+        with mock.patch.object(module.dag_runtime, "airflow_call", side_effect=AssertionError("m3 asked Airflow")) as asked:
+            requests = decide(module, bucket_with([record("HAI_1", triggered=True)]), model="m3")
+        problems = [] if asked.call_count == 0 else ["decide of m3 asked the Airflow API"]
+        types = [request["conf"]["hai_types"] for request in requests]
+        return problems + ([] if types == [["HAI_1"]] else [f"m3 asked for {types}"])
 
 
 def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
@@ -641,4 +934,17 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_aws_decision_reaches_a_training_request", aws_decision_reaches_a_training_request),
         ("dag_local_lane_is_refused_by_name", local_lane_is_refused_by_name),
         ("dag_decide_reads_the_launch_bucket", decide_reads_the_launch_bucket),
+        ("dag_research_finds_a_parent_of_each_promotion_model_for_every_trained_type", the_last_promotion_drift_run_starts_all_three(("m2", "m1", "m4"))),
+        ("dag_m4_first_the_last_drift_run_starts_all_three", the_last_promotion_drift_run_starts_all_three(("m4", "m1", "m2"))),
+        ("dag_m1_last_the_last_drift_run_starts_all_three", the_last_promotion_drift_run_starts_all_three(("m2", "m4", "m1"))),
+        ("dag_a_failed_promotion_drift_check_holds_all_three", a_failed_promotion_drift_check_holds_all_three),
+        ("dag_a_hand_started_drift_run_waits_for_the_others", a_hand_started_drift_run_waits_for_the_others),
+        ("dag_a_repeated_drift_run_starts_nothing_new", a_repeated_drift_run_starts_nothing_new),
+        ("dag_quiet_promotion_gates_start_nothing", quiet_promotion_gates_start_nothing),
+        ("dag_one_gate_of_the_three_trains_all_three", one_gate_of_the_three_trains_all_three),
+        ("dag_a_later_drift_attempt_finds_the_others_first_runs", a_later_drift_attempt_finds_the_others_first_runs),
+        ("dag_two_later_drift_attempts_train_none", two_later_drift_attempts_train_none),
+        ("dag_refuses_a_missing_sibling_marker", a_sibling_marker_is_read_and_rechecked("missing", "not complete")),
+        ("dag_refuses_an_inconsistent_sibling_gate", a_sibling_marker_is_read_and_rechecked("changed", "inconsistent")),
+        ("dag_another_model_asks_airflow_nothing", another_model_asks_airflow_nothing),
     ]

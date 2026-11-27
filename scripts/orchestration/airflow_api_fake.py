@@ -3,7 +3,8 @@
 ``Cluster`` stands in for the four Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run, read a DAG, list the task
 instances of a run). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG and, when
 a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to its drift
-run, a drift run to its training run when its gate trains, a promotion model's training run to its research run). ``ApiServer`` serves one ``Cluster`` on the
+run, a drift run to its training run when its gate trains, a promotion model's training run to its research run). The promotion models train together: the drift
+run that ends last of m1, m2 and m4 on a base starts all three training runs when any of the three gates trains. ``ApiServer`` serves one ``Cluster`` on the
 loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a request whose bearer token is not an HS512 token signed with the session's JWT
 secret for the Airflow audience, so the runtime's real request code runs. The offline cases (``pipeline_cases.py``) and the real-image DAG runs
 (``real_image_dags.py``) both use it. The real API server, the scheduler and the host pool are not run.
@@ -94,26 +95,32 @@ class Cluster:
         elif dag == "drift_monitoring_dag":
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
-            if name in self.no_training:
+            base = contract.compose_run_id("features", parts.hex, parts.attempt)
+            trained: tuple[str, ...] = (name,)
+            if name in contract.PROMOTION_MODELS:
+                self.task_states[(dag, run, "drift_run")] = ["success"]
+                drifts = [contract.model_drift_run_id(contract.model_features_run_id(base, item)) for item in contract.PROMOTION_MODELS]
+                passed = all(self.task_states.get((dag, item, "drift_run")) == ["success"] for item in drifts)
+                trained = contract.PROMOTION_MODELS if passed else ()
+            if not trained or set(trained) <= self.no_training:
                 self.skip_unmapped(dag, run, "trigger_training")
                 return
-            conf, _ = contract.route_run_conf("training", contract.compose_run_id("features", parts.hex, parts.attempt), name)
-            self.trigger(dag, run, "trigger_training", "training_dag", conf["run_id"], {**conf, "hai_types": list(contract.HAI_TYPES)})
+            confs = [contract.route_run_conf("training", base, item)[0] for item in trained]
+            self.trigger(dag, run, "trigger_training", "training_dag", [(c["run_id"], {**c, "hai_types": list(contract.HAI_TYPES)}) for c in confs])
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
             if name in contract.PROMOTION_MODELS:
                 base = contract.compose_run_id("features", parts.hex, parts.attempt)
                 (request,) = contract.research_requests(name, run, base, "primary", contract.HAI_TYPES, "aws")
-                self.trigger(dag, run, "trigger_research", "research_dag", request["trigger_run_id"], request["conf"])
+                self.trigger(dag, run, "trigger_research", "research_dag", [(request["trigger_run_id"], request["conf"])])
             else:
                 self.skip_unmapped(dag, run, "trigger_research")
 
-    def trigger(self, dag: str, run: str, task: str, child_dag: str, child_run: str, conf: dict[str, Any]) -> None:
-        """A mapped ``TriggerDagRunOperator`` (``skip_when_already_exists``) with one request: the instance succeeds when it created the child run and ends
-        skipped when the child run exists already, as the Airflow task runner ends it for ``DAGRUN_ALREADY_EXISTS``."""
-        created = self.create(child_dag, child_run, "dag", conf)
-        self.task_states[(dag, run, task)] = ["success" if created else "skipped"]
+    def trigger(self, dag: str, run: str, task: str, child_dag: str, children: list[tuple[str, dict[str, Any]]]) -> None:
+        """A mapped ``TriggerDagRunOperator`` (``skip_when_already_exists``) with one instance for each request: an instance succeeds when it created its child
+        run and ends skipped when the child run exists already, as the Airflow task runner ends it for ``DAGRUN_ALREADY_EXISTS``."""
+        self.task_states[(dag, run, task)] = ["success" if self.create(child_dag, child, "dag", conf) else "skipped" for child, conf in children]
 
     def skip_unmapped(self, dag: str, run: str, task: str) -> None:
         """A trigger task whose request list is empty: one skipped instance with map index -1, and no child run."""

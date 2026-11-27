@@ -1,7 +1,8 @@
 """Build the m4 (Gradient boosting) model set's feature table from the published base run through the direct ECS launch library and start its drift check.
 
-Once the set is published and its acceptance checks passed, the drift check of the set runs (``drift_monitoring_dag``) and starts the model's training only
-when its gate says so. The trigger does not wait, and its run derives from this run, so a retried run starts nothing new."""
+Once the set is published and its acceptance checks passed, the drift check of the set runs (``drift_monitoring_dag``). This is a promotion model, so its
+training starts once the drift checks of all three promotion models passed on the base, and only when the gate of one of the three trains a type. The
+trigger does not wait, and its run derives from this run, so a retried run starts nothing new."""
 
 from __future__ import annotations
 

@@ -169,14 +169,26 @@ MUTANTS = (
     Mutant(
         "a drift run that trained no type ends its route in success",
         RUNTIME,
-        '            elif started == "skipped":\n                self.finish("done", "the drift gate trained no type',
-        '            elif started == "skipped":\n                self.finish("failed", "the drift gate trained no type',
+        '            self.finish("done", "the drift gate trained no type',
+        '            self.finish("failed", "the drift gate trained no type',
+    ),
+    Mutant(
+        "a promotion route waits for the drift runs of the other promotion models",
+        RUNTIME,
+        "        route.peers = together\n",
+        "        pass\n",
+    ),
+    Mutant(
+        "a promotion drift check that did not pass holds the other promotion routes",
+        RUNTIME,
+        '                if peer.outcome == "failed":\n',
+        "                if False:\n",
     ),
     Mutant(
         "a drift run that does not say whether it trained fails the route",
         RUNTIME,
-        '                self.finish("failed", f"drift run {self.run} did not say',
-        '                self.finish("done", f"drift run {self.run} did not say',
+        '            self.finish("failed", f"drift run {unclear[0].drift_run_id}',
+        '            self.finish("done", f"drift run {unclear[0].drift_run_id}',
     ),
     Mutant(
         "a mapped task with a success and a skipped instance has succeeded",

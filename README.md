@@ -42,6 +42,20 @@ Run one end-to-end (E2E) check on its own. A runner that takes an output directo
 bash scripts/run_checks_e2e.sh
 ```
 
+## Retraining and research
+
+Each model set's drift check (`drift_monitoring_dag`) runs after its features DAG. Its gate trains a HAI type when the model drifted, its feature schema changed or it has no Production model. m3 (Mixed effects), m5 (Spatial) and m6 (Fixed effects) train from their own gate as soon as it decides. The promotion models, m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boosting), retrain together, because research compares them on one base run:
+
+1. Their drift runs start nothing until the drift check of all three passed on the base. The last one to pass starts all three training runs.
+2. Each of the three trains every type that any of their three gates trains. A repeated drift run starts nothing new.
+3. `research_dag` runs after those training runs. It ends skipped until all three passed on the base. The pipeline run waits for it.
+
+Accepted limits:
+
+- A failed feature build or drift check of one promotion model holds the training of all three until it passes.
+- A drift run of one promotion model that you start by hand trains nothing until the other two passed on that base.
+- A drift run looks for the other two under their first drift run ID only. One model can recover with a later attempt (`trigger_dag --drift-attempt`), which must run after the other two passed. When two models need a later attempt, none of the three trains. Start a new base run.
+
 ## Web interfaces
 
 Only the listed web interfaces can be opened from your Mac, each through its own Session Manager document. Every other port of the host is internal.

@@ -289,12 +289,12 @@ def drift_namespace(context: dict[str, Any] | None = None, recorded: dict[str, C
 
 
 def test_the_drift_decision_logs_the_name_of_each_model_it_skips(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    params = {"run_id": RUN, "mlflow": "aws", "model": "m2", "features_run": RUN}
+    params = {"run_id": RUN, "mlflow": "aws", "model": "m3", "features_run": RUN}
     recorded: dict[str, Callable[..., Any]] = {}
     drift_namespace({"params": params}, recorded)
     record = {"hai_type": "HAI_1", "triggered": False, "skip_reason": "no_features"}
-    gate = training_contract.decide_drift_gate("m2", {"monitored": ["HAI_1"], "unmonitored": {}}, {"HAI_1": record})
-    marker = {"model": "m2", "gate": gate, "monitored": ["HAI_1"], "unmonitored": {}}
+    gate = training_contract.decide_drift_gate("m3", {"monitored": ["HAI_1"], "unmonitored": {}}, {"HAI_1": record})
+    marker = {"model": "m3", "gate": gate, "monitored": ["HAI_1"], "unmonitored": {}}
     decide = recorded["decide"]
     monkeypatch.setenv("HAI_LAUNCH_BUCKET", "synthetic-bucket")
     with (
@@ -303,7 +303,7 @@ def test_the_drift_decision_logs_the_name_of_each_model_it_skips(monkeypatch: py
     ):
         requests = decide()
     check(requests == [], "a gate that trains no type started a training run")
-    check("no training of m2 (Elastic Net) for HAI_1: no_features" in caplog.text, f"the decision logged no name beside the key: {caplog.text!r}")
+    check("no training of m3 (Mixed effects) for HAI_1: no_features" in caplog.text, f"the decision logged no name beside the key: {caplog.text!r}")
 
 
 def test_the_drift_reader_names_the_models_it_refuses() -> None:
