@@ -1657,13 +1657,36 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require("feature_matrix_county_context:at" in selection["kept_references"], "a predictor missing exactly 5 percent was dropped")
         require(result.details["dropped_incomplete_row_count"] == 9, f"complete cases are wrong: {result.details['dropped_incomplete_row_count']}")
 
-    def panel_refuses_a_forced_covariate_above_its_threshold() -> None:
-        """CMI missing in 10 of 180 fitting rows passes the shared threshold and fails the panel's."""
+    def without_cmi(changed: Any, absent: Callable[[Any], bool]) -> Any:
+        """``changed`` with CMI missing in the rows that ``absent`` picks."""
+        rows = tuple(dict(row, cmi=None) if absent(row) else row for row in changed.data.rows)
+        return replace(changed, data=replace(changed.data, rows=rows))
+
+    def panel_holds_forced_cmi_to_the_shared_threshold() -> None:
+        """Of 180 fitting rows, CMI and another predictor each lack 18 different ones: the predictor leaves, while CMI stays and filters complete cases."""
+
+        def gappy(row: Any) -> float | None:
+            return None if row["window_year"] == 2020 and int(row["ccn"]) - 990000 < 18 else value_of(row)
+
+        changed = without_cmi(panel_with(range(2019, 2023), 60, gappy=gappy), lambda row: row["window_year"] == 2019 and int(row["ccn"]) - 990000 < 18)
+        result = fit_m6(changed)
+        require(result.status == "fitted", f"CMI missing in 10 percent left m6 {result.status}: {result.reason}")
+        selection = result.details["panel_selection"]
+        cmi = "feature_matrix_hospital_window:cmi"
+        require({entry["reference"]: entry["missing_fraction"] for entry in selection["kept"]}.get(cmi) == 0.1, f"CMI is not kept at 10 percent: {selection}")
+        require(selection["dropped"] == [{"reference": "feature_matrix_county_context:gappy", "missing_fraction": 0.1}], f"wrong dropped: {selection}")
+        require((selection["maximum_missing_fraction"], selection.get("forced_maximum_missing_fraction")) == (0.05, 0.5), f"wrong thresholds: {selection}")
+        require(selection.get("forced_references") == [cmi], f"the record does not name the forced covariate: {selection}")
+        counts = result.details["dropped_incomplete_row_count"], result.details["panel_fitting_rows"]
+        require(counts == (18, 162), f"CMI left the complete-case filter or the other predictor stayed in it: {counts}")
+        require("cmi" in result.details["coefficients"], f"CMI is not in the fitted panel: {result.details['coefficients']}")
+
+    def panel_refuses_a_forced_covariate_above_the_shared_threshold() -> None:
+        """CMI missing in 91 of 180 fitting rows is above half, so the forced-covariate refusal fires and names that threshold."""
         base = request(range(2019, 2023), 60)
-        rows = tuple(dict(row, cmi=None) if row["window_year"] == 2019 and int(row["ccn"]) - 990000 < 10 else row for row in base.data.rows)
-        result = fit_m6(replace(base, data=replace(base.data, rows=rows)))
-        require(result.status == "not_estimable" and "forced covariate" in result.reason, f"sparse forced CMI: {result.status} {result.reason}")
-        require("5 percent" in result.reason, f"the refusal does not name the panel threshold: {result.reason}")
+        result = fit_m6(without_cmi(base, lambda row: row["window_year"] == 2019 or row["window_year"] == 2020 and int(row["ccn"]) - 990000 < 31))
+        require(result.status == "not_estimable" and "forced covariate" in result.reason, f"mostly missing forced CMI: {result.status} {result.reason}")
+        require("half-missing" in result.reason, f"the refusal does not name the shared threshold: {result.reason}")
 
     def other_models_keep_the_half_missing_threshold() -> None:
         """The control: the same 20 percent predictors stay in the Elastic Net, and only a predictor missing in more than half of the rows leaves it."""
@@ -3753,7 +3776,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("panel_drops_a_mostly_missing_predictor", panel_drops_a_mostly_missing_predictor),
         ("panel_learns_its_own_missing_threshold", panel_learns_its_own_missing_threshold),
         ("panel_threshold_keeps_exactly_five_percent", panel_threshold_keeps_exactly_five_percent),
-        ("panel_refuses_a_forced_covariate_above_its_threshold", panel_refuses_a_forced_covariate_above_its_threshold),
+        ("panel_holds_forced_cmi_to_the_shared_threshold", panel_holds_forced_cmi_to_the_shared_threshold),
+        ("panel_refuses_a_forced_covariate_above_the_shared_threshold", panel_refuses_a_forced_covariate_above_the_shared_threshold),
         ("other_models_keep_the_half_missing_threshold", other_models_keep_the_half_missing_threshold),
         ("panel_final_fit_selects_before_complete_cases", panel_final_fit_selects_before_complete_cases),
         ("panel_fold_selection_ignores_validation_rows", panel_fold_selection_ignores_validation_rows),

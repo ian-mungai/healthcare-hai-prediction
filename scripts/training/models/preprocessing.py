@@ -97,11 +97,11 @@ def missing_masks(batch: FeatureBatch, features: tuple[Feature, ...]) -> dict[st
 def select_by_missing(
     masks: Mapping[str, Any], features: tuple[Feature, ...], forced: tuple[str, ...] = (), maximum: float = MAX_MISSING_FRACTION
 ) -> tuple[tuple[str, ...], dict[str, float]]:
-    """Apply the missing-predictor rule: keep the predictors missing in at most ``maximum`` of the rows and refuse a forced covariate that fails it."""
+    """Keep predictors missing in at most ``maximum`` of the rows and forced covariates missing in at most half; refuse a forced covariate that fails."""
     rates = {reference: float(np.mean(mask)) for reference, mask in masks.items()}
-    kept = tuple(feature.reference for feature in features if rates[feature.reference] <= maximum)
+    kept = tuple(feature.reference for feature in features if rates[feature.reference] <= (MAX_MISSING_FRACTION if feature.reference in forced else maximum))
     if not set(forced).issubset(kept):
-        raise NotEstimable(f"forced covariate exceeds the missing-predictor threshold of {maximum * 100:g} percent or is absent")
+        raise NotEstimable("forced covariate exceeds the half-missing threshold or is absent")
     return kept, rates
 
 

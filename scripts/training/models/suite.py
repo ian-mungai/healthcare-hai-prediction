@@ -35,7 +35,7 @@ from scripts.training.models.elastic import ElasticRegressor
 from scripts.training.models.linear import OLSRegressor
 from scripts.training.models.mixed import MixedRegressor
 from scripts.training.models.panel import MAXIMUM_MISSING_FRACTION, MINIMUM_FITTING_YEARS, PanelRegressor, complete_case_positions, repeated_hospital_positions
-from scripts.training.models.preprocessing import FoldPreprocessor, missing, missing_selection
+from scripts.training.models.preprocessing import MAX_MISSING_FRACTION, FoldPreprocessor, missing, missing_selection
 from scripts.training.models.spatial import SpatialRegressor, build_weights, moran_test
 from scripts.training.models.trees import TreeRegressor, shap_values
 
@@ -109,8 +109,9 @@ class PanelSample:
 
 
 def _panel_rows(request: ModelRequest, data: Dataset) -> PanelSample:
-    """Learn the panel's 5 percent missing-predictor selection on these fitting rows, then keep complete cases, then only hospitals with repeated windows.
+    """Learn the panel's missing-predictor selection on these fitting rows, then keep complete cases, then only hospitals with repeated windows.
 
+    A predictor stays when at most 5 percent of the rows lack it. Forced CMI stays up to the shared half and the complete-case filter covers it, unimputed.
     Rows outside ``data`` never enter the selection, so validation and holdout rows cannot change which predictors the fit keeps.
     """
     declared = request.features_for("m6_fixed_effects")
@@ -123,6 +124,8 @@ def _panel_rows(request: ModelRequest, data: Dataset) -> PanelSample:
         "learned_on": "fitting_rows",
         "selection_rows": len(data.rows),
         "maximum_missing_fraction": MAXIMUM_MISSING_FRACTION,
+        "forced_references": [request.cmi_reference],
+        "forced_maximum_missing_fraction": MAX_MISSING_FRACTION,
         "declared_count": len(declared),
         "kept_references": list(kept),
         "kept": [{"reference": reference, "missing_fraction": rates[reference]} for reference in kept],
