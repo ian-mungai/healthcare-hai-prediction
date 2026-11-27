@@ -2576,35 +2576,66 @@ def drift_attempt_ids_and_form() -> None:
 
 def drift_attempt_runs_the_code_staged_for_its_own_run() -> None:
     """The first drift run is bound to the bronze code by the binding gate. A later attempt exists to run fixed code, so it runs the code staged for its own
-    run and binds the training run it may start to the same code. Attempt 1 and its training run stay as they were."""
+    run. For a model outside the promotion group it also binds the training run it may start to the same code. Attempt 1 and its training run stay as they
+    were."""
+    for model in ("m3", "m5", "m6"):
+        drift_attempt_of_a_model_that_still_trains(model)
+
+
+def drift_attempt_of_a_model_that_still_trains(model: str) -> None:
     contract = importlib.import_module("orchestration.training_contract")
     rig = Rig()
-    _, run = model_chain_passed(rig, "m2")
+    _, run = model_chain_passed(rig, model)
     second = contract.model_drift_run_id(run, 2)
     rig.stage_runs(second)
-    params = {"run_id": second, "mode": "real", "mlflow": "aws", "model": "m2", "features_run": run, "drift_attempt": 2}
-    first_training = RUN_KEY.format(run=training_run_of(drift_run_of(run), "m2"), name="code_run.json")
+    params = {"run_id": second, "mode": "real", "mlflow": "aws", "model": model, "features_run": run, "drift_attempt": 2}
+    first_training = RUN_KEY.format(run=training_run_of(drift_run_of(run), model), name="code_run.json")
     started = rig.tasks_started()
     with world(rig, "drift_monitoring_dag", params) as current:
-        require(current.step("drift_run") == "succeeded", "the drift job of attempt 2 did not pass")
+        require(current.step("drift_run") == "succeeded", f"the drift job of attempt 2 of {model} did not pass")
     values = rig.environment(started)
     require(values["fetch"]["CODE_RUN_ID"] == second, f"attempt 2 ran the code of {values['fetch']['CODE_RUN_ID']}, not its own staged code")
-    require(values["baseline"]["FEATURE_SET"] == "m2" and values["current"]["INPUT_RUN_ID"] == run, f"attempt 2 checks another set: {values}")
-    bound = json.loads(rig.stage.objects[RUN_KEY.format(run=training_run_of(second, "m2"), name="code_run.json")])
+    require(values["baseline"]["FEATURE_SET"] == model and values["current"]["INPUT_RUN_ID"] == run, f"attempt 2 checks another set: {values}")
+    bound = json.loads(rig.stage.objects[RUN_KEY.format(run=training_run_of(second, model), name="code_run.json")])
     require(bound == {"code_run": second}, f"the training run of attempt 2 is bound to {bound}, not to the code of its drift run")
     require(RUN_KEY.format(run=second, name="code_run.json") not in rig.stage.objects, "attempt 2 was bound to another run's code")
     require(json.loads(rig.stage.objects[first_training]) == {"code_run": BRONZE_RUN}, "the training run of attempt 1 was rebound")
-    training = {**TRAIN_PARAMS, "run_id": training_run_of(second, "m2"), "features_run": run, "trigger": f"drift:{second}", "model": "m2"}
+    training = {**TRAIN_PARAMS, "run_id": training_run_of(second, model), "features_run": run, "trigger": f"drift:{second}", "model": model}
     started = rig.tasks_started()
     with world(rig, "training_dag", training) as current:
-        require(current.step("guard") == "succeeded", "the training run of attempt 2 did not launch")
+        require(current.step("guard") == "succeeded", f"the training run of attempt 2 of {model} did not launch")
     require(rig.environment(started)["fetch"]["CODE_RUN_ID"] == second, "the training run of attempt 2 did not run the code staged for its drift run")
     first = Rig()
-    _, run = model_chain_passed(first, "m2")
+    _, run = model_chain_passed(first, model)
     started = first.tasks_started()
     with world(first, "drift_monitoring_dag", {**params, "run_id": drift_run_of(run), "features_run": run, "drift_attempt": 1}) as current:
-        require(current.step("drift_run") == "succeeded", "the drift job of attempt 1 did not pass")
+        require(current.step("drift_run") == "succeeded", f"the drift job of attempt 1 of {model} did not pass")
     require(first.environment(started)["fetch"]["CODE_RUN_ID"] == BRONZE_RUN, "attempt 1 did not run the bronze run's code")
+
+
+def promotion_drift_attempt_assigns_no_training_code() -> None:
+    """A later drift attempt of a promotion model starts no training, so it assigns code to no training run. Attempt 2 on one base derives the training run ID
+    of the first training on the base's second attempt, so that ID stays free for the second attempt's binding gate, which binds it to its own bronze code."""
+    contract = importlib.import_module("orchestration.training_contract")
+    for model in contract.PROMOTION_MODELS:
+        rig = Rig()
+        base, run = model_chain_passed(rig, model)
+        second = contract.model_drift_run_id(run, 2)
+        next_training = training_run_of(drift_run_of(model_run(f"{base}_2", model)), model)
+        require(training_run_of(second, model) == next_training, f"the two training runs of {model} no longer share an ID: {next_training}")
+        rig.stage_runs(second)
+        params = {"run_id": second, "mode": "real", "mlflow": "aws", "model": model, "features_run": run, "drift_attempt": 2}
+        started = rig.tasks_started()
+        with world(rig, "drift_monitoring_dag", params) as current:
+            require(current.step("drift_run") == "succeeded", f"the drift job of attempt 2 of {model} did not pass")
+        require(rig.environment(started)["fetch"]["CODE_RUN_ID"] == second, f"attempt 2 of {model} did not run its own staged code")
+        key = RUN_KEY.format(run=next_training, name="code_run.json")
+        require(key not in rig.stage.objects, f"attempt 2 of {model} assigned code to {next_training}: {rig.stage.objects.get(key)!r}")
+        bronze = f"{BRONZE_RUN}_2"
+        rig.stage_runs(bronze)
+        with world(rig, PIPELINE_DAG, {"run_id": f"{PIPELINE_RUN}_2", "mode": "real"}) as current:
+            require(current.step("bind_code") == "succeeded", f"the binding gate of the second base attempt failed after attempt 2 of {model}")
+        require(json.loads(rig.stage.objects[key]) == {"code_run": bronze}, f"{next_training} does not run its own base's code: {rig.stage.objects[key]!r}")
 
 
 def drift_attempt_without_staged_code_is_refused_by_name() -> None:
@@ -3558,6 +3589,7 @@ CASES: dict[str, Callable[[], None]] = {
     "drift_job_needs_its_model_run_to_pass": drift_job_needs_its_model_run_to_pass,
     "drift_attempt_ids_and_form": drift_attempt_ids_and_form,
     "drift_attempt_runs_the_code_staged_for_its_own_run": drift_attempt_runs_the_code_staged_for_its_own_run,
+    "promotion_drift_attempt_assigns_no_training_code": promotion_drift_attempt_assigns_no_training_code,
     "drift_attempt_without_staged_code_is_refused_by_name": drift_attempt_without_staged_code_is_refused_by_name,
     "drift_attempt_and_run_must_agree": drift_attempt_and_run_must_agree,
     "live_drift_job_takes_its_model_and_type": live_drift_job_takes_its_model_and_type,

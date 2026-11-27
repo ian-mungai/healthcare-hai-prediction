@@ -738,7 +738,9 @@ class Preflight:
         revision, job_memory = self.checked_revision(job, cap)
         if research_code is not None and bind:  # the only write of a job step, after every refusal
             self.code_runs.bind(request.run_id, research_code)
-        if later_drift and research_code is not None:  # the training run this attempt may start runs the code this attempt runs
+        # The training run this attempt may start runs the code this attempt runs. A later attempt of a promotion model starts none, and its training run ID
+        # is the first training's on the base's next attempt, so no code is assigned to it.
+        if later_drift and research_code is not None and model not in PROMOTION_MODELS:
             self.code_runs.bind(model_training_run_id(request.run_id, str(model)), research_code)
         # ECS places the task by the revision's task memory, so the launcher's fit check asks for exactly that: the host job cap for a family without
         # reserve, its own memory for a family that reserves its own size. The fit probe gives no more than the host job cap.
