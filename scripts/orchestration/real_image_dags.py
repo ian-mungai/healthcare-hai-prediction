@@ -885,8 +885,8 @@ def cases_catalog() -> dict[str, Scenario]:
         from scripts.orchestration.airflow_api_fake import Cluster
 
         api = Cluster()
-        for sibling in siblings.values():
-            api.create("drift_monitoring_dag", sibling, "earlier", {})
+        for model, sibling in siblings.items():
+            api.create("drift_monitoring_dag", sibling, "earlier", training.route_run_conf("drift", features, model)[0])
             api.task_states[("drift_monitoring_dag", sibling, "drift_run")] = ["success"]
         return api
 

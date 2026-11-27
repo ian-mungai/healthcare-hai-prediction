@@ -4,7 +4,9 @@
 instances of a run). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG and, when
 a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to its drift
 run, a drift run to its training run when its gate trains, a promotion model's training run to its research run). The promotion models train together: the drift
-run that ends last of m1, m2 and m4 on a base starts all three training runs when any of the three gates trains. ``ApiServer`` serves one ``Cluster`` on the
+run that ends last of m1, m2 and m4 on a base starts all three training runs when any of the three gates trains, on ``trained_types`` (the union of the
+gates). It starts none and fails when a run exists under one of their IDs with other settings. A trigger passes on the types its training run holds.
+``ApiServer`` serves one ``Cluster`` on the
 loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a request whose bearer token is not an HS512 token signed with the session's JWT
 secret for the Airflow audience, so the runtime's real request code runs. The offline cases (``pipeline_cases.py``) and the real-image DAG runs
 (``real_image_dags.py``) both use it. The real API server, the scheduler and the host pool are not run.
@@ -41,6 +43,9 @@ class Cluster:
         self.failing: set[tuple[str, str]] = set()
         self.slow: dict[tuple[str, str], int] = {}
         self.no_training: set[str] = set()
+        self.trained_types: list[str] = list(contract.HAI_TYPES)  # the types a training run is started for: the union of the gates for a promotion model
+        self.refused: set[tuple[str, str]] = set()  # child runs whose mapped trigger instance fails and creates nothing
+        self.failed_decides: set[tuple[str, str]] = set()  # drift runs whose drift check passes and whose decision then fails
         self.silent: set[tuple[str, str, str]] = set()  # task instances that the listing of a run leaves out
         self.task_states: dict[tuple[str, str, str], list[str]] = {}
         self.unmapped: set[tuple[str, str, str]] = set()  # trigger tasks that mapped no request: Airflow keeps one skipped instance with map index -1
@@ -102,25 +107,57 @@ class Cluster:
                 drifts = [contract.model_drift_run_id(contract.model_features_run_id(base, item)) for item in contract.PROMOTION_MODELS]
                 passed = all(self.task_states.get((dag, item, "drift_run")) == ["success"] for item in drifts)
                 trained = contract.PROMOTION_MODELS if passed else ()
+            else:
+                self.task_states[(dag, run, "drift_run")] = ["success"]
+            if (dag, run) in self.failed_decides:
+                self.fail_decide(dag, run)
+                return
             if not trained or set(trained) <= self.no_training:
                 self.skip_unmapped(dag, run, "trigger_training")
                 return
-            confs = [contract.route_run_conf("training", base, item)[0] for item in trained]
-            self.trigger(dag, run, "trigger_training", "training_dag", [(c["run_id"], {**c, "hai_types": list(contract.HAI_TYPES)}) for c in confs])
+            confs = [{**contract.route_run_conf("training", base, item)[0], "hai_types": list(self.trained_types)} for item in trained]
+            if name in contract.PROMOTION_MODELS and any(self.holds_other_settings("training_dag", conf) for conf in confs):
+                self.fail_decide(dag, run)
+                return
+            self.trigger(dag, run, "trigger_training", "training_dag", [(conf["run_id"], conf) for conf in confs])
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
             if name in contract.PROMOTION_MODELS:
                 base = contract.compose_run_id("features", parts.hex, parts.attempt)
-                (request,) = contract.research_requests(name, run, base, "primary", contract.HAI_TYPES, "aws")
+                held = {**contract.DAG_PARAM_DEFAULTS[dag], **(self.runs[(dag, run)]["conf"] or {})}
+                (request,) = contract.research_requests(name, run, base, held["population"], held["hai_types"], held["mlflow"])
                 self.trigger(dag, run, "trigger_research", "research_dag", [(request["trigger_run_id"], request["conf"])])
             else:
                 self.skip_unmapped(dag, run, "trigger_research")
 
     def trigger(self, dag: str, run: str, task: str, child_dag: str, children: list[tuple[str, dict[str, Any]]]) -> None:
         """A mapped ``TriggerDagRunOperator`` (``skip_when_already_exists``) with one instance for each request: an instance succeeds when it created its child
-        run and ends skipped when the child run exists already, as the Airflow task runner ends it for ``DAGRUN_ALREADY_EXISTS``."""
-        self.task_states[(dag, run, task)] = ["success" if self.create(child_dag, child, "dag", conf) else "skipped" for child, conf in children]
+        run and ends skipped when the child run exists already, as the Airflow task runner ends it for ``DAGRUN_ALREADY_EXISTS``. An instance of a ``refused``
+        child fails and creates nothing; the others still run, and the parent run then ends failed."""
+        states = []
+        for child, conf in children:
+            if (child_dag, child) in self.refused:
+                states.append("failed")
+            else:
+                states.append("success" if self.create(child_dag, child, "dag", conf) else "skipped")
+        self.task_states[(dag, run, task)] = states
+        if "failed" in states:
+            self.runs[(dag, run)]["state"] = "failed"
+
+    def fail_decide(self, dag: str, run: str) -> None:
+        """A drift run whose ``decide`` task failed: no trigger instance runs and the DAG run ends failed."""
+        self.task_states[(dag, run, "trigger_training")] = ["upstream_failed"]
+        self.runs[(dag, run)]["state"] = "failed"
+
+    def holds_other_settings(self, dag: str, conf: dict[str, Any]) -> bool:
+        """Whether a run exists under the ID of ``conf`` with other settings, a form default left out and the lineage setting aside."""
+        held = self.runs.get((dag, conf["run_id"]))
+        if held is None:
+            return False
+        defaults = contract.DAG_PARAM_DEFAULTS[dag]
+        found = {name: value for name, value in (held["conf"] or {}).items() if name != "openlineage"}
+        return {**defaults, **found} != {**defaults, **conf}
 
     def skip_unmapped(self, dag: str, run: str, task: str) -> None:
         """A trigger task whose request list is empty: one skipped instance with map index -1, and no child run."""

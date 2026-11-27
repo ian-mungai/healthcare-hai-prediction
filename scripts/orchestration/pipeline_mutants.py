@@ -185,6 +185,24 @@ MUTANTS = (
         "                if False:\n",
     ),
     Mutant(
+        "a drift run that failed after its check passed is not read as a failed check",
+        RUNTIME,
+        '        if state == "failed" and self.step == "drift" and task_outcome(',
+        '        if False and self.step == "drift" and task_outcome(',
+    ),
+    Mutant(
+        "a training run that exists after a failed drift run is followed to its end",
+        RUNTIME,
+        '                self.move("training", "training_dag", training)\n',
+        '                self.finish("failed", "not followed")\n',
+    ),
+    Mutant(
+        "a route that followed its training after a failed drift run ends failed",
+        RUNTIME,
+        "                self.cause = failures\n",
+        '                self.cause = ""\n',
+    ),
+    Mutant(
         "a drift run that does not say whether it trained fails the route",
         RUNTIME,
         '            self.finish("failed", f"drift run {unclear[0].drift_run_id}',

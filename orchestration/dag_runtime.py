@@ -295,7 +295,8 @@ class ModelRoute:
     """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a promotion
     model, the research run that training starts. Each run is created by the DAG before it, so a route only reads them. The promotion models train together:
     the drift run that finds all three passed starts the three training runs, so a promotion route waits for the other promotion routes' drift runs (``peers``)
-    before it says whether it has a training run."""
+    before it says whether it has a training run. A drift run that fails after its drift check passed can still have training runs started, by its own triggers
+    that succeeded or by another promotion drift run, so each route then follows its own training run when one exists and ends failed."""
 
     def __init__(self, model: str, base_run: str) -> None:
         self.model = model
@@ -308,11 +309,15 @@ class ModelRoute:
         self.base = base_run
         self.checked: str | None = None
         self.peers: Sequence[ModelRoute] = (self,)  # the routes whose drift runs can start this route's training run
-        self.passed = False  # this route's drift run succeeded
+        self.passed = False  # this route's drift check passed and its drift run ended
+        self.drift_failure = ""  # why this route's drift run failed although its drift check passed
+        self.cause = ""  # the drift run failures behind a training run that is still followed; the route then ends failed, naming them
         self.started: str | None = None  # what the trigger_training task of this route's drift run did
         self.drift_run_id = ""
 
     def finish(self, outcome: str, detail: str) -> None:
+        if self.cause:
+            outcome, detail = "failed", f"{detail}; {self.cause}"
         self.outcome, self.detail = outcome, f"{self.model} {self.step}: {detail}"
 
     def move(self, step: str, dag: str, run: str) -> None:
@@ -340,18 +345,26 @@ class ModelRoute:
                 return
             self.checked = self.run
         state = str(record["state"])
-        if state == "failed":
+        if state == "failed" and self.step == "drift" and task_outcome(self.dag, self.run, "drift_run") == "success":
+            self.drift_failure = f"drift run {self.run} failed after its drift check passed"
+            self.end_of_drift()
+        elif state == "failed":
             self.finish("failed", f"run {self.run} of {self.dag} failed")
         elif state == "success":
             self.after_success()
+
+    def end_of_drift(self) -> None:
+        self.passed, self.drift_run_id = True, self.run
+        self.started = task_outcome(self.dag, self.run, "trigger_training")
+        if self.drift_failure:
+            self.drift_failure += f" (trigger_training is {self.started})"
+        self.after_drift()
 
     def after_success(self) -> None:
         if self.step == "features":
             self.move("drift", DRIFT_DAG, model_drift_run_id(self.run))
         elif self.step == "drift":
-            self.passed, self.drift_run_id = True, self.run
-            self.started = task_outcome(self.dag, self.run, "trigger_training")
-            self.after_drift()
+            self.end_of_drift()
         elif self.step == "training":
             started = task_outcome(self.dag, self.run, "trigger_research")
             if started in STARTED:
@@ -364,14 +377,28 @@ class ModelRoute:
             self.finish("done", "researched")
 
     def after_drift(self) -> None:
-        """Once the drift runs of every route in ``peers`` passed: go on to this route's training run when any of them started training, else end. A drift run
-        of a peer that did not pass holds this route's training."""
+        """Once the drift runs of every route in ``peers`` ended with their checks passed: go on to this route's training run when any of them started training,
+        else end. A drift run of a peer whose check did not pass holds this route's training. When one of the runs failed after its check passed, which runs
+        exist is final once they all ended: follow this route's training run if it exists."""
         for peer in self.peers:
             if not peer.passed:
                 if peer.outcome == "failed":
                     held = ", ".join(item.model for item in self.peers)
-                    self.finish("failed", f"{peer.model} did not pass its drift check, so none of {held} trains")
+                    self.finish(
+                        "failed",
+                        f"{peer.model} did not pass its drift check, so none of {held} trains; a later drift attempt starts no training, "
+                        "so they need a new base run",
+                    )
                 return
+        failures = "; ".join(peer.drift_failure for peer in self.peers if peer.drift_failure)
+        if failures:
+            training = model_training_run_id(self.drift_run_id, self.model)
+            if dag_run("training_dag", training) is None:
+                self.finish("failed", f"no training run {training} exists; {failures}")
+            else:
+                self.cause = failures
+                self.move("training", "training_dag", training)
+            return
         unclear = [peer for peer in self.peers if peer.started not in (*STARTED, "skipped")]
         if unclear:
             self.finish("failed", f"drift run {unclear[0].drift_run_id} did not say whether it started training (trigger_training is {unclear[0].started})")
@@ -386,8 +413,9 @@ def join_model_routes(base_run: str, limit: timedelta) -> str:
 
     The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is
     left running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model whose drift
-    gate trained no type has no training run, and a model that is not compared has no research run: those routes end there, and that is a success. The
-    catalog run is not part of a route.
+    gate trained no type has no training run, and a model that is not compared has no research run: those routes end there, and that is a success. A drift run
+    that failed after its check passed fails the routes it touches only once the training runs that exist for them ended. The catalog run is not part of a
+    route.
     """
     routes = [ModelRoute(model, base_run) for model in MODELS]
     together = [route for route in routes if route.model in PROMOTION_MODELS]

@@ -77,8 +77,9 @@ then. It takes ``--dag drift_monitoring_dag``, which only a features DAG starts,
 (``drift_ols_<hex>``). The trigger starts the drift DAG by hand only with ``--drift-attempt N`` (2 to 99): the launch of a drift run is
 terminal once it ended, so the drift check of a model run that failed starts again as a run of its own, with ``--model`` and the model run's ``--features-run``.
 The run ID derives from the features run and the attempt (``model_drift_run_id``), the conf carries the attempt, the run runs the code staged for its own run
-(``lakehouse/run_stage/<run ID>/inputs/code.tar.gz`` and ``code.sha256``) and the training run it may start runs the same code. Attempt 1, the default, is the
-run the features DAG starts and is never started by hand.
+(``lakehouse/run_stage/<run ID>/inputs/code.tar.gz`` and ``code.sha256``) and the training run it may start runs the same code. A later attempt of m1, m2
+or m4 starts no training, because those three train together from their first drift runs only. Attempt 1, the default, is the run the features DAG starts and
+is never started by hand.
 
 The session's Airflow token secret is read from Parameter Store into memory (the supervisor stores it at ``up``); a short token is signed from it
 and sent only to the loopback API port. Nothing is written but one line of JSON on standard output: the run ID, the end state and the task states.

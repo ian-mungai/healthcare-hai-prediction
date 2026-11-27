@@ -52,9 +52,11 @@ Each model set's drift check (`drift_monitoring_dag`) runs after its features DA
 
 Accepted limits:
 
-- A failed feature build or drift check of one promotion model holds the training of all three until it passes.
+- Only the first drift runs on a base can start this training. A later drift attempt (`trigger_dag --drift-attempt`) of m1, m2 or m4 checks the drift and starts no training of any of the three. After a failed feature build or drift check of one of them, start a new base run.
 - A drift run of one promotion model that you start by hand trains nothing until the other two passed on that base.
-- A drift run looks for the other two under their first drift run ID only. One model can recover with a later attempt (`trigger_dag --drift-attempt`), which must run after the other two passed. When two models need a later attempt, none of the three trains. Start a new base run.
+- A sibling drift run that checked another features run than the one of this base fails the drift decision. Attempt 2 on one base can hold the run ID of the first check on a base with attempt 2. Start a new base run.
+- A training run that already exists under one of the three run IDs with other settings, such as other HAI types, fails the drift decision before any of the three is triggered. Start a new base run. A run with the same settings is reused.
+- When a drift run fails after its drift check passed, for example because one of its training triggers failed, the pipeline run first waits for the training runs that exist and for their research. Then it fails.
 
 ## Web interfaces
 

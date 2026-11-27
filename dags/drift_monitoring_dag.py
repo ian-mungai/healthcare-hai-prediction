@@ -16,13 +16,14 @@ The promotion models, m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boost
 any of their three gates trains a type on a base, all three train it: each trains the union of the three gates' types. Their drift runs start nothing until the
 ``drift_run`` task of all three succeeded on the base (read from the Airflow API); until then ``decide`` logs the runs it waits for. The run that finds all
 three passed reads and rechecks the others' markers as its own and starts the three training runs, each with the settings of that model's own drift run, so a
-repeat of any of the three asks for runs that exist and starts nothing new. The others are looked for under their first drift run ID only (the base run's
-attempt):
+repeat of any of the three asks for runs that exist and starts nothing new. Only the first drift runs on a base (the base run's attempt) take part:
 
-- a failed feature build or drift check of one promotion model holds the training of all three until it passes;
+- a later drift attempt of one of the three starts no training of any of them and logs that the group needs a new base run, so after a failed feature build
+  or drift check of one of the three the next training needs a new base run;
 - a drift run of one promotion model started by hand trains nothing until the other two passed on that base;
-- one promotion model may recover with a later drift attempt, which must run after the other two passed. When two need later attempts, none of the three trains
-  and recovery needs a new base run.
+- a sibling drift run that checked another features run than the one of this base (attempt 2 of another base can hold its ID) fails ``decide`` by name;
+- a training run that exists under one of the three IDs with other settings, such as other HAI types, fails ``decide`` by name before any of the three is
+  triggered. A run with the same settings is the same run.
 
 Promotion of a retrained model is automatic through the promotion rule and the canary. A run whose check failed does not start again: its launch is terminal,
 so ``trigger_dag --drift-attempt`` starts the same model run's check as a run of its own that runs the code staged for it."""
@@ -40,6 +41,7 @@ from airflow.sdk import DAG, Param, get_current_context, task
 
 from orchestration import dag_runtime
 from orchestration.training_contract import (
+    DAG_PARAM_DEFAULTS,
     HAI_TYPES,
     LAUNCH_LANES,
     PROMOTION_MODELS,
@@ -60,6 +62,7 @@ from orchestration.training_contract import (
 
 LOG = logging.getLogger(__name__)
 MARKER = "_complete.json"
+GROUP = ", ".join(model_label(model) for model in PROMOTION_MODELS)
 
 
 def s3_client() -> Any:
@@ -167,21 +170,58 @@ def skip_line(model: str, hai_type: str, reason: str) -> str:
     return f"no training of {model_label(model)} for {hai_type}: {reason}"
 
 
-def drift_check_passed(drift_run: str) -> bool:
-    """Whether the ``drift_run`` task of a drift run succeeded. A run that Airflow does not hold has not."""
-    return (
-        dag_runtime.dag_run(dag_runtime.DRIFT_DAG, drift_run) is not None
-        and dag_runtime.task_outcome(dag_runtime.DRIFT_DAG, drift_run, "drift_run") == "success"
-    )
+def drift_check_passed(drift_run: str, features_run: str, base: str) -> bool:
+    """Whether the ``drift_run`` task of a sibling's first drift run succeeded. A run that Airflow does not hold has not. A run under that ID that checked
+    another features run than ``features_run`` is refused by name: attempt 2 of the check of ``features_<model>_<hex>`` has the ID of the first check of
+    ``features_<model>_<hex>_2``. The marker names no features run, so the settings that Airflow holds for the run, which the drift job read, name it."""
+    record = dag_runtime.dag_run(dag_runtime.DRIFT_DAG, drift_run)
+    if record is None:
+        return False
+    conf = record.get("conf")
+    checked = conf.get("features_run") if isinstance(conf, dict) else None
+    if checked != features_run:
+        raise RuntimeError(
+            f"the drift run {drift_run} checked the features run {checked!r}, not {features_run}, so none of {GROUP} trains on {base}: they need a new base run"
+        )
+    return dag_runtime.task_outcome(dag_runtime.DRIFT_DAG, drift_run, "drift_run") == "success"
+
+
+def refuse_other_training_runs(requests: list[dict[str, Any]], base: str) -> None:
+    """Refuse all the requests when a run exists under one of their training run IDs with other settings: the trigger would skip that one and start the others,
+    so the three would not train on one union. A run with the same settings, a form default left out or not, is the same run."""
+    problems = []
+    for request in requests:
+        run = request["trigger_run_id"]
+        record = dag_runtime.dag_run("training_dag", run)
+        if record is None:
+            continue
+        problem = dag_runtime.conf_problem(request["conf"], record.get("conf"), DAG_PARAM_DEFAULTS["training_dag"])
+        if problem is not None:
+            problems.append(f"{model_label(request['conf']['model'])}: training_dag run {run} exists with other settings: {problem}")
+    if problems:
+        raise RuntimeError(f"none of {GROUP} is triggered on {base}, and the base needs a new base run. {'. '.join(problems)}")
 
 
 def promotion_requests(s3: Any, bucket: str, params: dict[str, Any], types: list[str], skipped: dict[str, str]) -> list[dict[str, Any]]:
-    """The requests of a promotion model's drift run: none while the drift check of another promotion model has not passed on the base; otherwise one for each
-    promotion model, from its own first drift run (this run for its own model), all for the union of the types the three gates train."""
+    """The requests of a promotion model's drift run: none for a later drift attempt, and none while the drift check of another promotion model has not passed
+    on the base; otherwise one for each promotion model, from its own first drift run (this run for its own model), all for the union of the types the three
+    gates train."""
     own, base = params["model"], base_run_of(params["features_run"])
+    first = model_drift_run_id(params["features_run"])
+    if params["run_id"] != first:
+        LOG.warning(
+            "%s: %s is a later drift attempt (the first drift run of %s is %s), so it starts no training of %s: they train together from the first drift runs "
+            "on a base only, and the group needs a new base run",
+            model_label(own),
+            params["run_id"],
+            params["features_run"],
+            first,
+            GROUP,
+        )
+        return []
     features = {model: model_features_run_id(base, model) for model in PROMOTION_MODELS if model != own}
     drifts = {model: model_drift_run_id(run) for model, run in features.items()}
-    waiting = [f"{model_label(model)} (drift run {run})" for model, run in drifts.items() if not drift_check_passed(run)]
+    waiting = [f"{model_label(model)} (drift run {run})" for model, run in drifts.items() if not drift_check_passed(run, features[model], base)]
     if waiting:
         LOG.info("%s trains with the other promotion models on %s: waiting for the drift check of %s", model_label(own), base, " and ".join(waiting))
         return []
@@ -200,7 +240,9 @@ def promotion_requests(s3: Any, bucket: str, params: dict[str, Any], types: list
         for hai_type, reason in gates[model][3].items():
             if hai_type not in union:
                 LOG.info("%s", skip_line(model, hai_type, reason))
-    return [request for model in PROMOTION_MODELS for request in training_requests(gates[model][0], params["mlflow"], model, gates[model][1], union)]
+    requests = [request for model in PROMOTION_MODELS for request in training_requests(gates[model][0], params["mlflow"], model, gates[model][1], union)]
+    refuse_other_training_runs(requests, base)
+    return requests
 
 
 def training_requests(drift_run: str, mlflow: str, model: str, features_run: str, types: list[str]) -> list[dict[str, Any]]:
