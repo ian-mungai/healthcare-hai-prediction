@@ -238,7 +238,6 @@ CORE = [
     "sql_style",
     "terraform_checks",
     "terraform_services_checks",
-    "terraform_proofs",
     "terraform_replace_proofs",
 ]
 # The groups split from another group select on the same paths, apart from their own body file: a path that selects the origin selects the split group too.
@@ -250,9 +249,8 @@ SPLIT_FROM = {
     "configuration_policy_checks": "configuration_checks",
     "configuration_owner_checks": "configuration_host_checks",
     "registry_checks": "configuration_policy_checks",
-    "terraform_proofs": "terraform_checks",
     "terraform_services_checks": "terraform_checks",
-    "terraform_replace_proofs": "terraform_proofs",
+    "terraform_replace_proofs": "terraform_checks",
 }
 
 
@@ -1739,15 +1737,15 @@ def selection_cases(work: Path) -> list[dict[str, Any]]:
         ),
         selection_case(
             work,
-            "jobs_replace_order_runner_selects_terraform_proofs",
+            "jobs_replace_order_runner_selects_terraform_checks",
             ["--scope", "paths", "--path", "scripts/infrastructure/run_jobs_replace_order_e2e.py", "--part", "core+layers"],
-            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks", "terraform_checks", "terraform_proofs"],
+            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks", "terraform_checks"],
         ),
         selection_case(
             work,
-            "services_replace_order_runner_selects_terraform_proofs",
+            "services_replace_order_runner_selects_terraform_checks",
             ["--scope", "paths", "--path", "scripts/infrastructure/run_services_replace_order_e2e.py", "--part", "core+layers"],
-            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks", "terraform_checks", "terraform_proofs"],
+            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks", "terraform_checks"],
         ),
         selection_case(
             work,
@@ -2418,7 +2416,7 @@ def registry_split_case() -> dict[str, Any]:
 
 
 def core_command_cases() -> list[dict[str, Any]]:
-    """Every Core command runs once, in one of the fifteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
+    """Every Core command runs once, in one of the fourteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
     cases: list[dict[str, Any]] = [
         {"case": "core_commands_run_exactly_once", "passed": not core_commands.findings(ROOT), "findings": core_commands.findings(ROOT)}
     ]
@@ -2447,8 +2445,8 @@ def core_command_cases() -> list[dict[str, Any]]:
     )
     cases.append(
         {
-            "case": "fifteen_hosted_core_jobs_run_the_fifteen_parts",
-            "passed": len(config.get("parts", {})) == 15 and hosted == sorted(config.get("parts", {})),
+            "case": "fourteen_hosted_core_jobs_run_the_fourteen_parts",
+            "passed": len(config.get("parts", {})) == 14 and hosted == sorted(config.get("parts", {})),
             "parts": sorted(config.get("parts", {})),
             "hosted": hosted,
         }
@@ -4466,7 +4464,6 @@ BODY_SELECTION = {
     "sql_style": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "sql_style"],
     "terraform_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_checks"],
     "terraform_services_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_services_checks"],
-    "terraform_proofs": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_proofs"],
     "terraform_replace_proofs": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_replace_proofs"],
     "launcher": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "launcher"],
     "gate_stage_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "launcher", "gate_stage_checks"],

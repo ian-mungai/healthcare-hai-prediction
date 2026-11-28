@@ -38,7 +38,6 @@ extend-glob = [
   "run_checks_e2e.py",
   "run_redownload_e2e.py",
   "run_gold_publish_e2e.py",
-  "run_redaction_e2e.py",
   "run_gold_sql_e2e.py",
   "run_launcher_e2e.py",
   "run_onc_mu_e2e.py",

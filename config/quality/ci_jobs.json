@@ -12,7 +12,6 @@
   "Core Static Checks",
   "Core SQL and Terraform Checks",
   "Core Terraform Services and Jobs Checks",
-  "Core Terraform Proof Checks",
   "Core Terraform Replace Proof Checks",
   "Core Configuration Checks",
   "Core Configuration Policy Checks",

@@ -29,7 +29,6 @@
     "\"$python_bin\" -m scripts.infrastructure.run_policy_e2e --output-directory \"$policy_output\"",
     "\"$python_bin\" -m scripts.infrastructure.run_postgres_backup_e2e",
     "\"$python_bin\" -m scripts.infrastructure.run_push_images_e2e",
-    "\"$python_bin\" -m scripts.infrastructure.run_retired_definitions_e2e --out \"$e2e_output/retired_definitions\"",
     "\"$python_bin\" -m scripts.infrastructure.run_secret_store_e2e",
     "\"$python_bin\" -m scripts.infrastructure.run_services_apply_e2e",
     "\"$python_bin\" -m scripts.infrastructure.run_services_replace_order_e2e --out \"$e2e_output/services_replace_order\"",

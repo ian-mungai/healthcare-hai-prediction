@@ -329,7 +329,7 @@ jobs:
   core:
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    # The former Local CI Core job is fifteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
+    # The former Local CI Core job is fourteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
     # suites of its groups and splits no command and no scenario; config/quality/core_commands.json lists every command and the CI groups E2E fails on a dropped or a
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
@@ -364,9 +364,6 @@ jobs:
           - part: core_registry
             title: Core Registry Checks
             timeout: 55  # wall time 25 min, estimate: the ingestion registry tests took 646 s on the Mac (Nov 27 2026) and ran at 2.0 times that hosted (run 46065260865, about 1,290 s) plus about 3.5 minutes of setup and gates; 2.2 times the estimate
-          - part: core_terraform_proofs
-            title: Core Terraform Proof Checks
-            timeout: 30  # wall time 18 min, estimate: retired definitions proof 849 s hosted (Nov 21 2026) plus about 3.5 minutes of setup and gates
           - part: core_terraform_replace_proofs
             title: Core Terraform Replace Proof Checks
             timeout: 30  # wall time 15 min, estimate: jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s hosted (Nov 21 2026)

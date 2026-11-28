@@ -321,16 +321,6 @@
       "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",
       "^config/aws/serving_release\\.json$"
     ],
-    "terraform_proofs": [
-      "^infra/",
-      "^\\.github/scripts/",
-      "^scripts/quality/(static_checks|install_tools)\\.py$",
-      "^config/quality_tools\\.json$",
-      "^scripts/ci/groups/terraform_proofs\\.sh$",
-      "^scripts/infrastructure/run_(platform_groups|serving_release_real|serving_transition|jobs_replace_order|services_replace_order|iam_upgrade_plan)_e2e\\.py$",
-      "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",
-      "^config/aws/serving_release\\.json$"
-    ],
     "terraform_replace_proofs": [
       "^infra/",
       "^\\.github/scripts/",
@@ -493,11 +483,6 @@
       "minutes": 30,
       "cores": 2
     },
-    "terraform_proofs": {
-      "job": "Core Terraform Proof Checks",
-      "minutes": 30,
-      "cores": 2
-    },
     "terraform_replace_proofs": {
       "job": "Core Terraform Replace Proof Checks",
       "minutes": 30,
@@ -639,9 +624,6 @@
     ],
     "core_terraform_services": [
       "terraform_services_checks"
-    ],
-    "core_terraform_proofs": [
-      "terraform_proofs"
     ],
     "core_terraform_replace_proofs": [
       "terraform_replace_proofs"

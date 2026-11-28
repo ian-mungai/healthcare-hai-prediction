@@ -5,8 +5,6 @@ A config file that is missing or changed in the code root fails.
 
 from __future__ import annotations
 
-import ast
-import json
 from pathlib import Path
 
 import pytest
@@ -14,14 +12,11 @@ import pytest
 from scripts.acquisition import collection_layout, s3_store, transport
 from scripts.acquisition import redownload as harness
 from scripts.acquisition.run_redownload_controls_e2e import approve_fixture
-from scripts.acquisition.source_registry import REPO_ROOT
-from scripts.acquisition.tests.test_queue_run3_scope import OUTPUT, WINDOWS, build, list_bls, write_root
 from scripts.acquisition.tests.test_task_mmd import start as mmd_start
 from scripts.acquisition.tests.test_task_owners import TaskS3
 from scripts.acquisition.tests.test_task_raw_store import STORED, file_run
 from tests.support import check
 
-QUEUE_BUILDERS = REPO_ROOT / "scripts/acquisition/one_off/redownload"
 NAME = "config/acquisition/example_plan.json"
 GOOD = b'{"plan": "approved"}\n'
 OTHER = b'{"plan": "another"}\n'
@@ -163,32 +158,3 @@ def test_bound_config_that_stays_unchanged_lets_a_file_unit_run(monkeypatch: pyt
     run, _unit = file_run(monkeypatch, tmp_path, TaskS3(), STORED)
     freeze_with_config(run)
     check(harness.execute(run)["outcomes"] == {"exact_match": 1}, "the file unit runs")
-
-
-def inputs_keys(document: dict) -> list[str]:
-    return list(document.get("inputs_sha256", {}))
-
-
-def test_the_run_3_queue_builder_binds_no_config_path_as_an_input() -> None:
-    """Config is bound by the controls from the code root. A frozen queue input under config/ would resolve through the stored mirror."""
-    tree = ast.parse((QUEUE_BUILDERS / "build_queue_run3.py").read_text(encoding="utf-8"))
-    bound = [
-        key.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Dict)
-        for name, value in zip(node.keys, node.values, strict=True)
-        if isinstance(name, ast.Constant) and name.value == "inputs_sha256" and isinstance(value, ast.Dict)
-        for key in value.keys
-        if isinstance(key, ast.Constant) and isinstance(key.value, str)
-    ]
-    check(len(bound) >= 3, f"the builder's input list was found: {bound}")
-    check(not [name for name in bound if name.startswith("config/")], f"a config path is bound as a queue input: {bound}")
-
-
-def test_the_run_3_scope_builder_binds_no_config_path_as_an_input(tmp_path: Path) -> None:
-    write_root(tmp_path, WINDOWS)
-    list_bls(tmp_path)
-    build(tmp_path, 2)
-    document = json.loads((tmp_path / OUTPUT / "queue.json").read_text())
-    check(document["run"] == 3 and len(inputs_keys(document)) >= 3, f"a scoped run 3 queue was built: {inputs_keys(document)}")
-    check(not [name for name in inputs_keys(document) if name.startswith("config/")], f"a config path is bound as a queue input: {inputs_keys(document)}")

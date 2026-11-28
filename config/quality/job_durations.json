@@ -81,12 +81,6 @@
       "basis": "estimate, hosted run 44930295246 (Nov 21 2026): services stack 352 s, jobs stack 435 s and their static checks 10 s (797 s) plus about 3 minutes of setup and gates"
     },
     {
-      "job": "Core Terraform Proof Checks",
-      "measured_minutes": 18,
-      "timeout_minutes": 30,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): retired definitions proof 849 s plus about 3.5 minutes of setup and gates; the other three proofs are Core Terraform Replace Proof Checks"
-    },
-    {
       "job": "Core Terraform Replace Proof Checks",
       "measured_minutes": 15,
       "timeout_minutes": 30,

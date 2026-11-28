@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The terraform_replace_proofs check group of scripts/run_ci.sh: the jobs host-only proof and the jobs and services replace order proofs, split from terraform_proofs so the two groups run side by side (the same checks, each once). The dispatcher runs the group in its own shell process (run_group), which loads only
+# The terraform_replace_proofs check group of scripts/run_ci.sh: the jobs host-only proof and the jobs and services replace order proofs, split from terraform_checks so the groups run side by side (the same checks, each once). The dispatcher runs the group in its own shell process (run_group), which loads only
 # scripts/quality/timing.sh (timed) and this file, and then calls the entry function. It gets python_bin, repo_root, scratch, quality_output, e2e_output and
 # CI_TIMING_FILE from the dispatcher beside the exported environment. This file defines functions only: the guard scripts/quality/ci_group_files.py checks it.
 # shellcheck disable=SC2154,SC2329
