@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.county_change_pages import LAYOUT_REFUSAL, PAGE_YEARS, PIN_REFUSAL, RETIREMENTS, ParseError, analyze_section, decode_text, page_section
-from scripts.acquisition.one_off.county_changes.county_changes import FetchError, page_specs
+from scripts.acquisition.county_changes import FetchError, page_specs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SEED = REPO_ROOT / "dbt/seeds/census_county_change_events.csv"

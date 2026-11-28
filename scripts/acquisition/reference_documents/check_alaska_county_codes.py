@@ -3,7 +3,7 @@
 The primary source is the CMS FY 2020 final rule county-to-CBSA crosswalk. The three NBER SSA-to-FIPS files are supporting evidence (built from CMS files).
 The files are fetched into a new local folder and never committed. The check is offline analysis: nothing is loaded into bronze.
 
-    .venv/bin/python -m scripts.acquisition.one_off.reference_documents.check_alaska_county_codes --output data/reference_checks/<date>/alaska_crosswalks
+    .venv/bin/python -m scripts.acquisition.reference_documents.check_alaska_county_codes --output data/reference_checks/<date>/alaska_crosswalks
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition.one_off.reference_documents.fetch_support import FetchError, file_sha256, run_fetch
+from scripts.acquisition.reference_documents.fetch_support import FetchError, file_sha256, run_fetch
 from scripts.acquisition.transport import CaptureError
 
 CODES = ("02040", "02080", "02120", "02140", "02210", "02260")

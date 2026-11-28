@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from scripts.acquisition import bls_api_contract, history_routes
 from scripts.acquisition import county_change_pages as grammar
-from scripts.acquisition.one_off.county_changes import county_changes as tool
+from scripts.acquisition import county_changes as tool
 
 PAGE_URL = "https://www.census.gov/programs-surveys/geography/technical-documentation/county-changes.{year}.html"
 LIMIT_PAD = 70_000
@@ -687,7 +687,7 @@ def fingerprint_scenarios(recorder: Recorder) -> None:
         path = Path(grammar.__file__).resolve().relative_to(bls_api_contract.REPO_ROOT).as_posix()
         require(path in hashes and path.count("/") == 2, f"{path} is not a top-level acquisition module in the fingerprint: {sorted(hashes)[:3]}")
         require(history_routes.page_problem is grammar.page_problem and tool.bytes_problem is grammar.bytes_problem, "a copy of the page contract is in use")
-        require(not [name for name in vars(tool) if name in ("PageReader", "section_event", "parse_item")], "parser code remains in the one-off module")
+        require(not [name for name in vars(tool) if name in ("PageReader", "section_event", "parse_item")], "parser code remains in the fetch module")
 
     recorder.scenario("page_contract_is_in_a_fingerprinted_top_level_module", covered)
 

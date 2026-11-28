@@ -5,7 +5,7 @@ step: the pages go through ``history_routes`` as reference documents of the regi
 does not read the pages. ``scripts/lakehouse/county_change_seed.py`` turns the fetched pages into the reviewed dbt seed of their change events, with the one
 reader in ``scripts/acquisition/county_change_pages.py``.
 
-    .venv/bin/python -m scripts.acquisition.one_off.county_changes.county_changes fetch \\
+    .venv/bin/python -m scripts.acquisition.county_changes fetch \\
         --candidates config/acquisition/census_county_change_candidates.json --output <new folder>
 
 ``fetch`` writes the originals, a transport record per attempt and one ``receipt.json`` with every page's SHA-256 and the SHA-256 of its change list (the page

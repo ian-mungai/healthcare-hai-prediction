@@ -26,18 +26,18 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn
 
-from scripts.acquisition.one_off.reference_documents import check_alaska_county_codes as alaska
-from scripts.acquisition.one_off.reference_documents import fetch_reference_pdfs as pdfs
-from scripts.acquisition.one_off.reference_documents import fetch_support as support
+from scripts.acquisition.reference_documents import check_alaska_county_codes as alaska
+from scripts.acquisition.reference_documents import fetch_reference_pdfs as pdfs
+from scripts.acquisition.reference_documents import fetch_support as support
 from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.acquisition.transport import Limits
 
 FIXTURES = REPO_ROOT / "config/acquisition/e2e_inputs/reference_documents.json"
 CODE_FILES = (
-    "scripts/acquisition/one_off/reference_documents/fetch_support.py",
-    "scripts/acquisition/one_off/reference_documents/fetch_child.py",
-    "scripts/acquisition/one_off/reference_documents/fetch_reference_pdfs.py",
-    "scripts/acquisition/one_off/reference_documents/check_alaska_county_codes.py",
+    "scripts/acquisition/reference_documents/fetch_support.py",
+    "scripts/acquisition/reference_documents/fetch_child.py",
+    "scripts/acquisition/reference_documents/fetch_reference_pdfs.py",
+    "scripts/acquisition/reference_documents/check_alaska_county_codes.py",
 )
 PDF_URLS = ("https://publisher.example.org/V2021/ChangeLog_one.pdf", "https://publisher.example.org/V2022/ChangeLog_two.pdf")
 MEMBER = alaska.SOURCES[0]["member"]

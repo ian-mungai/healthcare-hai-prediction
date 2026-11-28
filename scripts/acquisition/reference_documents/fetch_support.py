@@ -61,7 +61,7 @@ def download_in_child(spec: dict[str, Any], captures: Path) -> Download:
         sys.executable,
         [
             "-m",
-            "scripts.acquisition.one_off.reference_documents.fetch_child",
+            "scripts.acquisition.reference_documents.fetch_child",
             "--url",
             spec["url"],
             "--file-name",

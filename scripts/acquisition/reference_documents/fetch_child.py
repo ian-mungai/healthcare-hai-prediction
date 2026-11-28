@@ -1,6 +1,6 @@
 """Download one file with the shared transport and print the result as JSON; ``fetch_support`` runs this in its own process and ends it at the deadline.
 
-    .venv/bin/python -m scripts.acquisition.one_off.reference_documents.fetch_child --url URL --file-name NAME --format pdf --captures DIR \
+    .venv/bin/python -m scripts.acquisition.reference_documents.fetch_child --url URL --file-name NAME --format pdf --captures DIR \
         --attempts 2 --timeout-seconds 30 --max-seconds 180 --max-bytes 67108864
 """
 
