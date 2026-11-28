@@ -790,6 +790,23 @@ def case_e32_set_apply(c: Checker) -> None:
             )
 
         record = apply()
+        handed: list[tuple[Any, ...]] = []
+
+        def capture(environ: Any, deadline: Any = None, feature_run: str = "unknown") -> feast_job.Lease:
+            handed.append((callable(deadline), feature_run))
+            return recording_lease([])
+
+        with mock.patch.object(feast_job, "protocol_lease", capture):
+            feast_sets.run_set_apply(
+                replace(fixture_settings(folder), run=set_run),
+                {},
+                "m1",
+                backend=RecordingBackend(schema, []),
+                schema=(schema, "c" * 64),
+                session=lambda: contextlib.nullcontext(catalog),
+            )
+        c.check("the set apply entry hands the job deadline and its run to the lease", handed == [(True, set_run)])
+        set_folder(folder, base_run)
         c.check("the record names the set, its run, the base run and the base publication", (record["feature_set"], record["base_run"]) == ("m1", base_run))
         c.check(
             "the publication is the set's own run and the base publication is the base run",
@@ -1144,6 +1161,24 @@ def case_e13_lease(c: Checker) -> None:
             )
             written = json.loads((folder / feast_job.RECORD_NAME).read_text())
             c.check(f"run {number + 1} writes the record after the apply returned", written == record)
+        handed: list[tuple[Any, ...]] = []
+
+        def capture(environ: Any, deadline: Any = None, feature_run: str = "unknown") -> feast_job.Lease:
+            handed.append((callable(deadline), feature_run))
+            return recording_lease([])
+
+        environ = fixture_environment(folder)
+        catalog, _ = stub_features(schema)
+        with mock.patch.object(feast_job, "protocol_lease", capture):
+            feast_job.run(
+                feast_job.job_settings(environ, "apply", RUN_A, "publish_fixture"),
+                environ,
+                backend=RecordingBackend(schema, []),
+                schema=(schema, "c" * 64),
+                loader=lambda name, catalog=catalog, **properties: catalog,
+                register=False,
+            )
+        c.check("the job entry hands the job deadline and its run to the lease", handed == [(True, RUN_A)])
 
 
 def case_e13_protocol(c: Checker) -> None:
@@ -1152,7 +1187,23 @@ def case_e13_protocol(c: Checker) -> None:
     with mock.patch.dict(sys.modules, {name: None}):
         c.refused("a missing online protocol module stops the job", feast_job.protocol_lease, "is not built", {})
     events: list[str] = []
-    with mock.patch.dict(sys.modules, {name: fake_module(name, writer_lease=lambda environ, **options: recording_lease(events)())}):
+    handed: dict[str, Any] = {}
+
+    def fake_writer_lease(environ: Any, **options: Any) -> contextlib.AbstractContextManager[None]:
+        handed.update(options)
+        return recording_lease(events)()
+
+    def job_deadline(phase: str) -> None:
+        return None
+
+    with (
+        mock.patch.dict(sys.modules, {name: fake_module(name, writer_lease=fake_writer_lease)}),
+        feast_job.protocol_lease({}, job_deadline, "features_0000a003")(),
+    ):
+        pass
+    c.check("the protocol lease forwards the job deadline and the run", handed == {"deadline": job_deadline, "feature_run": "features_0000a003"})
+    events.clear()
+    with mock.patch.dict(sys.modules, {name: fake_module(name, writer_lease=fake_writer_lease)}):
         factory = feast_job.protocol_lease({"X": "1"})
         with factory():
             events.append("inside")
@@ -1730,6 +1781,27 @@ def case_e30_head_under_lease(c: Checker) -> None:
             "under the lease",
         )
     c.check("the set apply never called Feast and released the lease", log == ["lease_acquired", "lease_released"])
+    log.clear()
+    base_cat, base_schema, base_run, set_run = set_catalog()
+    with tempfile.TemporaryDirectory(prefix="feast_cases_") as raw:
+        folder = Path(raw)
+        set_folder(folder, base_run)
+        settings = replace(fixture_settings(folder), run=set_run)
+        c.refused(
+            "a base label head that moved during the lease wait stops the set apply",
+            lambda: feast_sets.set_apply(
+                base_cat,
+                settings,
+                "m1",
+                schema=base_schema,
+                schema_sha256="c" * 64,
+                backend=RecordingBackend(base_schema, log),
+                lease=moving(base_cat, "label_matrix_hai_outcomes"),
+                deadline=lambda phase: None,
+            ),
+            "under the lease",
+        )
+    c.check("the set apply with a moved base head never called Feast", log == ["lease_acquired", "lease_released"])
 
 
 def case_e30_record(c: Checker) -> None:

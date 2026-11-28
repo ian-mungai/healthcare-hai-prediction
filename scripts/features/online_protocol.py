@@ -1,12 +1,13 @@
 """The writer protocol of the online feature store (design p3c sections 4.2 to 4.5).
 
 Redis (lane B's service ``redis:6379``, nothing persisted, ``noeviction``) holds three databases: 0 stays empty, 1 holds only Feast's entity hashes, 2 holds
-the control keys ``hai:fs:lease`` (value: the writer's random ``owner_token``) and ``hai:fs:marker`` (a hash: ``state`` ``loading`` or ``ready``, ``load_id``,
+the control keys ``hai:fs:lease`` (value: the writer's ``owner_token``) and ``hai:fs:marker`` (a hash: ``state`` ``loading`` or ``ready``, ``load_id``,
 ``owner_token``, ``feature_run_id``, ``snapshot_set_sha256``, ``feature_schema_sha256``, ``entity_count``, ``materialized_at``, ``feast_version``).
 
-No counter lives in Redis. ``owner_token`` and ``load_id`` are UUID4 values the writer makes, so a restart, which empties every database, cannot make a new
-value equal an old one. Every compare-and-act step is one Lua script, run in database 2, with one ``SELECT 1`` inside ``begin_load`` for the flush (design F14;
-spike S1 confirms on 8.10.1 that the caller's database stays 2).
+No counter lives in Redis. ``load_id`` is a UUID4 value the writer makes and ``owner_token`` is a UUID4 value followed by ``:`` and the writer's feature run
+(``lease_token``), so a restart, which empties every database, cannot make a new value equal an old one, and a refused writer can name the holder's run. Every
+compare-and-act step is one Lua script, run in database 2, with one ``SELECT 1`` inside ``begin_load`` for the flush (design F14; spike S1 confirms on 8.10.1
+that the caller's database stays 2).
 
 ``writer_lease(environ)`` is what ``feast_job apply`` takes (lease only). ``run_load`` is the full writer of ``feast_job materialize``: lease, memory and
 policy guard, head verification, atomic marker-and-flush, Feast materialize, entity-only counts, samples, head verification, token-checked ``publish``, release.
@@ -238,8 +239,9 @@ def acquire(
     sleep: Callable[[float], None] | None = None,
 ) -> None:
     """Take the lease, trying again every ``poll_seconds`` while another writer holds it, for at most ``lease_wait`` seconds; then fail naming the feature
-    run of the lease holder. A wait of 0 tries once. No sleep goes past the end of the wait, a writer that wakes after it tries no more, and the job's
-    ``deadline`` check runs before every retry, so the wait never outlasts the job."""
+        run of the lease holder. A wait of 0 tries once. No sleep goes past the end of the wait, a writer that wakes after it tries no more, and the job's
+        ``deadline`` check runs before the first try and every retry. Like every phase boundary, the wait can end up to one poll after the job deadline (owner
+    B, Nov 28 2026)."""
     now = clock if clock is not None else CLOCK
     pause = sleep if sleep is not None else SLEEP
     ends = now() + lease_wait
@@ -248,6 +250,8 @@ def acquire(
         waited = f" after waiting {lease_wait:g} s" if lease_wait > 0 else ""
         return OnlineError(f"the writer lease is held by another writer (feature run {lease_holder(control)}){waited}")
 
+    if deadline is not None:
+        deadline("the lease")
     while not call("lease acquire", lambda: control.set(LEASE_KEY, token, nx=True, px=lease_ms)):
         left = ends - now()
         if left <= 0:
@@ -256,7 +260,7 @@ def acquire(
         if now() > ends:
             raise refuse()
         if deadline is not None:
-            deadline("the writer lease")
+            deadline("the lease")
 
 
 def release(control: RedisClient, token: str) -> bool:
@@ -355,8 +359,7 @@ def run_load(
 ) -> LoadResult:
     """The writer protocol of design 4.3, steps 1 to 9. After a failure the marker stays ``loading`` (or absent) and the lease is released if still ours."""
     token, load_id = lease_token(plan.feature_run_id, new_id), new_id()
-    deadline("the lease")
-    acquire(control, token, lease_ms, lease_wait=lease_wait, deadline=deadline)
+    acquire(control, token, lease_ms, lease_wait=lease_wait, deadline=deadline)  # checks the deadline at "the lease" before its first try
     try:
         deadline("the memory guard")
         memory_guard(control, plan)

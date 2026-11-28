@@ -1135,7 +1135,7 @@ def case_e33(c: Checker, make: Callable[[], Any]) -> None:
 
     def job_deadline(phase: str) -> None:
         checks.append(phase)
-        if len(checks) == 2:
+        if len(checks) == 3:
             raise ReadError(f"the job passed its 1800 s deadline before {phase}")
 
     c.refused(
@@ -1151,7 +1151,58 @@ def case_e33(c: Checker, make: Callable[[], Any]) -> None:
         clock=lambda: clock[0],
         sleep=nap,
     )
-    c.check("the wait stopped at the second deadline check", naps == [10.0, 10.0] and server.lease_holder() == holder)
+    c.check("the wait checked the deadline before its first SET and stopped at the third check", naps == [10.0, 10.0] and server.lease_holder() == holder)
+    clock[0], naps[:] = 0.0, []
+
+    def spent(phase: str) -> None:
+        raise ReadError(f"the job passed its 1800 s deadline before {phase}")
+
+    before = len(getattr(server, "log", []))
+    c.refused("a spent job deadline refuses before the first SET", online.acquire, "deadline", control, "t7", 60_000, lease_wait=30.0, deadline=spent)
+    c.check("the spent deadline sent no SET", server.kind != "fake" or getattr(server, "log", [])[before:].count("SET") == 0)
+    message = c.refused(
+        "a refusal after a positive wait names the holder's run",
+        online.acquire,
+        "held by another writer",
+        control,
+        "t8",
+        60_000,
+        lease_wait=10.0,
+        poll_seconds=10.0,
+        clock=lambda: clock[0],
+        sleep=nap,
+    )
+    c.check("the positive-wait refusal names the holder's run and the wait", "(feature run features_ols_0000beef) after waiting 10 s" in message)
+    clock[0], naps[:] = 0.0, []
+    wrapper_checks: list[str] = []
+
+    def spent_after_one_nap(phase: str) -> None:
+        if phase == "the lease":
+            wrapper_checks.append(phase)
+            if len(wrapper_checks) == 2:
+                raise ReadError(f"the job passed its 1800 s deadline before {phase}")
+
+    def enter_writer() -> None:
+        with online.writer_lease({}, control=control, lease_wait=1200.0, deadline=spent_after_one_nap):
+            pass
+
+    with mock.patch.object(online, "CLOCK", lambda: clock[0]), mock.patch.object(online, "SLEEP", nap):
+        c.refused("writer_lease hands the job deadline to the wait", enter_writer, "deadline")
+        c.check("the apply wait stopped after one poll", naps == [10.0])
+        naps[:], wrapper_checks[:] = [], []
+        c.refused(
+            "run_load hands the job deadline to the wait",
+            online.run_load,
+            "deadline",
+            control,
+            server.client(online.FEATURE_DB),
+            plan_for(),
+            Hooks(server, "v5"),
+            deadline=spent_after_one_nap,
+            lease_ms=60_000,
+            lease_wait=1200.0,
+        )
+        c.check("the load wait stopped after one poll and the holder still holds the lease", naps == [10.0] and server.lease_holder() == holder)
     clock[0], naps[:] = 0.0, []
 
     def release_on_first_nap(seconds: float) -> None:
