@@ -268,6 +268,7 @@ def apply(
     deadline("the pre-apply comparison")
     preflight(catalog, publication, schema, backend)
     with lease():
+        reads.verify_heads(catalog, publication, "under the lease")
         deadline("apply")
         backend.apply()
         deadline("the registry read-back")
@@ -292,15 +293,16 @@ def apply(
     }
 
 
-def protocol_lease(environ: MutableMapping[str, str]) -> Lease:
-    """The writer lease of the online protocol (step 5): ``scripts.features.online_protocol.writer_lease(environ)`` returns a context manager."""
+def protocol_lease(environ: MutableMapping[str, str], deadline: Callable[[str], None] | None = None, feature_run: str = "unknown") -> Lease:
+    """The writer lease of the online protocol (step 5), held under ``feature_run``, whose wait ends at the job ``deadline``:
+    ``scripts.features.online_protocol.writer_lease(environ, deadline=..., feature_run=...)`` returns a context manager."""
     try:
         entry = importlib.import_module("scripts.features.online_protocol").writer_lease
     except (ImportError, AttributeError):
         raise ReadError(f"the Redis lease ({LEASE_MODULE}.{LEASE_ENTRY}) is not built; apply does not run without it") from None
 
     def acquire() -> contextlib.AbstractContextManager[None]:
-        lease: contextlib.AbstractContextManager[None] = entry(environ)
+        lease: contextlib.AbstractContextManager[None] = entry(environ, deadline=deadline, feature_run=feature_run)
         return lease
 
     return acquire
@@ -358,7 +360,7 @@ def run(
     """
     deadline = reads.monotonic_deadline(JOB_SECONDS)
     document, schema_sha256 = schema if schema is not None else reads.read_schema()
-    writer_lease = lease if lease is not None else protocol_lease(environ)
+    writer_lease = lease if lease is not None else protocol_lease(environ, deadline, settings.run)
     with session() if session is not None else catalog_session(settings, environ, loader=loader, exchange=exchange, register=register) as catalog:
         record = apply(
             catalog,

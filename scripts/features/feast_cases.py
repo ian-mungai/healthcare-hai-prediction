@@ -1152,7 +1152,7 @@ def case_e13_protocol(c: Checker) -> None:
     with mock.patch.dict(sys.modules, {name: None}):
         c.refused("a missing online protocol module stops the job", feast_job.protocol_lease, "is not built", {})
     events: list[str] = []
-    with mock.patch.dict(sys.modules, {name: fake_module(name, writer_lease=lambda environ: recording_lease(events)())}):
+    with mock.patch.dict(sys.modules, {name: fake_module(name, writer_lease=lambda environ, **options: recording_lease(events)())}):
         factory = feast_job.protocol_lease({"X": "1"})
         with factory():
             events.append("inside")
@@ -1681,6 +1681,55 @@ def case_e30_deadline(c: Checker) -> None:
         )
         c.check(f"boundary {stop + 1}: no phase after it started", len(calls) == stop + 1 and ("apply" not in applied or stop >= 3))
     c.check("the job deadline constant is 1800 s, below the template's 3600 s", feast_job.JOB_SECONDS == 1800)
+
+
+def case_e30_head_under_lease(c: Checker) -> None:
+    """A publication head that moves while the writer waits for the lease stops the apply before Feast writes, in the base path and the set path."""
+    feast_sets: Any = importlib.import_module("scripts.features.feast_sets")
+    log: list[str] = []
+
+    def moving(catalog: StubCatalog, table: str) -> feast_job.Lease:
+        @contextlib.contextmanager
+        def lease() -> Iterator[None]:
+            catalog.tables[table].main = 4243
+            log.append("lease_acquired")
+            try:
+                yield
+            finally:
+                log.append("lease_released")
+
+        return lease
+
+    schema = synthetic_schema()
+    catalog, _ = stub_features(schema)
+    with tempfile.TemporaryDirectory(prefix="feast_cases_") as raw:
+        backend = RecordingBackend(schema, log)
+        lease = moving(catalog, "feature_matrix_window")
+        c.refused(
+            "a head that moved during the lease wait stops the base apply", lambda: run_apply(catalog, backend, lease, schema, Path(raw)), "under the lease"
+        )
+    c.check("the base apply never called Feast and released the lease", log == ["lease_acquired", "lease_released"])
+    log.clear()
+    set_cat, set_schema, base_run, set_run = set_catalog()
+    with tempfile.TemporaryDirectory(prefix="feast_cases_") as raw:
+        folder = Path(raw)
+        set_folder(folder, base_run)
+        settings = replace(fixture_settings(folder), run=set_run)
+        c.refused(
+            "a head that moved during the lease wait stops the set apply",
+            lambda: feast_sets.set_apply(
+                set_cat,
+                settings,
+                "m1",
+                schema=set_schema,
+                schema_sha256="c" * 64,
+                backend=RecordingBackend(set_schema, log),
+                lease=moving(set_cat, "feature_matrix_m1"),
+                deadline=lambda phase: None,
+            ),
+            "under the lease",
+        )
+    c.check("the set apply never called Feast and released the lease", log == ["lease_acquired", "lease_released"])
 
 
 def case_e30_record(c: Checker) -> None:
@@ -2312,6 +2361,7 @@ LOCAL_CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "E30_pyiceberg": (case_e30_pyiceberg, "LC25"),
     "E30_removal": (case_e30_removal, "LC16"),
     "E30_deadline": (case_e30_deadline, "LC18"),
+    "E30_head_under_lease": (case_e30_head_under_lease, "LC12"),
     "E30_record": (case_e30_record, "LC15"),
     "E30_yaml": (case_e30_yaml, "LC26"),
     "E30_cli": (case_e30_cli, "LC27 LC28"),

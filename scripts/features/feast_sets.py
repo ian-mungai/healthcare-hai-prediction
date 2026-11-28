@@ -371,6 +371,8 @@ def set_apply(
     deadline("the pre-apply comparison")
     set_preflight(catalog, own, base, feature_set, schema, backend)
     with lease():
+        for publication in (own, base):
+            reads.verify_heads(catalog, publication, "under the lease")
         deadline("apply")
         backend.apply()
         deadline("the registry read-back")
@@ -675,7 +677,7 @@ def run_set_apply(
     """The apply step of a model set: the record is written to ``feast_apply.json`` after the apply returned."""
     deadline = reads.monotonic_deadline(feast_job.JOB_SECONDS)
     document, schema_sha256 = schema if schema is not None else reads.read_schema()
-    writer_lease = lease if lease is not None else feast_job.protocol_lease(environ)
+    writer_lease = lease if lease is not None else feast_job.protocol_lease(environ, deadline, settings.run)
     with session() if session is not None else feast_job.catalog_session(settings, environ) as catalog:
         record = set_apply(
             catalog,

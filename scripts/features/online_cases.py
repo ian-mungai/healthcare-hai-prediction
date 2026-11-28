@@ -8,8 +8,9 @@ Lane A's ``run_feature_store_e2e.py`` has no ``online`` mode, so these cases liv
 
 The same case functions run against two servers with one small interface (``client``, ``write_hash``, ``read_hash``, ``restart``, ``advance``, ``stall``,
 ``unstall``, ``set_config``, ``get_config``): ``FakeServer`` and ``RealServer``. **FakeServer is a fake, not Redis.** It models only the commands the protocol
-uses (``SET NX PX``, ``HGETALL``, ``DBSIZE``, ``CONFIG GET``, ``SCAN``, ``EVAL``) and runs a Python translation of the three Lua sources, found by their exact
-text. It cannot prove that ``SELECT`` inside a script leaves the caller's database unchanged (design F14, spike S1), real timeouts or the real error text; the
+uses (``SET NX PX``, ``GET``, ``HGETALL``, ``DBSIZE``, ``CONFIG GET``, ``SCAN``, ``EVAL``) and runs a Python translation of the three Lua sources, found by
+their exact text. It cannot prove that ``SELECT`` inside a script leaves the caller's database unchanged (design F14, spike S1), real timeouts or the real
+error text; the
 ``redis`` part does. A restart is ``FLUSHALL`` on the real service (every database and the lease and marker vanish, as after a restart);
 a stall is ``CLIENT PAUSE``.
 Report: ``data/e2e/feast_cases/<UTC stamp>/report_<part>.json`` (case names, failure-mode IDs, check names and verdicts only).
@@ -138,6 +139,10 @@ class FakeClient:
     def config_get(self, pattern: str) -> dict[str, str]:
         self.enter("CONFIG")
         return {pattern: self.server.config[pattern]} if pattern in self.server.config else {}
+
+    def get(self, name: Any) -> Any:
+        self.enter("GET")
+        return self.server.dbs[self.db].get(name) if self.alive(self.db, name) else None
 
     def scan_iter(self, *, count: int | None = None) -> Iterator[Any]:
         self.enter("SCAN")
@@ -1067,7 +1072,7 @@ def case_e33(c: Checker, make: Callable[[], Any]) -> None:
     c.refused("with no wait, a lease held by another writer is refused at once", online.acquire, "held by another writer", control, "t1", lease_wait=0.0)
     sets = getattr(server, "log", [])[before:].count("SET")
     c.check("the refusal with no wait used one SET and no retry", server.kind != "fake" or sets == 1)
-    c.check("the default lease wait is bounded and shorter than the template's hard limit of 3,600 s", 0 < online.LEASE_WAIT_SECONDS < 3600)
+    c.check("the default lease wait is bounded and shorter than the job deadline of 1,800 s", 0 < online.LEASE_WAIT_SECONDS < feast_job.JOB_SECONDS)
     clock = [0.0]
     naps: list[float] = []
 
@@ -1100,6 +1105,69 @@ def case_e33(c: Checker, make: Callable[[], Any]) -> None:
     c.check("the refusal after the wait names the wait and never sleeps past the bound", "after waiting 25 s" in message and naps == [10.0, 10.0, 5.0])
     c.check("the refused writer took no lease", server.lease_holder() == "t0")
     online.release(control, "t0")
+    holder = online.lease_token("features_ols_0000beef")
+    online.acquire(control, holder, 60_000, lease_wait=0.0)
+    message = c.refused("a refusal names the run that holds the lease", online.acquire, "held by another writer", control, "t4", lease_wait=0.0)
+    c.check("the named holder is the lease holder's own feature run", "(feature run features_ols_0000beef)" in message)
+    clock[0], naps[:] = 0.0, []
+
+    def late_nap(seconds: float) -> None:
+        nap(seconds + 1.0)
+        if len(naps) == 3:
+            online.release(control, holder)
+
+    c.refused(
+        "a writer that wakes after the end of its wait is refused and takes no lease",
+        online.acquire,
+        "held by another writer",
+        control,
+        "t5",
+        60_000,
+        lease_wait=25.0,
+        poll_seconds=10.0,
+        clock=lambda: clock[0],
+        sleep=late_nap,
+    )
+    c.check("the late writer slept three times and the lease stays free", len(naps) == 3 and server.lease_holder() is None)
+    online.acquire(control, holder, 60_000, lease_wait=0.0)
+    clock[0], naps[:] = 0.0, []
+    checks: list[str] = []
+
+    def job_deadline(phase: str) -> None:
+        checks.append(phase)
+        if len(checks) == 2:
+            raise ReadError(f"the job passed its 1800 s deadline before {phase}")
+
+    c.refused(
+        "the job deadline ends the lease wait",
+        online.acquire,
+        "deadline",
+        control,
+        "t6",
+        60_000,
+        lease_wait=1200.0,
+        poll_seconds=10.0,
+        deadline=job_deadline,
+        clock=lambda: clock[0],
+        sleep=nap,
+    )
+    c.check("the wait stopped at the second deadline check", naps == [10.0, 10.0] and server.lease_holder() == holder)
+    clock[0], naps[:] = 0.0, []
+
+    def release_on_first_nap(seconds: float) -> None:
+        nap(seconds)
+        if len(naps) == 1:
+            online.release(control, holder)
+
+    with mock.patch.object(online, "CLOCK", lambda: clock[0]), mock.patch.object(online, "SLEEP", release_on_first_nap):
+        with online.writer_lease({}, control=control, lease_wait=30.0, feature_run="features_0000a002"):
+            taken = str(server.lease_holder())
+        c.check("an apply waits through writer_lease and takes a released lease under its run", taken.endswith(":features_0000a002") and naps == [10.0])
+        online.acquire(control, holder, 60_000, lease_wait=0.0)
+        naps[:] = []
+        result = online.run_load(control, server.client(online.FEATURE_DB), plan_for(), Hooks(server, "v4"), deadline=never, lease_ms=60_000, lease_wait=30.0)
+        c.check("a load waits through run_load and finishes after the holder released", naps == [10.0] and server.marker().get("state") == "ready")
+        del result
     reset(server)
 
 
