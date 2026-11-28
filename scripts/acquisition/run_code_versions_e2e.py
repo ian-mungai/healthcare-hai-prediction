@@ -1,4 +1,5 @@
-"""Prove typed code-fingerprint records read as their mapping form and refuse malformed copies, and that each collector binds only the code it can run."""
+"""Prove typed code-fingerprint records read as their mapping form and refuse malformed copies, that the first 13 approved MMD versions are unchanged, and
+that each collector binds only the code it can run."""
 
 import argparse
 import copy
@@ -25,7 +26,11 @@ from scripts.acquisition import (
     reference_download_contract,
     wonder_export_contract,
 )
-from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, require
+from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, canonical_hash, require
+
+# The first 13 approved MMD code versions, normalized, hash to this digest. The MMD list has no archived predecessor, so this is the one check that a
+# well-formed edit of an old approved fingerprint fails; capture admission would then refuse the approved code.
+MMD_APPROVED_PREFIX = (13, "ecbbe2d9411edd62b67a13d674e80ca814aa0f8eee360e4262546a524f3a747f")
 
 
 def exercise() -> list[dict]:
@@ -33,6 +38,10 @@ def exercise() -> list[dict]:
     from scripts.acquisition.code_versions import read_code_versions
 
     cases = []
+    count, digest = MMD_APPROVED_PREFIX
+    approved = read_code_versions(REPO_ROOT / "config/acquisition/mmd_api_code_versions.json")
+    approved["versions"] = approved["versions"][:count]
+    cases.append({"name": "approved_prefix_mmd_api_code_versions.json", "passed": canonical_hash(approved) == digest})
     with tempfile.TemporaryDirectory(prefix="code_fingerprints_") as directory:
         path = Path(directory) / "versions.json"
         for source in sorted((REPO_ROOT / "config/acquisition").glob("*_code_versions.json")):
