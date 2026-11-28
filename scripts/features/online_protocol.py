@@ -20,6 +20,7 @@ import hashlib
 import importlib
 import re
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
@@ -36,6 +37,9 @@ PORT = 6379
 LEASE_KEY = "hai:fs:lease"
 MARKER_KEY = "hai:fs:marker"
 LEASE_MS = 3_900_000  # longer than the template's hard limit of 3,600 s
+# The six feature sets of one base run start together and share the one lease, so a writer waits for a held lease, bounded well below that limit.
+LEASE_WAIT_SECONDS = 1200.0
+LEASE_POLL_SECONDS = 10.0
 SOCKET_TIMEOUT = 5.0
 SERVING_TIMEOUT = 1.0
 MEMORY_SHARE = 0.60
@@ -201,11 +205,27 @@ def read_marker(control: RedisClient, marker_key: str = MARKER_KEY) -> dict[str,
     return {(k.decode() if isinstance(k, bytes) else str(k)): (v.decode() if isinstance(v, bytes) else str(v)) for k, v in raw.items()}
 
 
-def acquire(control: RedisClient, token: str, lease_ms: int = LEASE_MS, marker_key: str = MARKER_KEY) -> None:
-    """Take the lease at once or fail naming the feature run that the marker records (the holder)."""
-    if not call("lease acquire", lambda: control.set(LEASE_KEY, token, nx=True, px=lease_ms)):
-        holder = safe(read_marker(control, marker_key).get("feature_run_id", "none"))
-        raise OnlineError(f"the writer lease is held by another writer (marker feature run {holder})")
+def acquire(
+    control: RedisClient,
+    token: str,
+    lease_ms: int = LEASE_MS,
+    marker_key: str = MARKER_KEY,
+    *,
+    lease_wait: float = LEASE_WAIT_SECONDS,
+    poll_seconds: float = LEASE_POLL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Take the lease, trying again every ``poll_seconds`` while another writer holds it, for at most ``lease_wait`` seconds; then fail naming the feature
+    run that the marker records (the holder). A wait of 0 tries once. No sleep goes past the end of the wait."""
+    ends = clock() + lease_wait
+    while not call("lease acquire", lambda: control.set(LEASE_KEY, token, nx=True, px=lease_ms)):
+        left = ends - clock()
+        if left <= 0:
+            holder = safe(read_marker(control, marker_key).get("feature_run_id", "none"))
+            waited = f" after waiting {lease_wait:g} s" if lease_wait > 0 else ""
+            raise OnlineError(f"the writer lease is held by another writer (marker feature run {holder}){waited}")
+        sleep(min(poll_seconds, left))
 
 
 def release(control: RedisClient, token: str) -> bool:
@@ -214,11 +234,14 @@ def release(control: RedisClient, token: str) -> bool:
 
 
 @contextlib.contextmanager
-def writer_lease(environ: MutableMapping[str, str], *, control: RedisClient | None = None, lease_ms: int = LEASE_MS) -> Iterator[None]:
-    """The lease around ``feast apply``: take it at once or fail naming the holder; release it only if still ours (a failed release is reported)."""
+def writer_lease(
+    environ: MutableMapping[str, str], *, control: RedisClient | None = None, lease_ms: int = LEASE_MS, lease_wait: float = LEASE_WAIT_SECONDS
+) -> Iterator[None]:
+    """The lease around ``feast apply``: take it, waiting a bounded time while it is held, or fail naming the holder; release it only if still ours (a
+    failed release is reported)."""
     client = control if control is not None else connect(environ, CONTROL_DB)
     token = str(uuid.uuid4())
-    acquire(client, token, lease_ms)
+    acquire(client, token, lease_ms, lease_wait=lease_wait)
     try:
         yield
     finally:
@@ -288,6 +311,7 @@ def run_load(
     *,
     deadline: Callable[[str], None],
     lease_ms: int = LEASE_MS,
+    lease_wait: float = LEASE_WAIT_SECONDS,
     new_id: Callable[[], str] = lambda: str(uuid.uuid4()),
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     layout: Layout = DEFAULT_LAYOUT,
@@ -295,7 +319,7 @@ def run_load(
     """The writer protocol of design 4.3, steps 1 to 9. After a failure the marker stays ``loading`` (or absent) and the lease is released if still ours."""
     token, load_id = new_id(), new_id()
     deadline("the lease")
-    acquire(control, token, lease_ms, layout.marker_key)
+    acquire(control, token, lease_ms, layout.marker_key, lease_wait=lease_wait)
     try:
         deadline("the memory guard")
         memory_guard(control, plan)

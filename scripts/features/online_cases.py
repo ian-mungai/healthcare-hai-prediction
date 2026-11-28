@@ -361,7 +361,9 @@ def never(phase: str) -> None:
 
 
 def load(server: Any, hooks: Hooks, plan: online.LoadPlan | None = None, lease_ms: int = 60_000, deadline: Callable[[str], None] = never) -> online.LoadResult:
-    return online.run_load(server.client(online.CONTROL_DB), server.client(online.FEATURE_DB), plan or plan_for(), hooks, deadline=deadline, lease_ms=lease_ms)
+    """One load with no lease wait, so a held lease is refused at once (the bounded wait has its own checks in case E33)."""
+    control, features = server.client(online.CONTROL_DB), server.client(online.FEATURE_DB)
+    return online.run_load(control, features, plan or plan_for(), hooks, deadline=deadline, lease_ms=lease_ms, lease_wait=0.0)
 
 
 def reader(server: Any) -> serving.FeatureReader:
@@ -414,7 +416,14 @@ def model_set_load(server: Any, hooks: ModelSetHooks, set_hash: str = SET_HASH, 
     """One load of a model set the way ``feast_sets.online_loader`` runs it: the writer protocol with the set's layout."""
     layout = online.set_layout(feature_set)
     return online.run_load(
-        server.client(online.CONTROL_DB), server.client(layout.feature_db), plan_for(schema=set_hash), hooks, deadline=never, lease_ms=60_000, layout=layout
+        server.client(online.CONTROL_DB),
+        server.client(layout.feature_db),
+        plan_for(schema=set_hash),
+        hooks,
+        deadline=never,
+        lease_ms=60_000,
+        lease_wait=0.0,
+        layout=layout,
     )
 
 
@@ -872,14 +881,14 @@ def case_e25(c: Checker, make: Callable[[], Any]) -> None:
     def apply_during(index: int) -> None:
         if index == 0:
             try:
-                with online.writer_lease({}, control=server.client(online.CONTROL_DB)):
+                with online.writer_lease({}, control=server.client(online.CONTROL_DB), lease_wait=0.0):
                     pass
             except ReadError as error:
                 refused_apply.append(str(error))
 
     load(server, Hooks(server, "second", written=apply_during))
     c.check("an apply is refused while a load holds the lease", len(refused_apply) == 1 and "held by another writer" in refused_apply[0])
-    with online.writer_lease({}, control=server.client(online.CONTROL_DB)):
+    with online.writer_lease({}, control=server.client(online.CONTROL_DB), lease_wait=0.0):
         c.refused("a load is refused while an apply holds the lease", load, "held by another writer", server, Hooks(server, "third"))
     c.check("the apply's lease is released at exit", server.lease_holder() is None)
     expired: list[str] = []
@@ -1052,11 +1061,45 @@ def case_e33(c: Checker, make: Callable[[], Any]) -> None:
     c.check("a stalled marker read is 503 within the serving timeout", outcome(server) == "503")
     server.unstall()
     load(server, Hooks(server, "v3"))
-    online.acquire(server.client(online.CONTROL_DB), "t0", 60_000)
+    control = server.client(online.CONTROL_DB)
+    online.acquire(control, "t0", 60_000, lease_wait=0.0)
     before = len(getattr(server, "log", []))
-    c.refused("a lease held by another writer is refused at once", online.acquire, "held by another writer", server.client(online.CONTROL_DB), "t1")
+    c.refused("with no wait, a lease held by another writer is refused at once", online.acquire, "held by another writer", control, "t1", lease_wait=0.0)
     sets = getattr(server, "log", [])[before:].count("SET")
-    c.check("the refusal used one SET and no retry", server.kind != "fake" or sets == 1)
+    c.check("the refusal with no wait used one SET and no retry", server.kind != "fake" or sets == 1)
+    c.check("the default lease wait is bounded and shorter than the template's hard limit of 3,600 s", 0 < online.LEASE_WAIT_SECONDS < 3600)
+    clock = [0.0]
+    naps: list[float] = []
+
+    def nap(seconds: float) -> None:
+        naps.append(seconds)
+        clock[0] += seconds
+
+    def nap_then_release(seconds: float) -> None:
+        nap(seconds)
+        if len(naps) == 2:
+            online.release(control, "t0")
+
+    online.acquire(control, "t2", 60_000, lease_wait=30.0, poll_seconds=10.0, clock=lambda: clock[0], sleep=nap_then_release)
+    c.check("a waiting writer takes the lease once its holder releases it", server.lease_holder() == "t2" and naps == [10.0, 10.0])
+    online.release(control, "t2")
+    online.acquire(control, "t0", 60_000, lease_wait=0.0)
+    clock[0], naps[:] = 0.0, []
+    message = c.refused(
+        "a lease still held after the bounded wait is refused naming the holder's feature run",
+        online.acquire,
+        "held by another writer",
+        control,
+        "t3",
+        60_000,
+        lease_wait=25.0,
+        poll_seconds=10.0,
+        clock=lambda: clock[0],
+        sleep=nap,
+    )
+    c.check("the refusal after the wait names the wait and never sleeps past the bound", "after waiting 25 s" in message and naps == [10.0, 10.0, 5.0])
+    c.check("the refused writer took no lease", server.lease_holder() == "t0")
+    online.release(control, "t0")
     reset(server)
 
 
@@ -1286,7 +1329,14 @@ def set_load(server: Any, feature_set: str, version: str) -> online.LoadResult:
     layout = online.set_layout(feature_set)
     hooks = SetHooks(server, version, layout)
     return online.run_load(
-        server.client(online.CONTROL_DB), server.client(layout.feature_db), plan_for(run=RUN_A), hooks, deadline=never, lease_ms=60_000, layout=layout
+        server.client(online.CONTROL_DB),
+        server.client(layout.feature_db),
+        plan_for(run=RUN_A),
+        hooks,
+        deadline=never,
+        lease_ms=60_000,
+        lease_wait=0.0,
+        layout=layout,
     )
 
 
@@ -1335,7 +1385,7 @@ def case_e34(c: Checker, make: Callable[[], Any]) -> None:
 
 def refused_while_held(server: Any) -> bool:
     holder_id = "holder"
-    online.acquire(server.client(online.CONTROL_DB), holder_id, 60_000)
+    online.acquire(server.client(online.CONTROL_DB), holder_id, 60_000, lease_wait=0.0)
     try:
         set_load(server, "m4", "v4")
     except online.OnlineError as error:
