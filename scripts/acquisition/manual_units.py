@@ -240,6 +240,8 @@ class Context:
     handlers: tuple[urllib.request.BaseHandler, ...] = field(default_factory=lambda: (transport.PublicHTTPSHandler(),))
     scopes: Scopes = field(default_factory=Scopes)
     seed: Path | None = None
+    # A lane's fixed share of the scratch volume's free space; None for a run that has the volume to itself.
+    disk_share: int | None = None
     on_request: Callable[[], None] | None = None
     limits: transport.Limits = field(default_factory=transport.Limits)
     requests: int = 0
@@ -534,6 +536,13 @@ def download_unit(unit: dict, spec: dict, mode: str, name: str, context: Context
     return (files, None, result.http_status) if files is not None else (None, "contract_failed", result.http_status)
 
 
+def admitted_free(folder: Path, share: int | None) -> int:
+    """The free disk a unit may count on: the volume's free space, and for a lane no more than its fixed share, so lanes that admit units at once never admit
+    more than the volume held when they started."""
+    free = shutil.disk_usage(folder).free
+    return free if share is None else min(free, share)
+
+
 def is_seeded(mode: str, context: Context) -> bool:
     """True when this unit takes its original from the seed folder: the run has one and the unit's derived file is rebuilt from its original."""
     return context.seed is not None and mode in manual_content.REBUILT_MODES
@@ -559,7 +568,7 @@ def seed_only_unit(unit: dict, spec: dict, mode: str, name: str, context: Contex
     # The space is admitted before the file is copied or expanded: its copy, the copy the capture path links, the expansion its directory declares and the
     # headroom.
     needed = manual_content.required_space(original.stat().st_size, manual_content.declared_expansion(original, mode))
-    if shutil.disk_usage(folder).free <= needed:
+    if admitted_free(folder, context.disk_share) <= needed:
         return None, "not_enough_disk_space"
     staged_original = folder / name
     shutil.copyfile(original, staged_original)

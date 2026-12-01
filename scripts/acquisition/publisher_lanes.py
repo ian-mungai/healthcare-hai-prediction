@@ -3,10 +3,18 @@
 The queue's active units are split by source, so every unit of a source is in one lane and its request spacing, pauses and cooldowns are those of one run. MMD
 and ACS, the two sources with the most download time, each have a lane of their own, and every other source is in ``other``. A source with a unit that the
 manual unit handler serves is also in ``other``, because the handler spaces its requests and reads robots.txt within one process. Each lane is a child process
-of this module that runs capture mode over its sources (``capture_mode.capture_run``) in its own scratch folder, with its share of the run's byte cap. It
-stores no run record or run state: it writes both to its result file, and its log lines reach the job log while it runs. When every lane ended, the job merges
-the records and states in queue order and stores them (``capture_mode.store_run``). A lane that fails or passes the job deadline fails the job with the lane
-named and no run record is stored. The remaining lanes still finish, and their completion records stand, so a retry downloads only the units without one.
+of this module that runs capture mode over its sources (``capture_mode.capture_run``) in its own scratch folder, with its share of the run's byte cap and of the
+scratch volume's free space. It stores no run record or run state: it writes both to its result file, and its log lines reach the job log while it runs. When
+every lane ended, the job merges the records and states in queue order and stores them (``capture_mode.store_run``).
+
+Every lane ends by one cutoff on the monotonic clock, set when the job starts the capture: no lane starts after it, and one that reaches it is stopped. A lane
+ends with the job: an interrupt or SIGTERM of the job stops every lane, and a lane whose job is gone ends itself, which covers a SIGKILL. A lane's log holds its
+own JSON lines only, so no text of an exception or of a library, which could hold what a provider sent, reaches a log.
+
+A lane that fails or passes the cutoff fails the job with the lane named. The other lanes still finish. The job first stores the run record with ``status``
+``failed`` and ``failed_lanes``: each unit that a failed lane finished keeps its outcome, from the lane's progress file, and each other unit of that lane is
+listed as not attempted. A retry of that run captures those units, and a new run skips every unit with a verified completion record. A failed lane's requests,
+bytes and writes are unknown, so the record's counts of them cover the other lanes.
 """
 
 from __future__ import annotations
@@ -14,16 +22,22 @@ from __future__ import annotations
 import json
 import os
 import resource
+import shutil
+import signal
 import sys
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
+from scripts import phase_failure
 from scripts.acquisition import capture_mode, redownload, stored_mirror, task_role, transport
 from scripts.process import LaunchPool, TimeoutExpired, run_command
 
@@ -37,12 +51,15 @@ DEADLINE_SECONDS = 86400
 # The time the job keeps before its deadline, to stop a lane and name it before the container's deadline program stops the whole job.
 DEADLINE_MARGIN = 120
 TAIL_SECONDS = 1.0
+# How often a lane looks whether the job that started it is still its parent.
+PARENT_CHECK_SECONDS = 0.2
 # The fields the manual unit handler adds to a run record.
 MANUAL_FIELDS = ("stale_units", "missing_units", "robots", "manual_counts", "manual_http_requests", "manual_bytes_downloaded")
 # The unit lists that hold unit keys or source IDs, which a run sorts; each other list is in queue order, the manual handler's units first.
 SORTED_LISTS = frozenset({"skipped_complete", "skipped_recent_stale", "paused_sources"})
 
-# Runs one lane's specification within a number of seconds and returns its exit status; past the bound it raises ``TimeoutExpired``.
+# Runs one lane's specification until a cutoff of the monotonic clock and returns its exit status. It raises ``LaneNotStarted`` when asked at or after the
+# cutoff and ``TimeoutExpired`` when the lane reaches it.
 LaneRunner = Callable[[Path, Mapping[str, str], float], int]
 
 
@@ -52,15 +69,20 @@ class LaneError(ValueError):
     failure_codes = ("step_failed",)
 
 
+class LaneNotStarted(Exception):
+    """The cutoff had passed before the lane's process could start, so none started."""
+
+
 @dataclass(frozen=True)
 class Job:
-    """One lane to run: its name and sources, how many active units it has, and its specification, log and result files."""
+    """One lane to run: its name and sources, how many active units it has, and its specification, log, progress and result files."""
 
     name: str
     sources: tuple[str, ...]
     units: int
     spec: Path
     log: Path
+    progress: Path
     result: Path
 
 
@@ -93,26 +115,30 @@ def byte_caps(units: Sequence[dict], lanes: Mapping[str, tuple[str, ...]], cap: 
     return {name: cap * size // total for name, size in recorded.items()}
 
 
-def lane_seconds(environment: Mapping[str, str], now: float) -> float:
-    """The time every lane has: what is left before the job deadline less the margin, or the job's whole deadline when the environment names none."""
+def lane_cutoff(environment: Mapping[str, str], wall: float, monotonic: float) -> float:
+    """The time of the monotonic clock by which every lane ends: what is left before the job deadline less the margin, or the job's whole deadline when the
+    environment names none. WALL and MONOTONIC are the two clocks' readings now."""
     text = environment.get(DEADLINE_VARIABLE, "")
     if not text:
-        return DEADLINE_SECONDS
+        return monotonic + DEADLINE_SECONDS
     try:
         deadline = float(text)
     except ValueError:
         raise LaneError(f"{DEADLINE_VARIABLE} is not epoch seconds.") from None
-    left = deadline - now - DEADLINE_MARGIN
+    left = deadline - wall - DEADLINE_MARGIN
     if not left > 0:
         raise LaneError(f"The job deadline leaves no time to run a lane: {DEADLINE_MARGIN} s of it are kept to stop the lanes.")
-    return left
+    return monotonic + left
 
 
 def write_jobs(run: capture_mode.CaptureRun, units: Sequence[dict], lanes: Mapping[str, tuple[str, ...]]) -> list[Job]:
-    """Write each lane's specification and remove the log and result an earlier attempt in this workspace left."""
+    """Write each lane's specification and remove the log, progress and result an earlier attempt in this workspace left. Each lane gets its share of the byte
+    cap and an equal, fixed share of the scratch volume's free space as it is now, so the lanes together never pass the cap or admit more than the volume
+    holds."""
     folder = run.scratch / "lanes"
     folder.mkdir(parents=True, exist_ok=True)
     caps = byte_caps(units, lanes, run.byte_cap)
+    disk_share = shutil.disk_usage(folder).free // len(lanes)
     jobs = []
     for name, sources in lanes.items():
         job = Job(
@@ -121,11 +147,14 @@ def write_jobs(run: capture_mode.CaptureRun, units: Sequence[dict], lanes: Mappi
             sum(unit["source_id"] in sources for unit in active_units(units)),
             folder / f"{name}.spec.json",
             folder / f"{name}.log",
+            folder / f"{name}.progress.json",
             folder / f"{name}.result.json",
         )
-        job.log.unlink(missing_ok=True)
-        job.result.unlink(missing_ok=True)
+        for left in (job.log, job.progress, job.result):
+            left.unlink(missing_ok=True)
         document = {
+            "lane": name,
+            "parent": os.getpid(),
             "sources": list(sources),
             "queue": str(run.queue_path),
             "specs": str(run.specs_path),
@@ -139,10 +168,12 @@ def write_jobs(run: capture_mode.CaptureRun, units: Sequence[dict], lanes: Mappi
             "recheck": run.recheck,
             "recheck_units": sorted(run.recheck_units),
             "byte_cap": caps[name],
+            "disk_share": disk_share,
             "stale_retry_seconds": run.stale_retry.total_seconds(),
             "keys": run.task_keys is not None,
             "scratch": str(run.scratch / f"lane_{name}"),
             "log": str(job.log),
+            "progress": str(job.progress),
             "result": str(job.result),
         }
         job.spec.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
@@ -172,34 +203,62 @@ class LogTail:
         sys.stdout.flush()
 
 
-def run_lane_process(spec: Path, environment: Mapping[str, str], seconds: float) -> int:
-    """One lane as a child Python process in the code root. The lane writes to its log file once it starts, so only what it wrote before that, an import error
-    for one, comes back here. At the bound the launcher stops the lane's processes and raises ``TimeoutExpired``."""
+def run_lane_process(spec: Path, environment: Mapping[str, str], cutoff: float) -> int:
+    """One lane as a child Python process in the code root, which may run until the cutoff, a time of the monotonic clock. Asked at or after it, no process
+    starts. At the cutoff the launcher stops the lane's processes and raises ``TimeoutExpired``. What a lane wrote before it opened its log comes back here, and
+    only its size is logged, because it may hold anything."""
+    seconds = cutoff - time.monotonic()
+    if not seconds > 0:
+        raise LaneNotStarted
     ended = run_command(sys.executable, ["-m", LANE_MODULE, str(spec)], cwd=Path.cwd(), env={**os.environ, **environment}, timeout=seconds, errors="replace")
-    sys.stdout.write(ended.stdout + ended.stderr)
-    sys.stdout.flush()
+    if written := ended.stdout + ended.stderr:
+        log_line({"capture_lane": spec.name.removesuffix(".spec.json"), "withheld_startup_output_bytes": len(written.encode())})
     return ended.returncode
 
 
-def failure_of(ended: Future[int], job: Job, seconds: float) -> str | None:
-    """Why a lane that ended did not finish, or None when it left its result."""
+def failure_of(ended: Future[int], job: Job, allowed: float) -> str | None:
+    """Why a lane that ended did not finish, or None when it left its result. ``allowed`` is the time that was left to the cutoff when the lanes started."""
     try:
         status = ended.result()
+    except LaneNotStarted:
+        return "was not started: the job deadline cutoff had passed"
     except TimeoutExpired:
-        return f"passed its deadline of {seconds:.0f} s"
+        return f"passed its deadline of {allowed:.0f} s"
     if status:
         return f"exited with status {status}"
     return None if job.result.is_file() else "ended without a result"
 
 
-def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, str], seconds: float, emit: Callable[[dict], None]) -> list[str]:
-    """Run every lane at once, forward their logs while they run and report each as it ends. Returns what is wrong with the lanes that did not finish."""
-    failures: list[str] = []
+@contextmanager
+def stopping_on_sigterm(pool: LaunchPool) -> Iterator[None]:
+    """Give SIGTERM the effect of an interrupt on POOL, which handles SIGINT only: the first one cancels it, so each lane's session is stopped, and later ones
+    are held. Leave this after the pool: SIGTERM is then delivered again to the handler this replaced, whose default ends the process. A lane runs outside the
+    job's process group, so a signal to that group reaches no lane."""
+    received: list[int] = []
+
+    def terminate(number: int, frame: FrameType | None) -> None:
+        received.append(number)
+        pool.interrupted(number, frame)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+        if received:
+            signal.raise_signal(signal.SIGTERM)
+
+
+def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, str], cutoff: float, emit: Callable[[dict], None]) -> dict[str, str]:
+    """Run every lane at once until the cutoff, forward their logs while they run and report each as it ends. Returns, in lane order, what is wrong with each
+    lane that did not finish. An interrupt or SIGTERM of the job stops every lane."""
+    failures: dict[str, str] = {}
     tails = {job.name: LogTail(job.log) for job in jobs}
     began = time.monotonic()
-    with LaunchPool(max_workers=len(jobs)) as pool:
-        # Each runner is bounded by ``seconds``, so every future ends and this loop with it.
-        pending = {pool.submit(runner, job.spec, environment, seconds): job for job in jobs}
+    pool = LaunchPool(max_workers=len(jobs))
+    with stopping_on_sigterm(pool), pool:
+        # Each runner ends at the cutoff, so every future ends and this loop with it.
+        pending = {pool.submit(runner, job.spec, environment, cutoff): job for job in jobs}
         while pending:
             ended, _ = wait(pending, timeout=TAIL_SECONDS, return_when=FIRST_COMPLETED)
             for tail in tails.values():
@@ -207,7 +266,7 @@ def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, 
             for future in ended:
                 job = pending.pop(future)
                 tails[job.name].forward(final=True)
-                reason = failure_of(future, job, seconds)
+                reason = failure_of(future, job, cutoff - began)
                 memory = None if reason else json.loads(job.result.read_text(encoding="utf-8"))["peak_memory_bytes"]
                 emit(
                     {
@@ -221,8 +280,8 @@ def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, 
                     | ({"reason": reason} if reason else {})
                 )
                 if reason:
-                    failures.append(f"lane {job.name} {reason}")
-    return failures
+                    failures[job.name] = reason
+    return {job.name: failures[job.name] for job in jobs if job.name in failures}
 
 
 def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_utc: str, finished_at_utc: str) -> tuple[dict, dict]:
@@ -259,23 +318,36 @@ def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_
 
 
 def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: Callable[[dict], None], runner: LaneRunner) -> dict[str, Any]:
-    """Capture the whole queue in source lanes, then store and return the one run record of the run."""
-    units, _, _ = capture_mode.preflight(run)
+    """Capture the whole queue in source lanes, then store and return the one run record of the run. When a lane does not finish, the record is stored with the
+    status ``failed`` and the job fails with the lanes named."""
+    cutoff = lane_cutoff(environment, time.time(), time.monotonic())
+    units, specs, queue_sha256 = capture_mode.preflight(run)
     lanes = split(units)
     if not lanes:
         raise LaneError("The queue holds no active unit.")
-    seconds = lane_seconds(environment, time.time())
     started = run.clock()
     jobs = write_jobs(run, units, lanes)
-    failures = run_jobs(jobs, runner, environment, seconds, emit)
+    failures = run_jobs(jobs, runner, environment, cutoff, emit)
+    parts = []
+    for job in jobs:
+        if job.name in failures:
+            progress = json.loads(job.progress.read_text(encoding="utf-8")) if job.progress.is_file() else {}
+            lane = replace(run, sources=frozenset(job.sources))
+            parts.append(capture_mode.unfinished_run(lane, units, specs, queue_sha256, progress, started))
+        else:
+            found = json.loads(job.result.read_text(encoding="utf-8"))
+            parts.append((found["record"], found["state"]))
+    record, state = merge(parts, units, started.isoformat(), run.clock().isoformat())
     if failures:
+        record |= {"status": "failed", "failed_lanes": [{"lane": name, "reason": reason} for name, reason in failures.items()]}
+    stored = capture_mode.store_run(run, record, state)
+    if failures:
+        named = "; ".join(f"lane {name} {reason}" for name, reason in failures.items())
         raise LaneError(
-            f"The capture run stopped: {'; '.join(failures)}. No run record was stored; a retry downloads only the units that have no verified "
-            "completion record."
+            f"The capture run stopped: {named}. Its run record is stored with the status failed and these lanes named, and lists each unit they left without "
+            "an outcome as not attempted, so a retry of the run captures those units. A new run skips every unit with a verified completion record."
         )
-    results = [json.loads(job.result.read_text(encoding="utf-8")) for job in jobs]
-    record, state = merge([(found["record"], found["state"]) for found in results], units, started.isoformat(), run.clock().isoformat())
-    return capture_mode.store_run(run, record, state)
+    return stored
 
 
 def peak_memory_bytes() -> int:
@@ -291,6 +363,17 @@ def peak_memory_bytes() -> int:
     return int(used) if sys.platform == "darwin" else int(used) * 1024
 
 
+def write_document(path: Path, document: Mapping[str, Any]) -> None:
+    """Write a JSON file whole: a reader sees the earlier content or the new one."""
+    written = path.with_name(path.name + ".part")
+    written.write_text(json.dumps(document), encoding="utf-8")
+    written.replace(path)
+
+
+def note_lane_progress(path: Path, done: Mapping[str, list], outside: Mapping[str, list]) -> None:
+    write_document(path, {"done": done, "outside": outside})
+
+
 def run_lane(
     spec_path: Path,
     environment: Mapping[str, str],
@@ -298,7 +381,7 @@ def run_lane(
     opener: transport.ReviewedTransport | None,
     log: Callable[[dict], None],
 ) -> None:
-    """Capture the units of one lane's sources and write the lane's run record, run state and peak memory to its result file."""
+    """Capture the units of one lane's sources and note its progress as it goes, then write its run record, run state and peak memory to its result file."""
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     run = capture_mode.CaptureRun(
         queue_path=Path(spec["queue"]),
@@ -318,25 +401,48 @@ def run_lane(
         recheck_units=frozenset(spec["recheck_units"]),
         sources=frozenset(spec["sources"]),
         byte_cap=spec["byte_cap"],
+        disk_share=spec["disk_share"],
+        progress=partial(note_lane_progress, Path(spec["progress"])),
         stale_retry=timedelta(seconds=spec["stale_retry_seconds"]),
         log=log,
     )
     record, state = capture_mode.capture_run(run)
-    result = Path(spec["result"])
-    written = result.with_name(result.name + ".part")
-    written.write_text(json.dumps({"record": record, "state": state, "peak_memory_bytes": peak_memory_bytes()}), encoding="utf-8")
-    written.replace(result)
+    write_document(Path(spec["result"]), {"record": record, "state": state, "peak_memory_bytes": peak_memory_bytes()})
+
+
+def end_with_parent(parent: int) -> None:
+    """End this process as soon as the process PARENT is no longer its parent, so a job that is killed leaves no lane that would go on sending requests. It
+    looks before it returns, so a lane whose job is already gone does nothing, and then at every ``PARENT_CHECK_SECONDS``."""
+
+    def end_if_gone() -> None:
+        if os.getppid() != parent:
+            os._exit(1)
+
+    def watch() -> None:
+        while True:
+            time.sleep(PARENT_CHECK_SECONDS)
+            end_if_gone()
+
+    end_if_gone()
+    threading.Thread(target=watch, name="parent_watch", daemon=True).start()
 
 
 def main() -> None:
-    """The lane process: from its first line on, everything it writes goes to its log file, which the job forwards."""
+    """The lane process. Its own JSON lines go to its log file, which the job forwards, and its standard error goes nowhere: the text of an exception or of a
+    library's warning can hold what a provider sent. A lane that fails writes its name and the fixed codes of its failure."""
     spec_path = Path(sys.argv[1])
-    with Path(json.loads(spec_path.read_text(encoding="utf-8"))["log"]).open("a", encoding="utf-8") as handle:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.dup2(handle.fileno(), sys.stdout.fileno())
-        os.dup2(handle.fileno(), sys.stderr.fileno())
-    run_lane(spec_path, os.environ, stored_mirror.default_client, None, log_line)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    with Path(spec["log"]).open("a", encoding="utf-8") as log, Path(os.devnull).open("w", encoding="utf-8") as nowhere:
+        os.dup2(log.fileno(), sys.stdout.fileno())
+        os.dup2(nowhere.fileno(), sys.stderr.fileno())
+    end_with_parent(spec["parent"])
+    try:
+        run_lane(spec_path, os.environ, stored_mirror.default_client, None, log_line)
+    except BaseException as error:
+        log_line({"capture_lane": spec["lane"], "error_codes": phase_failure.record_for("ingest", error)["codes"]})
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

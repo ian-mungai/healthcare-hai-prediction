@@ -498,7 +498,7 @@ def test_the_byte_cap_refuses_a_response_the_tables_transport_reads(monkeypatch:
     result = host.run(world, byte_cap=5000)
     check([item["reason"] for item in result["units"]["failed"]] == ["byte_cap_exceeded"], f"{result['units']}")
     check(len(host.sent) == 1 and result["counters"]["http_requests"] == 1, f"one request was sent and counted: {host.sent}")
-    check(result["counters"]["bytes_downloaded"] > 0 and not world.records(), "the bytes read are counted and no record is written")
+    check(0 < result["counters"]["bytes_downloaded"] <= 5000 and not world.records(), f"no byte past the cap is read: {result['counters']}")
 
 
 def test_skipping_only_the_tables_transport_in_the_observer_loses_its_sends(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

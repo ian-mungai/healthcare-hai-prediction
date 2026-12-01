@@ -30,6 +30,7 @@ from scripts.acquisition import capture_mode, collection_layout, host_inputs, ma
 from scripts.acquisition import completion_record as record
 from scripts.acquisition import redownload_route as route
 from scripts.acquisition.tests.test_ahrq_manual_units import BASE, BODIES, XLSX_NAME, plan_of
+from scripts.acquisition.tests.test_capture_mode import csv_body, spec_of, unit_of
 from scripts.acquisition.tests.test_publisher_host_run import RUN_ID, Host, inline_lanes
 from scripts.acquisition.tests.test_task_owners import opener
 from tests.support import check
@@ -520,6 +521,40 @@ def test_the_capture_path_admits_the_expansion_of_an_archive_it_stores(tmp_path:
         manual.run(monkeypatch)
     run = manual.run_record()
     check([item["reason"] for item in run["units"]["failed"]] == ["not_enough_disk_space"], f"the unit failed with a fixed reason: {run['units']['failed']}")
+
+
+def add_a_unit_of_another_lane(manual: ManualHost) -> None:
+    """An MMD file unit, which runs in a lane of its own beside the lane of the archive units."""
+    unit = unit_of("m.csv", "MMD")
+    spec = spec_of("m.csv")
+    specs = json.loads((manual.bundle / "capture_specs.json").read_text(encoding="utf-8"))["specs"]
+    manual.world.units.append(unit)
+    manual.world.bodies[unit["url"]] = csv_body(7)
+    manual.world.write_inputs(specs | {unit["snapshot_id"]: spec | {"receipt_template": spec["receipt_template"] | {"source_id": "MMD"}}})
+    (manual.bundle / "hosts.json").replace(manual.bundle / "publisher_hosts_scope.json")
+    manual.write_manifest()
+    manual.write_release()
+    manual.relock()
+
+
+def test_a_lane_stages_a_seed_archive_only_into_its_share_of_the_free_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The free space holds the archive's staged copy and its expansion once, but not in one of the two lanes' halves: the other lane may take the rest."""
+    manual, size, _ = admission_of_one_archive(monkeypatch, tmp_path)
+    add_a_unit_of_another_lane(manual)
+    free_space(monkeypatch, 2 * size + PADDING + 2**30 + 2**20)
+    copied: list[tuple[Any, ...]] = []
+    real_copy = shutil.copyfile
+
+    def noting_copy(*arguments: Any, **options: Any) -> Any:
+        copied.append(arguments)
+        return real_copy(*arguments, **options)
+
+    monkeypatch.setattr(shutil, "copyfile", noting_copy)
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        manual.run(monkeypatch)
+    run = manual.run_record()
+    check([item["reason"] for item in run["missing_units"]] == ["not_enough_disk_space"], f"refused before the copy: {run['missing_units']}")
+    check(not [pair for pair in copied if str(manual.units[0][2]) in str(pair)], f"the seed file was not copied: {copied}")
 
 
 def test_a_disk_that_fills_while_a_seed_file_is_staged_is_a_recorded_unit_outcome_and_not_an_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

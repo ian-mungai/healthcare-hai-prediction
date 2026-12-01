@@ -22,6 +22,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from botocore.exceptions import ClientError
+
 from scripts.acquisition import stored_mirror, transport
 from scripts.acquisition.run_cms_owners_e2e import Response
 from scripts.acquisition.tests.test_capture_mode import Bucket, Crash
@@ -29,6 +31,8 @@ from scripts.acquisition.tests.test_task_keys import TASK_IDENTITY
 from scripts.acquisition.tests.test_task_owners import Answer
 
 STATE, GUARD, CONTROL, ASKED, BARRIER = "bucket.json", "bucket.lock", "control.json", "asked.jsonl", "barrier"
+# Every process the stand-ins were installed in: each lane that started, whatever it did next. And each identity call a lane made, its first call of AWS.
+STARTED, IDENTITIES = "started.jsonl", "identities.jsonl"
 BARRIER_SECONDS = 60.0
 HANG_SECONDS = 600.0
 
@@ -112,7 +116,8 @@ class SharedBucket(Bucket):
 
 class SharedPublisher(urllib.request.HTTPSHandler):
     """The publisher of the lanes. It notes each request with the lane and process that sent it, holds each lane's first request until ``barrier`` lanes have
-    sent theirs (so lanes that did not run at once fail), never answers ``hang_url`` and answers ``rate_limit_url`` with HTTP 429."""
+    sent theirs (so lanes that did not run at once fail), never answers ``hang_url`` and answers ``rate_limit_url`` with HTTP 429. With ``stderr_noise`` it
+    writes that text on standard error at each request, as a library warning that holds a provider's text would."""
 
     def __init__(self, folder: Path) -> None:
         super().__init__()
@@ -122,6 +127,9 @@ class SharedPublisher(urllib.request.HTTPSHandler):
         url, planted = request.full_url, control(self.folder)
         with (self.folder / ASKED).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"lane": lane_name(), "pid": os.getpid(), "url": url}) + "\n")
+        if planted.get("stderr_noise"):
+            sys.stderr.write(planted["stderr_noise"] + "\n")
+            sys.stderr.flush()
         self.wait_for_the_other_lanes(planted.get("barrier", 0))
         if url == planted.get("hang_url"):
             time.sleep(HANG_SECONDS)
@@ -157,12 +165,24 @@ class SharedCloud:
         return self if service == "sts" else self.bucket
 
     def get_caller_identity(self) -> dict:
+        """The task's identity, noted with the lane that asked, or a provider failure with ``identity_error``'s message for the lane it names."""
+        with (self.bucket.folder / IDENTITIES).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"lane": lane_name()}) + "\n")
+        planted = control(self.bucket.folder).get("identity_error", {})
+        if planted and planted["lane"] == lane_name():
+            raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": planted["message"]}}, "GetCallerIdentity")
         return TASK_IDENTITY
 
 
 def install(folder: str) -> None:
-    """Replace the lane's AWS client factory and HTTPS handler with the shared stand-ins. Nothing else of the lane changes."""
+    """Replace the lane's AWS client factory and HTTPS handler with the shared stand-ins. Nothing else of the lane changes. It notes the process, and with
+    ``startup_noise`` writes that text on standard error before the lane opens its log."""
     shared = Path(folder)
+    with (shared / STARTED).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"pid": os.getpid()}) + "\n")
+    if noise := control(shared).get("startup_noise"):
+        sys.stderr.write(noise + "\n")
+        sys.stderr.flush()
     cloud = SharedCloud(SharedBucket(shared))
     vars(stored_mirror)["default_client"] = cloud.factory
     vars(transport)["PublicHTTPSHandler"] = partial(SharedPublisher, shared)

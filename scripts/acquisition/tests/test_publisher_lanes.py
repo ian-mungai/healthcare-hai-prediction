@@ -8,11 +8,15 @@ leaves the machine. Each run of this module writes its lane lines, peak memory i
 from __future__ import annotations
 
 import base64
+import contextlib
+import dataclasses
 import json
 import os
 import platform
+import signal
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,9 +28,10 @@ from scripts.acquisition import completion_record as record
 from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.acquisition.tests import lane_stand_ins
 from scripts.acquisition.tests.test_capture_mode import World, csv_body, spec_of, unit_of
+from scripts.acquisition.tests.test_manual_host_run import free_space
 from scripts.acquisition.tests.test_publisher_host_run import RUN_ID, Host
 from scripts.acquisition.tests.test_task_owners import opener, storage
-from scripts.process import run_command
+from scripts.process import SESSION_VARIABLE, run_command, start
 from tests.support import check
 
 QUEUE = Path("config/acquisition/baseline_run/queue.json")
@@ -41,6 +46,12 @@ UNITS = [
 ]
 SOURCES_OF_LANE = {"mmd": {"MMD"}, "acs": {"ACS"}, "other": {"CMS_HCRIS_PUF", "CMS_GV"}}
 SECOND_RUN = "ingestion_0a1b2c3e"
+MONTHLY_RUN = "ingestion_1a2b3c4d"
+# Six units that record 100 bytes each and send 289: the case of a run whose lanes read past the cap together.
+LARGE_BODY = b"id,value\n" + b"1,2\n" * 70
+# What one synthetic unit needs free: twice its recorded 100 bytes and the 1 GiB of headroom.
+UNIT_NEED = 2 * 100 + 2**30
+MARKER = "synthetic-provider-value-4c1d"
 EVIDENCE: dict[str, Any] = {"cases": {}}
 
 
@@ -124,6 +135,13 @@ class LaneHost(Host):
         bodies = {url: base64.b64encode(body).decode() for url, body in self.world.bodies.items()}
         (self.shared / lane_stand_ins.CONTROL).write_text(json.dumps({"bodies": bodies} | faults), encoding="utf-8")
         (self.shared / lane_stand_ins.ASKED).unlink(missing_ok=True)
+        (self.shared / lane_stand_ins.STARTED).unlink(missing_ok=True)
+        (self.shared / lane_stand_ins.IDENTITIES).unlink(missing_ok=True)
+
+    def started(self) -> set[int]:
+        """The processes the stand-ins were installed in since the last plant."""
+        path = self.shared / lane_stand_ins.STARTED
+        return {json.loads(line)["pid"] for line in path.read_text(encoding="utf-8").splitlines()} if path.is_file() else set()
 
     def job(self, run_id: str = RUN_ID, **changes: str) -> None:
         self.monkeypatch.chdir(self.code)
@@ -148,8 +166,18 @@ class LaneHost(Host):
         return self.stored(record.run_record_key("raw/", run_id))
 
     def unit_key(self, name: str) -> str:
-        index = next(number for number, (found, _) in enumerate(UNITS) if found == name)
-        return self.world.unit_key(index)
+        return self.world.unit_key(unit_number(name))
+
+    def snapshots(self, *names: str) -> list[str]:
+        return [self.world.units[unit_number(name)]["snapshot_id"] for name in names]
+
+
+def unit_number(name: str) -> int:
+    return next(number for number, (found, _) in enumerate(UNITS) if found == name)
+
+
+def snapshots_of(entries: list[dict[str, Any]]) -> list[str]:
+    return [item["snapshot_id"] for item in entries]
 
 
 @pytest.fixture
@@ -266,7 +294,7 @@ def test_a_rerun_of_a_complete_root_sends_no_request_from_any_lane(lanes: LaneHo
     keep("rerun_of_a_complete_root", lane_lines(capfd.readouterr().out))
 
 
-def test_a_failed_lane_fails_the_run_by_name_and_a_retry_downloads_only_its_unfinished_unit(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
+def test_a_failed_lane_fails_the_run_by_name_and_a_new_run_downloads_only_its_unfinished_unit(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
     """The ACS lane dies after it stored its second unit's objects and before that unit's completion record; the other lanes finish."""
     dying = lanes.unit_key("acs_2.csv")
     lanes.plant(crash_lane="acs", crash_put_prefix=record.unit_prefix("raw/", dying))
@@ -274,23 +302,64 @@ def test_a_failed_lane_fails_the_run_by_name_and_a_retry_downloads_only_its_unfi
         lanes.job()
     check("mmd" not in str(caught.value) and "other" not in str(caught.value), f"only the failed lane is named: {caught.value}")
     failed_out = capfd.readouterr().out
-    check("the planted death of a lane" in failed_out, "the failed lane's traceback is in the job log")
+    check({"capture_lane": "acs", "error_codes": ["unexpected_error"]} in error_lines(failed_out), f"the lane says its category: {failed_out}")
     lines = lane_lines(failed_out)
     check({name: item["status"] for name, item in lines.items()} == {"mmd": "finished", "acs": "failed", "other": "finished"}, f"{lines}")
-    check(lanes.keys(f"raw/ingestion_runs/{RUN_ID}/") == set(), "no run record, no state object and no bootstrap record of a failed run")
+    folder = f"raw/ingestion_runs/{RUN_ID}/"
+    check(lanes.keys(folder) == {f"{folder}run.json", f"{folder}state/000001.json"}, f"a run record and no bootstrap record: {sorted(lanes.keys(folder))}")
+    failed = lanes.run_record()
+    check(failed["status"] == "failed" and failed["failed_lanes"] == [{"lane": "acs", "reason": "exited with status 1"}], f"{failed}")
+    check(snapshots_of(failed["units"]["completed"]) == lanes.snapshots("mmd_1.csv", "acs_1.csv", "cost_1.csv", "mmd_2.csv", "gv_1.csv"), f"{failed}")
+    check(failed["units"]["paused_not_attempted"] == lanes.snapshots("acs_2.csv"), f"the dead lane's unfinished unit: {failed['units']}")
     finished = {key.split("/")[2] for key in lanes.keys("raw/ingestion_units/")}
     check(finished == {lanes.unit_key(name) for name, _ in UNITS if name != "acs_2.csv"}, "every other unit has its completion record")
     data = lanes.keys("raw/cms/")
     keep("failed_lane", lines, error=str(caught.value))
     lanes.plant()
-    lanes.job()
+    lanes.job(SECOND_RUN)
     sent = [(item["lane"], item["url"]) for item in lanes.asked()]
-    check(sent == [("acs", lanes.url("acs_2.csv"))], f"the retry of the same run ID downloads only the unit without a record: {sent}")
-    retried = lanes.run_record()
+    check(sent == [("acs", lanes.url("acs_2.csv"))], f"a new run downloads only the unit without a completion record: {sent}")
+    retried = lanes.run_record(SECOND_RUN)
+    check("status" not in retried and "failed_lanes" not in retried, f"a run that finished has no failed status: {sorted(retried)}")
     check(retried["counters"]["units_attempted"] == 1 and retried["counters"]["skipped_complete"] == len(UNITS) - 1, f"{retried['counters']}")
-    check(retried["counters"]["intents_created"] == 0, "the retry stores under the intent of the dead attempt")
+    check(retried["counters"]["intents_created"] == 0, "the new run stores under the intent of the dead attempt")
     check({key for key in lanes.keys("raw/cms/") if "/datasets/" in key} == {key for key in data if "/datasets/" in key}, "no second data object")
-    keep("retry_after_a_failed_lane", lane_lines(capfd.readouterr().out))
+    keep("new_run_after_a_failed_lane", lane_lines(capfd.readouterr().out))
+
+
+def test_a_failed_monthly_lane_leaves_a_failed_run_record_that_the_scheduled_retry_completes(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
+    """A monthly run after the bootstrap, whose ACS lane dies after its first unit was found unchanged and before its second, changed unit has a record. The
+    day 2 retry through the job's retry kind reads that record and downloads only the unit the dead lane left without an outcome."""
+    lanes.job()
+    lanes.world.bodies[lanes.url("acs_2.csv")] = csv_body(99)
+    lanes.plant(crash_lane="acs", crash_put_prefix=record.unit_prefix("raw/", lanes.unit_key("acs_2.csv")))
+    with pytest.raises(publisher_lanes.LaneError, match="lane acs exited with status 1"):
+        lanes.job(MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    failed = lanes.run_record(MONTHLY_RUN)
+    check(failed["status"] == "failed" and failed["failed_lanes"] == [{"lane": "acs", "reason": "exited with status 1"}], f"{failed}")
+    unchanged = lanes.snapshots("mmd_1.csv", "acs_1.csv", "cost_1.csv", "mmd_2.csv", "gv_1.csv")
+    check(snapshots_of(failed["units"]["unchanged"]) == unchanged, f"the dead lane's finished unit keeps its outcome: {failed['units']}")
+    check(failed["units"]["paused_not_attempted"] == lanes.snapshots("acs_2.csv"), f"{failed['units']}")
+    capfd.readouterr()
+    lanes.plant()
+    retry = publisher_run.retry_run_id(MONTHLY_RUN, 2)
+    lanes.job(retry, PUBLISHER_RUN_KIND="retry", PUBLISHER_ORIGINAL_RUN=MONTHLY_RUN, PUBLISHER_RETRY_DAY="2")
+    sent = [(item["lane"], item["url"]) for item in lanes.asked()]
+    check(sent == [("acs", lanes.url("acs_2.csv"))], f"the retry downloads only the unfinished unit: {sent}")
+    retried = lanes.run_record(retry)
+    check(snapshots_of(retried["units"]["changed"]) == lanes.snapshots("acs_2.csv") and "status" not in retried, f"{retried}")
+    check(retried["counters"]["skipped_complete"] == len(UNITS) - 1, f"every finished unit is skipped: {retried['counters']}")
+    keep("retry_of_a_failed_monthly_run", lane_lines(capfd.readouterr().out))
+
+
+def waited(ready: Callable[[], bool], seconds: float) -> bool:
+    """Whether ``ready`` became true within ``seconds``."""
+    until = time.monotonic() + seconds
+    while not ready():
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def process_gone(pid: int) -> bool:
@@ -311,7 +380,9 @@ def test_a_lane_past_the_job_deadline_is_stopped_and_named(lanes: LaneHost, capf
     check(elapsed < allowed + 30, f"the wait ends at its deadline: {elapsed:.1f} s")
     (pid,) = {item["pid"] for item in lanes.asked() if item["lane"] == "mmd"}
     check(process_gone(pid), "the stopped lane process is gone")
-    check(lanes.keys(f"raw/ingestion_runs/{RUN_ID}/") == set(), "no run record")
+    failed = lanes.run_record()
+    check(failed["status"] == "failed" and [item["lane"] for item in failed["failed_lanes"]] == ["mmd"], f"{failed}")
+    check(failed["units"]["paused_not_attempted"] == lanes.snapshots("mmd_1.csv", "mmd_2.csv"), f"{failed['units']}")
     check(len(lanes.keys("raw/ingestion_units/")) == 4, "the other lanes finished their units")
     keep("lane_past_its_deadline", lane_lines(capfd.readouterr().out), seconds=round(elapsed, 1))
 
@@ -359,3 +430,191 @@ def test_a_run_of_some_sources_captures_only_them_and_stores_no_run_record_or_st
     check(sorted(world.site.asked) == sorted(world.units[index]["url"] for index in (1, 4)), f"{world.site.asked}")
     check(world.bucket.names("raw/ingestion_runs/") == set(), "a lane stores no run record and no run state")
     check(len(state["attempts"]) == 2 and state["bytes_downloaded"] > 0, f"the lane hands its state back: {state}")
+
+
+@pytest.mark.parametrize("stop_with", [signal.SIGTERM, signal.SIGKILL], ids=["sigterm", "sigkill"])
+def test_a_stopped_publisher_leaves_no_lane(lanes: LaneHost, stop_with: signal.Signals) -> None:
+    """The publisher's own entry point in a process group of its own, as in the job container, with the MMD lane held on a request that never answers. The
+    signal goes to the publisher's group, which no lane is in. Before SIGTERM the MMD lane is frozen: a frozen lane runs no check of its own, so only the job's
+    stop of its lanes can end it. SIGKILL leaves the job nothing to run, so only a lane's own check of its job can end it."""
+    lanes.plant(hang_url=lanes.url("mmd_1.csv"))
+    environment = {**os.environ, **lanes.environment()}
+    environment.pop(SESSION_VARIABLE, None)
+    job = start([sys.executable, "-m", "scripts.acquisition.publisher_run"], lanes.code, environment, new_session=True)
+    found: set[int] = set()
+    try:
+        check(waited(lambda: any(item["lane"] == "mmd" for item in lanes.asked()), 60), "the MMD lane sent its request")
+        (held,) = {item["pid"] for item in lanes.asked() if item["lane"] == "mmd"}
+        found = lanes.started() - {job.pid}
+        check(held in found and os.getpgid(held) != os.getpgid(job.pid), "the lane is a process outside the job's group")
+        if stop_with == signal.SIGTERM:
+            os.kill(held, signal.SIGSTOP)
+        os.killpg(os.getpgid(job.pid), stop_with)
+        _, error = job.communicate(timeout=60)
+        check(job.returncode == -stop_with, f"the job ends by the signal: {job.returncode} {error[-2000:]}")
+        found |= lanes.started() - {job.pid}
+        check(waited(lambda: all(process_gone(pid) for pid in found), 10), f"no lane is left: {sorted(pid for pid in found if not process_gone(pid))}")
+    finally:
+        for pid in (found | {job.pid}) - {os.getpid()}:
+            if pid != job.pid or job.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        if job.returncode is None:
+            job.communicate(timeout=30)
+    EVIDENCE["cases"][f"publisher_stopped_by_{stop_with.name.lower()}"] = {"lanes_started": len(found), "lanes_left": 0}
+
+
+def rewritten_jobs(monkeypatch: pytest.MonkeyPatch, change: Callable[[list[publisher_lanes.Job]], None]) -> None:
+    """Run ``change`` after the job wrote its lanes' specifications and before it starts them."""
+    written = publisher_lanes.write_jobs
+
+    def then_change(*arguments: Any) -> list[publisher_lanes.Job]:
+        jobs = written(*arguments)
+        change(jobs)
+        return jobs
+
+    monkeypatch.setattr(publisher_lanes, "write_jobs", then_change)
+
+
+def test_a_lane_whose_job_is_already_gone_sends_nothing(lanes: LaneHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The specifications name another process as the job, as they would for a lane that starts after its job ended."""
+
+    def orphaned(jobs: list[publisher_lanes.Job]) -> None:
+        for job in jobs:
+            job.spec.write_text(json.dumps(json.loads(job.spec.read_text(encoding="utf-8")) | {"parent": 1}), encoding="utf-8")
+
+    rewritten_jobs(monkeypatch, orphaned)
+    with pytest.raises(publisher_lanes.LaneError, match="lane mmd exited with status 1"):
+        lanes.job()
+    check(len(lanes.started()) == 3 and lanes.asked() == [], f"three lanes started and none sent a request: {lanes.asked()}")
+    check(not (lanes.shared / lane_stand_ins.IDENTITIES).exists(), "no lane made an AWS call")
+    check(lanes.keys("raw/ingestion_units/") == set(), "no unit was captured")
+
+
+def test_a_lane_that_cannot_write_its_result_keeps_the_outcome_of_every_unit_it_finished(lanes: LaneHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ACS lane captures both its units and then fails, because a folder stands where its result file goes."""
+
+    def block(jobs: list[publisher_lanes.Job]) -> None:
+        next(job for job in jobs if job.name == "acs").result.mkdir()
+
+    rewritten_jobs(monkeypatch, block)
+    with pytest.raises(publisher_lanes.LaneError, match="lane acs exited with status 1"):
+        lanes.job()
+    failed = lanes.run_record()
+    check(len(failed["units"]["completed"]) == len(UNITS) and failed["units"]["paused_not_attempted"] == [], f"{failed['units']}")
+
+
+def test_specifications_written_after_the_cutoff_start_no_lane(lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    cutoff = time.time() + 3
+
+    def late(_jobs: list[publisher_lanes.Job]) -> None:
+        time.sleep(max(0.0, cutoff - time.time()) + 0.5)
+
+    rewritten_jobs(monkeypatch, late)
+    with pytest.raises(publisher_lanes.LaneError, match="lane mmd was not started: the job deadline cutoff had passed"):
+        lanes.job(HAI_DEADLINE_UTC=str(cutoff + publisher_lanes.DEADLINE_MARGIN))
+    check(lanes.started() == set() and lanes.asked() == [], f"no lane process started: {lanes.started()}")
+    failed = lanes.run_record()
+    check([item["lane"] for item in failed["failed_lanes"]] == ["mmd", "acs", "other"], f"{failed}")
+    check(failed["units"]["paused_not_attempted"] == lanes.snapshots(*[name for name, _ in UNITS]), f"{failed['units']}")
+    check(lanes.keys("raw/ingestion_units/") == set(), "no unit was captured")
+    keep("specifications_after_the_cutoff", lane_lines(capfd.readouterr().out))
+
+
+def test_the_lanes_together_never_read_past_the_run_byte_cap(lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    cap = 100 * len(UNITS)
+    executed = publisher_lanes.execute
+    monkeypatch.setattr(publisher_lanes, "execute", lambda run, *rest: executed(dataclasses.replace(run, byte_cap=cap), *rest))
+    for url in lanes.world.bodies:
+        lanes.world.bodies[url] = LARGE_BODY
+    lanes.plant()
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        lanes.job()
+    found = lanes.run_record()
+    check(found["counters"]["bytes_downloaded"] <= cap, f"the lanes together stay within the cap of {cap}: {found['counters']}")
+    check({item["reason"] for item in found["units"]["failed"]} == {"byte_cap_exceeded"}, f"{found['units']['failed']}")
+    check(lanes.keys("raw/ingestion_units/") == set(), "no response cut at the cap is stored as a unit")
+    keep("lanes_within_the_byte_cap", lane_lines(capfd.readouterr().out), cap=cap, bytes_downloaded=found["counters"]["bytes_downloaded"])
+
+
+@pytest.mark.parametrize(("free", "admitted"), [(3 * UNIT_NEED, False), (3 * UNIT_NEED + 3, True)], ids=["share_equals_one_unit", "share_above_one_unit"])
+def test_each_lane_admits_units_into_its_share_of_the_free_disk(lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, free: int, admitted: bool) -> None:
+    """The job reports ``free`` bytes free; each lane's own disk has far more. Three lanes each take a third, so a unit is admitted only when a third holds
+    it, and the lanes together never admit more than the disk the job saw."""
+    free_space(monkeypatch, free)
+    if admitted:
+        lanes.job()
+        check(len(lanes.keys("raw/ingestion_units/")) == len(UNITS), "every unit fits a third of the disk")
+        return
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        lanes.job()
+    found = lanes.run_record()
+    check({item["reason"] for item in found["units"]["failed"]} == {"not_enough_disk_space"} and len(found["units"]["failed"]) == 4, f"{found['units']}")
+    check(lanes.asked() == [], "a refused unit sends no request")
+
+
+def test_no_response_is_read_once_the_byte_cap_is_spent() -> None:
+    """A read that fills the cap is refused, and no later read reaches a response. A run reaches the second part only through a later unit whose recorded size
+    still fits, which the unit's admission refuses first."""
+    observer, asked = capture_mode.Observer(byte_cap=10), []
+
+    def read(_response: Any, size: int) -> bytes:
+        asked.append(size)
+        return b"x" * size
+
+    for _ in range(2):
+        with pytest.raises(capture_mode.ContractFailure, match="byte_cap_exceeded"):
+            observer.read(read, None, 64)
+    check(asked == [10] and observer.bytes == 10, f"one read of the bytes left and none after: {asked} {observer.bytes}")
+
+
+def error_lines(out: str) -> list[dict[str, Any]]:
+    """The fixed lines a lane writes when it fails."""
+    return [json.loads(line) for line in out.splitlines() if line.startswith("{") and '"error_codes"' in line]
+
+
+def test_no_provider_or_library_text_reaches_a_lane_log_or_the_job_log(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
+    """Provider text in three places: the error of the ACS lane's identity call, a warning on standard error at each request and standard error written before
+    each lane opens its log."""
+    lanes.plant(identity_error={"lane": "acs", "message": f"{MARKER}-identity"}, stderr_noise=f"{MARKER}-warning", startup_noise=f"{MARKER}-startup")
+    with pytest.raises(publisher_lanes.LaneError, match="lane acs exited with status 1") as caught:
+        lanes.job()
+    captured = capfd.readouterr()
+    folder = lanes.workspace / "scratch" / "lanes"
+    sinks = {"job output": captured.out, "job error output": captured.err, "job error": str(caught.value)}
+    sinks |= {path.name: path.read_text(encoding="utf-8") for path in folder.iterdir()}
+    check("acs.log" in sinks, f"the lane log was read: {sorted(sinks)}")
+    check(sorted(name for name, text in sinks.items() if MARKER in text) == [], f"{sorted(name for name, text in sinks.items() if MARKER in text)}")
+    check(MARKER not in json.dumps(lanes.run_record()), "the stored run record holds none of it")
+    check({"capture_lane": "acs", "error_codes": ["unexpected_error"]} in error_lines(captured.out), f"the lane says its category: {captured.out}")
+    withheld = {json.loads(line)["capture_lane"] for line in captured.out.splitlines() if '"withheld_startup_output_bytes"' in line}
+    check(withheld == {"mmd", "acs", "other"}, f"the job says which lane wrote before its log opened: {withheld}")
+    keep("provider_text_withheld", lane_lines(captured.out))
+
+
+def test_a_lane_that_ends_early_keeps_its_noted_outcomes_and_lists_every_other_unit_as_not_attempted(tmp_path: Path) -> None:
+    """A skipped unit is noted by its unit key and a unit no handler runs is never attempted. The lane cases reach neither before a lane dies."""
+    world = World(tmp_path, ["a.csv"])
+    fill(world, UNITS)
+    world.units[unit_number("mmd_2.csv")] |= {"disposition": "approved_manual", "mode": "hud_xlsx"}
+    specs = json.loads((tmp_path / "capture_specs.json").read_text(encoding="utf-8"))["specs"]
+    run = capture_mode.CaptureRun(
+        queue_path=tmp_path / "queue.json",
+        specs_path=tmp_path / "capture_specs.json",
+        root="raw/",
+        run_id="run01",
+        storage=storage(world.bucket),
+        scratch=tmp_path / "scratch",
+        code_sha256="c" * 64,
+        bundle_sha256="b" * 64,
+        sources=frozenset(source for _, source in UNITS),
+    )
+    done = {"unit_key": "k" * 64, "source_id": "CMS_HCRIS_PUF", "snapshot_id": world.units[unit_number("cost_1.csv")]["snapshot_id"], "reason": None}
+    progress: dict[str, dict[str, list]] = {"done": {"completed": [done], "skipped_complete": [world.unit_key(unit_number("acs_1.csv"))]}, "outside": {}}
+    found, state = capture_mode.unfinished_run(run, world.units, specs, "d" * 64, progress, capture_mode.utc_now())
+    ids = [unit["snapshot_id"] for unit in world.units]
+    check(found["units"]["completed"] == [done] and found["units"]["skipped_complete"] == [world.unit_key(1)], f"{found['units']}")
+    check(found["units"]["manual_not_attempted"] == [ids[3]], f"{found['units']}")
+    check(found["units"]["paused_not_attempted"] == [ids[0], ids[4], ids[5]], f"{found['units']}")
+    check(found["counters"]["http_requests"] == 0 and found["writes"] == [] and state["attempts"] == {}, f"{found}")
+    check(world.bucket.names() == set(), "building the record stores nothing")

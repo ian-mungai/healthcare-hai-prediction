@@ -71,7 +71,7 @@ def inline_lanes(factory: Any, stand_in: transport.ReviewedTransport) -> publish
     """Run each lane in this process, one at a time, because one capture run owns its process."""
     one_at_a_time = threading.Lock()
 
-    def run(spec: Path, environment: Mapping[str, str], _seconds: float) -> int:
+    def run(spec: Path, environment: Mapping[str, str], _cutoff: float) -> int:
         with one_at_a_time:
             publisher_lanes.run_lane(spec, environment, factory, stand_in, publisher_lanes.log_line)
         return 0

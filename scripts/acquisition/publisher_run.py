@@ -5,8 +5,8 @@ and from the bootstrap seed folder (checked against its manifest). ``host_inputs
 unresolved Git LFS pointer or differs. The launch names the run kind and the capture root only, and a launch that names an inputs archive or a prior state is
 refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. The queue's
 units are captured in one child process per group of sources (``publisher_lanes``) and their records become the run's one record. A lane that does not finish
-fails the job with the lane named. At the end the job runs capture mode's evidence step over the run and fails when it finds a problem, which includes a unit
-that failed, was refused or was not attempted.
+fails the job with the lane named, after the job stored the run record with the status failed, which a retry of the run reads. At the end the job runs capture
+mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted.
 
 The helpers below ``main`` that save, restore and verify a state, and the one that installs plan inputs from a mirror, belong to the earlier flow, which a later
 lane removes with the mirror build.

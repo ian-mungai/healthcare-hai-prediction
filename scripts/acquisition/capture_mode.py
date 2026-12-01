@@ -12,7 +12,8 @@ resume time and reports the source paused with that time. A cooldown that cannot
 run record and, only when something was attempted, one state object under ``<root>ingestion_runs/<run_id>/``. One run owns its process while it executes:
 it replaces process-wide transport functions, host variables and redirect routes, so a second run started in the same process raises ``RunInProgress``.
 ``capture_run`` returns the record and state and ``store_run`` stores them. The publisher job runs one ``capture_run`` per lane, each over the units of its
-``sources``, and stores one record and one state merged from theirs (``publisher_lanes.py``).
+``sources`` with its shares of the byte cap and of the free disk, and stores one record and one state merged from theirs (``publisher_lanes.py``). For a lane
+that ends before it returns them, ``unfinished_run`` gives the record of the unit outcomes it noted and lists the rest as not attempted.
 It sits beside the earlier redownload and compare paths in ``redownload.py``, which later work removes.
 """
 
@@ -88,6 +89,9 @@ URL_BOUND = frozenset({"file", "cms_owners_org", "onc_mu_hospital", "hcai_util_w
 REVERTED = "payload_reverted"
 CONFLICT_READS = 3
 CONFLICT_WAIT = 1.0
+# The unit lists of a run record: what a run did with a unit, then the units it did not attempt. ``paused_sources`` stands between them.
+DONE_LISTS = ("completed", "unchanged", "changed", "failed", "refused", "skipped_complete", "skipped_recent_stale")
+OUTSIDE_LISTS = ("manual_not_attempted", "keyed_not_attempted", "paused_not_attempted")
 COUNTERS = (
     "http_requests",
     "bytes_downloaded",
@@ -137,7 +141,7 @@ RUN_OWNER = threading.Lock()
 
 class Observer:
     """The run's one request and byte observer. A request counts when it is sent and a response counts when its body is read, so a failed or rejected
-    response counts too. The byte cap is enforced against the same count. The observer holds no URL, header or credential."""
+    response counts too. The byte cap is enforced against the same count, before each transport read. The observer holds no URL, header or credential."""
 
     def __init__(self, byte_cap: int) -> None:
         self.byte_cap, self.requests, self.bytes = byte_cap, 0, 0
@@ -145,7 +149,21 @@ class Observer:
     def sent(self) -> None:
         self.requests += 1
 
+    def read(self, read: Callable[[Any, int], bytes], response: Any, size: int) -> bytes:
+        """Read at most SIZE bytes of a response and never a byte past the cap. A read the cap cuts short is refused, so no cut response passes as a whole one;
+        a response that fills the cap exactly is refused too, because only a further read could show that it ended there. This holds because each transport's
+        read returns fewer bytes than asked only at the end of its response (``http.client`` and ``TimedReply`` read until then)."""
+        left = self.byte_cap - self.bytes
+        if left <= 0:
+            raise ContractFailure("byte_cap_exceeded")
+        body = read(response, min(size, left))
+        self.bytes += len(body)
+        if size > left and len(body) >= left:
+            raise ContractFailure("byte_cap_exceeded")
+        return body
+
     def received(self, body: bytes) -> bytes:
+        """Count a body an injected API request function returned, which no transport read."""
         self.bytes += len(body)
         if self.bytes > self.byte_cap:
             raise ContractFailure("byte_cap_exceeded")
@@ -216,7 +234,7 @@ def observing(observer: Observer) -> Iterator[None]:
         saved.append((module, module.https_connection))
         module.https_connection = observed_connection(observer, module.https_connection)
     read = redownload_controls.read
-    redownload_controls.read = lambda response, size: observer.received(read(response, size))
+    redownload_controls.read = lambda response, size: observer.read(read, response, size)
     try:
         yield
     finally:
@@ -333,6 +351,10 @@ class CaptureRun:
     recheck_units: frozenset[str] = frozenset()
     sources: frozenset[str] | None = None
     byte_cap: int = BYTE_CAP
+    # A lane's fixed share of the scratch volume's free space; None for a run that has the volume to itself.
+    disk_share: int | None = None
+    # Called with the unit lists before each unit and after the last, so what a lane that dies had finished is not lost.
+    progress: Callable[[Mapping[str, list], Mapping[str, list]], None] | None = None
     stale_retry: timedelta = STALE_RETRY
     clock: Callable[[], datetime] = utc_now
     log: Callable[[dict], None] | None = None
@@ -1175,7 +1197,7 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
             raise ContractFailure("byte_cap_exceeded")
         # An archive that is stored member by member is expanded beside its stored copy, within the shared bound of the expansion.
         expansion = TREE_BYTES if spec.get("archive_members") else 0
-        if shutil.disk_usage(run.scratch).free <= 2 * unit["bytes"] + expansion + 2**30:
+        if manual_units.admitted_free(run.scratch, run.disk_share) <= 2 * unit["bytes"] + expansion + 2**30:
             raise ContractFailure("not_enough_disk_space")
         registry = registry_of(run, unit)
         adapter = {**ADAPTERS, **run.adapters}.get(handler)
@@ -1357,6 +1379,7 @@ def manual_context(run: CaptureRun, specs: Mapping[str, dict], base: transport.R
         clock=HostClock(run.clock),
         handlers=base.handlers,
         seed=run.seed,
+        disk_share=run.disk_share,
     )
 
 
@@ -1471,6 +1494,43 @@ def capture_run(run: CaptureRun) -> tuple[dict[str, Any], dict[str, Any]]:
                     os.environ[name] = value
 
 
+def units_of(run: CaptureRun, units: Iterable[dict]) -> list[dict]:
+    """The queue's active units that the run captures: all of them, or those of its sources."""
+    return [unit for unit in units if unit["disposition"] in redownload.ACTIVE and (run.sources is None or unit["source_id"] in run.sources)]
+
+
+def manual_unit(unit: dict) -> bool:
+    """Whether the run loop leaves the unit alone: a manual unit, which the handler serves or no run attempts."""
+    return unit["disposition"] == "approved_manual" or redownload.handler_mode(unit) in MANUAL_MODES
+
+
+def note_progress(run: CaptureRun, done: Mapping[str, list], outside: Mapping[str, list]) -> None:
+    if run.progress is not None:
+        run.progress(done, outside)
+
+
+def unfinished_run(
+    run: CaptureRun, units: list[dict], specs: Mapping[str, dict], queue_sha256: str, progress: Mapping[str, Mapping[str, list]], started: datetime
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The run record and state of a run of some sources that ended before it returned them: the unit outcomes it noted through ``progress`` and every other
+    unit of its sources as not attempted, so a retry captures it again. What it requested, read and wrote is unknown, so its counters of requests, bytes and
+    writes read as none."""
+    done = {name: list(progress.get("done", {}).get(name, [])) for name in DONE_LISTS}
+    outside = {name: list(progress.get("outside", {}).get(name, [])) for name in OUTSIDE_LISTS}
+    # A unit is noted by its snapshot ID, or, when it was skipped, by its unit key.
+    noted = {item["snapshot_id"] if isinstance(item, dict) else item for items in (*done.values(), *outside.values()) for item in items}
+    for unit in units_of(run, units):
+        if unit["snapshot_id"] in noted:
+            continue
+        spec = specs.get(unit["snapshot_id"])
+        if spec is not None and spec.get("mode") == unit["mode"] and unit_key_of(unit, spec) in noted:
+            continue
+        never = manual_unit(unit) and not served_by_handler(unit)
+        outside["manual_not_attempted" if never else "paused_not_attempted"].append(unit["snapshot_id"])
+    state: dict[str, Any] = {"attempts": {}, "bytes_downloaded": 0, "paused_sources": []}
+    return finish(run, started, Observer(run.byte_cap), Journal(), state, done, outside, set(), Counter(), queue_sha256, {})
+
+
 def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sha256: str) -> tuple[dict[str, Any], dict[str, Any]]:
     base = run.opener if run.opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
     require(isinstance(base, transport.ReviewedTransport), "The opener must be a reviewed transport, so its redirects are reviewed")
@@ -1481,17 +1541,18 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     started = run.clock()
     counters: Counter = Counter()
     state: dict[str, Any] = {"attempts": {}, "bytes_downloaded": 0, "paused_sources": []}
-    done: dict[str, list] = {"completed": [], "unchanged": [], "changed": [], "failed": [], "refused": [], "skipped_complete": [], "skipped_recent_stale": []}
-    outside: dict[str, list[str]] = {"manual_not_attempted": [], "keyed_not_attempted": [], "paused_not_attempted": []}
+    done: dict[str, list] = {name: [] for name in DONE_LISTS}
+    outside: dict[str, list[str]] = {name: [] for name in OUTSIDE_LISTS}
     paused: set[str] = set()
     tried: set[str] = set()
     checked: set[str] = set()
     cooling: dict[str, str] = {}
     with observing(observer):
-        active = [unit for unit in units if unit["disposition"] in redownload.ACTIVE and (run.sources is None or unit["source_id"] in run.sources)]
+        active = units_of(run, units)
         manual_report = serve_manual(run, [unit for unit in active if served_by_handler(unit)], specs, base, opener, state, done, counters)
         for unit in active:
-            if unit["disposition"] == "approved_manual" or redownload.handler_mode(unit) in MANUAL_MODES:
+            note_progress(run, done, outside)
+            if manual_unit(unit):
                 if not served_by_handler(unit):
                     outside["manual_not_attempted"].append(unit["snapshot_id"])
                 continue
@@ -1574,6 +1635,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 counters[result.status] += 1
             done[result.status].append(entry(result))
             log_unit(run, done[result.status][-1], result.status, **({} if limited is None else {"retry_after_seconds": limited.retry_after_seconds}))
+        note_progress(run, done, outside)
     return finish(run, started, observer, journal, state, done, outside, paused | set(cooling), counters, queue_sha256, cooling, manual_report)
 
 

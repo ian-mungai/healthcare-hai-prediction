@@ -1752,7 +1752,7 @@ def test_the_byte_cap_stops_a_unit_whose_response_is_larger_than_its_estimate(tm
     result = world.run(byte_cap=101)
     check(result["units"]["completed"] == [] and world.records() == {}, f"the unit does not complete past the cap: {result['units']}")
     check([item["reason"] for item in result["units"]["failed"]] == ["byte_cap_exceeded"], f"the failure is the cap: {result['units']['failed']}")
-    check(result["counters"]["bytes_downloaded"] == len(body), f"the bytes received are counted: {result['counters']}")
+    check(result["counters"]["bytes_downloaded"] == 101 < len(body), f"no byte past the cap is read, and the bytes read are counted: {result['counters']}")
 
 
 def test_a_source_pauses_when_its_first_unit_has_no_specification(tmp_path: Path) -> None:
