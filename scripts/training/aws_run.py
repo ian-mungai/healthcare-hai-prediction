@@ -67,6 +67,7 @@ from scripts.training.job_failure import EXIT_FAILED
 from scripts.training.step_records import verify_done
 
 PHASES = ("prepare", "extract", "train", "promote", "research", "canary", "notify")
+TRAINING_PHASES = ("prepare", "extract", "train")  # the phases of the train task; the others run in the promote task
 ARCHIVE = "code.tar.gz"
 COMMIT = re.compile(r"[a-f0-9]{40}")
 TRACKING_URI = re.compile(rf"http://(?:10\.[0-9]{{1,3}}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{{1,3}}\.[0-9]{{1,3}}:{mlflow_service.PORT}")
@@ -551,6 +552,11 @@ def report_unfitted(work: Path) -> None:
         sys.stdout.write(json.dumps({"outcome": "partly_fitted", "model": model, "fitted": fitted, "unfitted": unfitted}, sort_keys=True) + "\n")
 
 
+def capacity_profile(phase: str) -> str:
+    """The capacity profile of one phase: the training phases hold less memory for each thread, so that a training slot uses each of its CPUs."""
+    return "training" if phase in TRAINING_PHASES else "default"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one phase and report each step, or the failure, as one JSON line."""
     parser = argparse.ArgumentParser(prog="python -m scripts.training.aws_run", description=__doc__)
@@ -572,7 +578,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         phase_failure.emit_error(values.phase, refusal)
         return EXIT_FAILED
     try:
-        task_capacity.apply()
+        task_capacity.apply(capacity_profile(values.phase))
     except task_capacity.CapacityError as refusal:
         sys.stderr.write(json.dumps({"phase": values.phase, "failure": "refused", "detail": str(refusal)}, sort_keys=True) + "\n")
         phase_failure.emit_error(values.phase, refusal)

@@ -21,6 +21,7 @@ from unittest import mock
 from orchestration.pipeline_protocol import PipelineError
 from scripts.features import features_build
 from scripts.lakehouse import ecs_engine, layer_run, task_capacity
+from scripts.training import aws_run
 
 ROOT = Path(__file__).resolve().parents[2]
 GIB = 1024**3
@@ -330,6 +331,24 @@ def case_the_layers_choose_the_profile_by_phase(root: Path) -> None:
     )
 
 
+def case_the_training_profile_gives_a_slot_one_thread_for_each_cpu(root: Path) -> None:
+    # The two training slots (owner B, Nov 30 2026): 6528 MiB with 2 CPUs (m4, Gradient boosting) or 1 CPU, and m3 (Mixed effects) with 21120 MiB and 3 CPUs.
+    for memory, cpus in ((6528, 2), (6528, 1), (21120, 3)):
+        found = task_capacity.derive(capacity(memory * MIB, cpus, siblings=0), "training")
+        expect(found.threads == cpus, f"{memory} MiB with {cpus} CPUs gives {found.threads} training threads")
+    slot = task_capacity.derive(capacity(6528 * MIB, 2, siblings=0), "training")
+    expect(slot.duckdb_memory == "4GiB", slot.duckdb_memory)
+    expect(task_capacity.derive(capacity(6528 * MIB, 2, siblings=0)).threads == 1, "the other profiles keep 3.5 GiB for each thread")
+
+
+def case_the_training_job_chooses_its_profile_by_phase(root: Path) -> None:
+    chosen = {phase: aws_run.capacity_profile(phase) for phase in aws_run.PHASES}
+    expect(chosen == {phase: "training" if phase in ("prepare", "extract", "train") else "default" for phase in aws_run.PHASES}, chosen)
+    tree = ast.parse((ROOT / "scripts/training/aws_run.py").read_text())
+    calls = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "task_capacity.apply"]
+    expect(calls == ["task_capacity.apply(capacity_profile(values.phase))"], calls)
+
+
 def started_job(folder: Path, seconds_ago: int) -> layer_run.Job:
     (folder / "task_started").write_text(f"{layer_run.time.time() - seconds_ago:.0f}\n")
     return layer_run.Job("features", "features_0a1b2c3d", "real", folder / "code")
@@ -421,6 +440,8 @@ CASES = [
     case_the_layer_passes_the_phase_deadline_to_the_build,
     case_the_layers_choose_the_profile_by_phase,
     case_the_smallest_cpu_source_wins,
+    case_the_training_job_chooses_its_profile_by_phase,
+    case_the_training_profile_gives_a_slot_one_thread_for_each_cpu,
     case_unreadable_metadata_reserves_for_one_sibling,
     case_v1_unlimited_sentinel_is_not_a_limit,
     case_v2_unlimited_uses_the_smaller_of_meminfo_and_the_task_metadata,

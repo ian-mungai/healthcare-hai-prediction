@@ -10,8 +10,9 @@ folder, ``HAI_DUCKDB_MAX_TEMP_BYTES`` from what it reads:
 2. The memory left for an engine is the memory less a headroom (6% of it, at least 1 GiB, for the driver, dbt and the page cache) less a reserve for each other
    container that runs at the same time (the guard of a layer task), read from the task metadata. DuckDB takes 80% of it, the share ``memory_budget`` uses on a
    Mac. Spark gets the whole of it as heap less its own overhead. Less than 2 GiB left stops the task by name.
-3. Threads are the CPUs, and no more than the memory left holds at the memory a thread needs: 3.5 GiB, or 7 GiB for the features build, which ran out of
-   memory at 4 threads on 16 GiB and ran 8 on 64 GiB.
+3. Threads are the CPUs, and no more than the memory left holds at the memory a thread needs: 3.5 GiB, 7 GiB for the features build, which ran out of
+   memory at 4 threads on 16 GiB and ran 8 on 64 GiB, or 2.5 GiB for the training phases, so that a 6528 MiB training slot gives one thread to each of its
+   CPUs (the m4 (Gradient boosting) fit peaked at 2119 MiB with 3 threads on Nov 28 2026).
 4. The spill cap is 60% of the free space of the filesystem that holds the spill folder, read when the phase starts.
 
 An explicit value in the environment (a launch override) is clipped to the derived one and never raised, so a small value stays exact. Outside an ECS task
@@ -43,7 +44,7 @@ HEADROOM_PERCENT = 6
 SIBLING_RESERVE = 256 * MIB
 ENGINE_FLOOR = 2 * GIB
 DUCKDB_SHARE_PERCENT = 80
-THREAD_MEMORY = {"default": 7 * GIB // 2, "features_build": 7 * GIB}
+THREAD_MEMORY = {"default": 7 * GIB // 2, "features_build": 7 * GIB, "training": 5 * GIB // 2}
 SPILL_SHARE_PERCENT = 60
 SPILL_FLOOR = GIB
 METADATA_SECONDS = 5.0
