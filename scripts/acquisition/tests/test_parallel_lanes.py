@@ -370,10 +370,18 @@ def test_a_rate_limit_in_one_mmd_sub_lane_holds_the_others_until_the_resume_time
     with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
         lanes.job()
     asked = sorted(item["url"] for item in lanes.asked())
-    check(asked == sorted(lanes.url(name) for name in ("mmd_1.csv", "mmd_2.csv", "mmd_3.csv", "cost_1.csv")), f"no sub-lane asked a second unit: {asked}")
+    first_units = {lanes.url(name) for name in ("mmd_1.csv", "mmd_2.csv", "mmd_3.csv", "cost_1.csv")}
+    # A peer whose first request had not gone out when the hold was written is refused at admission, so only the first units can have been asked.
+    check(lanes.url("mmd_1.csv") in asked and set(asked) <= first_units, f"no sub-lane asked a second unit: {asked}")
     found = lanes.run_record()
     check([item["reason"] for item in found["units"]["failed"]] == ["http_429"], f"{found['units']['failed']}")
-    check(found["units"]["paused_not_attempted"] == lanes.snapshots("mmd_4.csv", "mmd_5.csv", "mmd_6.csv"), f"{found['units']}")
+    unsent = set(found["units"]["paused_not_attempted"])
+    check(set(lanes.snapshots("mmd_4.csv", "mmd_5.csv", "mmd_6.csv")) <= unsent, f"every later MMD unit waits: {found['units']}")
+    others = set(lanes.snapshots("mmd_2.csv", "mmd_3.csv"))
+    check(
+        all(snapshot in unsent or snapshot in snapshots_of(found["units"]["completed"]) for snapshot in others),
+        f"each peer's first unit has an outcome: {found['units']}",
+    )
     check(list(found["source_cooldowns"]) == ["MMD"] and found["units"]["paused_sources"] == ["MMD"], f"{found}")
     check(len(lanes.keys("raw/ingestion_cooldowns/MMD/")) == 1, "the one cooldown record of the run, saved by the sub-lane that was limited")
     hold = json.loads(next((lanes.workspace / "scratch" / "holds" / "MMD").iterdir()).read_text(encoding="utf-8"))
@@ -467,7 +475,10 @@ def test_a_429_holds_the_peer_sub_lanes_before_its_cooldown_is_stored_and_keeps_
         lanes.job()
     check((pending / "started.json").is_file(), "the cooldown write began")
     asked = sorted(item["url"].rsplit("/", 1)[-1] for item in lanes.asked())
-    check(asked == ["mmd_1.csv", "mmd_2.csv", "mmd_3.csv"], f"no peer sent a second request while the write was pending or after it failed: {asked}")
+    check(
+        "mmd_1.csv" in asked and set(asked) <= {"mmd_1.csv", "mmd_2.csv", "mmd_3.csv"},
+        f"no peer sent a second request while the write was pending or after it failed: {asked}",
+    )
     check(not lanes.keys("raw/ingestion_cooldowns/MMD/"), "the cooldown was not stored")
     held = json.loads(next((lanes.workspace / "scratch" / "holds" / "MMD").iterdir()).read_text(encoding="utf-8"))
     check(held["reason"] == "http_429" and held["resume_at_utc"] is not None, f"the hold names the resume time and stays: {held}")
