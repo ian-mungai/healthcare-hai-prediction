@@ -1395,10 +1395,9 @@ class Launcher:
         """The outcome of a launch whose task ECS shows STOPPED, from the result of ``judge`` against the acceptance checks of the claim and from
         whether a durable cancel request of the launch exists. A task that passed is recorded as ``succeeded``, and the cancel record is not read,
         so a read failure of it cannot block the success. A task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
-        request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and reason: a task that ended on its
-        own or was stopped from outside is never recorded as cancelled. None when the launch has no task, one that still runs, one that cannot be
-        read (a temporary or a refused read) or one whose close was decided: the cancel of ``auto_settle`` then settles it. The end record is
-        write-once, so a second caller reads this one."""
+        request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and reason. The cause of the stop is
+        not judged. None when the launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose
+        close was decided: the cancel of ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
         run_id, job, attempt = str(claim["run_id"]), str(claim["job"]), int(claim["attempt"])
         events = self.events(run_id, job, attempt)
         if "end" in events:
