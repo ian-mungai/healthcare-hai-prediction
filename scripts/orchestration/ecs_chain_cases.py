@@ -90,6 +90,10 @@ class Branch(Trigger):
     """The stand-in of ``BranchPythonOperator``: built with its settings, among them the callable that names the tasks to go on with."""
 
 
+class Sensor(Operator):
+    """The stand-in of ``PythonSensor``: built with its settings, among them the callable that says when the run may go on."""
+
+
 def load_dag(file: str) -> dict[str, Any]:
     """Run ``dags/<file>`` against the stand-ins and return its globals, the operators it built and the stand-in modules it ran with."""
     built: list[Operator] = []
@@ -109,7 +113,9 @@ def load_dag(file: str) -> dict[str, Any]:
 
     sdk = SimpleNamespace(
         Asset=str,
-        TriggerRule=SimpleNamespace(ALL_SUCCESS="all_success", ALL_DONE="all_done", NONE_FAILED="none_failed"),
+        TriggerRule=SimpleNamespace(
+            ALL_SUCCESS="all_success", ALL_DONE="all_done", NONE_FAILED="none_failed", NONE_FAILED_MIN_ONE_SUCCESS="none_failed_min_one_success"
+        ),
         DAG=Dag,
         Param=lambda *a, **k: (a, k),
         task=task,
@@ -123,6 +129,8 @@ def load_dag(file: str) -> dict[str, Any]:
         "airflow.providers.standard.operators": SimpleNamespace(),
         "airflow.providers.standard.operators.trigger_dagrun": SimpleNamespace(TriggerDagRunOperator=Trigger),
         "airflow.providers.standard.operators.python": SimpleNamespace(BranchPythonOperator=Branch),
+        "airflow.providers.standard.sensors": SimpleNamespace(),
+        "airflow.providers.standard.sensors.python": SimpleNamespace(PythonSensor=Sensor),
         "airflow.sdk.exceptions": SimpleNamespace(AirflowSkipException=Skipped),
     }
     previous = sys.modules.pop("orchestration.dag_runtime", None)

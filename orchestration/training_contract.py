@@ -202,6 +202,11 @@ def base_run_of(set_run: str) -> str:
     return compose_run_id("features", parts.hex, parts.attempt)
 
 
+def features_trigger_task(model: str) -> str:
+    """The task of the features base DAG that starts the features DAG of ``model``: the DAG, the graph check and the training wait name it through this one."""
+    return f"trigger_{model}"
+
+
 def model_features_run_id(base_run: str, model: str) -> str:
     """The run ID of one model set's features run for a base run (a ``features`` run): the base run's hex and attempt, and the model's name."""
     if model not in MODEL_NAMES:

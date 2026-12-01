@@ -833,8 +833,9 @@ def unfinished_silver_launch(rig: Rig) -> str:
 
 def fresh_run_settles_the_unfinished_launch_itself() -> None:
     """Automatic launch recovery: a silver launch whose scheduler died after its task started, with the task now STOPPED, has no end record. The next
-    run of the family meets it at the family gate, settles it through the scheduler's own launch services (the cancel finds the stopped task) and launches
-    in the same step. No DAG and no owner command runs between the two runs."""
+    run of the family meets it at the family gate, settles it through the scheduler's own launch services (the gate finds the stopped task and records the
+    outcome the acceptance judge gives it, here failed because the task was stopped by hand) and launches in the same step. No DAG and no owner command runs
+    between the two runs."""
     rig = Rig()
     unfinished_silver_launch(rig)
     require(rig.end(SILVER_RUN, "silver") is None, "the earlier launch has an end record before the settle")
@@ -844,7 +845,7 @@ def fresh_run_settles_the_unfinished_launch_itself() -> None:
     with world(rig, "silver_transform_dag", fresh) as current:
         require(current.step("pin_bronze") == "succeeded", "the fresh run did not launch after settling the unfinished launch")
     end = rig.end(SILVER_RUN, "silver")
-    require(end is not None and end["outcome"] == "cancelled", f"the unfinished launch was not ended by the fresh run: {end}")
+    require(end is not None and end["outcome"] == "failed" and end["exit_code"] == 137, "the unfinished launch was not judged and ended by the fresh run")
     require(rig.tasks_started() == started + 1, "the fresh run did not start its own task")
     require((rig.end(FRESH_SILVER_RUN, "silver") or {}).get("outcome") == "succeeded", "the fresh run has no success record")
 
@@ -2694,15 +2695,19 @@ def sim_params(model: str, trigger: str | None = None) -> dict[str, Any]:
     return {**training_params(model, training), "features_run": features, "base_run": SIM_BASE, "trigger": trigger or f"drift:{drift}"}
 
 
-def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: bool) -> tuple[Callable[..., Any], Callable[..., Any]]:
-    """The Airflow reads of m3's route at minute ``now``: no run at all when m3 is not selected, else its features run passed, its drift run deciding until
-    m3's training run arrives (or skipping the training when ``skipped``) and its training run's launch task running until m3 finished."""
+def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: bool, appears: float = 0.0) -> tuple[Callable[..., Any], Callable[..., Any]]:
+    """The Airflow reads of m3's route at minute ``now``: no run at all when m3 is not selected, else the features base run with its m3 trigger task open until
+    m3's features run appears at minute ``appears``, that features run passed, its drift run deciding until m3's training run arrives (or skipping the training
+    when ``skipped``) and its training run's launch task running until m3 finished."""
     features, drift, training = sim_run_ids("m3")
     selected = skipped or arrival is not None
     arrived = arrival is not None and now >= arrival
+    visible = selected and now >= appears
 
     def dag_run(dag_id: str, run_id: str) -> dict[str, Any] | None:
-        if selected and (dag_id, run_id) == ("features_m3_dag", features):
+        if selected and (dag_id, run_id) == ("features_base_dag", SIM_BASE):
+            return {"state": "running"}
+        if visible and (dag_id, run_id) == ("features_m3_dag", features):
             return {"state": "success"}
         if selected and (dag_id, run_id) == ("drift_monitoring_dag", drift):
             return {"state": "success" if skipped or arrived else "running"}
@@ -2711,6 +2716,8 @@ def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: boo
         return None
 
     def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
+        if selected and (dag_id, run_id, task_id) == ("features_base_dag", SIM_BASE, "trigger_m3"):
+            return "success" if visible else "running"
         if (dag_id, run_id, task_id) == ("drift_monitoring_dag", drift, "trigger_training"):
             return "skipped" if skipped else "success" if arrived else "running"
         if (dag_id, run_id, task_id) == ("training_dag", training, "launch_alone") and arrived:
@@ -2720,7 +2727,7 @@ def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: boo
     return dag_run, task_outcome
 
 
-def dag_wait(current: World, arrival: float | None, skipped: bool = False) -> Eligible:
+def dag_wait(current: World, arrival: float | None, skipped: bool = False, appears: float = 0.0) -> Eligible:
     """Whether the training DAG's wait lets ``model``'s run go on at a minute, as its sensor callable answers over m3's route at that minute. A DAG that has no
     wait task lets every run go on."""
     current.build_dag("training_dag.py")
@@ -2729,7 +2736,7 @@ def dag_wait(current: World, arrival: float | None, skipped: bool = False) -> El
     def eligible(model: str, found: Mapping[str, tuple[float, float]], now: float) -> bool:
         if node is None:
             return True
-        reads = m3_route_api(arrival, skipped, now, "m3" in found and found["m3"][1] <= now)
+        reads = m3_route_api(arrival, skipped, now, "m3" in found and found["m3"][1] <= now, appears)
         current.context = {"params": sim_params(model)}
         with mock.patch.object(current.runtime, "dag_run", reads[0]), mock.patch.object(current.runtime, "task_outcome", reads[1]):
             return bool(node.settings["python_callable"]())
@@ -2754,7 +2761,7 @@ def m3_runs_first_when_its_run_arrives_later() -> None:
     five = dict.fromkeys((model for model in TRAINING_MINUTES if model != "m3"), 0.0)
     with world(Rig(), "training_dag", sim_params("m1")) as current:
         found = training_schedule({**five, "m3": 3.0}, limits, dag_wait(current, 3.0))
-    require(m3_went_first(found) and found["m3"][0] == 3.0, f"m3 did not run first: m3 {found['m3']}, m4 {found['m4']}, m1 {found['m1']}")
+    require(m3_went_first(found) and found["m3"][0] == 3.0, "m3 did not run first and at its own arrival")
     require(abs(max(end for _, end in found.values()) - (3.0 + TWO_SLOT_MINUTES)) < 0.05, "the six did not run in the two slots after m3")
     for label, skipped in (("a drift run that trains no m3", True), ("a base with no m3 route", False)):
         with world(Rig(), "training_dag", sim_params("m1")) as current:
@@ -2763,6 +2770,18 @@ def m3_runs_first_when_its_run_arrives_later() -> None:
     with world(Rig(), "training_dag", sim_params("m3")) as current:
         alone = training_schedule({"m3": 0.0}, limits, dag_wait(current, 0.0))
     require(alone["m3"][0] == 0.0, "m3 waited for itself")
+
+
+def m3_runs_first_while_its_features_run_is_still_being_created() -> None:
+    """The features base starts each model's features run with its own trigger task, so m3's features run can be created after the other models' runs reached
+    the training DAG. Five trainings arrive at minute 0, m3's trigger task is still open and its features run is visible at minute 2, and m3's training run
+    arrives at minute 3: every other run waits for m3's launch, so m3 runs first and then the two slots."""
+    limits = dict.fromkeys(TRAINING_LAUNCHES, 1)
+    five = dict.fromkeys((model for model in TRAINING_MINUTES if model != "m3"), 0.0)
+    with world(Rig(), "training_dag", sim_params("m1")) as current:
+        found = training_schedule({**five, "m3": 3.0}, limits, dag_wait(current, 3.0, appears=2.0))
+    require(m3_went_first(found) and found["m3"][0] == 3.0, "m3 did not run first while its features run was being created")
+    require(abs(max(end for _, end in found.values()) - (3.0 + TWO_SLOT_MINUTES)) < 0.05, "the six did not run in the two slots after m3")
 
 
 def the_wait_for_m3_follows_its_route() -> None:
@@ -2814,6 +2833,30 @@ def the_wait_for_m3_follows_its_route() -> None:
             current.context = {"params": sim_params("m1")}
             with mock.patch.object(current.runtime, "dag_run", dag_run), mock.patch.object(current.runtime, "task_outcome", task_outcome):
                 require(poke() is (not waits), f"{label}: the run {'did not wait' if waits else 'waited'}")
+        # (label, base features run, its trigger_m3 task, waits): m3's features run is not visible, so the fan-out of the base says whether it is coming
+        fan_out: tuple[tuple[str, str | None, str | None, bool], ...] = (
+            ("no base features run", None, None, False),
+            ("a base with no m3 trigger task", "running", None, False),
+            ("the m3 trigger task open", "running", "running", True),
+            ("the m3 trigger task done and its run not visible yet", "running", "success", True),
+            ("the m3 trigger task that found its run there", "running", "duplicate", True),
+            ("the m3 trigger task failed", "running", "failed", False),
+            ("the m3 trigger task skipped", "running", "skipped", False),
+        )
+        for label, base_state, trigger_state, waits in fan_out:
+            tasks = {("features_base_dag", SIM_BASE, "trigger_m3"): trigger_state}
+
+            def base_run(dag_id: str, run_id: str, state: str | None = base_state) -> dict[str, Any] | None:
+                return {"state": state} if state is not None and (dag_id, run_id) == ("features_base_dag", SIM_BASE) else None
+
+            def base_task(dag_id: str, run_id: str, task_id: str, found: dict[Any, str | None] = tasks, state: str | None = base_state) -> str | None:
+                if state is None:
+                    raise AssertionError("the trigger task of a base run that Airflow does not hold was read")
+                return found.get((dag_id, run_id, task_id))
+
+            current.context = {"params": sim_params("m1")}
+            with mock.patch.object(current.runtime, "dag_run", base_run), mock.patch.object(current.runtime, "task_outcome", base_task):
+                require(poke() is (not waits), f"{label}: the run {'did not wait' if waits else 'waited'} with no m3 features run")
         for label, params in (
             ("a hand-started run", sim_params("m4", "manual")),
             ("a run with no base run", {**sim_params("m4"), "base_run": ""}),
@@ -2836,7 +2879,7 @@ def the_wait_for_m3_frees_its_slot_and_ends() -> None:
         node = next((item for item in current.built if item.task_id == WAIT_TASK), None)
         require(node is not None, "training_dag has no wait for m3")
         settings = cast(Operator, node).settings
-        require(settings.get("mode") == "reschedule", f"the wait holds an executor slot: mode {settings.get('mode')}")
+        require(settings.get("mode") == "reschedule", "the wait holds an executor slot while it waits (its mode is not reschedule)")
         require(0 < settings.get("poke_interval", 0) <= 300, "the wait does not poke at least every five minutes")
         require(0 < settings.get("timeout", 0) <= 12 * 3600, "the wait has no bounded timeout")
         require(not any(key in settings for key in ("pool", "pool_slots", "priority_weight")), "the wait takes host pool slots")
@@ -2854,8 +2897,8 @@ def the_wait_for_m3_frees_its_slot_and_ends() -> None:
             mock.patch.object(current.runtime, "SLEEP", lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
         ):
             states = current.run_dag("training_dag.py")
-    require(states.get(WAIT_TASK) == "failed" and "timed out" in str(current.results.get(WAIT_TASK)), f"the wait did not fail at its timeout: {states}")
-    require(all(states.get(name) == "upstream_failed" for name in TRAINING_LAUNCHES), f"a launch task ran after the wait failed: {states}")
+    require(states.get(WAIT_TASK) == "failed" and "timed out" in str(current.results.get(WAIT_TASK)), "the wait did not fail at its timeout")
+    require(all(states.get(name) == "upstream_failed" for name in TRAINING_LAUNCHES), "a launch task ran after the wait failed")
     require(rig.tasks_started() == 0, "a run whose wait failed launched a task")
 
 
@@ -2870,9 +2913,9 @@ def six_trainings_run_in_two_slots() -> None:
 
     def check_room(found: Mapping[str, tuple[float, float]], arrivals: Mapping[str, float]) -> None:
         for together in overlapping(found):
-            require(len(together) <= 2, f"{sorted(together)} run together for {arrivals}")
-            require("m3" not in together or together == {"m3"}, f"m3 shares the host with {sorted(together)} for {arrivals}")
-            require(sum(LAUNCH_OF[model] == "launch_queue" for model in together) <= 1, f"two queue trainings run together: {sorted(together)}")
+            require(len(together) <= 2, "more than two trainings run together")
+            require("m3" not in together or together == {"m3"}, "m3 shares the host with another training")
+            require(sum(LAUNCH_OF[model] == "launch_queue" for model in together) <= 1, "two queue trainings run together")
             rows = [host["jobs"][TRAINING_FAMILIES[model]] for model in together]
             require(
                 sum(row["memory_mib"] for row in rows) <= JOB_ROOM_MIB and sum(row["cpu_units"] for row in rows) <= JOB_ROOM_CPU,
@@ -2884,21 +2927,21 @@ def six_trainings_run_in_two_slots() -> None:
         with world(Rig(), "training_dag", sim_params("m1")) as current:
             found = training_schedule(arrivals, limits, dag_wait(current, arrivals["m3"]))
         check_room(found, arrivals)
-        require(m3_went_first(found), f"m3 did not run first for the arrival order {order}")
+        require(m3_went_first(found), "m3 did not run first for one arrival order")
     together = dict.fromkeys(TRAINING_MINUTES, 0.0)
     with world(Rig(), "training_dag", sim_params("m1")) as current:
         found = training_schedule(together, limits, dag_wait(current, 0.0))
-    require(found["m3"] == (0.0, TRAINING_MINUTES["m3"]) and found["m4"][0] == TRAINING_MINUTES["m3"], f"m3 then m4 did not start first: {found}")
+    require(found["m3"] == (0.0, TRAINING_MINUTES["m3"]) and found["m4"][0] == TRAINING_MINUTES["m3"], "m3 then m4 did not start first")
     makespan = max(end for _, end in found.values())
-    require(abs(makespan - TWO_SLOT_MINUTES) < 0.05, f"the six take {makespan:.1f} minutes, not {TWO_SLOT_MINUTES:.1f}")
-    require(makespan < SERIAL_CHAIN_MINUTES - 100, f"two slots save less than 100 minutes of the {SERIAL_CHAIN_MINUTES} serial minutes")
+    require(abs(makespan - TWO_SLOT_MINUTES) < 0.05, "the six do not take the two-slot makespan")
+    require(makespan < SERIAL_CHAIN_MINUTES - 100, "two slots save less than 100 minutes over the serial chain")
     for early in itertools.product((0.0, 3.0, 12.0), repeat=3):
         for trio in (0.0, 6.0, 15.0):
             arrivals = {**dict(zip(("m3", "m5", "m6"), early, strict=True)), **dict.fromkeys(("m1", "m2", "m4"), trio)}
             with world(Rig(), "training_dag", sim_params("m1")) as current:
                 found = training_schedule(arrivals, limits, dag_wait(current, arrivals["m3"]))
             check_room(found, arrivals)
-            require(m3_went_first(found), f"m3 did not run first for {arrivals}")
+            require(m3_went_first(found), "m3 did not run first for one arrival pattern")
     loose = {**limits, "launch_queue": len(TRAINING_MINUTES)}
     arrivals = {"m5": 0.0, "m6": 0.0, "m1": 5.0, "m2": 5.0, "m4": 5.0}  # a base with no m3 route, where the wait holds nothing back
     with world(Rig(), "training_dag", sim_params("m1")) as current:
@@ -2928,11 +2971,11 @@ def a_training_runs_beside_a_training_of_another_family() -> None:
     rig.ecs.hold = False
     with world(rig, "training_dag", training_params("m2", runs["m2"])) as current:
         states = current.run_dag("training_dag.py")
-    require(states["release_run"] == "success", f"m2 did not train while m4 ran: {current.results}")
+    require(states["release_run"] == "success", "m2 did not train while m4 ran")
     require(rig.ecs.tasks[running[0]]["lastStatus"] != "STOPPED", "m4's task stopped, so m2 did not run beside it")
     error = refuses(LaunchError, lambda: rig.launcher.start(rig.launcher.attach(spec_of(again, "m4"))))
-    require("train_m4" in str(error) and "has not stopped" in str(error), f"a second m4 training was not refused by the family gate: {error}")
-    require(rig.tasks_started() == 2, f"{rig.tasks_started()} tasks started, not the two")
+    require("train_m4" in str(error) and "has not stopped" in str(error), "a second m4 training was not refused by the family gate")
+    require(rig.tasks_started() == 2, "the second m4 training started a task")
 
 
 def an_unresolved_queue_training_keeps_the_queue_slot() -> None:
@@ -2955,7 +2998,7 @@ def an_unresolved_queue_training_keeps_the_queue_slot() -> None:
 
     with mock.patch.object(rig.adapter, "poll", unreadable), world(rig, "training_dag", training_params("m1", first)) as current:
         states = current.run_dag("training_dag.py")
-    require(states.get("launch_queue") == "failed", f"the unreadable m1 training did not fail its launch task: {states}")
+    require(states.get("launch_queue") == "failed", "the unreadable m1 training did not fail its launch task")
     require(rig.launcher.store.run_record(first, "train_m1", "claim") is not None and rig.end(first, "train_m1") is None, "m1 left no unresolved claim")
     (running,) = rig.ecs.tasks
     rig.ecs.tasks[running]["lastStatus"] = "RUNNING"
@@ -2964,8 +3007,11 @@ def an_unresolved_queue_training_keeps_the_queue_slot() -> None:
     with world(rig, "training_dag", training_params("m2", second)) as current:
         states = current.run_dag("training_dag.py")
         reason = str(current.results.get("launch_queue"))
-    require(rig.tasks_started() == 1, f"a second queue training reached RunTask beside the unresolved m1 task: {rig.tasks_started()} tasks")
-    require(states.get("launch_queue") == "failed" and "FamilyBusy" in reason and "train_m1" in reason, f"m2 was not refused by name: {reason[:200]}")
+    require(rig.tasks_started() == 1, "a second queue training reached RunTask beside the unresolved m1 task")
+    require(
+        states.get("launch_queue") == "failed" and "FamilyBusy" in reason and "train_m1" in reason,
+        "m2 was not refused by the family gate with the m1 family named",
+    )
     require(rig.launcher.store.run_record(second, "train_m2", "claim") is None, "the refused m2 run claimed a launch")
     require(rig.ecs.tasks[running]["lastStatus"] == "RUNNING", "the gate of another family stopped m1's running task")
     rig.ecs.instance_free = {"CPU": 4096, "MEMORY": 31000}
@@ -2975,8 +3021,37 @@ def an_unresolved_queue_training_keeps_the_queue_slot() -> None:
     rig.ecs.finish(running)
     with world(rig, "training_dag", training_params("m5", third)) as current:
         states = current.run_dag("training_dag.py")
-    require(states.get("release_run") == "success" and rig.tasks_started() == 3, f"m5 did not run once m1's task stopped: {states}")
+    require(states.get("release_run") == "success" and rig.tasks_started() == 3, "m5 did not run once m1's task stopped")
     require(rig.end(first, "train_m1") is not None, "the gate did not settle m1's launch")
+
+
+def a_stopped_peer_launch_is_judged_and_not_cancelled() -> None:
+    """A queue training whose launch task failed on an unreadable task leaves a launch with no end record. When ECS then shows its task stopped, the gate of
+    the next queue training judges the task with the acceptance judge and records its real outcome: a passed task is recorded as succeeded, so the research
+    DAG counts it as a passed training, and a failed task as failed. Neither is recorded as cancelled, and the next training launches in both cases."""
+    contract = importlib.import_module("orchestration.training_contract")
+    promotion = importlib.import_module("orchestration.promotion_chain")
+    for label, failing, outcome in (("a passed task", False, "succeeded"), ("a failed task", True, "failed")):
+        rig = Rig()
+        first, later = contract.trained_run_id(OTHER_BASE, "m1"), contract.trained_run_id(FEATURES_RUN, "m5")
+        rig.stage_runs(first, later)
+        rig.ecs.hold = True
+
+        def unreadable(_arn: str) -> Any:
+            raise TaskUnavailable("DescribeTasks does not answer")
+
+        with mock.patch.object(rig.adapter, "poll", unreadable), world(rig, "training_dag", training_params("m1", first)) as current:
+            current.run_dag("training_dag.py")
+        (running,) = rig.ecs.tasks
+        rig.ecs.hold = False
+        containers = [item["name"] for item in rig.ecs.tasks[running]["containers"]]
+        rig.ecs.finish(running, {containers[0]: 1} if failing else None)
+        with world(rig, "training_dag", training_params("m5", later)) as current:
+            states = current.run_dag("training_dag.py")
+        end = rig.end(first, "train_m1")
+        require(end is not None and end["outcome"] == outcome, f"{label} was not recorded as {outcome}")
+        require(states.get("release_run") == "success", f"m5 did not launch after the gate judged {label}")
+        require(promotion.trained(rig.launcher.store, first, "train_m1") is (outcome == "succeeded"), f"the research evidence of {label} is wrong")
 
 
 def training_graph_rules_hold_the_slots() -> None:
@@ -4220,7 +4295,9 @@ CASES: dict[str, Callable[[], None]] = {
     "six_trainings_run_in_two_slots": six_trainings_run_in_two_slots,
     "a_training_runs_beside_a_training_of_another_family": a_training_runs_beside_a_training_of_another_family,
     "an_unresolved_queue_training_keeps_the_queue_slot": an_unresolved_queue_training_keeps_the_queue_slot,
+    "a_stopped_peer_launch_is_judged_and_not_cancelled": a_stopped_peer_launch_is_judged_and_not_cancelled,
     "m3_runs_first_when_its_run_arrives_later": m3_runs_first_when_its_run_arrives_later,
+    "m3_runs_first_while_its_features_run_is_still_being_created": m3_runs_first_while_its_features_run_is_still_being_created,
     "the_wait_for_m3_follows_its_route": the_wait_for_m3_follows_its_route,
     "the_wait_for_m3_frees_its_slot_and_ends": the_wait_for_m3_frees_its_slot_and_ends,
     "training_graph_rules_hold_the_slots": training_graph_rules_hold_the_slots,

@@ -38,8 +38,10 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
 11. Family gate (owner, Nov 7 2026): the host keeps one scratch folder per family, which the first container of the task empties. Before a new run claims
    a launch, it is refused (``FamilyBusy``, nothing claimed, so the run can launch later) while ECS lists a task of the family's host definition that it
    does not show STOPPED (running, pending or stopping) or while a run in the write-once family index has a claimed attempt without an end record. A
-   listing that fails refuses too. An unfinished launch is settled by the gate itself (``auto_settle``, automatic launch recovery, owner Nov 11 2026): it
-   cancels, which ends the launch only with proof: its task is found by identity and its stop is confirmed, or no RunTask call was ever sent. A launch whose
+   listing that fails refuses too. An unfinished launch is settled by the gate itself (``auto_settle``, automatic launch recovery, owner Nov 11 2026). A
+   task that ECS shows STOPPED is judged by the acceptance judge and the launch records its real outcome, ``succeeded`` or ``failed`` (owner, Dec 1 2026: a
+   passed training must not be recorded as cancelled, because the research DAG counts only passed trainings). Otherwise it cancels, which ends the launch
+   only with proof: its task is found by identity and its stop is confirmed, or no RunTask call was ever sent. A launch whose
    call may have been sent and whose task is not found, and a launch whose saved task ECS no longer describes, stay unresolved at the gate, and the new run is
    refused with the old run, job, attempt, task identity and saved ARN: no timer, no send window and no empty listing ends it, because ECS lists a new task
    late and a request that passed its guard may still be in flight. No statement of the owner ends it either.
@@ -1338,17 +1340,19 @@ class Launcher:
         return self.conclude(launch)
 
     def auto_settle(self, run_id: str, job: str, claim: Mapping[str, Any] | None = None) -> Outcome:
-        """Settle a launch that has no end record, with no statement of the owner (automatic launch recovery). It cancels: the cancel request is recorded, so no
-        sender of the launch sends again after its next check, and the launch ends only with proof about its task: the task is found by identity and its stop is
-        confirmed (``cancelled``), or no RunTask call was ever sent and the close token is won (``cancelled`` without a task). Otherwise the launch stays
-        unresolved and this raises ``FamilyBusy`` with the launch's run, job, attempt and task identity: when a saved task's stop cannot be confirmed (ECS does
-        not describe it, or the stop is not confirmed in time) the message also holds the saved ARN, and when a RunTask call may have been sent and no task is
-        found the end of the send window and an empty family listing prove nothing, because ECS lists a new task late and a request that passed its guard may
-        still be in flight. A launch record that cannot be read or written now, at any step of the settle, is a temporary failure, not a refusal: it raises
-        ``RecordStoreUnavailable`` (a ``LaunchUnavailable``) with the launch's identity as far as it is known, claims no cancel and no end, and the same call
-        repeats the settle. The caller may pass the claim it read (a claim is write-once), which the settle then does not read again. A repeat, or a second
-        caller at the same moment, reads the one end record, because every record is write-once. A launch this leaves unresolved is ended only by a host
-        stop with the proof of ``HostStopSettler``; the ``FamilyBusy`` message says so."""
+        """Settle a launch that has no end record, with no statement of the owner (automatic launch recovery). A launch whose task ECS shows STOPPED
+        is judged first (``judge_stopped_task``): its end record is the task's real outcome, ``succeeded`` or ``failed``, never ``cancelled``. Any
+        other launch is cancelled: the cancel request is recorded, so no sender of the launch sends again after its next check, and the launch ends
+        only with proof about its task: the task is found by identity and its stop is confirmed (``cancelled``), or no RunTask call was ever sent and
+        the close token is won (``cancelled`` without a task). Otherwise the launch stays unresolved and this raises ``FamilyBusy`` with the launch's
+        run, job, attempt and task identity: when a saved task's stop cannot be confirmed (ECS does not describe it, or the stop is not confirmed in
+        time) the message also holds the saved ARN, and when a RunTask call may have been sent and no task is found the end of the send window and an
+        empty family listing prove nothing, because ECS lists a new task late and a request that passed its guard may still be in flight. A launch
+        record that cannot be read or written now, at any step of the settle, is a temporary failure, not a refusal: it raises
+        ``RecordStoreUnavailable`` (a ``LaunchUnavailable``) with the launch's identity as far as it is known, claims no cancel and no end, and the
+        same call repeats the settle. The caller may pass the claim it read (a claim is write-once), which the settle then does not read again. A
+        repeat, or a second caller at the same moment, reads the one end record, because every record is write-once. A launch this leaves unresolved
+        is ended only by a host stop with the proof of ``HostStopSettler``; the ``FamilyBusy`` message says so."""
         try:
             if claim is None:
                 claim = self.store.run_record(run_id, job, "claim")
@@ -1356,6 +1360,9 @@ class Launcher:
                 raise LaunchRefused(f"no launch of {job} in run {run_id}: nothing to settle")
             attempt = int(claim["attempt"])
             try:
+                judged = self.judge_stopped_task(claim)
+                if judged is not None:
+                    return judged
                 return self.cancel(run_id, job, attempt, reason="automatic settle")
             except RecordStoreUnavailable:
                 raise
@@ -1381,6 +1388,36 @@ class Launcher:
                 f"{who} was not confirmed settled: a launch record could not be read or written ({error}). This may be temporary: call the launch again "
                 "and the family gate settles it or reads its end record"
             ) from None
+
+    def judge_stopped_task(self, claim: Mapping[str, Any]) -> Outcome | None:
+        """The real outcome of a launch whose task ECS shows STOPPED: the end record the task's own run would have written, judged by ``judge`` against the
+        acceptance checks of the claim (``succeeded``, or ``failed`` with its exit code and reason), never ``cancelled``, because nobody stopped a task that
+        ended on its own and a passed training must count as passed. None when the launch has no task (or one that still runs, or whose close was decided):
+        the cancel of ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
+        run_id, job, attempt = str(claim["run_id"]), str(claim["job"]), int(claim["attempt"])
+        events = self.events(run_id, job, attempt)
+        if "end" in events:
+            return outcome_of(events["end"])
+        try:
+            if "started" in events:
+                arn = events["started"]["task_arn"]
+            else:
+                decision = self.store.run_record(run_id, job, "decision")
+                found = None if decision is not None and decision["decision"] == "close" else self.lookup(claim)
+                if found is None:
+                    return None
+                self.record_intent(claim)
+                arn = self.record_started(claim, found.arn, self.began_of(found, claim))["task_arn"]
+            report = self.poll(arn)
+        except RecordStoreUnavailable:
+            raise
+        except LaunchUnavailable:
+            return None  # a task that cannot be read now has no judged outcome: the cancel of ``auto_settle`` takes its own steps and reports them
+        if report.state not in ENDED:
+            return None
+        outcome, code, reason = self.judge(report, claim["acceptance"])
+        end = self.finalize(claim, attempt, attempt, outcome, code, reason, arn)
+        return outcome_of(end)
 
     def saved_task(self, run_id: str, job: str, attempt: int | None) -> Mapping[str, Any] | None:
         """The started record of the attempt when it can be read now, for a diagnostic: a read that fails says nothing."""

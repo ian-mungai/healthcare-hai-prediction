@@ -409,7 +409,7 @@
         "orchestration/network_policy.py": "sha256:9c0812ce8df6116d1a8b1162ede82a8fb86dea495a346b19fab973a3dd24794a",
         "orchestration/online_store.py": "sha256:e846532a2d31d56d455d210679e9b49943246b09969e09adcc719c30e6f0bf45",
         "orchestration/pipeline_session.py": "sha256:2d3f02af924d814ab3a3987c8bb2be185f9feefd7e4ab5a7aadb8b5df6a11376",
-        "orchestration/training_contract.py": "sha256:3b2c195b849a0a3a16cc4ecdc78f3bff90653a0ab1746a6faf1c0ccdc4a57878",
+        "orchestration/training_contract.py": "sha256:fd63c7d43831b50d10d184bd3e6ba8321a706721b530cd2112ae557c2e104c85",
         "scripts/infrastructure/secret_store.py": "sha256:2414acf9c06f60deeddbc97537e2c1e304efa725ee0a81adc77f80c7cf7d1631",
         "scripts/infrastructure/secret_store_stand_in.py": "sha256:346993406097e06051381a300bf3fa73ba9654f0f1f0802a67028dd3e8b59029",
         "scripts/infrastructure/sts_stand_in.py": "sha256:2892a7d92971696bcf4d2c05580d8dfb38de1f92eac66c94d2606561cfb08914",
@@ -1377,7 +1377,7 @@
       "occurrences": 1,
       "file_sha256": "36dd05200b564c102ad45d9b08b228a88380fa5096c79c9582e34d35f45307ba",
       "dependencies": {
-        "orchestration/training_contract.py": "sha256:3b2c195b849a0a3a16cc4ecdc78f3bff90653a0ab1746a6faf1c0ccdc4a57878",
+        "orchestration/training_contract.py": "sha256:fd63c7d43831b50d10d184bd3e6ba8321a706721b530cd2112ae557c2e104c85",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
         "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
         "scripts/infrastructure/aws_tasks.py": "sha256:dca6fa6f95196303006a408722814d0f2437db4a7b79789ac92b03ad61d7d824",
@@ -1558,15 +1558,15 @@
     },
     {
       "path": "orchestration/dag_runtime.py",
-      "line": 654,
+      "line": 656,
       "code_sha256": "283cc928de87db0c7733588fe72c4e11f5ad65711699a324e0ed37f050d7f648",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "78dfd665b85f2172defa99752057f04a530c7baa7fb4b4f079fdf576ecc0d49c",
+      "file_sha256": "772443a254344be6d7a5c40c8a660c47414b414554cc725f6a85194c30b4b63c",
       "dependencies": {
         "orchestration/ingestion_schedule.py": "sha256:ea49b11db6b764263a95afc3f587a07cb86c9ccf501b7f7a797b4b2f4c86aa5b",
         "orchestration/interface.py": "sha256:1b42a78e7c86b6357f59ba7ec6ef83e733a0e3c4c2c91e92dbf217fc1f966892",
-        "orchestration/training_contract.py": "sha256:3b2c195b849a0a3a16cc4ecdc78f3bff90653a0ab1746a6faf1c0ccdc4a57878"
+        "orchestration/training_contract.py": "sha256:fd63c7d43831b50d10d184bd3e6ba8321a706721b530cd2112ae557c2e104c85"
       },
       "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process",
       "lines": [
@@ -1575,11 +1575,11 @@
     },
     {
       "path": "scripts/infrastructure/services_apply.py",
-      "line": 686,
+      "line": 701,
       "code_sha256": "3ceba3be999ca17624a8a9c35ccc676a22da14148dbb37ceaaf8f6b46ffa3bf5",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "e2b4c972f6890827388e9d415ca95e2f4d42e2a1a32c8136ea62b5bfdeae9907",
+      "file_sha256": "21a321a8331ecfd274b80423407117f35658fad5efbb153a4880fdc4b469cf16",
       "dependencies": {
         "orchestration/ecs_preflight.py": "sha256:f18b1ffe791ba46c40f1954b36902009a2f6791d4ff0d06a062a86c77ff02b8c",
         "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",

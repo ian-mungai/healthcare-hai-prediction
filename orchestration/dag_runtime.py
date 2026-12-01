@@ -41,9 +41,11 @@ from orchestration.training_contract import (
     LAUNCH_STEP,
     MODELS,
     PIPELINE_DAG,
+    PIPELINE_STAGE_DAGS,
     PROMOTION_MODELS,
     TRAINING_SLOTS,
     drift_attempt_of,
+    features_trigger_task,
     launch_task,
     metadata_run_for_base,
     model_drift_run_id,
@@ -875,13 +877,28 @@ def task_states(task_ids: tuple[str, ...]) -> dict[str, str | None]:
     return {name: states.get(name) for name in task_ids}
 
 
+def features_run_coming(base_run: str, model: str) -> str | None:
+    """Why the features run of ``model`` may still appear although Airflow holds none, or None when it will not: the features base run starts it with the
+    ``model`` trigger task of its fan-out, so the run is coming while that task is open or done with its run not visible yet. A base with no such run or task
+    selects no such model, and a trigger task that failed or was skipped starts nothing."""
+    if dag_run(PIPELINE_STAGE_DAGS["features"], base_run) is None:
+        return None
+    name = features_trigger_task(model)
+    trigger = task_outcome(PIPELINE_STAGE_DAGS["features"], base_run, name)
+    if trigger == "running":
+        return f"the {name} task of its base run {base_run} has not started it"
+    return f"its features run is not visible yet after {name}" if trigger in STARTED else None
+
+
 def alone_route_open(base_run: str, model: str) -> str | None:
-    """Why ``model``, which trains alone, may still launch a training of ``base_run``, or None once it cannot: the base has no features run of the model (it
-    is not selected) or that run failed, its drift run was never started, trains nothing or ended with no training run, or the launch task of its training run
-    ended in any way (or the run ended without one)."""
+    """Why ``model``, which trains alone, may still launch a training of ``base_run``, or None once it cannot: the base has no features run of the model and
+    none is coming (it is not selected, or its trigger task failed or was skipped) or that run failed, its drift run was never started, trains nothing or ended
+    with no training run, or the launch task of its training run ended in any way (or the run ended without one)."""
     features = model_features_run_id(base_run, model)
     record = dag_run(next(dag for dag, name in FEATURE_DAGS.items() if name == model), features)
-    if record is None or record["state"] == "failed":
+    if record is None:
+        return features_run_coming(base_run, model)
+    if record["state"] == "failed":
         return None
     if record["state"] != "success":
         return f"its features run {features} is {record['state']}"

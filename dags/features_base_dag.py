@@ -13,7 +13,16 @@ from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOpe
 from airflow.sdk import DAG, Param
 
 from orchestration.dag_runtime import build_job_chain
-from orchestration.training_contract import BASE_RUN, FEATURE_DAGS, model_choices, model_features_run_id, model_label, run_id_pattern, trigger_display_name
+from orchestration.training_contract import (
+    BASE_RUN,
+    FEATURE_DAGS,
+    features_trigger_task,
+    model_choices,
+    model_features_run_id,
+    model_label,
+    run_id_pattern,
+    trigger_display_name,
+)
 
 TRIGGER_TIMEOUT = timedelta(minutes=5)
 
@@ -36,7 +45,7 @@ with DAG(
     for dag_id, model in FEATURE_DAGS.items():
         run = f"{{{{ model_features_run_id(params.run_id, '{model}') }}}}"
         gate >> TriggerDagRunOperator(
-            task_id=f"trigger_{model}",
+            task_id=features_trigger_task(model),
             task_display_name=trigger_display_name(model),
             doc_md=f"Start the features DAG of {model_label(model)} once the base is published.",
             trigger_dag_id=dag_id,

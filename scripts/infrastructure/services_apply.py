@@ -229,12 +229,25 @@ def selected_host_families(values: dict[str, Any], prefix: str) -> list[str]:
 
 
 def left_out_families(families: list[str], prefix: str) -> list[str]:
-    """The jobs that a selection leaves out of a group it names: the families the host table makes like a selected job (the training families beside train,
-    the model sets of features) that are not selected. The DAGs launch every family of such a group, so a change that registers only some of them breaks the
-    runs of the others. Terraform still registers one family at a time outside a cap change."""
+    """The jobs that a selection leaves out of a group it names. A group is a parent and the families that the host table makes like it (train and the
+    training families, features and the model sets), and it counts as named when its parent or any alias is selected. The DAGs launch every family of such a
+    group, so a change that registers only some of them breaks the runs of the others. Terraform still registers one family at a time outside a cap change."""
     selected = {family.removeprefix(prefix).removesuffix("_host") for family in families}
-    rows = json.loads(HOST_TABLE.read_text())["jobs"]
-    return sorted(name for name, row in rows.items() if row.get("like") in selected and name not in selected)
+    groups: dict[str, set[str]] = {}
+    for name, row in json.loads(HOST_TABLE.read_text())["jobs"].items():
+        parent = row.get("like")
+        if isinstance(parent, str):
+            groups.setdefault(parent, {parent}).add(name)
+    return sorted(name for members in groups.values() if members & selected for name in members - selected)
+
+
+def incomplete_group_refusal(missing: list[str], subject: str) -> str:
+    """The refusal of a selection that leaves out families of a group it names, with the preparation update that fixes it."""
+    return (
+        f"{subject} select a job without every family of its group, which the DAGs launch too. Add {', '.join(missing)} to host_jobs in the jobs "
+        "preparation inputs, take the new SHA-256 of that file, then start the change again with it (hold --migration with --jobs-inputs and --jobs-sha256, "
+        "then settle --keep-hold with the lock token, then the jobs apply)"
+    )
 
 
 def rendered_jobs_values() -> dict[str, Any]:
@@ -332,6 +345,9 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
             "the host job cap change has no frozen jobs selection (a hold that earlier code wrote as text carries none that is trusted), so finish has "
             "nothing to check. Run hold --migration with --jobs-inputs and --jobs-sha256, then settle --keep-hold with the lock token, then the jobs apply"
         )
+    prefix = f"{settings['project_name']}_{settings['environment']}_job_"
+    if missing := left_out_families(frozen["families"], prefix):
+        raise ServicesApplyError(incomplete_group_refusal(missing, "the families that the change froze") + ". The launch hold stays set")
     binding = frozen.get("binding")
     if not binding:
         raise ServicesApplyError(
@@ -342,7 +358,6 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
     _, current = host_job_room()
     if current != binding:
         return f"the services now give {current}, but the change froze {binding}"
-    prefix = f"{settings['project_name']}_{settings['environment']}_job_"
     expected = sorted(frozen["families"])
     try:
         listed = cli.call_bounded("ecs", "list-task-definition-families", ["--family-prefix", prefix, "--status", "ACTIVE"], timeout=CALL_SECONDS)
@@ -759,10 +774,7 @@ def open_steps() -> Steps:
         prefix = f"{settings['project_name']}_{settings['environment']}_job_"
         families = selected_host_families(values, prefix)
         if missing := left_out_families(families, prefix):
-            raise ServicesApplyError(
-                f"the jobs inputs select a job without every family like it, which the DAGs launch too. Add {', '.join(missing)} to host_jobs in "
-                "the jobs preparation inputs, take the new SHA-256 of that file, then start the change again with it"
-            )
+            raise ServicesApplyError(incomplete_group_refusal(missing, "the jobs inputs"))
         return {
             "jobs_sha256": sha256,
             "families": families,

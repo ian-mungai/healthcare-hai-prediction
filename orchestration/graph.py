@@ -32,6 +32,7 @@ from orchestration.training_contract import (
     TRAINING_SLOTS,
     TRAINING_STEPS,
     features_dag_display_name,
+    features_trigger_task,
     launch_task,
     model_label,
     model_param_schema,
@@ -86,7 +87,7 @@ COLLAPSED_DAGS = frozenset(
 )
 # The one-job DAGs that start other DAGs once their gate passed: each trigger follows the gate only, and the triggers are the leaves instead of the gate.
 # The base DAG starts the six model DAGs, and each model DAG starts the drift check of its own set.
-TRIGGERS = {"features_base_dag": tuple(f"trigger_{model}" for model in MODELS), **{dag_id: ("trigger_drift",) for dag_id in FEATURE_DAGS}}
+TRIGGERS = {"features_base_dag": tuple(features_trigger_task(model) for model in MODELS), **{dag_id: ("trigger_drift",) for dag_id in FEATURE_DAGS}}
 COLLAPSED_UPSTREAM = {
     "preflight": frozenset(),
     "job": frozenset({"preflight"}),
@@ -282,14 +283,15 @@ def display_name_violations(dag: Any) -> list[Violation]:
             problems.append("the model parameter help lacks a model label")
     if dag_id == "features_base_dag":
         for model in MODELS:
-            task = dag.task_dict.get(f"trigger_{model}")
+            name = features_trigger_task(model)
+            task = dag.task_dict.get(name)
             if task is None:
-                problems.append(f"there is no trigger_{model} task")
+                problems.append(f"there is no {name} task")
                 continue
             if str(task.task_display_name) != trigger_display_name(model):
-                problems.append(f"trigger_{model} shows {task.task_display_name!r}, not {trigger_display_name(model)!r}")
+                problems.append(f"{name} shows {task.task_display_name!r}, not {trigger_display_name(model)!r}")
             if model_label(model) not in str(getattr(task, "doc_md", None) or ""):
-                problems.append(f"the doc of trigger_{model} lacks {model_label(model)}")
+                problems.append(f"the doc of {name} lacks {model_label(model)}")
     if dag_id in DOC_MODELS:
         # Markdown shows ``_m2_`` and ``**m2**`` as a bare m2, so emphasis marks at a word's edge are dropped first; ``features_m2_dag`` keeps its underscores.
         shown = re.sub(r"(?<![A-Za-z0-9_])[_*]+(?=\S)|(?<=\S)[_*]+(?![A-Za-z0-9_])", "", doc)

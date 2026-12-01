@@ -853,10 +853,18 @@ BASE_SELECTION: dict[str, Any] = {
 }
 
 
+def missing_named(err: str) -> list[str]:
+    """The families that a refusal names between ``Add`` and ``to host_jobs``."""
+    match = re.search(r"Add (.+?) to host_jobs", err)
+    return match.group(1).split(", ") if match else []
+
+
 def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
-    """A host job cap change refuses jobs inputs that select a job with some of the families like it (the training families beside train, the model sets of
-    features) left out: it names every missing family and the preparation update, and keeps the hold as it was. The base's explicit selection is refused with
-    the five training families; with them added it starts the change. Without host jobs no family is registered, so none is missing."""
+    """A host job cap change refuses jobs inputs that select a job with some of the families of its group left out. A group is a parent and the families
+    that are like it (train and the training families, features and the model sets), and it counts as selected when its parent or any alias is. The refusal
+    names every missing family and the preparation update and keeps the hold as it was. The base's explicit selection, the same selection with an alias in
+    place of the parent and a lone alias are refused. With the groups complete the change starts. Without host jobs
+    no family is registered, so none is missing."""
     from jsonschema import Draft202012Validator
 
     from scripts.infrastructure.render_jobs_config import effective_selection
@@ -867,10 +875,22 @@ def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
     require(not set(effective_selection(BASE_SELECTION)["host_jobs"]) & set(TRAINING_FAMILIES), "the renderer added the training families to the selection")
     complete = {**BASE_SELECTION, "host_jobs": [*BASE_SELECTION["host_jobs"], *TRAINING_FAMILIES]}
     without_set = {**complete, "host_jobs": [family for family in complete["host_jobs"] if family != "features_m4"]}
+    alias_for_parent = {**BASE_SELECTION, "host_jobs": ["train_m1" if family == "train" else family for family in BASE_SELECTION["host_jobs"]]}
     refused = (
-        ("the base's full-stack selection", BASE_SELECTION, TRAINING_FAMILIES),
+        ("the base's full-stack selection", BASE_SELECTION, sorted(TRAINING_FAMILIES)),
         ("a selection without one model set", without_set, ["features_m4"]),
-        ("the train family alone", {"host_jobs_enabled": True, "host_jobs": ["train"], "publisher_job_enabled": False}, TRAINING_FAMILIES),
+        ("the train family alone", {"host_jobs_enabled": True, "host_jobs": ["train"], "publisher_job_enabled": False}, sorted(TRAINING_FAMILIES)),
+        ("an alias in place of its parent", alias_for_parent, sorted(["train", *(f for f in TRAINING_FAMILIES if f != "train_m1")])),
+        (
+            "a lone alias of the training group",
+            {"host_jobs_enabled": True, "host_jobs": ["train_m2"], "publisher_job_enabled": False},
+            sorted(["train", *(f for f in TRAINING_FAMILIES if f != "train_m2")]),
+        ),
+        (
+            "a lone model set alias",
+            {"host_jobs_enabled": True, "host_jobs": ["features_m3"], "publisher_job_enabled": False},
+            sorted(["features", *(f for f in SET_FAMILIES if f != "features_m3")]),
+        ),
     )
     with tempfile.TemporaryDirectory() as directory:
         for index, (label, selection, missing) in enumerate(refused):
@@ -878,9 +898,9 @@ def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
             (Path(directory) / str(index)).mkdir()
             inputs, digest = reviewed_jobs_inputs(Path(directory) / str(index), selection)
             code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
-            require(code != 0 and aws.value is None, f"{label} started the change: exit {code} {err}")
-            require(all(family in err for family in missing), f"{label}: the refusal does not name every missing family: {err}")
-            require("host_jobs" in err and "SHA-256" in err, f"{label}: the refusal does not name the preparation update: {err}")
+            require(code != 0 and aws.value is None, f"{label}: the change started or left a hold (exit {code})")
+            require(sorted(missing_named(err)) == missing, f"{label}: the refusal does not name exactly the missing families")
+            require("host_jobs" in err and "SHA-256" in err, f"{label}: the refusal does not name the preparation update")
         for label, selection in (
             ("the base selection with the five added", complete),
             ("host jobs switched off", {"host_jobs_enabled": False, "host_jobs": ["train"], "publisher_job_enabled": True}),
@@ -889,7 +909,40 @@ def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
             (Path(directory) / label.replace(" ", "_")).mkdir()
             inputs, digest = reviewed_jobs_inputs(Path(directory) / label.replace(" ", "_"), selection)
             code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
-            require(code == 0 and is_pending(aws.value), f"{label} did not start the change: exit {code} {err}")
+            require(code == 0 and is_pending(aws.value), f"{label}: the change did not start (exit {code})")
+
+
+def finish_refuses_a_bound_hold_with_an_incomplete_group() -> None:
+    """A hold that an earlier start froze with an incomplete group (an alias in place of train, the base's selection without the training families) and bound
+    to the services capacity is not cleared by finish, even with every frozen family registered and a matching render. Finish names the missing families,
+    leaves the hold and the lock and says to start the change again with complete inputs. A bound hold of a complete group still finishes."""
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    selections = {
+        "the base selection": (BASE_SELECTION, sorted(TRAINING_FAMILIES)),
+        "an alias in place of train": (
+            {**BASE_SELECTION, "host_jobs": ["train_m1" if family == "train" else family for family in BASE_SELECTION["host_jobs"]]},
+            sorted(["train", *(family for family in TRAINING_FAMILIES if family != "train_m1")]),
+        ),
+    }
+    complete = {**BASE_SELECTION, "host_jobs": [*BASE_SELECTION["host_jobs"], *TRAINING_FAMILIES]}
+
+    def finish(selection: dict[str, Any]) -> tuple[int, str, str | None, str | None, str | None]:
+        families = module.selected_host_families(selection, PREFIX)
+        record = {"jobs_sha256": "0" * 64, "families": families, "project": "example_project", "environment": "dev", "binding": BINDING}
+        value = module.hold_value(module.MIGRATION_HOLD, "jobs apply pending", "2026-11-11T00:00:00Z", record)
+        registered = {family: host_revision(*set_revision(family.removeprefix(PREFIX).removesuffix("_host"))) for family in families}
+        aws = EcsStandIn(registered, value=value, lock=OWN_LOCK)
+        code, _, err = run_command_path(["finish", "--token", OWN_LOCK, "--statement", "jobs applied at the new cap"], aws, rendered_values(selection))
+        return code, err, aws.value, value, aws.lock
+
+    for label, (selection, missing) in selections.items():
+        code, err, after, before, lock = finish(selection)
+        require(code == 1, f"finish over a bound hold of {label} did not refuse (exit {code})")
+        require(after == before and lock == OWN_LOCK, f"finish over a bound hold of {label} changed the hold or the lock")
+        require(sorted(missing_named(err)) == missing, f"finish over a bound hold of {label} does not name exactly the missing families")
+        require("hold --migration" in err and "SHA-256" in err, f"finish over a bound hold of {label} does not say to start the change again")
+    code, err, after, _, lock = finish(complete)
+    require(code == 0 and after == "clear" and lock is None, f"finish over a bound hold of a complete group did not clear both (exit {code})")
 
 
 def finish_checks_the_frozen_selection_not_a_later_render() -> None:
@@ -1449,6 +1502,7 @@ CASES: dict[str, Callable[[], None]] = {
     "finish_needs_every_expected_host_family": finish_needs_every_expected_host_family,
     "the_migration_start_freezes_the_selection_binding_and_identity": the_migration_start_freezes_the_selection_binding_and_identity,
     "the_migration_refuses_a_selection_with_an_incomplete_family_group": the_migration_refuses_a_selection_with_an_incomplete_family_group,
+    "finish_refuses_a_bound_hold_with_an_incomplete_group": finish_refuses_a_bound_hold_with_an_incomplete_group,
     "finish_checks_the_frozen_selection_not_a_later_render": finish_checks_the_frozen_selection_not_a_later_render,
     "finish_refuses_a_change_that_froze_nothing": finish_refuses_a_change_that_froze_nothing,
     "a_continued_hold_cannot_drop_a_pending_family": a_continued_hold_cannot_drop_a_pending_family,

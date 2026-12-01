@@ -1343,7 +1343,8 @@ def family_busy_while_a_task_of_the_family_runs() -> None:
 
 def stopped_task_found_and_ended() -> None:
     """A claimed launch of the family that has no end record may have a task the records do not show (a lost reply on the started record). When a new run
-    of the family meets it, the gate settles it first: the cancel finds the stopped task by identity, ends the launch, and the new run launches. No wait."""
+    of the family meets it, the gate settles it first: it finds the stopped task by identity, judges it with the acceptance judge, records the outcome the task
+    had (a passed task is ``succeeded``, never ``cancelled``) and the new run launches. No wait."""
     rig = Rig()
     rig.ecs.hold = True
     rig.bucket.put_faults["started.json"] = [ReadTimeoutError(endpoint_url="https://s3.invalid")]
@@ -1355,7 +1356,24 @@ def stopped_task_found_and_ended() -> None:
     done = rig.launcher().run(spec(1, run_id=OTHER_RUN))
     require(done.ok and claim_of(rig, OTHER_RUN), f"the new run was not admitted after the stopped task of the unfinished launch was found: {done}")
     ended = rig.record(1, "end")
-    require(ended["outcome"] == "cancelled" and ended["task_arn"] in rig.ecs.tasks, f"the unfinished launch did not end with its task: {ended}")
+    require(ended["outcome"] == "succeeded" and ended["task_arn"] in rig.ecs.tasks, "the unfinished launch did not end with the outcome of its task")
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" not in rig.bucket.objects, "a task that ended on its own was recorded as cancelled")
+
+
+def stopped_task_that_failed_ends_failed() -> None:
+    """The unfinished launch's task stopped with a failing container: the gate records ``failed`` with the task's exit code, never ``cancelled``, and the new
+    run launches. The failed outcome then shows as the training's real result."""
+    rig = Rig()
+    rig.ecs.hold = True
+    rig.bucket.put_faults["started.json"] = [ReadTimeoutError(endpoint_url="https://s3.invalid")]
+    refuses(LaunchUnavailable, lambda: rig.launcher().run(spec()))
+    for arn in gold_tasks(rig):
+        rig.ecs.finish(arn, {rig.ecs.tasks[arn]["containers"][0]["name"]: 3})
+    rig.ecs.hold = False
+    done = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    ended = rig.record(1, "end")
+    require(done.ok and ended["outcome"] == "failed" and ended["exit_code"] != 0, "a failed task was not recorded as failed before the new run")
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" not in rig.bucket.objects, "a task that failed on its own was recorded as cancelled")
 
 
 def open_window_gold(rig: Rig) -> None:
@@ -1437,7 +1455,7 @@ def settle_is_idempotent_when_the_task_is_found() -> None:
         rig.ecs.finish(arn)
     rig.ecs.hold = False
     first = rig.launcher().auto_settle(RUN, "gold")
-    require(first.outcome == "cancelled" and first.task_arn in rig.ecs.tasks, f"the settle did not end the launch with its found task: {first}")
+    require(first.outcome == "succeeded" and first.task_arn in rig.ecs.tasks, "the settle did not end the launch with the outcome of its found task")
     stored = dict(rig.bucket.objects)
     second = rig.launcher().auto_settle(RUN, "gold")
     require(second == first and dict(rig.bucket.objects) == stored, f"a repeated settle changed the records or the outcome: {second}")
@@ -1474,7 +1492,8 @@ def two_new_launches_settle_at_most_once() -> None:
     ends = [key for key in rig.bucket.objects if key.startswith(f"{PREFIX}/{RUN}/gold/") and key.endswith("/end.json")]
     require(ends == [end_key] and json.loads(rig.bucket.objects[end_key]) == seen["written"], f"the launch was settled more than once: {ends}")
     require(
-        sum(1 for key in rig.bucket.objects if key.startswith(f"{PREFIX}/{RUN}/gold/") and key.endswith("/cancel.json")) == 1, "more than one cancel record"
+        not any(key.startswith(f"{PREFIX}/{RUN}/gold/") and key.endswith("cancel.json") for key in rig.bucket.objects),
+        "a task that ended on its own was cancelled",
     )
     third = rig.launcher().run(spec(1, run_id=THIRD_RUN))
     require(third.ok, f"the second new run was not admitted after the first finished: {third}")
@@ -1503,9 +1522,7 @@ def hidden_task_never_admits_a_new_run() -> None:
     rig.ecs.hold, rig.ecs.visible_delay = False, 0.0
     fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
     ended = rig.record(1, "end")
-    require(
-        fresh.ok and ended["outcome"] == "cancelled" and ended["task_arn"] == old, f"the stopped task was not found and recorded before the new run: {ended}"
-    )
+    require(fresh.ok and ended["outcome"] == "succeeded" and ended["task_arn"] == old, "the stopped task was not found and judged before the new run")
 
 
 def names_the_blocking_launch(rig: Rig, error: BaseException, arn: str) -> None:
@@ -1546,18 +1563,25 @@ def saved_task_with_an_endless_listing_delay_blocks_the_gate_with_its_identity()
 
 
 def temporary_record_failure_at_the_gate(kind: str) -> None:
-    """A record-store failure while the gate settles an unfinished launch whose task already stopped is temporary: the refusal keeps the old launch's identity,
-    says it may be temporary and names no cancel or stop state that did not happen, the new run is neither claimed nor does the old launch end, and the
-    same call succeeds once the store answers."""
+    """A record-store failure while the gate settles an unfinished launch is temporary: the refusal keeps the old launch's identity, says it may be temporary
+    and names no cancel or stop state that did not happen, the new run is neither claimed nor does the old launch end, and the same call succeeds once the
+    store answers. A task that stopped is judged and its end record written (``end_write_timeout``, outcome ``succeeded``). The cancel record belongs to a
+    launch whose task still runs, which a direct settle cancels (``cancel_write_*``, outcome ``cancelled``)."""
     rig = Rig()
     rig.ecs.hold = True
     arn = die_while_running(rig, spec())
-    rig.ecs.finish(arn)
-    suffix = "end.json" if kind == "end_write_timeout" else "cancel.json"
+    judged = kind == "end_write_timeout"
+    if judged:
+        rig.ecs.finish(arn)
+    suffix = "end.json" if judged else "cancel.json"
     fault: Exception = client_error("SlowDown", "PutObject") if kind == "cancel_write_throttle" else ReadTimeoutError(endpoint_url="https://s3.invalid")
     rig.bucket.put_faults[suffix] = [fault]
+
+    def settle() -> Any:
+        return rig.launcher().run(spec(1, run_id=OTHER_RUN)) if judged else rig.launcher().auto_settle(RUN, "gold")
+
     try:
-        rig.launcher().run(spec(1, run_id=OTHER_RUN))
+        settle()
     except FamilyBusy as busy:
         raise AssertionError(f"{kind}: a temporary record failure was reported as a family refusal: {busy}") from None
     except LaunchUnavailable as error:
@@ -1565,14 +1589,17 @@ def temporary_record_failure_at_the_gate(kind: str) -> None:
     else:
         raise AssertionError(f"{kind}: the injected record failure did not reach the caller")
     missing = [part for part in (RUN, "gold", "attempt 1", arn, rig.adapter.identity(f"{RUN}:gold:1"), "temporary") if part not in text]
-    require(not missing, f"{kind}: the refusal does not name {missing}: {text}")
-    require("could not be confirmed" not in text, f"{kind}: the refusal blames the stop, which is shown STOPPED: {text}")
+    require(not missing, f"{kind}: the refusal does not name {missing}")
+    require("could not be confirmed" not in text, f"{kind}: the refusal blames the stop of a task that is not in doubt")
     cancelled = f"{PREFIX}/{RUN}/gold/cancel.json" in rig.bucket.objects
-    require(cancelled or "cancel is recorded" not in text, f"{kind}: the refusal claims a cancel that was never recorded: {text}")
+    require(cancelled or "cancel is recorded" not in text, f"{kind}: the refusal claims a cancel that was never recorded")
     require("end" not in rig.events(1) and not claim_of(rig, OTHER_RUN), f"{kind}: a failed recovery ended the launch or claimed the new run")
     rig.ecs.hold = False
-    fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
-    require(fresh.ok and rig.record(1, "end")["outcome"] == "cancelled", f"{kind}: the same call did not settle the old launch and launch the run: {fresh}")
+    settled = settle()
+    wanted = "succeeded" if judged else "cancelled"
+    require(
+        rig.record(1, "end")["outcome"] == wanted and (judged and settled.ok or not judged), f"{kind}: the same call did not settle the old launch as {wanted}"
+    )
 
 
 def cancel_write_timeout_is_temporary_at_the_gate() -> None:
@@ -1607,20 +1634,20 @@ def stopped_saved_launch(rig: Rig) -> str:
 
 
 def claim_read_timeout_inside_the_settle_keeps_the_identity() -> None:
-    """The gate has read the old launch's claim and a later read of it, inside the settle, times out once: the refusal still names the old launch with its saved
-    task, says it may be temporary, ends nothing, and the same call then settles the launch and launches the run."""
+    """The gate has read the old launch's records and a later read of its saved task record, inside the settle, times out once: the refusal still names the old
+    launch with its saved task, says it may be temporary, ends nothing, and the same call then settles the launch and launches the run."""
     rig = Rig()
     arn = stopped_saved_launch(rig)
     reads: list[str] = []
 
-    def second_claim_read(key: str) -> None:
-        if key == rig.claim_key():
+    def second_started_read(key: str) -> None:
+        if key == rig.key(1, "started"):
             reads.append(key)
             if len(reads) == 2:
                 rig.bucket.read_hook = None
                 raise ReadTimeoutError(endpoint_url="https://s3.invalid")
 
-    rig.bucket.read_hook = second_claim_read
+    rig.bucket.read_hook = second_started_read
     try:
         rig.launcher().run(spec(1, run_id=OTHER_RUN))
     except FamilyBusy as busy:
@@ -1634,7 +1661,7 @@ def claim_read_timeout_inside_the_settle_keeps_the_identity() -> None:
     require("end" not in rig.events(1) and not claim_of(rig, OTHER_RUN), "a failed read ended the launch or claimed the new run")
     rig.ecs.hold = False
     fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
-    require(fresh.ok and rig.record(1, "end")["outcome"] == "cancelled", f"the same call did not settle the old launch and launch the run: {fresh}")
+    require(fresh.ok and rig.record(1, "end")["outcome"] == "succeeded", "the same call did not settle the old launch and launch the run")
 
 
 def claim_read_timeout_of_a_direct_settle_names_the_launch() -> None:
@@ -1692,13 +1719,13 @@ def end_readback_timeout_does_not_deny_a_written_end() -> None:
     require("has no end record" not in text and "Nothing was ended" not in text, f"the message denies the end record that exists: {text}")
     rig.ecs.hold = False
     fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
-    require(fresh.ok and rig.record(1, "end")["outcome"] == "cancelled", f"the same call did not read the end and launch the run: {fresh}")
+    require(fresh.ok and rig.record(1, "end")["outcome"] == "succeeded", "the same call did not read the end and launch the run")
 
 
 def late_send_never_admits_a_new_run() -> None:
     """A sender passes its guard at 599 s and its RunTask request is in flight when the window ends at 600 s. At 601 s a new run's gate is refused and the old
     launch is not closed. The request then creates its task and the sender crashes before the started record: the gate names that task and waits until ECS shows
-    it STOPPED, then its cancel finds the task by identity, records the end, and only then the new run launches."""
+    it STOPPED, then the gate finds the task by identity, judges it, records the end, and only then the new run launches."""
     rig = Rig()
     rig.ecs.hold = True
     seen: dict[str, Any] = {}
@@ -1737,8 +1764,8 @@ def late_send_never_admits_a_new_run() -> None:
     rig.ecs.hold = False
     fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
     require(
-        fresh.ok and rig.record(1, "end")["outcome"] == "cancelled" and rig.record(1, "end")["task_arn"] == active[0],
-        f"the task was not found and recorded before the new run: {fresh}",
+        fresh.ok and rig.record(1, "end")["outcome"] == "succeeded" and rig.record(1, "end")["task_arn"] == active[0],
+        "the task was not found and judged before the new run",
     )
 
 
@@ -2226,6 +2253,7 @@ CASES: dict[str, Callable[[], None]] = {
     "stamp_form_run_never_claims": stamp_form_run_never_claims,
     "stamp_form_launch_never_starts_below_attach": stamp_form_launch_never_starts_below_attach,
     "stopped_task_found_and_ended": stopped_task_found_and_ended,
+    "stopped_task_that_failed_ends_failed": stopped_task_that_failed_ends_failed,
     "settle_refused_while_the_send_window_is_open": settle_refused_while_the_send_window_is_open,
     "settle_refused_while_a_family_task_is_not_stopped": settle_refused_while_a_family_task_is_not_stopped,
     "window_and_empty_listing_never_end_an_unknown_send": window_and_empty_listing_never_end_an_unknown_send,

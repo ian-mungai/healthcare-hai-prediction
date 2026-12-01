@@ -42,46 +42,60 @@ NOT_RUN = frozenset(
         "scripts/orchestration/airflow_mode_cases.py scripts.features.feature_sets",
         "scripts/orchestration/airflow_mode_cases.py scripts.features.features_input",
         "scripts/orchestration/airflow_mode_cases.py scripts.features.features_publish",
+        # The engine floor case of airflow_mode_cases reads the layer phases' task capacity against each family's reservation; the in-image run never calls it.
+        "scripts/orchestration/airflow_mode_cases.py scripts.lakehouse.task_capacity",
     }
 )
 MOUNT = re.compile(r'containerPath\s*=\s*"/opt/hai/orchestration/([A-Za-z0-9_]+\.py)"')
 # The files the launch library needs are listed once in ``airflow_launch_files`` and the stack generates one mount per entry under /opt/hai/<path>.
 GENERATED_MOUNT = re.compile(r'^\s+code_[a-z0-9_]+\s*=\s*"orchestration/([A-Za-z0-9_]+\.py)"', re.MULTILINE)
+# The same list also mounts the config and contract files that the modules read when a DAG imports (the host table names the training slots).
+MOUNTED_DATA = re.compile(r'^\s+code_[a-z0-9_]+\s*=\s*"((?:config|data_contracts)/[A-Za-z0-9_./-]+\.json)"', re.MULTILINE)
 
 
 def mounted_modules() -> list[str]:
     """The ``orchestration`` files that the Airflow containers receive, as the services stack lists them."""
     text = (ROOT / "infra/services/airflow.tf").read_text()
     names = [*MOUNT.findall(text), *GENERATED_MOUNT.findall(text)]
-    require(bool(names) and "__init__.py" in names, f"the Airflow mount lists no orchestration package: {names}")
+    require(bool(names) and "__init__.py" in names, "the Airflow mount lists no orchestration package")
+    return names
+
+
+def mounted_data() -> list[str]:
+    """The config and contract files that the Airflow containers receive beside the orchestration modules, as the services stack lists them."""
+    names = MOUNTED_DATA.findall((ROOT / "infra/services/airflow.tf").read_text())
+    require("config/orchestration/host_jobs.json" in names, "the Airflow mount lists no host table")
     return names
 
 
 def import_dags(modules: list[str]) -> dict[str, str]:
-    """Import every DAG file against a package holding only ``modules``; return the errors by file name."""
+    """Import every DAG file against a package holding only ``modules`` and the mounted data files; return the errors by file name."""
     with tempfile.TemporaryDirectory(prefix="airflow_mount_") as scratch:
         package = Path(scratch) / "orchestration"
         package.mkdir()
         for name in modules:
             shutil.copyfile(ROOT / "orchestration" / name, package / name)
+        for name in mounted_data():
+            (Path(scratch) / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, Path(scratch) / name)
         dags = sorted(str(path) for path in (ROOT / "dags").glob("*.py"))
         require(bool(dags), "no DAG file found")
         done = run_command(sys.executable, ["-m", "scripts.orchestration.airflow_import_probe", scratch, json.dumps(dags)], cwd=ROOT, timeout=120)
-        require(done.returncode == 0, done.stderr[-600:])
+        require(done.returncode == 0, "the import probe failed to run")
         found: dict[str, str] = json.loads(done.stdout.strip().splitlines()[-1])
         return found
 
 
 def every_dag_imports_against_the_mounted_modules() -> None:
     failed = import_dags(mounted_modules())
-    require(not failed, f"DAGs that cannot import in the Airflow container: {failed}")
+    require(not failed, f"DAGs that cannot import in the Airflow container: {sorted(failed)}")
 
 
 def a_missing_module_is_found() -> None:
     """The check fails for the planted defect it exists for: a mount list without the training contract."""
     modules = [name for name in mounted_modules() if name != "training_contract.py"]
     failed = import_dags(modules)
-    require(bool(failed) and all("training_contract" in message for message in failed.values()), f"the planted omission was not named: {failed}")
+    require(bool(failed) and all("training_contract" in message for message in failed.values()), "the planted omission was not named")
 
 
 def the_real_image_run_imports_only_mounted_files() -> None:
