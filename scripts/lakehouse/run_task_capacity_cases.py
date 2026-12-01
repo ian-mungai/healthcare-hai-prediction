@@ -335,9 +335,9 @@ def case_the_training_profile_gives_a_slot_one_thread_for_each_cpu(root: Path) -
     # The two training slots (owner B, Nov 30 2026): 6528 MiB with 2 CPUs (m4, Gradient boosting) or 1 CPU, and m3 (Mixed effects) with 21120 MiB and 3 CPUs.
     for memory, cpus in ((6528, 2), (6528, 1), (21120, 3)):
         found = task_capacity.derive(capacity(memory * MIB, cpus, siblings=0), "training")
-        expect(found.threads == cpus, f"{memory} MiB with {cpus} CPUs gives {found.threads} training threads")
+        expect(found.threads == cpus, f"a training slot with {cpus} CPUs does not get one thread for each CPU")
     slot = task_capacity.derive(capacity(6528 * MIB, 2, siblings=0), "training")
-    expect(slot.duckdb_memory == "4GiB", slot.duckdb_memory)
+    expect(slot.duckdb_memory == "4GiB", "the DuckDB limit of the small training slot changed")
     expect(task_capacity.derive(capacity(6528 * MIB, 2, siblings=0)).threads == 1, "the other profiles keep 3.5 GiB for each thread")
 
 

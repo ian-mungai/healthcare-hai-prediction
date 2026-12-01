@@ -50,7 +50,7 @@ Each model set's drift check (`drift_monitoring_dag`) runs after its features DA
 2. Each of the three trains every type that any of their three gates trains. A repeated drift run starts nothing new.
 3. `research_dag` runs after those training runs. It ends skipped until all three passed on the base. The pipeline run waits for it.
 
-The training runs share the host in two slots. Only the three launch tasks of `training_dag` take the host jobs pool. Each runs one at a time across runs. m3 (Mixed effects) trains alone. m4 (Gradient boosting) trains beside one of the other models. m1 (OLS baseline), m2 (Elastic Net), m5 (Spatial) and m6 (Fixed effects) train one after another. Each model trains in its own host family. `config/orchestration/host_jobs.json` holds their sizes and slots.
+The training runs share the host in two slots. Only the three launch tasks of `training_dag` take the host jobs pool. Each runs one at a time across runs. m3 (Mixed effects) trains alone and first. A training run that a drift run started waits while m3 (Mixed effects) may still launch a training of the same base. When a launch of the shared slot is left unresolved, the launcher refuses the next training of that slot while its task may still run. Once ECS shows that task stopped, the next launch settles it. m4 (Gradient boosting) trains beside one of the other models. m1 (OLS baseline), m2 (Elastic Net), m5 (Spatial) and m6 (Fixed effects) train one after another. Each model trains in its own host family. `config/orchestration/host_jobs.json` holds their sizes and slots.
 
 Accepted limits:
 

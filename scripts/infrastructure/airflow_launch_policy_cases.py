@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from scripts.infrastructure import iam_preflight_policies
 from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +77,20 @@ FAMILY_ROLES = {
     "metadata": "job_openmetadata_task",
 }
 ALL_FAMILIES = sorted(FAMILY_ROLES)
+# The host table: a family it makes like another (a model set of features, a training family beside train) runs that family's role, and a role that names the
+# family may start it too.
+HOST_ROWS: dict[str, dict[str, Any]] = json.loads((ROOT / "config/orchestration/host_jobs.json").read_text(encoding="utf-8"))["jobs"]
+
+
+def granted(families: list[str]) -> list[str]:
+    """The families a role named for ``families`` may start."""
+    return sorted({*families, *(family for family, row in HOST_ROWS.items() if row.get("like") in families)})
+
+
+def family_role(family: str) -> str:
+    return FAMILY_ROLES[HOST_ROWS.get(family, {}).get("like", family)]
+
+
 RECORDS = f"arn:aws:s3:::{BUCKET}/{RECORD_PREFIX}"
 STAGE = f"arn:aws:s3:::{BUCKET}/lakehouse/run_stage/silver_abcdef01/inputs"
 BRONZE_RUNS = f"arn:aws:s3:::{BUCKET}/lakehouse/bronze_runs"
@@ -152,11 +167,11 @@ def values(families: list[str]) -> dict[str, str]:
         "PROJECT_NAME": PROJECT,
         "RECORD_PREFIX": RECORD_PREFIX,
         "REQUEST_OBJECT_ARNS": json.dumps(requests),
-        "FAMILIES": json.dumps(sorted(families)),
+        "FAMILIES": json.dumps(granted(families)),
         "TASK_DEFINITION_ARNS": json.dumps(
-            [f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:*" for family in sorted(families)]
+            [f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:*" for family in granted(families)]
         ),
-        "ROLE_ARNS": json.dumps(sorted({role("job_execution"), *(role(FAMILY_ROLES[family]) for family in families)})),
+        "ROLE_ARNS": json.dumps(sorted({role("job_execution"), *(role(family_role(family)) for family in granted(families))})),
     }
 
 
@@ -722,6 +737,9 @@ def train_only_cases() -> list[Case]:
     pass_context: Context = {"iam:PassedToService": (ECS_TASKS,)}
     return [
         ("train only: run the train host definition", "ecs:RunTask", definition("train"), True, run_context("train")),
+        ("train only: run the m4 training host definition", "ecs:RunTask", definition("train_m4"), True, run_context("train_m4")),
+        ("train only: run a model set host definition", "ecs:RunTask", definition("features_m1"), False, run_context("features_m1")),
+        ("train only: run a training host definition with another family's tag", "ecs:RunTask", definition("train_m4"), False, run_context("gold")),
         ("train only: run the gold host definition", "ecs:RunTask", definition("gold"), False, run_context("train")),
         ("train only: run with the gold tag", "ecs:RunTask", definition("train"), False, run_context("gold")),
         ("train only: pass the train role", "iam:PassRole", role("job_train_task"), True, pass_context),
@@ -1067,9 +1085,9 @@ def allowed_grants(families: list[str]) -> list[Grant]:
     """The complete set of grants of the role for the named families, written here and read from no policy."""
     cluster: Conditions = {"ArnEquals": {"ecs:cluster": [CLUSTER_ARN]}}
     tasks = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/{CLUSTER}/*"
-    named = sorted(families)
+    named = granted(families)
     definitions = tuple(f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:*" for family in named)
-    roles = tuple(sorted({role("job_execution"), *(role(FAMILY_ROLES[family]) for family in named)}))
+    roles = tuple(sorted({role("job_execution"), *(role(family_role(family)) for family in named)}))
     stage = f"arn:aws:s3:::{BUCKET}/lakehouse/run_stage/*/inputs"
     staged = (f"{stage}/code.sha256", *(f"{stage}/{REQUEST_FILES[family]}" for family in named if family in REQUEST_FILES))
     staged += (f"arn:aws:s3:::{BUCKET}/lakehouse/bronze_runs/*/check.json",) if "bronze" in named else ()
@@ -1210,6 +1228,22 @@ def size_checks(label: str, documents: Role) -> list[dict[str, Any]]:
     ]
 
 
+def preflight_rendering_checks() -> list[dict[str, Any]]:
+    """The IAM preflight renders the launch role with the families that Terraform grants for the family default: train and the training families beside it."""
+    given = {"AWS_ACCOUNT_ID": ACCOUNT, "AWS_REGION": REGION, "PROJECT_NAME": PROJECT, "ENVIRONMENT": ENVIRONMENT}
+    rendered = iam_preflight_policies.airflow_launch_inputs(ROOT / "infra/iam", given, {"AIRFLOW_LAUNCH_RECORD_PREFIX": RECORD_PREFIX})
+    found = json.loads(rendered["FAMILIES"])
+    wanted = ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+    return [
+        {
+            "case": "the IAM preflight renders the families Terraform grants for the family default",
+            "expected": wanted,
+            "observed": found,
+            "passed": found == wanted,
+        }
+    ]
+
+
 def allowlist_checks(label: str, documents: Role, families: list[str]) -> list[dict[str, Any]]:
     """The closed check as report rows: one passing row when the role is inside the allowed set, else one failing row per problem."""
     problems = allowlist_problems(documents, families)
@@ -1232,6 +1266,7 @@ def verify(output: Path, directory: Path = JOBS_TEMPLATE.parent) -> int:
     checks += evaluate_role(drift, drift_record_cases())
     checks += evaluate_role(stage_only, stage_only_cases())
     checks += size_checks("six family", documents) + size_checks("ten family", role_documents(directory, ALL_FAMILIES))
+    checks += preflight_rendering_checks()
     defects = []
     drift_widenings = [item for item in widenings(drift) if item[0] == "drift_records"] + planted_drift(drift["drift_records"])
     plans = [(documents, FAMILIES, rows, item) for item in widenings(documents) + planted(documents)]

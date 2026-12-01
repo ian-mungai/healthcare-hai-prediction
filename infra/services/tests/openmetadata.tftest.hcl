@@ -441,7 +441,7 @@ run "memory_fits_r7g_xlarge" {
       output.reserved_memory_mib == sum(flatten([for key, definition in aws_ecs_task_definition.service : [for container in jsondecode(definition.container_definitions) : container.memoryReservation]]))
       && output.reserved_memory_mib == 6464
     )
-    error_message = "Recorded figure: with OpenMetadata the always-on reservations total 6464 MiB. Current: ${output.reserved_memory_mib}"
+    error_message = "Recorded figure: with OpenMetadata the output reserved_memory_mib, the sum of every service memoryReservation, differs from the total here."
   }
 
   assert {

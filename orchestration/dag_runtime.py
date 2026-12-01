@@ -32,6 +32,7 @@ from airflow.sdk import Asset, TriggerRule, get_current_context, task
 from orchestration.ingestion_schedule import RETRY_KIND, pipeline_after_retry, resolve_kind, resolve_retry, resolve_run_id, retry_run_id
 from orchestration.interface import SubmissionRequest
 from orchestration.training_contract import (
+    AWAIT_ALONE_TASK,
     CHOOSE_SLOT_TASK,
     DAG_PARAM_DEFAULTS,
     DAGS,
@@ -58,6 +59,10 @@ from orchestration.training_contract import (
 
 LOG = logging.getLogger(__name__)
 RESEARCH_DAG = "research_dag"
+# The longest wait of a training run for a model that trains alone: that model's features and drift runs and the 6 hour deadline of its training task. The wait
+# polls each minute and frees its executor slot between polls (the scheduler runs a few tasks at once, and the run it waits for needs one).
+ALONE_WAIT_LIMIT = timedelta(hours=8)
+ALONE_POLL = timedelta(seconds=60)
 STEP_TIMEOUT = timedelta(hours=26)
 # The DAG parameter that selects the producer run a pin reads ("latest" when absent), and the asset each committing task emits.
 SELECTIONS = {"pin_silver": "silver_snapshot_run", "pin_gold": "gold_snapshot_run", "metadata_run": "features_run"}
@@ -870,6 +875,63 @@ def task_states(task_ids: tuple[str, ...]) -> dict[str, str | None]:
     return {name: states.get(name) for name in task_ids}
 
 
+def alone_route_open(base_run: str, model: str) -> str | None:
+    """Why ``model``, which trains alone, may still launch a training of ``base_run``, or None once it cannot: the base has no features run of the model (it
+    is not selected) or that run failed, its drift run was never started, trains nothing or ended with no training run, or the launch task of its training run
+    ended in any way (or the run ended without one)."""
+    features = model_features_run_id(base_run, model)
+    record = dag_run(next(dag for dag, name in FEATURE_DAGS.items() if name == model), features)
+    if record is None or record["state"] == "failed":
+        return None
+    if record["state"] != "success":
+        return f"its features run {features} is {record['state']}"
+    drift = model_drift_run_id(features)
+    if dag_run(DRIFT_DAG, drift) is None:
+        return None
+    trigger = task_outcome(DRIFT_DAG, drift, "trigger_training")
+    if trigger == "skipped":
+        return None
+    if trigger in (None, "running"):
+        return f"its drift run {drift} has not decided on its training"
+    training = model_training_run_id(drift, model)
+    record = dag_run("training_dag", training)
+    if record is None:
+        return f"its training run {training} is not visible yet" if trigger in STARTED else None
+    slot = next(slot for slot, models in training_slots().items() if model in models)
+    if task_outcome("training_dag", training, launch_task(slot)) in (None, "running") and record["state"] not in ("success", "failed"):
+        return f"its training run {training} has not ended its launch"
+    return None
+
+
+def alone_models_launched() -> bool:
+    """Whether this training run may choose its slot: yes for a hand-started run, a run with no base run and a run of a model that trains alone. A run that a
+    drift run started waits while a model of the alone slot may still launch a training of the same base, so that model launches first."""
+    params = get_current_context()["params"]
+    base, model, alone = str(params["base_run"]), params["model"], training_slots()["alone"]
+    if not base or not str(params["trigger"]).startswith("drift:") or model in alone:
+        return True
+    waiting = {first: why for first in alone if (why := alone_route_open(base, first)) is not None}
+    for first, why in waiting.items():
+        LOG.info("%s waits for %s to launch its training first: %s", model_label(model), model_label(first), why)
+    return not waiting
+
+
+def build_alone_wait() -> Any:
+    """Create ``await_alone``, a reschedule-mode sensor outside the host pool that waits, up to ``ALONE_WAIT_LIMIT``, until ``alone_models_launched``."""
+    from airflow.providers.standard.sensors.python import PythonSensor  # imported here: only the training DAG waits
+
+    models = ", ".join(model_label(model) for model in training_slots()["alone"])
+    return PythonSensor(
+        task_id=AWAIT_ALONE_TASK,
+        task_display_name=f"Wait for {models} to launch first",
+        python_callable=alone_models_launched,
+        mode="reschedule",
+        poke_interval=ALONE_POLL.total_seconds(),
+        timeout=ALONE_WAIT_LIMIT.total_seconds(),
+        retries=0,
+    )
+
+
 def build_slot_launches(step: str) -> tuple[Any, list[Any]]:
     """Create ``choose_slot``, which picks the launch task of the run's model, and one launch task for each training slot, which runs the job's launch step in
     the host pool. Return the choice and the launch tasks."""
@@ -898,8 +960,8 @@ def build_slot_launches(step: str) -> tuple[Any, list[Any]]:
 
 def build_tasks(work_steps: tuple[str, ...], family: str) -> Any:
     """Create the training work chain, an always-run catalog release and a failure-preserving release leaf, and return the release operator. The job of the
-    chain is launched by the launch task of the run's slot (``build_slot_launches``), which alone takes the host pool; the job's first step and its later
-    steps join that launch, so they launch nothing and hold no host slot."""
+    chain is launched by the launch task of the run's slot (``build_slot_launches``), which alone takes the host pool, once ``await_alone`` lets the run choose
+    it; the job's first step and its later steps join that launch, so they launch nothing and hold no host slot."""
 
     def step(name: str, rule: TriggerRule = TriggerRule.ALL_SUCCESS) -> Any:
         outlets = [Asset(ASSETS[name])] if name in ASSETS else []
@@ -917,8 +979,10 @@ def build_tasks(work_steps: tuple[str, ...], family: str) -> Any:
             if work:
                 work[-1] >> node
         else:
+            wait = build_alone_wait()
+            work[-1] >> wait
             choice, launches = build_slot_launches(name)
-            work[-1] >> choice
+            wait >> choice
             node = step(name, TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS)
             for launched in launches:
                 launched >> node

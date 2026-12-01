@@ -33,7 +33,9 @@ Before step 1, choose the cap. The committed default of ``host_job_cap_mib`` is 
 change the cap for good, change that default in infra/services/variables.tf and commit it, and save SERVICES_INPUTS with an empty ``variables`` object. To
 try one other cap, save SERVICES_INPUTS as a Git-ignored overrides file with ``"host_job_cap_mib": 22528`` (or your cap) in its ``variables``; an
 overrides file never reaches main. Save the jobs overrides as JOBS_INPUTS, with an empty ``variables`` object when you override nothing: the hold freezes
-the host families they select, which are the committed ``host_jobs`` and the publisher unless the file turns them off or lists others.
+the host families they select, which are the committed ``host_jobs`` and the publisher unless the file turns them off or lists others. A ``host_jobs`` list
+that selects ``train`` or ``features`` must also list every family like it (the training families beside train, the model sets), or the hold refuses it and
+names the missing ones.
 Run every command from the repository root in one shell.
 
     set -euo pipefail
@@ -224,6 +226,15 @@ def selected_host_families(values: dict[str, Any], prefix: str) -> list[str]:
     if not all(isinstance(name, str) and FAMILY_NAME.fullmatch(name) for name in names):
         raise ServicesApplyError(bad)
     return sorted({f"{prefix}{name}_host" for name in names})
+
+
+def left_out_families(families: list[str], prefix: str) -> list[str]:
+    """The jobs that a selection leaves out of a group it names: the families the host table makes like a selected job (the training families beside train,
+    the model sets of features) that are not selected. The DAGs launch every family of such a group, so a change that registers only some of them breaks the
+    runs of the others. Terraform still registers one family at a time outside a cap change."""
+    selected = {family.removeprefix(prefix).removesuffix("_host") for family in families}
+    rows = json.loads(HOST_TABLE.read_text())["jobs"]
+    return sorted(name for name, row in rows.items() if row.get("like") in selected and name not in selected)
 
 
 def rendered_jobs_values() -> dict[str, Any]:
@@ -746,9 +757,15 @@ def open_steps() -> Steps:
         except CaptureError as error:
             raise ConfigurationError(str(error)) from None
         prefix = f"{settings['project_name']}_{settings['environment']}_job_"
+        families = selected_host_families(values, prefix)
+        if missing := left_out_families(families, prefix):
+            raise ServicesApplyError(
+                f"the jobs inputs select a job without every family like it, which the DAGs launch too. Add {', '.join(missing)} to host_jobs in "
+                "the jobs preparation inputs, take the new SHA-256 of that file, then start the change again with it"
+            )
         return {
             "jobs_sha256": sha256,
-            "families": selected_host_families(values, prefix),
+            "families": families,
             "project": settings["project_name"],
             "environment": settings["environment"],
         }

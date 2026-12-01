@@ -12,7 +12,7 @@ import ast
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -266,10 +266,17 @@ def glue_mirror_inputs(policy: str, role: Mapping[str, Any], infra: Path, values
     }
 
 
+def granted_launch_families(infra: Path, named: Collection[str]) -> list[str]:
+    """The families a launch role named for ``named`` may start: those and the families the host table makes like one of them (the model sets of features and
+    the training families beside train), as ``airflow_launch.tf`` adds them."""
+    rows = json.loads((infra.parent.parent / "config/orchestration/host_jobs.json").read_text(encoding="utf-8"))["jobs"]
+    return sorted({*named, *(family for family, row in rows.items() if row.get("like") in named)})
+
+
 def airflow_launch_inputs(infra: Path, values: Mapping[str, str], names: Mapping[str, str]) -> dict[str, str]:
     """The Terraform-computed placeholders of the Airflow launch policies, built the way ``airflow_launch.tf`` builds them from the family default."""
     account, region, project, environment = values["AWS_ACCOUNT_ID"], values["AWS_REGION"], values["PROJECT_NAME"], values["ENVIRONMENT"]
-    families = sorted(terraform_list(infra, "airflow_launch.tf", "airflow_launch_families"))
+    families = granted_launch_families(infra, terraform_list(infra, "airflow_launch.tf", "airflow_launch_families"))
     cluster = f"{project}_cluster_{environment}"
     return {
         "CLUSTER_ARN": f"arn:aws:ecs:{region}:{account}:cluster/{cluster}",

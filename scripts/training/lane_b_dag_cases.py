@@ -84,9 +84,9 @@ def task(**settings: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
 
 
 def branch_operator(**settings: Any) -> Node:
-    """The stand-in of the standard provider's ``BranchPythonOperator``: a task node of the DAG; its callable is not run."""
+    """The stand-in of the standard provider's ``BranchPythonOperator`` and ``PythonSensor``: a task node of the DAG; its callable is not run."""
     if Dag.current is None:
-        raise ValueError("a branch was created outside its declared DAG")
+        raise ValueError("a branch or sensor was created outside its declared DAG")
     node = Node(settings["task_id"], Rule.ALL_SUCCESS)
     Dag.current.task_dict[node.task_id] = node
     return node
@@ -147,8 +147,11 @@ def run() -> list[dict[str, Any]]:
         trigger.__dict__["TriggerDagRunOperator"] = TriggerDagRunOperator
         branching = ModuleType("airflow.providers.standard.operators.python")
         branching.__dict__["BranchPythonOperator"] = branch_operator
+        sensing = ModuleType("airflow.providers.standard.sensors.python")
+        sensing.__dict__["PythonSensor"] = branch_operator
         providers = {name: ModuleType(name) for name in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
-        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **providers, trigger.__name__: trigger, branching.__name__: branching}):
+        standard = {trigger.__name__: trigger, branching.__name__: branching, sensing.__name__: sensing}
+        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **providers, **standard}):
             runtime = importlib.import_module("orchestration.dag_runtime")
             for dag_id in ("training_dag", "model_promotion_dag"):
                 loaded = runpy.run_path(str(ROOT / "dags" / f"{dag_id}.py"))
@@ -159,7 +162,7 @@ def run() -> list[dict[str, Any]]:
 
                 def check_limits(dag: Dag = dag, dag_id: str = dag_id) -> None:
                     require(
-                        dag.settings["max_active_runs"] == (6 if dag_id == "training_dag" else 1)  # training: one active run for each model
+                        dag.settings["max_active_runs"] == (16 if dag_id == "training_dag" else 1)  # training: two bases' six runs and room beside them
                         and dag.settings["schedule"] is None
                         and dag.settings["catchup"] is False
                         and dag.settings["default_args"]["retries"] == 0,

@@ -123,6 +123,29 @@ locals {
   })
 }
 
+locals {
+  # The inline policies of the launch role, each rendered once, so the quota check below counts exactly what the role gets. A policy that no named family needs
+  # is left out, as its resource is. IAM counts the characters of all inline policies of one role together, white space left out (10,240 at most).
+  airflow_launch_inline_documents = merge(
+    {
+      jobs      = templatefile("${path.module}/owner_policies/airflow_launch_jobs.json", local.airflow_launch_policy_values)
+      records   = templatefile("${path.module}/owner_policies/airflow_launch_records.json", local.airflow_launch_policy_values)
+      lineage   = templatefile("${path.module}/owner_policies/airflow_launch_lineage.json", local.airflow_launch_policy_values)
+      code_runs = templatefile("${path.module}/owner_policies/airflow_launch_code_runs.json", local.airflow_launch_policy_values)
+    },
+    { for name in ["requests"] : name => templatefile("${path.module}/owner_policies/airflow_launch_requests.json", local.airflow_launch_policy_values) if length(local.airflow_launch_request_arns) > 0 },
+    { for name in ["bronze_record"] : name => templatefile("${path.module}/owner_policies/airflow_launch_bronze_record.json", local.airflow_launch_policy_values) if contains(var.airflow_launch_families, "bronze") },
+    { for name in ["research_records"] : name => templatefile("${path.module}/owner_policies/airflow_launch_research_records.json", local.airflow_launch_policy_values) if contains(var.airflow_launch_families, "promote") },
+    { for name in ["drift_records"] : name => local.drift_policy_documents.drift_records_read if contains(var.airflow_launch_families, "drift") }
+  )
+  airflow_launch_inline_policy_chars = sum([for document in values(local.airflow_launch_inline_documents) : length(jsonencode(jsondecode(document)))])
+}
+
+output "airflow_launch_inline_policy_chars" {
+  description = "The characters of the inline policies of the Airflow launch role that count against the 10240 quota of one role. 0 until airflow_launch_prepared is true."
+  value       = var.airflow_launch_prepared ? local.airflow_launch_inline_policy_chars : 0
+}
+
 resource "aws_iam_role" "airflow_launch_task" {
   count = var.airflow_launch_prepared ? 1 : 0
 
@@ -138,7 +161,14 @@ resource "aws_iam_role_policy" "airflow_launch_jobs" {
 
   name   = "airflow_launch_jobs"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_jobs.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.jobs
+
+  lifecycle {
+    precondition {
+      condition     = local.airflow_launch_inline_policy_chars <= 10240
+      error_message = "The inline policies of the Airflow launch role together are ${local.airflow_launch_inline_policy_chars} characters (white space left out), over the IAM limit of 10240 for the inline policies of one role. Use a shorter data bucket name or name fewer families. The family ARN, task tag and role conditions stay as they are."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "airflow_launch_records" {
@@ -146,7 +176,7 @@ resource "aws_iam_role_policy" "airflow_launch_records" {
 
   name   = "airflow_launch_records"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_records.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.records
 }
 
 # The lineage of a layer job rebuilds its dataset versions from the run's pin file, its pin claim and its output record
@@ -157,7 +187,7 @@ resource "aws_iam_role_policy" "airflow_launch_lineage" {
 
   name   = "airflow_launch_lineage"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_lineage.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.lineage
 }
 
 # The staged request of a bronze run holds its tables, target and dry run flag, and that of a Run 3 publisher run names its inputs, queue, resumed sources and prior state. Only a launch role that may start the bronze or publisher family can read them.
@@ -166,7 +196,7 @@ resource "aws_iam_role_policy" "airflow_launch_requests" {
 
   name   = "airflow_launch_requests"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_requests.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.requests
 }
 
 # The bronze check container writes lakehouse/bronze_runs/<run>/check.json once. The launch mode reads it as the bronze job's evidence: the table snapshots
@@ -176,7 +206,7 @@ resource "aws_iam_role_policy" "airflow_launch_bronze_record" {
 
   name   = "airflow_launch_bronze_record"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_bronze_record.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.bronze_record
 }
 
 # Every job's launch reads lakehouse/run_stage/<run>/inputs/code_run.json, the run whose staged code the run uses (orchestration/ecs_preflight.py,
@@ -188,7 +218,7 @@ resource "aws_iam_role_policy" "airflow_launch_code_runs" {
 
   name   = "airflow_launch_code_runs"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_code_runs.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.code_runs
 }
 
 # The research DAG's chain step runs in the Airflow scheduler and reads the records that the research and canary phases of the promote task store under
@@ -199,7 +229,7 @@ resource "aws_iam_role_policy" "airflow_launch_research_records" {
 
   name   = "airflow_launch_research_records"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = templatefile("${path.module}/owner_policies/airflow_launch_research_records.json", local.airflow_launch_policy_values)
+  policy = local.airflow_launch_inline_documents.research_records
 }
 
 # The drift DAG's decision step runs in the Airflow scheduler and reads the records the drift task published under drift/. The scheduler runs as the launch
@@ -209,7 +239,7 @@ resource "aws_iam_role_policy" "airflow_launch_drift_records" {
 
   name   = "airflow_launch_drift_records"
   role   = aws_iam_role.airflow_launch_task[0].name
-  policy = local.drift_policy_documents.drift_records_read
+  policy = local.airflow_launch_inline_documents.drift_records
 }
 
 output "airflow_launch_roles" {

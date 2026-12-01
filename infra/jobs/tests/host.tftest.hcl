@@ -311,7 +311,7 @@ run "every_host_job_gets_the_computed_cap" {
     condition = alltrue([for family in ["silver", "gold", "features"] : (
       aws_ecs_task_definition.host[family].cpu == "3072" && aws_ecs_task_definition.host[family].memory == "21504"
     )])
-    error_message = "A host job's size comes from the host room, not from a size of its own: one job runs at a time and its engines derive their limits from the task."
+    error_message = "A whole-room job's size comes from the host room, not from a size of its own: silver, gold and the features base build take the job cap and their engines derive their limits from the task."
   }
 }
 

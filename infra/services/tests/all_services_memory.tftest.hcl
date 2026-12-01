@@ -141,7 +141,7 @@ run "each_service_task_reserves_its_measured_peak_over_80_percent" {
       redis                 = 320
       streamlit             = 256
     }
-    error_message = "Each service task reserves its target of the 80% rule (owner B, Nov 30 2026). Current: ${jsonencode({ for key, definition in aws_ecs_task_definition.service : key => sum([for container in jsondecode(definition.container_definitions) : container.memoryReservation]) })}"
+    error_message = "A service task sums its container memoryReservation to another total than its target of the 80% rule (owner B, Nov 30 2026)."
   }
 
   assert {

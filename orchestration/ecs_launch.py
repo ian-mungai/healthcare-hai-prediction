@@ -43,6 +43,9 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
    call may have been sent and whose task is not found, and a launch whose saved task ECS no longer describes, stay unresolved at the gate, and the new run is
    refused with the old run, job, attempt, task identity and saved ARN: no timer, no send window and no empty listing ends it, because ECS lists a new task
    late and a request that passed its guard may still be in flight. No statement of the owner ends it either.
+   Slot gate (owner, Nov 30 2026): the families of one training slot (``JobSpec.slot_peers``) run one at a time, and an Airflow slot is freed when its task
+   ends even while the launch it made stays unresolved. So the family gate covers the peers too: their tasks and unfinished launches refuse the new run, or are
+   settled by the same rules, before it claims a launch.
    Host stop (owner decision A, Nov 24 2026): a stopped host is the one proof that ends such a launch without a task. When the host session (``stop``,
    ``stop_after_failure`` and the ``start`` that follows) has read that the host group has desired capacity 0 and no instance, that ECS then lists no ACTIVE
    container instance, and that ECS lists no task of the job's host definition that is not STOPPED, it records ``cancelled`` for every claimed launch with
@@ -256,6 +259,8 @@ class JobSpec:
     log_prefix: str = ""
     log_lines: int = 50
     task_definition: str = ""
+    # The other families of the job's training slot, whose launches this one never runs beside (rule 11, slot gate).
+    slot_peers: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -723,6 +728,8 @@ class Launcher:
             problems.append("need")
         if not all(isinstance(name, str) and name for name in spec.acceptance):
             problems.append("acceptance")
+        if not all(isinstance(name, str) and name != spec.job and name in self.adapter.settings.families for name in spec.slot_peers):
+            problems.append("slot_peers (other known families)")
         if "job" not in problems and not (isinstance(spec.task_definition, str) and self.adapter.is_revision(spec.job, spec.task_definition)):
             problems.append("task_definition (the checked revision of the job's host definition)")
         if problems:
@@ -877,32 +884,40 @@ class Launcher:
             raise LaunchRefused(f"the tasks of {definition} cannot be read ({error}); {consequence}") from None
 
     def require_family_free(self, spec: JobSpec) -> None:
-        """Refuse a new launch, before its claim, while another launch of the family may use the family's host scratch folder (owner, Nov 7 2026): while
-        ECS lists a task of the family's host definition that it does not show STOPPED (running, pending or stopping), or while a run in the family index
-        has a claimed attempt with no end record (an index entry
-        with no claim started nothing: a task starts only under a claim). A listing that fails refuses too. A claimed launch with no end record is settled
-        here (``auto_settle``) and the gate goes on when that ends it, which needs proof about its task; a launch that stays
+        """Refuse a new launch, before its claim, while another launch of the family may use the family's host scratch folder (owner, Nov 7 2026), or while a
+        launch of a family that shares its training slot may still run (``spec.slot_peers``): while ECS lists a task of one of these families' host
+        definitions that it does not show STOPPED (running, pending or stopping), or while a run in one of their family indexes has a claimed attempt with no
+        end record (an index entry with no claim started nothing: a task starts only under a claim). A listing that fails refuses too. Every family's tasks are
+        checked before any launch is settled, so the gate never settles a launch while a task of the slot runs. A claimed launch with no end record is
+        settled here (``auto_settle``) and the gate goes on when that ends it, which needs proof about its task; a launch that stays
         unresolved refuses the run with its reason. The gate alone never ends a launch whose task ECS no longer describes or whose RunTask call may have
         been sent and found no task: a host stop that verifies no instance, no ACTIVE container instance and no unstopped task of the family does
         (``HostStopSettler``, rule 11 of the module docstring), and the refusal says so. Two runs that pass this gate at the
-        same moment are kept apart by the Airflow pool of host jobs (a full-size job takes all its slots) and, when they both settle the same launch, by the
-        write-once end record. The run is not claimed, so it launches once the earlier launch is settled."""
-        definition = self.adapter.definition(spec.job)
-        busy = self.unstopped_tasks(definition, "nothing was claimed")
-        if busy:
-            raise FamilyBusy(
-                f"a task of {definition} has not stopped ({busy[0]}): the {spec.job} family shares one host scratch folder, which the next task empties, so "
-                f"run {spec.run_id} waits until ECS shows that task STOPPED. Nothing was claimed"
-            )
-        for run in self.store.family_runs(spec.job):
-            if run == spec.run_id:
-                continue
-            claim = self.store.run_record(run, spec.job, "claim")
-            if claim is not None and "end" not in self.events(run, spec.job, int(claim["attempt"])):
-                try:
-                    self.auto_settle(run, spec.job, claim)
-                except FamilyBusy as error:
-                    raise FamilyBusy(f"{error}; run {spec.run_id} was not claimed") from None
+        same moment are kept apart by the Airflow pool of host jobs (a full-size job takes all its slots, and a training slot's launch task runs once at a
+        time) and, when they both settle the same launch, by the write-once end record. The run is not claimed, so it launches once the earlier launch is
+        settled."""
+        families = (spec.job, *spec.slot_peers)
+        for family in families:
+            definition = self.adapter.definition(family)
+            busy = self.unstopped_tasks(definition, "nothing was claimed")
+            if busy:
+                why = (
+                    f"the {family} family shares one host scratch folder, which the next task empties"
+                    if family == spec.job
+                    else f"the {family} and {spec.job} families train one at a time in one slot"
+                )
+                ends = f"run {spec.run_id} waits until ECS shows that task STOPPED"
+                raise FamilyBusy(f"a task of {definition} has not stopped ({busy[0]}): {why}, so {ends}. Nothing was claimed")
+        for family in families:
+            for run in self.store.family_runs(family):
+                if run == spec.run_id and family == spec.job:
+                    continue
+                claim = self.store.run_record(run, family, "claim")
+                if claim is not None and "end" not in self.events(run, family, int(claim["attempt"])):
+                    try:
+                        self.auto_settle(run, family, claim)
+                    except FamilyBusy as error:
+                        raise FamilyBusy(f"{error}; run {spec.run_id} was not claimed") from None
 
     def admit(self, launch: Launch) -> bool:
         """Claim the one launch of the run and job with a conditional create, the single step that lets a caller start a task. Returns False when another

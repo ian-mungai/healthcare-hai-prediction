@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -57,6 +57,7 @@ from orchestration.training_contract import (
     retry_drift_run_id,
     run_id_parts,
     serving_parameters_for,
+    slot_peers,
     stored_record_key,
     trained_run_id,
     training_family,
@@ -568,6 +569,11 @@ class PreflightSettings:
     mlflow_uri: str
 
 
+def names_among(found: Collection[Any], known: set[str]) -> bool:
+    """Whether every value is a name among ``known``. A value of another JSON type is not a name, and is checked before anything is hashed or sorted."""
+    return all(isinstance(value, str) and value in known for value in found)
+
+
 def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     """The closed job table (the shared jobs and the direct launch's own jobs, each checked against the schema) and the host table: what each job
     needs of the host and the family of each DAG."""
@@ -590,16 +596,16 @@ def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     host: dict[str, Any] = json.loads((root / HOST_FILE).read_text())
     for name, need in host["jobs"].items():
         if "like" in need:  # a family with its own host definition, records and scratch folder and the containers of another job
-            if need["like"] not in jobs or name in jobs:
+            if not isinstance(need["like"], str) or need["like"] not in jobs or name in jobs:
                 raise LaunchRefused(f"{HOST_FILE.name}: {name} is like {need['like']}, which is not a job of {JOBS_FILE.name}, or {name} is one itself")
             jobs[name] = jobs[need["like"]]
-    if set(host["jobs"]) != set(jobs) or not set(host["dags"].values()) <= set(jobs) | {CHAIN}:
+    if set(host["jobs"]) != set(jobs) or not names_among(host["dags"].values(), set(jobs) | {CHAIN}):
         raise LaunchRefused(f"{HOST_FILE.name} names other jobs than {JOBS_FILE.name}")
     slots = host.get("training_slots")
     if (
         not isinstance(slots, dict)
         or sorted(slots) != sorted(TRAINING_SLOTS)
-        or not all(isinstance(models, list) and models for models in slots.values())
+        or not all(isinstance(models, list) and models and names_among(models, set(MODELS)) for models in slots.values())
         or sorted(model for models in slots.values() for model in models) != sorted(MODELS)
     ):
         raise LaunchRefused(f"{HOST_FILE.name}: training_slots must put each of {', '.join(MODELS)} in exactly one of the slots {', '.join(TRAINING_SLOTS)}")
@@ -622,8 +628,8 @@ def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         if (
             not isinstance(containers, dict)
             or not containers
-            or not all(isinstance(names, list) and set(names) <= known for names in containers.values())
-            or need.get("log_container") not in containers
+            or not all(isinstance(names, list) and names_among(names, known) for names in containers.values())
+            or not names_among([need.get("log_container")], set(containers))
         ):
             raise LaunchRefused(f"{HOST_FILE.name}: the host containers of the {job} job need a log container and only the variables of its job")
     return document, host
@@ -1082,4 +1088,5 @@ class Preflight:
             acceptance=tuple(row.get("acceptance", ())),
             log_container=log_container,
             log_prefix=str(self.host["jobs"][job].get("like", job)),  # the containers of a model set log under their base job's stream prefix
+            slot_peers=slot_peers(self.host, job),
         )

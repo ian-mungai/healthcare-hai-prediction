@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from orchestration.training_contract import (
+    AWAIT_ALONE_TASK,
     CHOOSE_SLOT_TASK,
     FEATURE_DAGS,
     LAUNCH_STEP,
@@ -95,8 +96,8 @@ COLLAPSED_UPSTREAM = {
 PIPELINE_CHAINS = {
     "training_dag": TRAINING_STEPS,
 }
-# The pipeline chains whose job is launched by one of several launch tasks: ``choose_slot`` follows the step before the join step, each launch task follows
-# the choice only, and the join step follows the launch tasks and runs when the chosen one succeeded.
+# The pipeline chains whose job is launched by one of several launch tasks: ``await_alone`` follows the step before the join step, ``choose_slot`` follows the
+# wait, each launch task follows the choice only, and the join step follows the launch tasks and runs when the chosen one succeeded.
 SLOT_LAUNCHES = {"training_dag": (LAUNCH_STEP, tuple(launch_task(slot) for slot in TRAINING_SLOTS))}
 JOIN_RULE = "none_failed_min_one_success"
 # The pipeline chains that start another DAG after their release: a task that builds the request, then the trigger, which is the only leaf.
@@ -136,7 +137,8 @@ def requirements(dag_id: str) -> tuple[dict[str, frozenset[str]], dict[str, str]
     rules = {name: "all_done" for name in ("catalog_release", "final_gate", "release_run")}
     if dag_id in SLOT_LAUNCHES:
         joined, launches = SLOT_LAUNCHES[dag_id]
-        upstream[CHOOSE_SLOT_TASK] = upstream[joined]
+        upstream[AWAIT_ALONE_TASK] = upstream[joined]
+        upstream[CHOOSE_SLOT_TASK] = frozenset({AWAIT_ALONE_TASK})
         upstream.update(dict.fromkeys(launches, frozenset({CHOOSE_SLOT_TASK})))
         upstream[joined] = frozenset(launches)
         rules[joined] = JOIN_RULE

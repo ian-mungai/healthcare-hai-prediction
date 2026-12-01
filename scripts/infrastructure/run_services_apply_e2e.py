@@ -822,13 +822,13 @@ def the_migration_start_freezes_the_selection_binding_and_identity() -> None:
                 f"{label} changed the frozen record: {aws.value!r} {err}",
             )
         (Path(directory) / "other").mkdir()
-        wider = {"host_jobs_enabled": True, "host_jobs": ["gold", "silver", "train"], "publisher_job_enabled": True}
+        wider = {"host_jobs_enabled": True, "host_jobs": ["gold", "silver", "train", *TRAINING_FAMILIES], "publisher_job_enabled": True}
         other, other_digest = reviewed_jobs_inputs(Path(directory) / "other", wider)
         code, _, err = run_command_path(["hold", "--reason", "restart", "--migration", "--jobs-inputs", str(other), "--jobs-sha256", other_digest], aws)
         replaced = frozen_record(aws.value)
         require(
             code == 0
-            and replaced["families"] == sorted([*families, f"{PREFIX}train_host"])
+            and replaced["families"] == sorted([*families, *(f"{PREFIX}{family}_host" for family in ("train", *TRAINING_FAMILIES))])
             and replaced["jobs_sha256"] == other_digest
             and "binding" not in replaced,
             f"a continued hold with a wider selection did not replace the record: {replaced} {err}",
@@ -842,6 +842,54 @@ def the_migration_start_freezes_the_selection_binding_and_identity() -> None:
         ):
             code, _, err = run_command_path(arguments, aws)
             require(code != 0 and aws.value == before, f"{label} was accepted or changed the hold: exit {code} {aws.value!r} {err}")
+
+
+# The sanitized full-stack jobs selection of main 2259220 (tests/fixtures/jobs_live_inputs_sanitized.json there), as an explicit preparation holds it: it
+# names train and none of the five training families beside it.
+BASE_SELECTION: dict[str, Any] = {
+    "host_jobs_enabled": True,
+    "host_jobs": ["silver", "gold", "features", *SET_FAMILIES, "train", "drift", "promote", "serve", "metadata"],
+    "publisher_job_enabled": True,
+}
+
+
+def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
+    """A host job cap change refuses jobs inputs that select a job with some of the families like it (the training families beside train, the model sets of
+    features) left out: it names every missing family and the preparation update, and keeps the hold as it was. The base's explicit selection is refused with
+    the five training families; with them added it starts the change. Without host jobs no family is registered, so none is missing."""
+    from jsonschema import Draft202012Validator
+
+    from scripts.infrastructure.render_jobs_config import effective_selection
+
+    schema = json.loads((ROOT / "data_contracts/infrastructure/jobs_preparation.schema.json").read_text())
+    document = {"schema_version": 1, "root": "jobs", "variables": BASE_SELECTION}
+    require(Draft202012Validator(schema).is_valid(document), "the base selection is no longer valid jobs inputs, so the case replays nothing")
+    require(not set(effective_selection(BASE_SELECTION)["host_jobs"]) & set(TRAINING_FAMILIES), "the renderer added the training families to the selection")
+    complete = {**BASE_SELECTION, "host_jobs": [*BASE_SELECTION["host_jobs"], *TRAINING_FAMILIES]}
+    without_set = {**complete, "host_jobs": [family for family in complete["host_jobs"] if family != "features_m4"]}
+    refused = (
+        ("the base's full-stack selection", BASE_SELECTION, TRAINING_FAMILIES),
+        ("a selection without one model set", without_set, ["features_m4"]),
+        ("the train family alone", {"host_jobs_enabled": True, "host_jobs": ["train"], "publisher_job_enabled": False}, TRAINING_FAMILIES),
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        for index, (label, selection, missing) in enumerate(refused):
+            aws = AwsStandIn(lock=OWN_LOCK)
+            (Path(directory) / str(index)).mkdir()
+            inputs, digest = reviewed_jobs_inputs(Path(directory) / str(index), selection)
+            code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
+            require(code != 0 and aws.value is None, f"{label} started the change: exit {code} {err}")
+            require(all(family in err for family in missing), f"{label}: the refusal does not name every missing family: {err}")
+            require("host_jobs" in err and "SHA-256" in err, f"{label}: the refusal does not name the preparation update: {err}")
+        for label, selection in (
+            ("the base selection with the five added", complete),
+            ("host jobs switched off", {"host_jobs_enabled": False, "host_jobs": ["train"], "publisher_job_enabled": True}),
+        ):
+            aws = AwsStandIn(lock=OWN_LOCK)
+            (Path(directory) / label.replace(" ", "_")).mkdir()
+            inputs, digest = reviewed_jobs_inputs(Path(directory) / label.replace(" ", "_"), selection)
+            code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
+            require(code == 0 and is_pending(aws.value), f"{label} did not start the change: exit {code} {err}")
 
 
 def finish_checks_the_frozen_selection_not_a_later_render() -> None:
@@ -1400,6 +1448,7 @@ CASES: dict[str, Callable[[], None]] = {
     "finish_through_the_command": finish_through_the_command,
     "finish_needs_every_expected_host_family": finish_needs_every_expected_host_family,
     "the_migration_start_freezes_the_selection_binding_and_identity": the_migration_start_freezes_the_selection_binding_and_identity,
+    "the_migration_refuses_a_selection_with_an_incomplete_family_group": the_migration_refuses_a_selection_with_an_incomplete_family_group,
     "finish_checks_the_frozen_selection_not_a_later_render": finish_checks_the_frozen_selection_not_a_later_render,
     "finish_refuses_a_change_that_froze_nothing": finish_refuses_a_change_that_froze_nothing,
     "a_continued_hold_cannot_drop_a_pending_family": a_continued_hold_cannot_drop_a_pending_family,

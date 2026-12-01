@@ -988,3 +988,58 @@ run "launch_role_reads_only_the_lineage_records_of_layer_runs" {
     error_message = "The lineage policy of the launch role reads only the per-table inputs record that the lineage of a layer run rebuilds its events from, and writes or lists nothing. The pin, pin claim and output records come from ReadLayerRunRecords."
   }
 }
+
+# The IAM quota of the inline policies of one role (10,240 characters, white space not counted) with the committed family selection, the real project name and a
+# 54-character data bucket name. The renderer accepts bucket names of up to 63 characters.
+run "a_launch_role_over_the_inline_quota_is_refused_at_a_54_character_bucket" {
+  command = plan
+
+  variables {
+    project_name            = "healthcare_hai_prediction"
+    aws_profile             = "healthcare_hai_prediction_dev"
+    data_bucket_name        = "healthcare-hai-prediction-data-xxxxxxxxxxxxxxxxxxxxxxx"
+    airflow_launch_prepared = true
+    airflow_launch_families = jsondecode(file("../../config/aws/iam_preparation.json")).airflow_launch_families
+  }
+
+  expect_failures = [aws_iam_role_policy.airflow_launch_jobs]
+}
+
+# The IAM quota of the inline policies of one role (10,240 characters, white space not counted) with the committed family selection, the real project name and a
+# 53-character data bucket name. The renderer accepts bucket names of up to 63 characters.
+run "the_launch_role_fits_the_inline_quota_at_a_53_character_bucket" {
+  command = plan
+
+  variables {
+    project_name            = "healthcare_hai_prediction"
+    aws_profile             = "healthcare_hai_prediction_dev"
+    data_bucket_name        = "healthcare-hai-prediction-data-xxxxxxxxxxxxxxxxxxxxxx"
+    airflow_launch_prepared = true
+    airflow_launch_families = jsondecode(file("../../config/aws/iam_preparation.json")).airflow_launch_families
+  }
+
+  assert {
+    condition     = output.airflow_launch_inline_policy_chars <= 10240 && output.airflow_launch_inline_policy_chars > 10000
+    error_message = "At 53 characters the committed selection is just under the quota, and the output gives the checked total."
+  }
+}
+
+run "the_checked_total_counts_every_policy_attached_to_the_launch_role" {
+  command = plan
+
+  variables {
+    airflow_launch_prepared = true
+    airflow_launch_families = ["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "publisher", "serve", "silver", "train"]
+  }
+
+  assert {
+    condition = output.airflow_launch_inline_policy_chars == sum([
+      for policy in [
+        aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_lineage[0],
+        aws_iam_role_policy.airflow_launch_requests[0], aws_iam_role_policy.airflow_launch_bronze_record[0], aws_iam_role_policy.airflow_launch_code_runs[0],
+        aws_iam_role_policy.airflow_launch_research_records[0], aws_iam_role_policy.airflow_launch_drift_records[0]
+      ] : length(jsonencode(jsondecode(policy.policy)))
+    ])
+    error_message = "The quota check counts each of the eight inline policies of the launch role."
+  }
+}

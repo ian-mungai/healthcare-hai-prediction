@@ -346,14 +346,26 @@ MODELS = tuple(MODEL_LISTS)
 # family, which reserves the room it needs, and the others in a family like it (config/orchestration/host_jobs.json).
 TRAINING_JOB = "train"
 # The training DAG launches each model through the launch task of its slot (``training_slots`` of the host table names the models of each): ``choose_slot``
-# picks one, and the first step of the train job joins the launch it made.
+# picks one, and the first step of the train job joins the launch it made. Before the choice, ``await_alone`` holds a run that a drift run started while a model
+# of the alone slot of the same base may still launch, so that model goes first.
 TRAINING_SLOTS = ("alone", "long", "queue")
+AWAIT_ALONE_TASK = "await_alone"
 CHOOSE_SLOT_TASK = "choose_slot"
 LAUNCH_STEP = "guard"
 
 
 def launch_task(slot: str) -> str:
     return f"launch_{slot}"
+
+
+def slot_peers(host: Mapping[str, Any], family: str) -> tuple[str, ...]:
+    """The other families of the training slot that ``family`` belongs to: their launches share the slot, so they never run beside it. Empty for a family of no
+    slot or of a slot alone."""
+    for models in host["training_slots"].values():
+        families = [training_family(host["jobs"], model) for model in models]
+        if family in families:
+            return tuple(other for other in families if other != family)
+    return ()
 
 
 def training_family(host_jobs: Mapping[str, Any], model: str) -> str:

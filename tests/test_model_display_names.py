@@ -79,8 +79,10 @@ def run_dag_file(
     trigger.__dict__["TriggerDagRunOperator"] = StandInTrigger
     branching = ModuleType("airflow.providers.standard.operators.python")
     branching.__dict__["BranchPythonOperator"] = stand_ins.branch_operator
+    sensing = ModuleType("airflow.providers.standard.sensors.python")
+    sensing.__dict__["PythonSensor"] = stand_ins.branch_operator
     providers = {part: ModuleType(part) for part in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
-    modules = {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **providers, trigger.__name__: trigger, branching.__name__: branching}
+    modules = {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **providers, **{item.__name__: item for item in (trigger, branching, sensing)}}
     previous = sys.modules.pop("orchestration.dag_runtime", None)
     try:
         with mock.patch.dict(sys.modules, modules):
