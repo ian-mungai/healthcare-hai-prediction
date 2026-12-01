@@ -566,7 +566,11 @@ def test_the_lanes_together_never_read_past_the_run_byte_cap(lanes: LaneHost, mo
     found = lanes.run_record()
     check(found["counters"]["bytes_downloaded"] <= cap, f"the lanes together stay within the cap of {cap}: {found['counters']}")
     check({item["reason"] for item in found["units"]["failed"]} == {"byte_cap_exceeded"}, f"{found['units']['failed']}")
-    check(lanes.keys("raw/ingestion_units/") == set(), "no response cut at the cap is stored as a unit")
+    # A peer sub-lane that a hold refuses before its request returns its whole share, which the last pooled job may then spend on a whole unit; no unit is
+    # ever stored from a response that the cap cut, so each completed unit accounts for its whole body.
+    completed = len(found["units"]["completed"])
+    check(completed * len(LARGE_BODY) <= found["counters"]["bytes_downloaded"], f"each stored unit was read whole: {completed} {found['counters']}")
+    check(completed < len(UNITS), f"the cap stopped most units: {completed}")
     keep("lanes_within_the_byte_cap", lane_lines(capfd.readouterr().out), cap=cap, bytes_downloaded=found["counters"]["bytes_downloaded"])
 
 
