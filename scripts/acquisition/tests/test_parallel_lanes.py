@@ -224,6 +224,10 @@ def test_a_hold_is_whole_or_absent_once_made_and_an_unreadable_one_pauses(tmp_pa
         first.make("../MMD", "x")
 
 
+def holds_a_slot(observer: capture_mode.Observer) -> bool:
+    return observer.slots is not None and observer.slots.held is not None
+
+
 def test_a_connection_to_a_capped_host_takes_its_slot_before_it_is_made_and_returns_it_when_closed(tmp_path: Path) -> None:
     """Two observers stand for two processes of the run. A process sends one request at a time, so its own second connection returns the first's slot."""
     caps = {CMS_HOST: 1}
@@ -251,11 +255,18 @@ def test_a_connection_to_a_capped_host_takes_its_slot_before_it_is_made_and_retu
     first.close()
     second = connect(second_process, CMS_HOST)
     first.close()
-    check(second_process.slots is not None and second_process.slots.held is not None, "a late second close of the first connection returns no later slot")
+    check(holds_a_slot(second_process), "a late second close of the first connection returns no later slot")
     second.close()
-    check(second_process.slots is not None and second_process.slots.held is None, "a closed connection returns its slot")
+    check(not holds_a_slot(second_process), "a closed connection returns its slot")
+    # One process, two connections: the first one's late close returns the slot of the first and not the second's.
+    older = connect(first_process, CMS_HOST)
+    newer = connect(first_process, CMS_HOST)
+    older.close()
+    check(holds_a_slot(first_process), "a connection that is closed late returns its own slot only")
+    newer.close()
+    check(not holds_a_slot(first_process), "and the newer connection returns its own")
     connect(second_process, "api.census.gov").close()
-    check(second_process.slots is not None and second_process.slots.held is None, "an uncapped host takes no slot")
+    check(not holds_a_slot(second_process), "an uncapped host takes no slot")
 
 
 def peak_open(shared: Path) -> int:
