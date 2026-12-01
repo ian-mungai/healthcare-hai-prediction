@@ -35,6 +35,7 @@ READ_ONLY = {("sts", "get-caller-identity"), ("iam", "simulate-principal-policy"
 LIVE_MODULE = "scripts.infrastructure.iam_preflight"
 OFFLINE_MODULE = "scripts.infrastructure.iam_preflight_policies"
 SECONDS = 120
+HOST_JOBS = Path("config/orchestration/host_jobs.json")
 
 
 @dataclass
@@ -110,8 +111,14 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         return folder
 
     def planted(edits: list[tuple[str, str, str]]) -> Path:
-        infra = root / f"infra_{len(list(root.glob('infra_*')))}"
+        """A copy of the IAM stack in the repository layout (``<copy>/infra/iam``), with the host job table beside it at ``<copy>/config``, which the launch
+        families are read from two folders above the stack."""
+        copy = root / f"infra_{len(list(root.glob('infra_*')))}"
+        infra = copy / "infra" / "iam"
         shutil.copytree(INFRA, infra, ignore=shutil.ignore_patterns(".terraform*", "tests"))
+        host_jobs = INFRA.parent.parent / HOST_JOBS
+        (copy / HOST_JOBS).parent.mkdir(parents=True)
+        shutil.copy(host_jobs, copy / HOST_JOBS)
         for edit in edits:
             plant(infra, *edit)
         return infra
