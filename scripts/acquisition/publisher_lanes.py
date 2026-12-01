@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -336,16 +336,11 @@ def run_jobs(
 
 
 def later_cooldown(first: str | None, second: str) -> str:
-    """The later of two resume times of one source, which sub-lanes of a split source can each report. A value that is no time (``unreadable``) gives way to a
-    time, so the merged record never advertises an earlier resume time than a stored one."""
+    """The later of two resume times of one source, which sub-lanes of a split source can each report. A value that is no aware time (``unreadable``, or a
+    time with no zone) gives way to an aware one, so the merged record never advertises an earlier resume time than a stored one."""
     if first is None:
         return second
-    times = []
-    for text in (first, second):
-        try:
-            times.append((datetime.fromisoformat(text), text))
-        except ValueError:
-            continue
+    times = [(found, text) for text in (first, second) if (found := lane_shared.aware_time(text)) is not None]
     return max(times)[1] if times else first
 
 

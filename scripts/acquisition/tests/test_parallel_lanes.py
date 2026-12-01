@@ -622,3 +622,213 @@ def test_a_monthly_run_charges_staging_to_every_unit_because_it_downloads_each_o
     with pytest.raises(publisher_lanes.LaneError, match="unit CMS_HCRIS_PUF__"):
         lanes.job(run_id="ingestion_0a1b2c3e", PUBLISHER_RUN_KIND="monthly")
     check(lanes.asked() == [], "the plan failed before any request")
+
+
+CLEANUP_DELAY = """
+import json
+import shutil
+import time
+from pathlib import Path
+from scripts.acquisition.tests import lane_stand_ins as rig
+
+real_remove = shutil.rmtree
+shared = Path(SHARED_DIRECTORY)
+
+def mark_429_unwind(folder, *args, **kwargs):
+    path = Path(folder)
+    if rig.lane_name() == "mmd_1" and path.parent.name == "lane_mmd_1" and len(path.name) == 64:
+        pending = shared / "cleanup_pending"
+        pending.mkdir(exist_ok=True)
+        (pending / "started.json").touch()
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            lines = (shared / rig.ASKED).read_text().splitlines()
+            asked = [json.loads(line) for line in lines]
+            late = [item["url"].rsplit("/", 1)[-1] for item in asked if item["lane"] == "mmd_2"]
+            if {"mmd_5.csv", "mmd_8.csv"} <= set(late):
+                (pending / "before_hold.json").write_text(json.dumps(late))
+                break
+            time.sleep(0.02)
+    return real_remove(folder, *args, **kwargs)
+
+shutil.rmtree = mark_429_unwind
+"""
+
+
+def test_a_peer_sends_nothing_while_the_unit_of_a_429_is_cleaned_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleanup of the limited unit is held open for six seconds. The hold must exist before it begins, so the peer's next requests never go out."""
+    lanes = LaneHost(tmp_path, monkeypatch, [(f"mmd_{number}.csv", "MMD") for number in range(1, 10)])
+    lanes.settings(host_slots={})
+    pending = lanes.shared / "cleanup_pending"
+    lanes.plant(rate_limit_url=lanes.url("mmd_1.csv"), wait_for_hold={"folder": str(pending), "urls": [lanes.url("mmd_2.csv")]})
+    add_to_the_lane_site(CLEANUP_DELAY.replace("SHARED_DIRECTORY", repr(str(lanes.shared))))
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        lanes.job()
+    check((pending / "started.json").is_file(), "the cleanup began")
+    sent = (pending / "before_hold.json").read_text(encoding="utf-8") if (pending / "before_hold.json").is_file() else ""
+    check(not sent, f"the peer sent requests during the cleanup, before the hold existed: {sent}")
+    EVIDENCE["cases"]["no_peer_request_during_the_cleanup"] = {"late_requests": 0}
+
+
+LOOKUP_DELAY = """
+import time
+from botocore.exceptions import ClientError
+from scripts.acquisition import capture_mode
+from scripts.acquisition.tests import lane_stand_ins as rig
+
+original_list = rig.SharedBucket.list_objects_v2
+original_put = rig.SharedBucket.put_object
+original_save = capture_mode.save_cooldown
+
+def delay_peer_after_gate(self, **args):
+    if rig.lane_name() == "mmd_2" and args["Prefix"] == SECOND_PREFIX:
+        marker = self.folder / "checked_gate"
+        marker.mkdir(exist_ok=True)
+        (marker / "started.json").touch()
+        deadline = time.monotonic() + 6
+        while not (self.folder / "put_failed").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    return original_list(self, **args)
+
+def fail_put(self, **args):
+    if rig.lane_name() == "mmd_1" and args["Key"].startswith("raw/ingestion_cooldowns/MMD/"):
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+    return original_put(self, **args)
+
+def mark_failed(*args, **options):
+    try:
+        return original_save(*args, **options)
+    except capture_mode.StorageError:
+        from pathlib import Path
+        (Path(SHARED_DIRECTORY) / "put_failed").touch()
+        raise
+
+rig.SharedBucket.list_objects_v2 = delay_peer_after_gate
+rig.SharedBucket.put_object = fail_put
+capture_mode.save_cooldown = mark_failed
+"""
+
+
+def test_a_peer_that_passed_its_hold_check_before_a_slow_lookup_sends_nothing_after_a_failed_cooldown_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lanes = LaneHost(tmp_path, monkeypatch, [(f"mmd_{number}.csv", "MMD") for number in range(1, 7)])
+    lanes.settings(host_slots={})
+    lanes.plant(rate_limit_url=lanes.url("mmd_1.csv"), wait_for_hold={"folder": str(lanes.shared / "checked_gate"), "urls": [lanes.url("mmd_1.csv")]})
+    prefix = f"raw/ingestion_units/{lanes.unit_key('mmd_5.csv')}/"
+    add_to_the_lane_site(LOOKUP_DELAY.replace("SHARED_DIRECTORY", repr(str(lanes.shared))).replace("SECOND_PREFIX", repr(prefix)))
+    with pytest.raises(publisher_lanes.LanesEnded, match="mmd_1"):
+        lanes.job()
+    check((lanes.shared / "put_failed").is_file(), "the cooldown save failed")
+    check((lanes.workspace / "scratch" / "holds" / "MMD" / "mmd_1.json").is_file(), "the hold stands")
+    check(
+        not any(item["url"] == lanes.url("mmd_5.csv") for item in lanes.asked()), "the peer sent the request of the unit it looked up before the hold existed"
+    )
+    failed = lanes.run_record()
+    check(lanes.snapshots("mmd_5.csv")[0] in failed["units"]["paused_not_attempted"], f"that unit is listed as not attempted: {failed['units']}")
+    EVIDENCE["cases"]["no_peer_request_after_a_slow_lookup"] = {"asked": len(lanes.asked())}
+
+
+def test_a_request_is_refused_at_admission_when_its_source_is_held_and_leaves_no_slot_or_count(tmp_path: Path) -> None:
+    holds = lane_shared.Holds(tmp_path / "holds", "mmd_1")
+    slots = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.2)
+    observer = capture_mode.Observer(1000, slots, lane_shared.Holds(tmp_path / "holds", "mmd_2"))
+    observer.source = "MMD"
+    observer.sent(CMS_HOST)
+    observer.finished()
+    holds.make("MMD", "http_429", "2026-12-02T00:00:00+00:00")
+    with pytest.raises(capture_mode.SourceHeld):
+        observer.sent(CMS_HOST)
+    check(observer.requests == 1 and slots.held is None, f"no request was counted and no slot is held: {observer.requests} {slots.held}")
+    other = capture_mode.Observer(1000, None, lane_shared.Holds(tmp_path / "holds", "acs_1"))
+    other.source = "ACS"
+    other.sent()
+    check(other.requests == 1, "a source with no hold sends")
+
+
+def test_every_classification_of_a_429_writes_the_timed_hold_before_it_returns_and_the_stored_record_uses_the_same_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.acquisition import collect_census_acs_api, collect_census_acs_detailed, collect_census_acs_tables, collect_hud_api, collect_mmd_api, rate_limit
+
+    modules = {
+        "adapt_census_api": collect_census_acs_api,
+        "adapt_census_detailed": collect_census_acs_detailed,
+        "adapt_census_tables": collect_census_acs_tables,
+        "adapt_hud_api": collect_hud_api,
+        "adapt_mmd": collect_mmd_api,
+    }
+
+    def limited(*_arguments: Any, **_options: Any) -> Any:
+        raise rate_limit.RateLimited("90")
+
+    monkeypatch.setattr(capture_mode, "planned_item", lambda *_arguments: ({}, {}))
+    monkeypatch.setattr(capture_mode, "client_for", lambda *_arguments: None)
+    for name, module in modules.items():
+        monkeypatch.setattr(module, "execute", limited)
+        holds = lane_shared.Holds(tmp_path / name, "mmd_1")
+        run = capture_mode.CaptureRun(
+            Path("q"),
+            Path("s"),
+            "raw/",
+            "ingestion_0a1b2c3d",
+            None,
+            tmp_path / name / "scratch",
+            "c" * 64,
+            "b" * 64,
+            holds=holds,
+            clock=lambda: datetime(2026, 12, 2, tzinfo=UTC),
+        )
+        unit = {"source_id": "MMD", "snapshot_id": "MMD__x"}
+        with pytest.raises(capture_mode.RateLimit) as caught:
+            getattr(capture_mode, name)(unit, {"mmd": {"measure_id": "m", "year": 2023}}, tmp_path, run, None)
+        found = holds.find("MMD")
+        check(found is not None and found.reason == "http_429" and found.resume_at_utc is not None, f"{name} wrote no timed hold: {found}")
+        until = caught.value.until
+        check(
+            found is not None and until is not None and found.resume_at_utc == until.isoformat(),
+            f"{name}: the hold and the record's resume time differ: {found} {until}",
+        )
+    EVIDENCE["cases"]["hold_at_every_429_classification"] = {"adapters": sorted(modules)}
+
+
+def test_a_refused_redirect_closes_its_reply_before_it_returns_the_host_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HAI_CAPTURE_ROOT")
+    slots = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.04)
+    reply = io.BytesIO(b"redirect")
+    events: list[tuple[str, bool]] = []
+
+    class Watching(capture_mode.Observer):
+        def finished(self, generation: int | None = None) -> None:
+            if self.slots is not None and self.slots.held is not None:
+                events.append(("release", reply.closed))
+            super().finished(generation)
+
+    class Publisher(urllib.request.HTTPSHandler):
+        def https_open(self, request: Any) -> Any:
+            headers = Message()
+            headers["Location"] = "https://elsewhere.invalid/no.csv"
+            return Answer(reply, headers, request.full_url, 302)
+
+    observer = Watching(1000, slots)
+    opener = capture_mode.CountingTransport(transport.ReviewedTransport(Publisher()), observer)
+    with capture_mode.observing(observer):
+        result = transport.download(
+            f"https://{CMS_HOST}/unit.csv", tmp_path / "download", "unit.csv", "csv", "data", transport.Limits(attempts=1), opener=opener
+        )
+    check(not result.complete, "the redirect was refused")
+    check(events == [("release", True)], f"the slot was returned with the reply open: {events}")
+
+
+def test_a_hold_that_is_not_an_object_pauses_the_source_and_a_zone_less_time_gives_way_to_an_aware_one(tmp_path: Path) -> None:
+    holds = lane_shared.Holds(tmp_path, "mmd_1")
+    holds.make("MMD", "http_429", "2026-12-02T00:05:00+00:00")
+    (holds.folder_of("MMD") / "mmd_1.json").write_text("[]", encoding="utf-8")
+    found = holds.find("MMD")
+    check(found is not None and found.reason == "hold_unreadable", f"a hold file that is a list pauses the source: {found}")
+    check(
+        publisher_lanes.later_cooldown("2026-12-02T00:01:00", "2026-12-02T00:05:00+00:00") == "2026-12-02T00:05:00+00:00",
+        "an aware time wins over a zone-less one",
+    )
+    check(publisher_lanes.later_cooldown("2026-12-02T00:05:00+00:00", "2026-12-02T00:01:00") == "2026-12-02T00:05:00+00:00", "in either order")
+    check(publisher_lanes.later_cooldown("2026-12-02T00:01:00", "unreadable") == "2026-12-02T00:01:00", "two values that are no aware time keep the first")

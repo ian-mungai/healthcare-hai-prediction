@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -119,10 +119,19 @@ class RateLimit(ContractFailure):
     """The publisher rate-limited a unit. The reason is the fixed code ``http_429``, which pauses the source. The delay is the publisher's Retry-After in
     whole seconds (``form`` says how it was named, or ``default``), and the run stores it as the source's cooldown."""
 
-    def __init__(self, retry_after_seconds: int, form: str = "seconds") -> None:
+    def __init__(self, retry_after_seconds: int, form: str = "seconds", observed: datetime | None = None, until: datetime | None = None) -> None:
         super().__init__("http_429")
         self.retry_after_seconds = retry_after_seconds
         self.form = form
+        # When the 429 was classified and the resume time that follows from it. The hold of a split source and the stored cooldown record both use this time.
+        self.observed, self.until = observed, until
+
+
+class SourceHeld(ContractFailure):
+    """A peer sub-lane held the source (a 429, a pause), so the request that was about to be sent is not sent. The unit is not attempted."""
+
+    def __init__(self) -> None:
+        super().__init__("source_held")
 
 
 class SpecError(ValueError):
@@ -148,13 +157,27 @@ class Observer:
     """The run's one request and byte observer. A request counts when it is sent and a response counts when its body is read, so a failed or rejected
     response counts too. The byte cap is enforced against the same count, before each transport read. The observer holds no URL, header or credential."""
 
-    def __init__(self, byte_cap: int, slots: lane_shared.HostSlots | None = None) -> None:
-        self.byte_cap, self.requests, self.bytes, self.slots = byte_cap, 0, 0, slots
+    def __init__(self, byte_cap: int, slots: lane_shared.HostSlots | None = None, holds: lane_shared.Holds | None = None) -> None:
+        self.byte_cap, self.requests, self.bytes, self.slots, self.holds = byte_cap, 0, 0, slots, holds
+        # The source of the unit being captured, which a hold of a split source stops; whether a request was refused for it; the last reply, which a failed
+        # open closes before it returns its slot.
+        self.source: str | None = None
+        self.refused = False
+        self.reply: Any = None
 
     def sent(self, host: str | None = None) -> None:
-        """Count a request, after it took a slot of its host when the host is capped and the process has slots."""
+        """Count a request, after it took a slot of its host when the host is capped and the process has slots, and after the hold check at this moment: a
+        peer's hold that appeared during any earlier wait (a completion lookup, a slot wait) still stops the request, and the slot is returned."""
         self.take(host)
+        self.admit()
         self.requests += 1
+
+    def admit(self) -> None:
+        """Refuse the request that is about to be sent when a peer sub-lane holds this unit's source. The request is not counted and keeps no slot."""
+        if self.holds is not None and self.source is not None and self.holds.find(self.source) is not None:
+            self.refused = True
+            self.finished()
+            raise SourceHeld
 
     def take(self, host: str | None) -> None:
         """Take a slot of HOST, which the request keeps until its response body is read (``finished``). A wait that passes the deadline fails the unit."""
@@ -197,12 +220,14 @@ class Observer:
 
 def count_request(handler: Any, request: Any) -> Any:
     """The preprocessor urllib calls for each HTTPS request an opener sends, a redirect's next request included. A capped host's slot is taken here."""
+    handler.observer.reply = None
     handler.observer.sent(urllib.parse.urlsplit(request.full_url).hostname)
     return request
 
 
 def slot_request(handler: Any, request: Any) -> Any:
     """The same preprocessor for a handler that takes slots and counts nothing."""
+    handler.observer.reply = None
     handler.observer.take(urllib.parse.urlsplit(request.full_url).hostname)
     return request
 
@@ -211,6 +236,7 @@ def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
     """The post-processor of each response: its slot is returned when the response is closed, which also covers a redirect's response that urllib closes
     before it sends the next request."""
     close, generation = response.close, handler.observer.current()
+    handler.observer.reply = response
 
     def closing() -> None:
         try:
@@ -235,6 +261,11 @@ def watch_open(handler: Any, parent: Any) -> None:
         except urllib.error.HTTPError:
             raise
         except BaseException:
+            # A refused redirect leaves its reply open (urllib skips the close when the redirect policy raises): close it first, then return the slot.
+            reply, handler.observer.reply = handler.observer.reply, None
+            if reply is not None:
+                with suppress(Exception):
+                    reply.close()
             handler.observer.finished()
             raise
 
@@ -499,10 +530,19 @@ def planned_item(run: CaptureRun, handler: str, spec: Mapping[str, Any]) -> tupl
     return matches[0]
 
 
-def rate_limit_of(run: CaptureRun, limited: rate_limit.RateLimited) -> RateLimit:
-    """The pausing failure of a typed 429: the publisher's Retry-After header normalized to whole seconds against the run's clock, or the stated default."""
-    seconds, form = source_cooldown.retry_after_seconds(limited.retry_after, run.clock())
-    return RateLimit(seconds, form)
+def rate_limit_of(run: CaptureRun, limited: rate_limit.RateLimited, source: str) -> RateLimit:
+    """The pausing failure of a typed 429: the publisher's Retry-After header normalized to whole seconds against the run's clock, or the stated default.
+
+    This is where a 429 is classified, before the unit's cleanup and before any cooldown record is written, so the other sub-lanes of a split source are held
+    here, with the resume time that the cooldown record will carry. A hold that cannot be written is left to the cooldown save, which writes it again and
+    raises."""
+    observed = run.clock()
+    seconds, form = source_cooldown.retry_after_seconds(limited.retry_after, observed)
+    until = source_cooldown.resume_time(observed, seconds)
+    if run.holds is not None:
+        with suppress(OSError):
+            run.holds.make(source, source_cooldown.REASON, until.isoformat())
+    return RateLimit(seconds, form, observed, until)
 
 
 def adapt_bls(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: Any) -> Path:
@@ -525,7 +565,7 @@ def adapt_census_api(unit: dict, spec: dict, folder: Path, run: CaptureRun, open
     try:
         result = collector.execute(plan, batch, folder, True, False, client_for(run, "census_acs_api"), {}, run.api_request or api.request_live)
     except rate_limit.RateLimited as limited:
-        raise rate_limit_of(run, limited) from None
+        raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
 
 
@@ -537,7 +577,7 @@ def adapt_census_detailed(unit: dict, spec: dict, folder: Path, run: CaptureRun,
     try:
         result = collector.execute(plan, batch, folder, True, False, client_for(run, "census_acs_detailed"), {}, request)
     except rate_limit.RateLimited as limited:
-        raise rate_limit_of(run, limited) from None
+        raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
 
 
@@ -549,7 +589,7 @@ def adapt_census_tables(unit: dict, spec: dict, folder: Path, run: CaptureRun, o
     try:
         result = collector.execute(plan, batch, folder, True, False, client_for(run, "census_acs_tables"), {}, run.api_request or api.live_request)
     except rate_limit.RateLimited as limited:
-        raise rate_limit_of(run, limited) from None
+        raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
 
 
@@ -561,7 +601,7 @@ def adapt_hud_api(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener:
     try:
         result = collector.execute(plan, batch, folder, True, False, client_for(run, "hud_api"), {}, run.api_request or api.request_live)
     except rate_limit.RateLimited as limited:
-        raise rate_limit_of(run, limited) from None
+        raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
 
 
@@ -572,7 +612,7 @@ def adapt_mmd(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: Any
     try:
         result = collector.execute(mmd["measure_id"], mmd["year"], True, False, root=folder, client=run.storage)
     except rate_limit.RateLimited as limited:
-        raise rate_limit_of(run, limited) from None
+        raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
 
 
@@ -1298,7 +1338,7 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
         try:
             receipt_path = adapter(unit, spec, folder, run, opener) if adapter else capture_file(unit, spec, folder, run, opener)
         except rate_limit.RateLimited as limited:
-            raise rate_limit_of(run, limited) from None
+            raise rate_limit_of(run, limited, unit["source_id"]) from None
         receipt = read_json(receipt_path)
         if receipt["snapshot_status"] != "acquired_unvalidated":
             raise ContractFailure((receipt["quality_profile"]["checks_failed"] or ["capture_failed"])[0])
@@ -1411,13 +1451,13 @@ def cooldown_status(run: CaptureRun, source: str, now: datetime) -> tuple[str, d
     return ("cooling", latest) if latest is not None and now < latest else ("open", None)
 
 
-def save_cooldown(run: CaptureRun, source: str, seconds: int, form: str) -> datetime:
+def save_cooldown(run: CaptureRun, source: str, seconds: int, form: str, observed: datetime | None = None, until: datetime | None = None) -> datetime:
     """Save the source's cooldown create-once and return its resume time. A failed save raises, so the run stops before another request.
 
     The other sub-lanes of a split source are held first, with the resume time, and the hold stays when the save fails: they must send no request while the
-    save is pending or after it failed."""
-    observed = run.clock()
-    until = source_cooldown.resume_time(observed, seconds)
+    save is pending or after it failed. A 429 that was classified by ``rate_limit_of`` brings its own time, which the hold and the record share."""
+    observed = observed or run.clock()
+    until = until or source_cooldown.resume_time(observed, seconds)
     if run.holds is not None:
         run.holds.make(source, source_cooldown.REASON, until.isoformat())
     put_once(run, source_cooldown.key(run.root, source, until, run.run_id), source_cooldown.body(source, run.run_id, observed, seconds, form, until))
@@ -1670,7 +1710,7 @@ def unfinished_run(
 def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sha256: str) -> tuple[dict[str, Any], dict[str, Any]]:
     base = run.opener if run.opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
     require(isinstance(base, transport.ReviewedTransport), "The opener must be a reviewed transport, so its redirects are reviewed")
-    observer, journal = Observer(run.byte_cap, run.slots), Journal()
+    observer, journal = Observer(run.byte_cap, run.slots, run.holds), Journal()
     opener = CountingTransport(base, observer)
     # The manual unit handler counts its own requests; the slots of a capped host still hold for them.
     manual_base = base if run.slots is None else transport.ReviewedTransport(*base.handlers, slot_gate(observer))
@@ -1775,15 +1815,30 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             state["attempts"][key] = state["attempts"].get(key, 0) + 1
             limited: RateLimit | None = None
             started_with = journal.faults
+            observer.source, observer.refused = source, False
             try:
                 result = attempt(run, unit, spec, key, opener, state, expected)
             except (CaptureError, StorageError, RegistryError, ValueError, OSError, KeyError) as error:
                 result = Result(key, unit, "failed", failure_reason(error), failure_detail(error))
                 limited = error if isinstance(error, RateLimit) else None
+            observer.source = None
             state["bytes_downloaded"] = observer.bytes
+            if observer.refused:
+                # A peer held the source before this unit's request went out, whatever became of the exception: the unit was not attempted.
+                counters["units_attempted"] -= 1
+                state["attempts"][key] -= 1
+                if not state["attempts"][key]:
+                    del state["attempts"][key]
+                adopt_hold(source)
+                outside["paused_not_attempted"].append(unit["snapshot_id"])
+                if run.log is not None:
+                    run.log({"snapshot_id": unit["snapshot_id"], "source_id": source, "status": "paused_hold"})
+                continue
             if result.reason == source_cooldown.REASON:
                 seconds, form = (limited.retry_after_seconds, limited.form) if limited else (source_cooldown.DEFAULT_SECONDS, "default")
-                cooling[source] = save_cooldown(run, source, seconds, form).isoformat()
+                cooling[source] = save_cooldown(
+                    run, source, seconds, form, limited.observed if limited else None, limited.until if limited else None
+                ).isoformat()
             if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and (first or result.reason in PAUSING):
                 pause(source, str(result.reason))
             if journal.faults != started_with:

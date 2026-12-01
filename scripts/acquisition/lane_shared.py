@@ -21,7 +21,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 POLL_SECONDS = 0.05
@@ -82,6 +82,18 @@ class HostSlots:
                 os.close(descriptor)
 
 
+def aware_time(text: object) -> datetime | None:
+    """The time that TEXT names when it is an ISO time with a zone, else None. Both readers of a resume time (the hold lookup and the record merge) use this
+    one rule, so a zone-less value never meets an aware one in a comparison."""
+    if not isinstance(text, str):
+        return None
+    try:
+        found = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return found if found.tzinfo is not None else None
+
+
 @dataclass(frozen=True)
 class Hold:
     """A pause one process set on a source: its fixed reason code and, for a rate limit, the time the source may be asked again."""
@@ -136,13 +148,13 @@ class Holds:
         for path in names:
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
-                resume = item.get("resume_at_utc")
-                if resume is not None and datetime.fromisoformat(resume).tzinfo is None:
-                    raise ValueError("A resume time has no zone.")
+                resume = item.get("resume_at_utc") if isinstance(item, dict) else None
+                if not isinstance(item, dict) or (resume is not None and aware_time(resume) is None):
+                    raise ValueError("A hold is no object or its resume time is no aware time.")
                 found.append(Hold(source, str(item["by"]), str(item["reason"]), resume))
             except (OSError, ValueError, KeyError, TypeError):
                 found.append(Hold(source, path.stem, "hold_unreadable"))
         if not found:
             return None
         timed = [hold for hold in found if hold.resume_at_utc]
-        return max(timed, key=lambda hold: datetime.fromisoformat(hold.resume_at_utc or ""), default=found[0])
+        return max(timed, key=lambda hold: aware_time(hold.resume_at_utc) or datetime.min.replace(tzinfo=UTC), default=found[0])
