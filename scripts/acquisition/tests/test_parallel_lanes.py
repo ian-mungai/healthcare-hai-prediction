@@ -350,17 +350,25 @@ def test_a_failed_first_unit_in_one_mmd_sub_lane_stops_the_other_two_before_thei
     with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
         lanes.job()
     asked = sorted(item["url"] for item in lanes.asked())
-    check(
-        asked == sorted(lanes.url(name) for name in ("mmd_1.csv", "mmd_2.csv", "mmd_3.csv", "cost_1.csv")),
-        f"each sub-lane asked its first unit and no more: {asked}",
-    )
+    first_units = {lanes.url(name) for name in ("mmd_1.csv", "mmd_2.csv", "mmd_3.csv", "cost_1.csv")}
+    # A peer whose first request had not gone out when the hold was written is refused at admission, so only the first units can have been asked.
+    check(lanes.url("mmd_1.csv") in asked and set(asked) <= first_units, f"each sub-lane asked at most its first unit: {asked}")
     found = lanes.run_record()
     check(len(found["units"]["failed"]) == 1 and found["units"]["failed"][0]["snapshot_id"] == lanes.snapshots("mmd_1.csv")[0], f"{found['units']['failed']}")
-    check(snapshots_of(found["units"]["completed"]) == lanes.snapshots("mmd_2.csv", "mmd_3.csv", "cost_1.csv"), f"{found['units']['completed']}")
-    check(found["units"]["paused_not_attempted"] == lanes.snapshots("mmd_4.csv", "mmd_5.csv", "mmd_6.csv"), f"every later MMD unit waits: {found['units']}")
+    unsent = set(found["units"]["paused_not_attempted"])
+    check(set(lanes.snapshots("mmd_4.csv", "mmd_5.csv", "mmd_6.csv")) <= unsent, f"every later MMD unit waits: {found['units']}")
+    done = set(snapshots_of(found["units"]["completed"]))
+    check(
+        set(lanes.snapshots("mmd_2.csv", "mmd_3.csv")) <= unsent | done and lanes.snapshots("cost_1.csv")[0] in done,
+        f"each peer's first unit has an outcome: {found['units']}",
+    )
     check(found["units"]["paused_sources"] == ["MMD"], f"one entry for the split source: {found['units']['paused_sources']}")
     check(len(list((lanes.workspace / "scratch" / "holds" / "MMD").iterdir())) == 1, "one hold file, made by the sub-lane that failed")
-    EVIDENCE["cases"]["first_unit_fails_in_one_sub_lane"] = {"asked": len(asked), "paused_not_attempted": 3, "paused_sources": found["units"]["paused_sources"]}
+    EVIDENCE["cases"]["first_unit_fails_in_one_sub_lane"] = {
+        "asked": len(asked),
+        "paused_not_attempted": len(unsent),
+        "paused_sources": found["units"]["paused_sources"],
+    }
     lane_lines(capfd.readouterr().out)
 
 
