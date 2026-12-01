@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -67,6 +68,8 @@ BASE_RUN = "features_5678abcd"
 CHAMPION_PARENT_RUN = "training_elastic_net_aaaaaaaa"
 BUNDLE = f"bundles/bundle_{HAI_TYPE}"
 LABEL = "hai_1__sir__number"
+SAVED_MODEL_FILES = [f"model/{name}" for name in ("MLmodel", "conda.yaml", "model.skops", "python_env.yaml", "requirements.txt")]
+UPLOAD_LIMIT = 100
 SQL_TYPES = {"varchar": "VARCHAR", "double": "DOUBLE", "bigint": "BIGINT", "boolean": "BOOLEAN", "date": "DATE"}
 LATE_REFERENCE = "feature_matrix_hospital:late"
 FIXTURE_COLUMNS = {
@@ -680,12 +683,44 @@ def stage_baseline(fixture: Fixture) -> dict[str, Any]:
     return records
 
 
-def save_model_standin(pipeline: Any, folder: Path, features: Any, contract: Any, code_root: Path) -> None:
+def save_model_standin(pipeline: Any, folder: Path, features: Any, contract: Any) -> None:
     """Stand in for mlflow.sklearn.save_model: write a token for the pipeline and the bare feature columns the signature would list."""
     folder.mkdir(parents=True)
     SAVED[str(id(pipeline))] = pipeline
     (folder / "model.skops").write_text(str(id(pipeline)))
     (folder / "MLmodel").write_text(json.dumps({"columns": [feature.name for feature in features], "format": contract["serialization"]["format"]}) + "\n")
+
+
+def mlflow_save_standin(
+    pipeline: Any, path: str, *, serialization_format: str, skops_trusted_types: list[str], signature: Any, code_paths: list[str] | None = None
+) -> None:
+    """Stand in for the library's own ``mlflow.sklearn.save_model`` of MLflow 3.17.2: the files it writes for a skops model, and each code path copied into
+    ``code/<base name>`` without ``__pycache__``, as ``_validate_and_copy_code_paths`` and ``_copy_file_or_tree`` copy it."""
+    folder = Path(path)
+    folder.mkdir(parents=True)
+    for name in ("MLmodel", "conda.yaml", "python_env.yaml", "requirements.txt"):
+        (folder / name).write_text(f"{name}: {serialization_format} {len(skops_trusted_types)}\n")
+    SAVED[str(id(pipeline))] = pipeline
+    (folder / "model.skops").write_text(str(id(pipeline)))
+    for source in map(Path, code_paths or ()):
+        target = folder / "code" / source.name
+        if source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        else:
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+
+
+@contextlib.contextmanager
+def real_model_save(save_model: Callable[..., None]) -> Iterator[None]:
+    """Run the job's own ``bundle.save_model`` (``save_model``) against stand-ins for the three MLflow modules it imports."""
+    modules = {
+        "mlflow.types.schema": SimpleNamespace(Schema=list, ColSpec=lambda kind, name: (kind, name)),
+        "mlflow.models.signature": SimpleNamespace(ModelSignature=lambda inputs: inputs),
+        "mlflow.sklearn": SimpleNamespace(save_model=mlflow_save_standin),
+    }
+    with mock.patch.dict(sys.modules, modules), mock.patch(f"{__name__}.save_model_standin", save_model):
+        yield
 
 
 def run_action(fixture: Fixture, action: str, out: Path | None = None) -> tuple[int, str, str]:
@@ -2473,6 +2508,25 @@ def log_run_cases(cases: Any, folder: Path) -> None:
         require(output_of(fixture, "log_run.json") == {"runs": {HAI_TYPE: run_id}} and json.loads(out)["resumed"] is False, "log_run.json differs")
         verify_done(fixture.out, "log_run", DIGEST)
 
+    def uploads_only_the_saved_model() -> None:
+        """A candidate saved by the job's own writer, over the repository's whole ``scripts`` tree, logs under 100 files and no code: the model API image
+        holds the model code, so nothing reads a copy from the run."""
+        with real_model_save(bundle.save_model):
+            fixture = Fixture(folder / "uploads")
+            shutil.copytree(REAL / "scripts", fixture.root / "scripts", ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+            stage(fixture, "fit", "mediation", "hac_validate")
+            stage_baseline(fixture)
+            code, _, error = run_action(fixture, "log_run")
+        require(code == 0, f"log_run failed: {error}")
+        uploaded = [name for run_id in fixture.tracking.active() for name in fixture.tracking.artifacts(run_id)]
+        parent = next(iter(fixture.tracking.parents()))
+        model = sorted(name for name in fixture.tracking.artifacts(parent) if name.startswith("model/"))
+        require(
+            len(uploaded) < UPLOAD_LIMIT,
+            f"log_run uploaded {len(uploaded)} files, {sum(name.startswith('model/code/') for name in uploaded)} under model/code/",
+        )
+        require(model == SAVED_MODEL_FILES, f"the saved model folder holds {model[:8]} of {len(model)} files")
+
     def retried() -> None:
         fixture = staged(folder / "retried")
         require(run_action(fixture, "log_run")[0] == 0, "the first log_run failed")
@@ -2785,6 +2839,7 @@ def log_run_cases(cases: Any, folder: Path) -> None:
             require(steps[-1] == ("promotion_check" if model in training_contract.PROMOTION_MODELS else "log_run"), f"{model}: the last action is {steps[-1]}")
 
     cases.check("job_log_run_logs_runs_tags_metrics_artifacts_and_metafile", logged)
+    cases.check("job_log_run_uploads_the_saved_model_without_code", uploads_only_the_saved_model)
     cases.check("job_log_run_nothing_fitted_fails_after_the_records_are_saved", nothing_fitted_fails_after_the_records_are_saved)
     cases.check("job_log_run_a_fitted_run_passes_with_its_status", fitted_run_passes_with_its_status)
     cases.check("job_log_run_a_partly_fitted_run_passes_and_names_the_unfitted_type", partly_fitted_passes_and_names_the_unfitted_type)

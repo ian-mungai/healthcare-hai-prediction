@@ -150,9 +150,6 @@
     },
     "serialization": {
       "const": {
-        "code_paths": [
-          "scripts"
-        ],
         "format": "skops",
         "trusted_types": [
           "scripts.training.models.common.Feature",

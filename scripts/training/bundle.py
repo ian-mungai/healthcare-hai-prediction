@@ -79,8 +79,12 @@ def check_trusted(pipeline: Any, trusted: Sequence[str]) -> None:
         raise JobFailure("untrusted_model_type", f"the candidate holds classes that are not on the model contract's trusted types: {', '.join(untrusted)}")
 
 
-def save_model(pipeline: Any, folder: Path, features: Sequence[Feature], contract: Mapping[str, Any], code_root: Path) -> None:
-    """Save the registry candidate with ``mlflow.sklearn.save_model`` in the serialization format of the model contract, with a bare-column signature."""
+def save_model(pipeline: Any, folder: Path, features: Sequence[Feature], contract: Mapping[str, Any]) -> None:
+    """Save the registry candidate with ``mlflow.sklearn.save_model`` in the serialization format of the model contract, with a bare-column signature.
+
+    The saved model carries no code: every reader loads ``model.skops`` as data with the model code it already holds (the model API image and the job's code
+    root), and a copy of the code would be uploaded file by file with every candidate.
+    """
     types = importlib.import_module("mlflow.types.schema")
     signature = importlib.import_module("mlflow.models.signature").ModelSignature(
         inputs=types.Schema([types.ColSpec("string" if feature.kind == "category" else "double", feature.name) for feature in features])
@@ -91,7 +95,6 @@ def save_model(pipeline: Any, folder: Path, features: Sequence[Feature], contrac
         str(folder),
         serialization_format=serialization["format"],
         skops_trusted_types=list(serialization["trusted_types"]),
-        code_paths=[str(code_root / path) for path in serialization["code_paths"]],
         signature=signature,
     )
 
@@ -229,7 +232,7 @@ def build(
             model = Path(scratch) / "model"
             check_trusted(suite.slots[candidate].pipeline, contract["serialization"]["trusted_types"])
             files[f"{base}/self_check.json"] = canonical(self_check_document(suite, features))
-            save_model(suite.slots[candidate].pipeline, model, features, contract, code_root)
+            save_model(suite.slots[candidate].pipeline, model, features, contract)
             for path in sorted(model.rglob("*")):
                 if path.is_file():
                     files[f"{base}/model/{path.relative_to(model).as_posix()}"] = path.read_bytes()

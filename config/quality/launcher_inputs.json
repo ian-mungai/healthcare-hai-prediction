@@ -415,7 +415,7 @@
     {
       "module": "scripts/training/bundle.py",
       "pattern": null,
-      "why": "reviewed: the bundle writer lists the model folder it just saved with rglob (scripts/training/bundle.py:160; model = Path(scratch) / \"model\", :157), a temporary folder"
+      "why": "reviewed: the bundle writer lists the model folder it just saved with rglob (scripts/training/bundle.py:236; model = Path(scratch) / \"model\", :232), a temporary folder"
     },
     {
       "module": "scripts/training/guards.py",
