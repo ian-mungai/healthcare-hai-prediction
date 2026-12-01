@@ -14,7 +14,10 @@ own JSON lines only, so no text of an exception or of a library, which could hol
 A lane that fails or passes the cutoff fails the job with the lane named. The other lanes still finish. The job first stores the run record with ``status``
 ``failed`` and ``failed_lanes``: each unit that a failed lane finished keeps its outcome, from the lane's progress file, and each other unit of that lane is
 listed as not attempted. A retry of that run captures those units, and a new run skips every unit with a verified completion record. A failed lane's requests,
-bytes and writes are unknown, so the record's counts of them cover the other lanes.
+bytes and writes are unknown, so the record's counts of them cover the other lanes. When the lanes ended and their outcomes were merged but the run's state or
+record cannot be stored, the job stores the merged outcomes in a failed record without the state, so a retry skips every unit that finished (``LanesEnded``).
+The same holds when the launch of the lanes fails after their specifications were written: each lane with no result is named, and the job's broad record of
+unattempted units (``publisher_run``) is left to failures before any lane exists.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import Any, TextIO
 
 from scripts import phase_failure
 from scripts.acquisition import capture_mode, redownload, stored_mirror, task_role, transport
@@ -57,8 +60,10 @@ PARENT_CHECK_SECONDS = 0.2
 MANUAL_FIELDS = ("stale_units", "missing_units", "robots", "manual_counts", "manual_http_requests", "manual_bytes_downloaded")
 # The unit lists that hold unit keys or source IDs, which a run sorts; each other list is in queue order, the manual handler's units first.
 SORTED_LISTS = frozenset({"skipped_complete", "skipped_recent_stale", "paused_sources"})
-# The reason a failed run record gives each lane of a run that failed before it started them.
+# The reason a failed run record gives each lane of a run that failed before it started them, and the one it gives a run whose outcomes it keeps.
 UNSTARTED = "the job failed before its lanes started"
+UNSTORED = "its run state or record could not be stored"
+STOPPED = "was stopped when the job's launch of the lanes failed"
 
 # Runs one lane's specification until a cutoff of the monotonic clock and returns its exit status. It raises ``LaneNotStarted`` when asked at or after the
 # cutoff and ``TimeoutExpired`` when the lane reaches it.
@@ -69,6 +74,11 @@ class LaneError(ValueError):
     """A lane did not finish, or the job could not start the lanes. The message names the lanes and holds only fixed text and numbers."""
 
     failure_codes = ("step_failed",)
+
+
+class LanesEnded(LaneError):
+    """The lanes ended and their outcomes were merged, but a lane did not finish or the run's state or record could not be stored. The run record keeps the
+    outcomes where the job could store one, so the job's broad record of unattempted units never replaces it."""
 
 
 class LaneNotStarted(Exception):
@@ -88,9 +98,13 @@ class Job:
     result: Path
 
 
+def write_line(stream: TextIO, item: Mapping[str, Any]) -> None:
+    stream.write(json.dumps(item, sort_keys=True) + "\n")
+    stream.flush()
+
+
 def log_line(item: Mapping[str, Any]) -> None:
-    sys.stdout.write(json.dumps(item, sort_keys=True) + "\n")
-    sys.stdout.flush()
+    write_line(sys.stdout, item)
 
 
 def active_units(units: Sequence[dict]) -> list[dict]:
@@ -332,9 +346,21 @@ def store_unstarted(run: capture_mode.CaptureRun) -> None:
     capture_mode.store_run(run, marked_failed(record, dict.fromkeys(split(units), UNSTARTED)), state)
 
 
+def keep_outcomes(run: capture_mode.CaptureRun, record: Mapping[str, Any]) -> bool:
+    """After the write of the run's state or record failed, store the merged outcomes in a failed run record of their own, without the run state, so a retry of
+    the run skips every unit that finished. Whether it could."""
+    kept = record if record.get("status") == "failed" else marked_failed(record, {"job": UNSTORED})
+    try:
+        capture_mode.store_run(run, dict(kept), {"attempts": {}, "bytes_downloaded": 0, "paused_sources": []})
+    except Exception:
+        return False
+    return True
+
+
 def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: Callable[[dict], None], runner: LaneRunner) -> dict[str, Any]:
     """Capture the whole queue in source lanes, then store and return the one run record of the run. When a lane does not finish, the record is stored with the
-    status ``failed`` and the job fails with the lanes named."""
+    status ``failed`` and the job fails with the lanes named. Once the outcomes of the lanes are merged, a failed write of the run's state or record keeps them
+    (``keep_outcomes``)."""
     cutoff = lane_cutoff(environment, time.time(), time.monotonic())
     units, specs, queue_sha256 = capture_mode.preflight(run)
     lanes = split(units)
@@ -342,7 +368,11 @@ def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: 
         raise LaneError("The queue holds no active unit.")
     started = run.clock()
     jobs = write_jobs(run, units, lanes)
-    failures = run_jobs(jobs, runner, environment, cutoff, emit)
+    try:
+        failures = run_jobs(jobs, runner, environment, cutoff, emit)
+    except Exception:
+        # The pool stopped every lane that ran, so each lane with no result ended unfinished, and its progress file holds what it noted.
+        failures = {job.name: STOPPED for job in jobs if not job.result.is_file()} or {"job": STOPPED}
     parts = []
     for job in jobs:
         if job.name in failures:
@@ -355,10 +385,21 @@ def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: 
     record, state = merge(parts, units, started.isoformat(), run.clock().isoformat())
     if failures:
         record = marked_failed(record, failures)
-    stored = capture_mode.store_run(run, record, state)
+    named = "; ".join(f"lane {name} {reason}" for name, reason in failures.items())
+    try:
+        stored = capture_mode.store_run(run, record, state)
+    except Exception:
+        kept = keep_outcomes(run, record)
+        raise LanesEnded(
+            f"The capture run's lanes ended{f' ({named})' if failures else ''}, but its run state or record could not be stored. "
+            + (
+                "Its outcomes are kept in a run record with the status failed, so a retry of the run skips every unit that finished."
+                if kept
+                else "No run record was stored."
+            )
+        ) from None
     if failures:
-        named = "; ".join(f"lane {name} {reason}" for name, reason in failures.items())
-        raise LaneError(
+        raise LanesEnded(
             f"The capture run stopped: {named}. Its run record is stored with the status failed and these lanes named, and lists each unit they left without "
             "an outcome as not attempted, so a retry of the run captures those units. A new run skips every unit with a verified completion record."
         )
@@ -443,21 +484,23 @@ def end_with_parent(parent: int) -> None:
 
 
 def main() -> None:
-    """The lane process. Its own JSON lines go to its log file, which the job forwards, and its standard error goes nowhere: the text of an exception or of a
-    library's warning can hold what a provider sent. A lane that fails writes its name and the fixed codes of its failure."""
+    """The lane process. Its log is a stream of its own that only its emitter writes, with its own JSON lines, which the job forwards. Standard output and
+    standard error go nowhere: the text an exception, a warning or a library's plain write holds can hold what a provider sent. A lane that fails writes its
+    name and the fixed codes of its failure."""
     spec_path = Path(sys.argv[1])
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    sys.stdout.flush()
-    sys.stderr.flush()
     with Path(spec["log"]).open("a", encoding="utf-8") as log, Path(os.devnull).open("w", encoding="utf-8") as nowhere:
-        os.dup2(log.fileno(), sys.stdout.fileno())
+        emit = partial(write_line, log)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(nowhere.fileno(), sys.stdout.fileno())
         os.dup2(nowhere.fileno(), sys.stderr.fileno())
-    end_with_parent(spec["parent"])
-    try:
-        run_lane(spec_path, os.environ, stored_mirror.default_client, None, log_line)
-    except BaseException as error:
-        log_line({"capture_lane": spec["lane"], "error_codes": phase_failure.record_for("ingest", error)["codes"]})
-        raise SystemExit(1) from None
+        end_with_parent(spec["parent"])
+        try:
+            run_lane(spec_path, os.environ, stored_mirror.default_client, None, emit)
+        except BaseException as error:
+            emit({"capture_lane": spec["lane"], "error_codes": phase_failure.record_for("ingest", error)["codes"]})
+            raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

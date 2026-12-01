@@ -16,9 +16,10 @@ import os
 import platform
 import signal
 import sys
+import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -147,9 +148,10 @@ class LaneHost(Host):
         path = self.shared / lane_stand_ins.STARTED
         return {json.loads(line)["pid"] for line in path.read_text(encoding="utf-8").splitlines()} if path.is_file() else set()
 
-    def job(self, run_id: str = RUN_ID, **changes: str) -> None:
+    def job(self, run_id: str = RUN_ID, lane_runner: publisher_lanes.LaneRunner | None = None, **changes: str) -> None:
         self.monkeypatch.chdir(self.code)
-        publisher_run.main(self.environment(RUN_ID=run_id, **changes), self.cloud.factory, opener(self.world.site))
+        options: dict[str, Any] = {} if lane_runner is None else {"lane_runner": lane_runner}
+        publisher_run.main(self.environment(RUN_ID=run_id, **changes), self.cloud.factory, opener(self.world.site), **options)
 
     def asked(self) -> list[dict[str, Any]]:
         path = self.shared / lane_stand_ins.ASKED
@@ -578,9 +580,14 @@ def error_lines(out: str) -> list[dict[str, Any]]:
 
 
 def test_no_provider_or_library_text_reaches_a_lane_log_or_the_job_log(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
-    """Provider text in three places: the error of the ACS lane's identity call, a warning on standard error at each request and standard error written before
-    each lane opens its log."""
-    lanes.plant(identity_error={"lane": "acs", "message": f"{MARKER}-identity"}, stderr_noise=f"{MARKER}-warning", startup_noise=f"{MARKER}-startup")
+    """Provider text in four places: the error of the ACS lane's identity call, a warning on standard error at each request, a plain write on the MMD lane's
+    standard output and standard error written before each lane opens its log."""
+    lanes.plant(
+        identity_error={"lane": "acs", "message": f"{MARKER}-identity"},
+        stderr_noise=f"{MARKER}-warning",
+        stdout_noise={"lane": "mmd", "message": f"{MARKER}-stdout"},
+        startup_noise=f"{MARKER}-startup",
+    )
     with pytest.raises(publisher_lanes.LaneError, match="lane acs exited with status 1") as caught:
         lanes.job()
     captured = capfd.readouterr()
@@ -588,6 +595,7 @@ def test_no_provider_or_library_text_reaches_a_lane_log_or_the_job_log(lanes: La
     sinks = {"job output": captured.out, "job error output": captured.err, "job error": str(caught.value)}
     sinks |= {path.name: path.read_text(encoding="utf-8") for path in folder.iterdir()}
     check("acs.log" in sinks, f"the lane log was read: {sorted(sinks)}")
+    check('"status": "completed"' in sinks["mmd.log"], "a lane's own lines still reach its log")
     check(sorted(name for name, text in sinks.items() if MARKER in text) == [], f"{sorted(name for name, text in sinks.items() if MARKER in text)}")
     check(MARKER not in json.dumps(lanes.run_record()), "the stored run record holds none of it")
     check({"capture_lane": "acs", "error_codes": ["unexpected_error"]} in error_lines(captured.out), f"the lane says its category: {captured.out}")
@@ -641,11 +649,15 @@ def parent_job(lanes: LaneHost, **changes: str) -> tuple[int, str, str]:
 @pytest.mark.parametrize("fault", ["identity_error", "client_error"])
 @pytest.mark.parametrize("kind", ["bootstrap", "monthly"])
 def test_no_provider_text_of_a_failure_in_the_job_itself_reaches_its_log_or_records(lanes: LaneHost, fault: str, kind: str) -> None:
-    """Provider text in the job's own process: the error of its identity call or of its bucket client, and a library's warning. A monthly run also tries to
-    store its failed record, which the same fault stops."""
+    """Provider text in the job's own process: the error of its identity call or of its bucket client, a library's log record and a warning from the warnings
+    module. A monthly run also tries to store its failed record, which the same fault stops."""
     if kind == "monthly":
         lanes.job()
-    lanes.plant(**{fault: {"lane": "", "message": f"{MARKER}-{fault}"}, "library_log": {"lane": "", "message": f"{MARKER}-library"}})
+    lanes.plant(
+        **{fault: {"lane": "", "message": f"{MARKER}-{fault}"}},
+        library_log={"lane": "", "message": f"{MARKER}-library"},
+        library_warning={"lane": "", "message": f"{MARKER}-warning"},
+    )
     run_id = MONTHLY_RUN if kind == "monthly" else SECOND_RUN
     status, output, error = parent_job(lanes, RUN_ID=run_id, PUBLISHER_RUN_KIND=kind)
     check(status == 1, f"the job fails: {status} {error[-1500:]}")
@@ -766,3 +778,154 @@ def test_a_bootstrap_run_that_fails_before_its_lanes_stores_no_record(lanes: Lan
     with pytest.raises(publisher_lanes.LaneError):
         lanes.job(SECOND_RUN, HAI_DEADLINE_UTC="0")
     check(lanes.keys(record.run_record_key("raw/", SECOND_RUN)) == set() and '"failed_run_record"' not in capfd.readouterr().out, "no record and no line")
+
+
+def failing_save(monkeypatch: pytest.MonkeyPatch, name: str, *, failures: int, populated_only: bool = False) -> list[int]:
+    """Make the first FAILURES calls of ``capture_mode.<name>`` raise ``OSError`` (only those with a state that holds attempts, for ``populated_only``). Returns
+    the list that notes each call."""
+    prior = getattr(capture_mode, name)
+    calls: list[int] = []
+
+    def fail(run: capture_mode.CaptureRun, found: dict[str, Any]) -> None:
+        calls.append(1)
+        if len(calls) <= failures and (not populated_only or found["attempts"]):
+            raise OSError("synthetic storage failure")
+        prior(run, found)
+
+    monkeypatch.setattr(capture_mode, name, fail)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("name", "populated_only", "failures"), [("save_state", True, 99), ("save_run_record", False, 1)], ids=["state_write_always", "record_write_once"]
+)
+def test_a_monthly_run_whose_outcomes_cannot_be_stored_keeps_them_so_the_retry_repeats_no_unit(
+    lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], name: str, populated_only: bool, failures: int
+) -> None:
+    """Every monthly check finishes and the lanes' outcomes are merged, then the write of the run's state fails every time, or the first write of its record."""
+    lanes.job()
+    prior = getattr(capture_mode, name)
+    failing_save(monkeypatch, name, failures=failures, populated_only=populated_only)
+    lanes.plant()
+    capfd.readouterr()
+    with pytest.raises(Exception) as caught:
+        lanes.job(MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    out = capfd.readouterr().out
+    monkeypatch.setattr(capture_mode, name, prior)
+    check(len(lanes.asked()) == len(UNITS), f"the monthly run checked every unit: {lanes.asked()}")
+    lanes.plant()
+    retry = publisher_run.retry_run_id(MONTHLY_RUN, 2)
+    lanes.job(retry, PUBLISHER_RUN_KIND="retry", PUBLISHER_ORIGINAL_RUN=MONTHLY_RUN, PUBLISHER_RETRY_DAY="2")
+    check(lanes.asked() == [], f"the retry repeats no unit that the monthly run finished: {lanes.asked()}")
+    kept = lanes.run_record(MONTHLY_RUN)
+    check(kept["status"] == "failed" and kept["failed_lanes"] == [{"lane": "job", "reason": publisher_lanes.UNSTORED}], f"{kept}")
+    check(len(kept["units"]["unchanged"]) == len(UNITS) and kept["units"]["paused_not_attempted"] == [], f"every outcome is kept: {kept['units']}")
+    check(isinstance(caught.value, publisher_lanes.LanesEnded) and "kept in a run record" in str(caught.value), f"the failure says so: {caught.value!r}")
+    check('"failed_run_record"' not in out, "no record of unattempted units is tried")
+    check(lanes.run_record(retry)["counters"]["skipped_complete"] == len(UNITS), "the retry skips every unit")
+    EVIDENCE["cases"][f"outcomes_kept_after_a_{name}_failure"] = {"units_kept": len(kept["units"]["unchanged"]), "retry_requests": 0}
+
+
+def test_outcomes_that_cannot_be_stored_at_all_leave_no_record_and_no_record_of_unattempted_units(
+    lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The record write fails twice, for the run and for the kept outcomes. A third write, the broad fallback's, would succeed, and must not be tried."""
+    lanes.job()
+    calls = failing_save(monkeypatch, "save_run_record", failures=2)
+    lanes.plant()
+    capfd.readouterr()
+    with pytest.raises(Exception) as caught:
+        lanes.job(MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    check('"failed_run_record"' not in capfd.readouterr().out and len(calls) == 2, f"two writes and no fallback: {calls}")
+    check(lanes.keys(record.run_record_key("raw/", MONTHLY_RUN)) == set(), "no run record")
+    check(isinstance(caught.value, publisher_lanes.LanesEnded) and "No run record was stored" in str(caught.value), f"the failure says so: {caught.value!r}")
+
+
+def test_a_failure_before_the_lanes_were_written_still_gets_the_record_of_unattempted_units(
+    lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The specifications cannot be written, so no lane exists and no outcome does."""
+    lanes.job()
+    capfd.readouterr()
+    monkeypatch.setattr(publisher_lanes, "write_jobs", lambda *_arguments: (_ for _ in ()).throw(OSError("synthetic write failure")))
+    with pytest.raises(OSError, match="synthetic write failure"):
+        lanes.job(MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    check('{"failed_run_record": "stored"}' in capfd.readouterr().out, "the fallback stored its record")
+    check(lanes.run_record(MONTHLY_RUN)["units"]["paused_not_attempted"] == lanes.snapshots(*[name for name, _ in UNITS]), "every unit is not attempted")
+
+
+def test_a_launch_failure_after_the_lanes_were_written_keeps_what_the_lanes_noted(lanes: LaneHost, capfd: pytest.CaptureFixture[str]) -> None:
+    """The ACS lane cannot be started, so the pool stops the others. Each lane's outcomes stand, and the lanes without a result are named."""
+
+    def runner(spec: Path, environment: Mapping[str, str], cutoff: float) -> int:
+        if spec.name.startswith("acs"):
+            raise OSError("synthetic launch failure")
+        return publisher_lanes.run_lane_process(spec, environment, cutoff)
+
+    lanes.job()
+    capfd.readouterr()
+    with pytest.raises(Exception, match="lane acs was stopped") as caught:
+        lanes.job(MONTHLY_RUN, lane_runner=runner, PUBLISHER_RUN_KIND="monthly")
+    check('"failed_run_record"' not in capfd.readouterr().out, "no record of unattempted units is tried")
+    stored = lanes.run_record(MONTHLY_RUN)
+    reasons = {item["lane"]: item["reason"] for item in stored["failed_lanes"]}
+    check(stored["status"] == "failed" and reasons["acs"] == publisher_lanes.STOPPED, f"{stored['failed_lanes']}")
+    named = [item["snapshot_id"] if isinstance(item, dict) else item for name, items in stored["units"].items() if name != "paused_sources" for item in items]
+    wanted = lanes.snapshots(*[name for name, _ in UNITS])
+    check(sorted(item for item in named if item in wanted) == sorted(wanted), f"each unit is in the record once: {stored['units']}")
+    check(isinstance(caught.value, publisher_lanes.LanesEnded), f"{caught.value!r}")
+
+
+def test_a_failure_after_every_lane_finished_still_fails_the_run_and_keeps_every_outcome(
+    lanes: LaneHost, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The report of the third lane that ended fails, so every lane already left its result."""
+    ended = publisher_lanes.failure_of
+    calls: list[int] = []
+
+    def failing_report(*arguments: Any) -> str | None:
+        calls.append(1)
+        if len(calls) == len(SOURCES_OF_LANE):
+            raise OSError("synthetic report failure")
+        return ended(*arguments)
+
+    lanes.job()
+    monkeypatch.setattr(publisher_lanes, "failure_of", failing_report)
+    capfd.readouterr()
+    with pytest.raises(publisher_lanes.LanesEnded, match="lane job was stopped"):
+        lanes.job(MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    check('"failed_run_record"' not in capfd.readouterr().out, "no record of unattempted units is tried")
+    stored = lanes.run_record(MONTHLY_RUN)
+    check(stored["status"] == "failed" and [item["lane"] for item in stored["failed_lanes"]] == ["job"], f"{stored['failed_lanes']}")
+    check(len(stored["units"]["unchanged"]) == len(UNITS) and stored["units"]["paused_not_attempted"] == [], f"every outcome is kept: {stored['units']}")
+
+
+def test_no_text_of_a_thread_or_a_dropped_object_reaches_the_job_log(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    """A background thread's error and an error in a finalizer go to the interpreter's own hooks, which print the exception text."""
+
+    def failing_work() -> None:
+        def work() -> None:
+            raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": f"{MARKER}-thread"}}, "GetCallerIdentity")
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+
+        class Dropped:
+            def __del__(self) -> None:
+                raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": f"{MARKER}-dropped"}}, "GetCallerIdentity")
+
+        Dropped()
+
+    monkeypatch.setattr(publisher_run, "main", failing_work)
+    monkeypatch.setattr(logging.getLogger(), "handlers", list(logging.getLogger().handlers))
+    # The interpreter's own hooks, which print the text of an exception, in place of the test runner's, which collect it.
+    monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+    monkeypatch.setattr(sys, "unraisablehook", sys.__unraisablehook__)
+    try:
+        publisher_run.job()
+    finally:
+        logging.captureWarnings(False)
+    shown = capfd.readouterr()
+    check(MARKER not in shown.out + shown.err, f"no provider text: {shown}")
+    check('"thread_error"' in shown.out and '"unraisable_error"' in shown.out, f"each says its closed codes: {shown.out}")

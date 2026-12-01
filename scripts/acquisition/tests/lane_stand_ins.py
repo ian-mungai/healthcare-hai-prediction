@@ -16,6 +16,7 @@ import os
 import sys
 import time
 import urllib.request
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from email.message import Message
@@ -118,7 +119,8 @@ class SharedBucket(Bucket):
 class SharedPublisher(urllib.request.HTTPSHandler):
     """The publisher of the lanes. It notes each request with the lane and process that sent it, holds each lane's first request until ``barrier`` lanes have
     sent theirs (so lanes that did not run at once fail), never answers ``hang_url`` and answers ``rate_limit_url`` with HTTP 429. With ``stderr_noise`` it
-    writes that text on standard error at each request, as a library warning that holds a provider's text would."""
+    writes that text on standard error at each request, as a library warning that holds a provider's text would, and with ``stdout_noise`` the lane it names
+    writes that text on standard output, as a library's plain write would."""
 
     def __init__(self, folder: Path) -> None:
         super().__init__()
@@ -131,6 +133,9 @@ class SharedPublisher(urllib.request.HTTPSHandler):
         if planted.get("stderr_noise"):
             sys.stderr.write(planted["stderr_noise"] + "\n")
             sys.stderr.flush()
+        if (written := planted.get("stdout_noise", {})) and written["lane"] == lane_name():
+            sys.stdout.write(written["message"] + "\n")
+            sys.stdout.flush()
         self.wait_for_the_other_lanes(planted.get("barrier", 0))
         if url == planted.get("hang_url"):
             time.sleep(HANG_SECONDS)
@@ -174,9 +179,14 @@ class SharedCloud:
         return self if service == "sts" else self.bucket
 
     def get_caller_identity(self) -> dict:
-        """The task's identity, noted with the lane that asked, or a provider failure with ``identity_error``'s message for the lane it names."""
+        """The task's identity, noted with the lane that asked. For the process ``library_warning`` names, a ``warnings.warn`` call first, as a library issues
+        one. For the lane ``identity_error`` names, a provider failure with its message."""
         with (self.bucket.folder / IDENTITIES).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"lane": lane_name()}) + "\n")
+        warned = control(self.bucket.folder).get("library_warning", {})
+        if warned and warned["lane"] == lane_name():
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.warn(warned["message"], RuntimeWarning, stacklevel=1)
         planted = control(self.bucket.folder).get("identity_error", {})
         if planted and planted["lane"] == lane_name():
             raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": planted["message"]}}, "GetCallerIdentity")

@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import tarfile
+import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -84,7 +85,7 @@ class JobFailed(PublisherError):
 OWN_FAILURES = (PublisherError, publisher_lanes.LaneError, startup_check.StartupCheckError)
 
 
-def failure_codes_of(error: BaseException) -> list[str]:
+def failure_codes_of(error: BaseException | None) -> list[str]:
     """The closed codes that the failure record of the job gives an exception. Its text is never read."""
     return list(phase_failure.record_for(phase_failure.phase_of(sys.argv), error)["codes"])
 
@@ -399,8 +400,9 @@ def main(
     emit = publisher_lanes.log_line
     try:
         publish(env, root, retry, factory, opener, links_of, lane_runner, emit)
-    except Exception:
-        if env["PUBLISHER_RUN_KIND"] == "monthly":
+    except Exception as error:
+        # Once the lanes' outcomes are merged, the run keeps them: a record of unattempted units would only make the retry repeat finished units.
+        if env["PUBLISHER_RUN_KIND"] == "monthly" and not isinstance(error, publisher_lanes.LanesEnded):
             keep_failed_monthly_record(env, root, factory, emit)
         raise
 
@@ -489,11 +491,24 @@ def publish(
         capture_mode.put_once(run, bootstrap_key(root, env["RUN_ID"]), body)
 
 
+def background_failed(args: threading.ExceptHookArgs) -> None:
+    publisher_lanes.log_line({"thread_error": failure_codes_of(args.exc_value)})
+
+
+def dropped(unraisable: sys.UnraisableHookArgs) -> None:
+    publisher_lanes.log_line({"unraisable_error": failure_codes_of(unraisable.exc_value)})
+
+
 def job() -> None:
-    """The entry point of the job's process: ``main``, with each failure logged as fixed text. The text of any other exception, and of a library's log record,
-    can hold what a provider sent, so neither reaches the job log. The failure keeps the closed codes of its failure record."""
-    # A handler on the root logger stops the standard library from printing a library's warning on standard error by itself.
+    """The entry point of the job's process: ``main``, with each failure logged as fixed text. The text of any other exception, of a library's log record, of
+    a warning and of an error in a background thread or a finalizer can hold what a provider sent, so none of it reaches the job log. The failure keeps the
+    closed codes of its failure record."""
+    # A handler on the root logger stops the standard library from printing a library's log record on standard error by itself, and the warnings module then
+    # sends its warnings to that logging. The interpreter's hooks for a background thread and a finalizer would print their exceptions.
+    logging.captureWarnings(True)
     logging.getLogger().addHandler(logging.NullHandler())
+    threading.excepthook = background_failed
+    vars(sys)["unraisablehook"] = dropped
     try:
         main()
     except OWN_FAILURES as error:
