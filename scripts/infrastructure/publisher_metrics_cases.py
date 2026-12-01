@@ -1,6 +1,6 @@
 """Cases for the publisher metrics that the publisher task hands to its exit push after it processed the queue.
 
-``scripts.acquisition.publisher_metrics.run_record`` turns the run record that ``capture_mode.execute`` returns into counts of units by state, the files
+``scripts.acquisition.publisher_metrics.run_record`` turns the run record that ``publisher_lanes.execute`` returns into counts of units by state, the files
 fetched, the files still missing (labelled with the run kind, so a retry that leaves files missing is visible), the bytes downloaded, one last success time
 per data source and the unfinished units per data source. A run ID, a snapshot ID, a unit key and free text never become labels. The cases feed the function
 the record shape the code produces and check that the publisher task calls it. No AWS service is contacted.

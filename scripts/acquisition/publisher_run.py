@@ -1,10 +1,12 @@
-"""The publisher job of the host: build the run's workspace from the tracked inputs in the code archive, check them and run capture mode.
+"""The publisher job of the host: build the run's workspace from the tracked inputs in the code archive, check them and run capture mode in source lanes.
 
 Nothing is staged for the run but its code archive. The job takes its inputs from ``config/acquisition/baseline_run/`` (checked against ``inputs.lock.json``)
 and from the bootstrap seed folder (checked against its manifest). ``host_inputs.prepare`` stops the run before any request when a file is missing, is an
 unresolved Git LFS pointer or differs. The launch names the run kind and the capture root only, and a launch that names an inputs archive or a prior state is
-refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. At the end
-the job runs capture mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted.
+refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. The queue's
+units are captured in one child process per group of sources (``publisher_lanes``) and their records become the run's one record. A lane that does not finish
+fails the job with the lane named. At the end the job runs capture mode's evidence step over the run and fails when it finds a problem, which includes a unit
+that failed, was refused or was not attempted.
 
 The helpers below ``main`` that save, restore and verify a state, and the one that installs plan inputs from a mirror, belong to the earlier flow, which a later
 lane removes with the mirror build.
@@ -17,7 +19,6 @@ import io
 import json
 import os
 import re
-import sys
 import tarfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -29,7 +30,17 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 from scripts import phase_failure, resource_peaks
-from scripts.acquisition import capture_mode, host_inputs, listing_fetch, listing_readers, plan_rebuild, publisher_metrics, stored_mirror, task_role
+from scripts.acquisition import (
+    capture_mode,
+    host_inputs,
+    listing_fetch,
+    listing_readers,
+    plan_rebuild,
+    publisher_lanes,
+    publisher_metrics,
+    stored_mirror,
+    task_role,
+)
 from scripts.acquisition.collection_layout import run_state_root
 from scripts.acquisition.completion_record import run_record_key as record_key
 from scripts.acquisition.s3_store import StorageError
@@ -349,10 +360,11 @@ def main(
     factory: ClientFactory = stored_mirror.default_client,
     opener: Any = None,
     links_of: listing_fetch.LinksOf | None = None,
+    lane_runner: publisher_lanes.LaneRunner = publisher_lanes.run_lane_process,
 ) -> None:
-    """Run one publisher task. The job writes one line per unit: its snapshot ID, source and status, and for a failed or refused unit its reason and bounded
-    detail. When the evidence check finds problems it also writes one line that counts their kinds and shows the first texts, which hold unit keys, snapshot IDs
-    and object keys. No line holds a credential or a response body."""
+    """Run one publisher task. The job writes one line per lane, with the lane's peak memory, and its lanes write one line per unit: its snapshot ID, source
+    and status, and for a failed or refused unit its reason and bounded detail. When the evidence check finds problems it also writes one line that counts their
+    kinds and shows the first texts, which hold unit keys, snapshot IDs and object keys. No line holds a credential or a response body."""
     env = os.environ if environment is None else environment
     missing = [name for name in REQUIRED if not env.get(name)]
     if missing:
@@ -363,11 +375,7 @@ def main(
         raise PublisherError("The run kind is not one the launch lists.")
     retry = check_retry(env)
     root = state_root(env)
-
-    def emit(item: dict) -> None:
-        sys.stdout.write(json.dumps(item, sort_keys=True) + "\n")
-        sys.stdout.flush()
-
+    emit = publisher_lanes.log_line
     try:
         bundle = host_inputs.prepare(Path.cwd(), opener, emit)
     except host_inputs.InputsError as error:
@@ -391,14 +399,12 @@ def main(
         bundle_sha256=json.loads((bundle / "inputs.lock.json").read_text(encoding="utf-8"))["bundle_sha256"],
         hosts=bundle / "publisher_hosts_scope.json",
         hosts_approval=bundle / "hosts_approval.json",
-        opener=opener,
         seed=Path.cwd() / host_inputs.SEED,
         task_keys=partial(task_role.TaskKeys, environment=env) if switched else None,
         recheck=env["PUBLISHER_RUN_KIND"] == "monthly",
         recheck_units=recheck_units,
-        log=emit,
     )
-    record = capture_mode.execute(run)
+    record = publisher_lanes.execute(run, env, emit, lane_runner)
     problems = capture_mode.check_run(storage, record, before)
     publisher_metrics.run_record(record, env["PUBLISHER_RUN_KIND"], len(problems))
     emit({"counters": record["counters"], "evidence_problems": len(problems)})

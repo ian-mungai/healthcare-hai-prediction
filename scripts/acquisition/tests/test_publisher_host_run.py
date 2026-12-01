@@ -1,8 +1,9 @@
 """The publisher job's entry point on the host: it builds its workspace from the tracked inputs in the code archive, checks them and runs capture mode.
 
 Every case runs ``publisher_run.main`` over a code root that holds a synthetic ``config/acquisition/baseline_run/`` bundle with its lock and a synthetic
-bootstrap seed folder, with the bucket, the identity call and the publisher replaced by the stand-ins of the capture mode cases. No AWS call and no request
-leaves the machine.
+bootstrap seed folder, with the bucket, the identity call and the publisher replaced by the stand-ins of the capture mode cases. Those stand-ins live in
+memory, so each lane runs in this process (``inline_lanes``); ``test_publisher_lanes`` starts real lane processes. No AWS call and no request leaves the
+machine.
 """
 
 from __future__ import annotations
@@ -10,13 +11,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import urllib.parse
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from scripts.acquisition import capture_mode, check_baseline_run, collection_layout, publisher_run, s3_store, transport
+from scripts.acquisition import capture_mode, check_baseline_run, collection_layout, publisher_lanes, publisher_run, s3_store, transport
 from scripts.acquisition import completion_record as record
 from scripts.acquisition.tests.test_capture_mode import Bucket, World, csv_body
 from scripts.acquisition.tests.test_task_keys import ACCOUNT, ROLE, TASK_IDENTITY
@@ -62,6 +65,18 @@ class Cloud:
 
     def get_caller_identity(self) -> dict:
         return TASK_IDENTITY
+
+
+def inline_lanes(factory: Any, stand_in: transport.ReviewedTransport) -> publisher_lanes.LaneRunner:
+    """Run each lane in this process, one at a time, because one capture run owns its process."""
+    one_at_a_time = threading.Lock()
+
+    def run(spec: Path, environment: Mapping[str, str], _seconds: float) -> int:
+        with one_at_a_time:
+            publisher_lanes.run_lane(spec, environment, factory, stand_in, publisher_lanes.log_line)
+        return 0
+
+    return run
 
 
 class Host:
@@ -115,8 +130,10 @@ class Host:
 
     def run(self, monkeypatch: pytest.MonkeyPatch, **changes: str) -> None:
         monkeypatch.chdir(self.code)
-        self.world.site.scratch = self.workspace / "scratch"
-        publisher_run.main(self.environment(**changes), self.cloud.factory, opener(self.world.site), links_of=self.links_of)
+        self.world.site.scratch = self.workspace / "scratch" / "lane_other"
+        stand_in = opener(self.world.site)
+        lanes = inline_lanes(self.cloud.factory, stand_in)
+        publisher_run.main(self.environment(**changes), self.cloud.factory, stand_in, links_of=self.links_of, lane_runner=lanes)
 
     def untouched(self) -> bool:
         return self.cloud.calls == [] and not self.world.bucket.versions and not self.world.site.asked

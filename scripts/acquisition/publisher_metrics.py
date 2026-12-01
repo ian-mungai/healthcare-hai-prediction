@@ -1,6 +1,6 @@
 """Hand the run record of a publisher task to its exit push, as counts and times with closed labels.
 
-``capture_mode.execute`` returns the run record: the counters of the run and the units by state. This module reads only that record. The labels are the unit
+``publisher_lanes.execute`` returns the run record: the counters of the run and the units by state. This module reads only that record. The labels are the unit
 state, the run kind (bootstrap, monthly or retry) and the data source ID from the source registry. A run ID, a snapshot ID, a unit key and free text never
 become labels. The record holds no count of stored bytes: raw files are stored as they arrive, so the bytes downloaded are the bytes that enter the capture
 root. A last success exists for a data source only when the run fetched at least one of its units and none of its units failed or was refused. Anything

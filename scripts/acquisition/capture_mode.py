@@ -11,6 +11,8 @@ unit of a source that fails its contract pauses that source for the run. A publi
 resume time and reports the source paused with that time. A cooldown that cannot be read or saved never allows a request. The run writes one
 run record and, only when something was attempted, one state object under ``<root>ingestion_runs/<run_id>/``. One run owns its process while it executes:
 it replaces process-wide transport functions, host variables and redirect routes, so a second run started in the same process raises ``RunInProgress``.
+``capture_run`` returns the record and state and ``store_run`` stores them. The publisher job runs one ``capture_run`` per lane, each over the units of its
+``sources``, and stores one record and one state merged from theirs (``publisher_lanes.py``).
 It sits beside the earlier redownload and compare paths in ``redownload.py``, which later work removes.
 """
 
@@ -329,6 +331,7 @@ class CaptureRun:
     api_request: Callable | None = None
     recheck: bool = False
     recheck_units: frozenset[str] = frozenset()
+    sources: frozenset[str] | None = None
     byte_cap: int = BYTE_CAP
     stale_retry: timedelta = STALE_RETRY
     clock: Callable[[], datetime] = utc_now
@@ -1435,23 +1438,29 @@ def serve_manual(
     return report
 
 
-def execute(run: CaptureRun) -> dict[str, Any]:
-    """Process the queue once and return the run record, which is also stored create-once. A crash leaves no run record.
+def preflight(run: CaptureRun) -> tuple[list[dict], dict[str, dict], str]:
+    """The tracked inputs of a run, checked before it sends or writes anything: the queue against its lock, the storage root and the approved hosts."""
+    units, specs, queue_sha256 = load_inputs(run)
+    require(capture_root() == run.root, "The run's root differs from the capture root the storage path writes under")
+    if run.hosts is None or run.hosts_approval is None:
+        raise RegistryError("A capture run needs the approved hosts file and its approval")
+    problems = redownload_route.host_problems(run.queue_path.read_bytes(), run.hosts, run.hosts_approval)
+    require(not problems, "Approved hosts: " + "; ".join(problems))
+    return units, specs, queue_sha256
 
-    The downloader reads the approved hosts file from the environment. The run sets the files it checked against the queue and restores the old values.
-    A run that starts while another run executes in the process raises ``RunInProgress`` before it reads or changes anything.
+
+def capture_run(run: CaptureRun) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Process the queue's units once, all of them or those of the run's sources, and return the run record and run state, which ``store_run`` stores. A crash
+    stores neither.
+
+    The downloader reads the approved hosts file from the environment. The run sets the files it checked against the queue and restores the old values. A run
+    that starts while another run executes in the process raises ``RunInProgress`` before it reads or changes anything.
     """
     with owning_process():
-        units, specs, queue_sha256 = load_inputs(run)
-        require(capture_root() == run.root, "The run's root differs from the capture root the storage path writes under")
-        hosts, approval = run.hosts, run.hosts_approval
-        if hosts is None or approval is None:
-            raise RegistryError("A capture run needs the approved hosts file and its approval")
-        problems = redownload_route.host_problems(run.queue_path.read_bytes(), hosts, approval)
-        require(not problems, "Approved hosts: " + "; ".join(problems))
+        units, specs, queue_sha256 = preflight(run)
         names = (transport.APPROVED_HOSTS_VARIABLE, transport.APPROVED_HOSTS_APPROVAL_VARIABLE)
         earlier = {name: os.environ.get(name) for name in names}
-        os.environ[names[0]], os.environ[names[1]] = str(hosts), str(approval)
+        os.environ[names[0]], os.environ[names[1]] = str(run.hosts), str(run.hosts_approval)
         try:
             return process(run, units, specs, queue_sha256)
         finally:
@@ -1462,7 +1471,7 @@ def execute(run: CaptureRun) -> dict[str, Any]:
                     os.environ[name] = value
 
 
-def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sha256: str) -> dict[str, Any]:
+def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sha256: str) -> tuple[dict[str, Any], dict[str, Any]]:
     base = run.opener if run.opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
     require(isinstance(base, transport.ReviewedTransport), "The opener must be a reviewed transport, so its redirects are reviewed")
     observer, journal = Observer(run.byte_cap), Journal()
@@ -1479,7 +1488,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     checked: set[str] = set()
     cooling: dict[str, str] = {}
     with observing(observer):
-        active = [unit for unit in units if unit["disposition"] in redownload.ACTIVE]
+        active = [unit for unit in units if unit["disposition"] in redownload.ACTIVE and (run.sources is None or unit["source_id"] in run.sources)]
         manual_report = serve_manual(run, [unit for unit in active if served_by_handler(unit)], specs, base, opener, state, done, counters)
         for unit in active:
             if unit["disposition"] == "approved_manual" or redownload.handler_mode(unit) in MANUAL_MODES:
@@ -1581,14 +1590,13 @@ def finish(
     queue_sha256: str,
     cooling: Mapping[str, str],
     manual_report: Any = None,
-) -> dict[str, Any]:
-    """Save the run state, derive the counters from the observer and the journal, and store the run record last.
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The run record, with its counters and writes derived from the observer and the journal, and the run state. ``store_run`` stores them.
 
     ``paused`` also holds the sources that wait on a cooldown. ``cooling`` names each such source with the time it may be asked again, ``unreadable`` when its
     cooldown could not be read; the run record lists it as ``source_cooldowns`` only when it is not empty.
     """
     state["paused_sources"] = sorted(paused)
-    save_state(run, state)
     done["skipped_complete"].sort()
     done["skipped_recent_stale"].sort()
     writes = sorted(journal.keys)
@@ -1622,6 +1630,14 @@ def finish(
         run_record |= manual_report.run_record()
         if run.log is not None:
             run.log({"manual_units": manual_report.counts, "manual_notice": manual_units.notice_text(manual_report.stale_units, manual_report.missing_units)})
+    return run_record, state
+
+
+def store_run(run: CaptureRun, run_record: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """Store the run state and then the run record, last, each create-once. The record's writes gain the state object when this call created it."""
+    journal = Journal()
+    save_state(replace(run, storage=JournalStorage(run.storage, journal)), state)
+    run_record["writes"] = sorted([*run_record["writes"], *journal.keys])
     save_run_record(run, run_record)
     return run_record
 

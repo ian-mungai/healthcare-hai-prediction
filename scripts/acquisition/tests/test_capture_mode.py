@@ -221,7 +221,8 @@ class World:
             "hosts": self.folder / "hosts.json",
             "hosts_approval": self.folder / "hosts_approval.json",
         }
-        return mode.execute(mode.CaptureRun(**(settings | fields)))
+        run = mode.CaptureRun(**(settings | fields))
+        return mode.store_run(run, *mode.capture_run(run))
 
     def records(self) -> dict[str, dict]:
         return {key: json.loads(self.bucket.objects[key][1]) for key in sorted(self.bucket.names(f"{ROOT}ingestion_units/"))}

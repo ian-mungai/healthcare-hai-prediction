@@ -121,7 +121,7 @@ def environment_names_the_task_definition_sets() -> set[str]:
 def test_every_variable_the_task_code_reads_is_set_by_the_task_definition() -> None:
     from scripts.acquisition import collection_layout, publisher_run, raw_root, stored_mirror, task_role, transport
 
-    # The host run names its approved hosts files itself, from the tracked bundle in the code archive (capture_mode.execute sets and restores the two
+    # The host run names its approved hosts files itself, from the tracked bundle in the code archive (capture_mode.capture_run sets and restores the two
     # variables), and has no staged mirror. The task definition therefore sets the run's own required variables and the two optional ones it reads.
     needed = {*publisher_run.REQUIRED, collection_layout.CAPTURE_ROOT_VARIABLE, task_role.BUCKET_VARIABLE, task_role.KEYS_VARIABLE}
     sets = environment_names_the_task_definition_sets()

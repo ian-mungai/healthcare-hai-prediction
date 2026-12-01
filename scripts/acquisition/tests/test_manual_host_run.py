@@ -30,7 +30,7 @@ from scripts.acquisition import capture_mode, collection_layout, host_inputs, ma
 from scripts.acquisition import completion_record as record
 from scripts.acquisition import redownload_route as route
 from scripts.acquisition.tests.test_ahrq_manual_units import BASE, BODIES, XLSX_NAME, plan_of
-from scripts.acquisition.tests.test_publisher_host_run import RUN_ID, Host
+from scripts.acquisition.tests.test_publisher_host_run import RUN_ID, Host, inline_lanes
 from scripts.acquisition.tests.test_task_owners import opener
 from tests.support import check
 
@@ -210,10 +210,11 @@ class ManualHost(Host):
 
     def run(self, monkeypatch: pytest.MonkeyPatch, **changes: str) -> None:
         monkeypatch.chdir(self.code)
-        self.world.site.scratch = self.workspace / "scratch"
+        self.world.site.scratch = self.workspace / "scratch" / "lane_other"
         base = opener(self.world.site)
         stand_in = transport.ReviewedTransport(*base.handlers[:1], self.release, *base.handlers[1:])
-        publisher_run.main(self.environment(**changes), self.cloud.factory, stand_in, links_of=self.links_of)
+        lanes = inline_lanes(self.cloud.factory, stand_in)
+        publisher_run.main(self.environment(**changes), self.cloud.factory, stand_in, links_of=self.links_of, lane_runner=lanes)
 
     def seeded(self) -> list[Path]:
         return sorted(self.seed.glob("manual_units/*/*.zip"))
