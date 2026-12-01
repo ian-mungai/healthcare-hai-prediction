@@ -40,7 +40,8 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
    does not show STOPPED (running, pending or stopping) or while a run in the write-once family index has a claimed attempt without an end record. A
    listing that fails refuses too. An unfinished launch is settled by the gate itself (``auto_settle``, automatic launch recovery, owner Nov 11 2026). A
    task that ECS shows STOPPED is judged by the acceptance judge and the launch records its real outcome, ``succeeded`` or ``failed`` (owner, Dec 1 2026: a
-   passed training must not be recorded as cancelled, because the research DAG counts only passed trainings). Otherwise it cancels, which ends the launch
+   passed training must not be recorded as cancelled, because the research DAG counts only passed trainings), except that a task that did not pass beside a
+   durable cancel request is recorded as ``cancelled``. A task that cannot be read, or still runs, is cancelled instead, which ends the launch
    only with proof: its task is found by identity and its stop is confirmed, or no RunTask call was ever sent. A launch whose
    call may have been sent and whose task is not found, and a launch whose saved task ECS no longer describes, stay unresolved at the gate, and the new run is
    refused with the old run, job, attempt, task identity and saved ARN: no timer, no send window and no empty listing ends it, because ECS lists a new task
@@ -1391,9 +1392,11 @@ class Launcher:
 
     def judge_stopped_task(self, claim: Mapping[str, Any]) -> Outcome | None:
         """The real outcome of a launch whose task ECS shows STOPPED: the end record the task's own run would have written, judged by ``judge`` against the
-        acceptance checks of the claim (``succeeded``, or ``failed`` with its exit code and reason), never ``cancelled``, because nobody stopped a task that
-        ended on its own and a passed training must count as passed. None when the launch has no task (or one that still runs, or whose close was decided):
-        the cancel of ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
+        acceptance checks of the claim (``succeeded``, or ``failed`` with its exit code and reason): a task that ended on its own, or was stopped from outside
+        with no cancel request, is never recorded as cancelled, and a passed training must count as passed. A task that did not pass while a durable cancel
+        request exists was stopped by that cancel, so it is recorded as ``cancelled`` with the exit code of a cancel and the request's reason. None when the
+        launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose close was decided: the cancel of
+        ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
         run_id, job, attempt = str(claim["run_id"]), str(claim["job"]), int(claim["attempt"])
         events = self.events(run_id, job, attempt)
         if "end" in events:
@@ -1411,11 +1414,14 @@ class Launcher:
             report = self.poll(arn)
         except RecordStoreUnavailable:
             raise
-        except LaunchUnavailable:
-            return None  # a task that cannot be read now has no judged outcome: the cancel of ``auto_settle`` takes its own steps and reports them
+        except (LaunchUnavailable, TaskRefused):
+            return None  # a task that cannot be read (now, or for a denied call) has no judged outcome: the cancel of ``auto_settle`` takes its own steps
         if report.state not in ENDED:
             return None
         outcome, code, reason = self.judge(report, claim["acceptance"])
+        requested = self.store.run_record(run_id, job, "cancel")
+        if outcome != "succeeded" and requested is not None:
+            outcome, code, reason = "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
         end = self.finalize(claim, attempt, attempt, outcome, code, reason, arn)
         return outcome_of(end)
 

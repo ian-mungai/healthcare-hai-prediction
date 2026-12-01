@@ -898,7 +898,7 @@ def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
             (Path(directory) / str(index)).mkdir()
             inputs, digest = reviewed_jobs_inputs(Path(directory) / str(index), selection)
             code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
-            require(code != 0 and aws.value is None, f"{label}: the change started or left a hold (exit {code})")
+            require(code != 0 and aws.value is None, f"{label}: the change started or left a hold")
             require(sorted(missing_named(err)) == missing, f"{label}: the refusal does not name exactly the missing families")
             require("host_jobs" in err and "SHA-256" in err, f"{label}: the refusal does not name the preparation update")
         for label, selection in (
@@ -909,7 +909,7 @@ def the_migration_refuses_a_selection_with_an_incomplete_family_group() -> None:
             (Path(directory) / label.replace(" ", "_")).mkdir()
             inputs, digest = reviewed_jobs_inputs(Path(directory) / label.replace(" ", "_"), selection)
             code, _, err = run_command_path(["hold", "--reason", "cap", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
-            require(code == 0 and is_pending(aws.value), f"{label}: the change did not start (exit {code})")
+            require(code == 0 and is_pending(aws.value), f"{label}: the change did not start")
 
 
 def finish_refuses_a_bound_hold_with_an_incomplete_group() -> None:
@@ -937,12 +937,12 @@ def finish_refuses_a_bound_hold_with_an_incomplete_group() -> None:
 
     for label, (selection, missing) in selections.items():
         code, err, after, before, lock = finish(selection)
-        require(code == 1, f"finish over a bound hold of {label} did not refuse (exit {code})")
+        require(code == 1, f"finish over a bound hold of {label} did not refuse")
         require(after == before and lock == OWN_LOCK, f"finish over a bound hold of {label} changed the hold or the lock")
         require(sorted(missing_named(err)) == missing, f"finish over a bound hold of {label} does not name exactly the missing families")
         require("hold --migration" in err and "SHA-256" in err, f"finish over a bound hold of {label} does not say to start the change again")
     code, err, after, _, lock = finish(complete)
-    require(code == 0 and after == "clear" and lock is None, f"finish over a bound hold of a complete group did not clear both (exit {code})")
+    require(code == 0 and after == "clear" and lock is None, "finish over a bound hold of a complete group did not clear both")
 
 
 def finish_checks_the_frozen_selection_not_a_later_render() -> None:

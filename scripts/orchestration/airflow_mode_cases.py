@@ -2373,8 +2373,8 @@ def every_reservation_leaves_its_engines_room() -> None:
         found = capacity.Capacity(need["memory_mib"] * 2**20, "table", max(1, need["cpu_units"] // 1024), "table", siblings, "table", None)
         try:
             return capacity.derive(found, profile)
-        except capacity.CapacityError as error:
-            raise AssertionError(f"{family} memory_mib is refused under the {profile} profile ({error.failure_codes[0]})") from None
+        except capacity.CapacityError:
+            raise AssertionError(f"{family} memory_mib is refused under the {profile} profile") from None
 
     for family in ("silver", "gold", "features", *(f"features_{model}" for model in SET_SIZES)):
         derived(family, 1, "default")
@@ -2785,9 +2785,11 @@ def m3_runs_first_while_its_features_run_is_still_being_created() -> None:
 
 
 def the_wait_for_m3_follows_its_route() -> None:
-    """A training run that a drift run started waits exactly while m3 of its base may still launch: until m3's route ends without training (a failed features
-    run, a drift run that trains nothing or was never started) or m3's training launch task ended in any way. A hand-started run, a run with no base run, m3's
-    own run and a base with no m3 features run never wait."""
+    """A training run that a drift run started waits exactly while m3 of its base may still launch: until m3's route ends without training (a failed
+    features run, a drift run that trains nothing or was never started) or m3's training launch task ended in any way. While m3's features run is not
+    created yet, the run follows the m3 trigger task of the features base run: it waits while that task is open or done with its run not visible yet,
+    and goes on when the base holds no run or no such task, or the task failed or was skipped. A hand-started run, a run with no base run and m3's own
+    run never wait."""
     features, drift, training = sim_run_ids("m3")
     # (label, features state, drift state, trigger_training, training state, launch_alone, waits)
     states: tuple[tuple[str, str | None, str | None, str | None, str | None, str | None, bool], ...] = (
@@ -3594,7 +3596,7 @@ def host_table_agrees_with_the_reservations() -> None:
             mutate(document["jobs"])
             path.write_text(json.dumps(document))
             error = refuses(LaunchRefused, partial(preflight.load_tables, root))
-            require("host_jobs.json" in str(error), f"{label} was not named by the table check: {error}")
+            require("host_jobs.json" in str(error), f"{label} was not named by the table check")
     slot_mutations: dict[str, Callable[[dict[str, Any]], object]] = {
         "no training slots": lambda table: table.pop("training_slots"),
         "a model in no slot": lambda table: table["training_slots"]["queue"].remove("m5"),
@@ -3612,7 +3614,7 @@ def host_table_agrees_with_the_reservations() -> None:
             mutate(document)
             path.write_text(json.dumps(document))
             error = refuses(LaunchRefused, partial(preflight.load_tables, root))
-            require("training_slots" in str(error), f"{label} was not named by the table check: {error}")
+            require("training_slots" in str(error), f"{label} was not named by the table check")
     # Values of the wrong JSON type where the check reads names: each is refused with the table check's own message, never with a type error.
     shape_mutations: dict[str, Callable[[dict[str, Any]], object]] = {
         "a like that is not a name": lambda table: table["jobs"]["train_m1"].update(like=["train"]),
@@ -3628,7 +3630,7 @@ def host_table_agrees_with_the_reservations() -> None:
             mutate(document)
             path.write_text(json.dumps(document))
             error = refuses(LaunchRefused, partial(preflight.load_tables, root))
-            require("host_jobs.json" in str(error), f"{label} was not named by the table check: {error}")
+            require("host_jobs.json" in str(error), f"{label} was not named by the table check")
 
 
 # The host scratch volume: scratch_volume_gb of infra/platform (60 GiB, PR 83, owner decision of Oct 30 to Nov 3 2026). The filesystem keeps about 5 GiB, so

@@ -20,8 +20,9 @@ from typing import Any
 
 from botocore.exceptions import ReadTimeoutError
 
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, SendWithheld
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, SendWithheld, TaskRefused
 from orchestration.ecs_launch import (
+    CANCEL_EXIT,
     FIT_WAIT_SECONDS,
     SETTLE_MARGIN_SECONDS,
     CleanupFailed,
@@ -1376,6 +1377,89 @@ def stopped_task_that_failed_ends_failed() -> None:
     require(f"{PREFIX}/{RUN}/gold/cancel.json" not in rig.bucket.objects, "a task that failed on its own was recorded as cancelled")
 
 
+def a_refused_task_lookup_at_the_gate_takes_the_cancel_path() -> None:
+    """A launch with no started record whose task stopped, and a gate whose lookup of that task is refused (a denied call, not a temporary one): the gate goes
+    on to the cancel of ``auto_settle`` as it does for a temporary failure. The cancel is recorded, the stop is confirmed and the new run is admitted."""
+    rig = Rig()
+    rig.ecs.hold = True
+    rig.bucket.put_faults["started.json"] = [ReadTimeoutError(endpoint_url="https://s3.invalid")]
+    refuses(LaunchUnavailable, lambda: rig.launcher().run(spec()))
+    for arn in gold_tasks(rig):
+        rig.ecs.finish(arn)
+    rig.ecs.hold = False
+    rig.ecs.faults["list_tasks"] = [None, None, client_error("AccessDeniedException", "ListTasks")]
+    try:
+        fresh: Any = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    except TaskRefused:
+        fresh = None
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" in rig.bucket.objects, "the refused lookup skipped the cancel of the unfinished launch")
+    require(fresh is not None and fresh.ok and claim_of(rig, OTHER_RUN), "the new run was not admitted after the cancel path settled the launch")
+    require(rig.record(1, "end")["outcome"] == "cancelled", "the cancel path did not end the unfinished launch")
+
+
+def a_refused_task_read_at_the_gate_takes_the_cancel_path() -> None:
+    """A launch with a saved task that stopped, and a gate whose first read of that task is refused after a clean family listing: the stop is issued, the cancel
+    request is recorded and the new run is admitted, as on the cancel path of a temporary read failure."""
+    rig = Rig()
+    stopped_saved_launch(rig)
+    rig.ecs.hold = False
+    rig.ecs.faults["describe_tasks"] = [None, client_error("AccessDeniedException", "DescribeTasks")]
+    try:
+        fresh: Any = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    except TaskRefused:
+        fresh = None
+    require(rig.ecs.count("stop_task") >= 1, "the refused read skipped the stop")
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" in rig.bucket.objects, "the refused read skipped the cancel request")
+    require(fresh is not None and fresh.ok, "the new run was not admitted after the cancel path settled the launch")
+    require(rig.record(1, "end")["outcome"] == "cancelled", "the cancel path did not end the unfinished launch")
+
+
+def an_explicit_cancel_cut_short_is_settled_as_cancelled() -> None:
+    """An explicit cancel stops the task and its end write times out: the cancel request is durable. The next run's gate judges the stopped task, which did not
+    pass, and settles the launch as cancelled with the exit code of a cancel, not as the failure that the stop looks like. A retried cancel then returns the
+    cancelled outcome."""
+    rig = Rig()
+    rig.ecs.hold = True
+    die_while_running(rig, spec())
+    rig.bucket.put_faults["end.json"] = [ReadTimeoutError(endpoint_url="https://s3.invalid")]
+    refuses(LaunchUnavailable, lambda: rig.launcher().cancel(RUN, "gold", 1))
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" in rig.bucket.objects and "end" not in rig.events(1), "the cut short cancel left no durable request or ended")
+    rig.ecs.hold = False
+    fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    ended = rig.record(1, "end")
+    require(fresh.ok and ended["outcome"] == "cancelled" and ended["exit_code"] == CANCEL_EXIT, "the next run did not settle the cancelled launch as cancelled")
+    require(rig.launcher().cancel(RUN, "gold", 1).outcome == "cancelled", "a retried cancel did not return the cancelled outcome")
+
+
+def a_task_that_passed_beside_a_cancel_request_stays_succeeded() -> None:
+    """A cancel request exists but the task passed before any stop reached it: the next run's gate records the judged success, not a cancel."""
+    rig = Rig()
+    rig.ecs.hold = True
+    arn = die_while_running(rig, spec())
+    claim = rig.launcher().store.run_record(RUN, "gold", "claim")
+    if claim is None:
+        raise AssertionError("the launch has no claim")
+    rig.launcher().put("cancel", 1, claim, reason="cancel")
+    rig.ecs.finish(arn)
+    rig.ecs.hold = False
+    fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    require(fresh.ok and rig.record(1, "end")["outcome"] == "succeeded", "a task that passed beside a cancel request was not recorded as succeeded")
+
+
+def a_task_stopped_by_hand_ends_failed() -> None:
+    """A task that was stopped from outside, with no cancel request, is judged as the task it was: the next run's gate records it as failed with the exit
+    code of the stop, and no cancel record exists."""
+    rig = Rig()
+    rig.ecs.hold = True
+    arn = die_while_running(rig, spec())
+    rig.adapter.stop(arn, "stopped by hand")
+    rig.ecs.hold = False
+    fresh = rig.launcher().run(spec(1, run_id=OTHER_RUN))
+    ended = rig.record(1, "end")
+    require(fresh.ok and ended["outcome"] == "failed" and ended["exit_code"] == 137, "a task stopped by hand was not recorded as failed")
+    require(f"{PREFIX}/{RUN}/gold/cancel.json" not in rig.bucket.objects, "a task stopped by hand gained a cancel request")
+
+
 def open_window_gold(rig: Rig) -> None:
     """A launch whose sender holds the send token with no task and is interrupted inside its send window, as a restarted scheduler leaves it."""
     rig.ecs.faults["run_task"] = [ReadTimeoutError(endpoint_url="https://ecs.invalid")]
@@ -1588,8 +1672,8 @@ def temporary_record_failure_at_the_gate(kind: str) -> None:
         text = str(error)
     else:
         raise AssertionError(f"{kind}: the injected record failure did not reach the caller")
-    missing = [part for part in (RUN, "gold", "attempt 1", arn, rig.adapter.identity(f"{RUN}:gold:1"), "temporary") if part not in text]
-    require(not missing, f"{kind}: the refusal does not name {missing}")
+    named = all(part in text for part in (RUN, "gold", "attempt 1", arn, rig.adapter.identity(f"{RUN}:gold:1"), "temporary"))
+    require(named, f"{kind}: the refusal does not name the run, job, attempt, task, identity and the retry")
     require("could not be confirmed" not in text, f"{kind}: the refusal blames the stop of a task that is not in doubt")
     cancelled = f"{PREFIX}/{RUN}/gold/cancel.json" in rig.bucket.objects
     require(cancelled or "cancel is recorded" not in text, f"{kind}: the refusal claims a cancel that was never recorded")
@@ -1602,11 +1686,11 @@ def temporary_record_failure_at_the_gate(kind: str) -> None:
     )
 
 
-def cancel_write_timeout_is_temporary_at_the_gate() -> None:
+def cancel_write_timeout_is_temporary_at_a_direct_settle() -> None:
     temporary_record_failure_at_the_gate("cancel_write_timeout")
 
 
-def cancel_write_throttle_is_temporary_at_the_gate() -> None:
+def cancel_write_throttle_is_temporary_at_a_direct_settle() -> None:
     temporary_record_failure_at_the_gate("cancel_write_throttle")
 
 
@@ -1633,7 +1717,7 @@ def stopped_saved_launch(rig: Rig) -> str:
     return arn
 
 
-def claim_read_timeout_inside_the_settle_keeps_the_identity() -> None:
+def started_read_timeout_inside_the_settle_keeps_the_identity() -> None:
     """The gate has read the old launch's records and a later read of its saved task record, inside the settle, times out once: the refusal still names the old
     launch with its saved task, says it may be temporary, ends nothing, and the same call then settles the launch and launches the run."""
     rig = Rig()
@@ -2254,18 +2338,23 @@ CASES: dict[str, Callable[[], None]] = {
     "stamp_form_launch_never_starts_below_attach": stamp_form_launch_never_starts_below_attach,
     "stopped_task_found_and_ended": stopped_task_found_and_ended,
     "stopped_task_that_failed_ends_failed": stopped_task_that_failed_ends_failed,
+    "a_refused_task_lookup_at_the_gate_takes_the_cancel_path": a_refused_task_lookup_at_the_gate_takes_the_cancel_path,
+    "a_refused_task_read_at_the_gate_takes_the_cancel_path": a_refused_task_read_at_the_gate_takes_the_cancel_path,
+    "an_explicit_cancel_cut_short_is_settled_as_cancelled": an_explicit_cancel_cut_short_is_settled_as_cancelled,
+    "a_task_that_passed_beside_a_cancel_request_stays_succeeded": a_task_that_passed_beside_a_cancel_request_stays_succeeded,
+    "a_task_stopped_by_hand_ends_failed": a_task_stopped_by_hand_ends_failed,
     "settle_refused_while_the_send_window_is_open": settle_refused_while_the_send_window_is_open,
     "settle_refused_while_a_family_task_is_not_stopped": settle_refused_while_a_family_task_is_not_stopped,
     "window_and_empty_listing_never_end_an_unknown_send": window_and_empty_listing_never_end_an_unknown_send,
     "settle_is_idempotent_when_the_task_is_found": settle_is_idempotent_when_the_task_is_found,
     "hidden_task_never_admits_a_new_run": hidden_task_never_admits_a_new_run,
     "late_send_never_admits_a_new_run": late_send_never_admits_a_new_run,
-    "claim_read_timeout_inside_the_settle_keeps_the_identity": claim_read_timeout_inside_the_settle_keeps_the_identity,
+    "started_read_timeout_inside_the_settle_keeps_the_identity": started_read_timeout_inside_the_settle_keeps_the_identity,
     "claim_read_timeout_of_a_direct_settle_names_the_launch": claim_read_timeout_of_a_direct_settle_names_the_launch,
     "event_read_timeout_inside_the_handler_keeps_the_identity": event_read_timeout_inside_the_handler_keeps_the_identity,
     "end_readback_timeout_does_not_deny_a_written_end": end_readback_timeout_does_not_deny_a_written_end,
-    "cancel_write_timeout_is_temporary_at_the_gate": cancel_write_timeout_is_temporary_at_the_gate,
-    "cancel_write_throttle_is_temporary_at_the_gate": cancel_write_throttle_is_temporary_at_the_gate,
+    "cancel_write_timeout_is_temporary_at_a_direct_settle": cancel_write_timeout_is_temporary_at_a_direct_settle,
+    "cancel_write_throttle_is_temporary_at_a_direct_settle": cancel_write_throttle_is_temporary_at_a_direct_settle,
     "end_write_timeout_is_temporary_at_the_gate": end_write_timeout_is_temporary_at_the_gate,
     "saved_task_that_ecs_forgot_blocks_the_gate_with_its_identity": saved_task_that_ecs_forgot_blocks_the_gate_with_its_identity,
     "saved_task_with_an_endless_listing_delay_blocks_the_gate_with_its_identity": saved_task_with_an_endless_listing_delay_blocks_the_gate_with_its_identity,

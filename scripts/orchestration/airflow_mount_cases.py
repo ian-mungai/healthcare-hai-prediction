@@ -88,7 +88,7 @@ def import_dags(modules: list[str]) -> dict[str, str]:
 
 def every_dag_imports_against_the_mounted_modules() -> None:
     failed = import_dags(mounted_modules())
-    require(not failed, f"DAGs that cannot import in the Airflow container: {sorted(failed)}")
+    require(not failed, "a DAG cannot import in the Airflow container with only the mounted files")
 
 
 def a_missing_module_is_found() -> None:
@@ -108,7 +108,7 @@ def the_real_image_run_imports_only_mounted_files() -> None:
     first_party = {name.split(".")[0] for name in modules_at(locations(declarations.python, binds), roots)}
     container = Container(f"{CHECK_COMPOSE}:{CHECK_SERVICE}", binds, roots, Entry("scripts.orchestration.real_image_dags"), CHECK_COMPOSE)
     found = sorted({f"{item.path} {item.name}" for item in ImportGraph(ROOT, declarations.python, container, first_party, {}).check()} - NOT_RUN)
-    require(not found, f"the in-image DAG run imports files that the airflow-check service does not mount: {found}")
+    require(not found, "the in-image DAG run imports a file that the airflow-check service does not mount")
 
 
 CASES: dict[str, Callable[[], None]] = {
