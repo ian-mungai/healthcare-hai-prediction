@@ -6,7 +6,9 @@ unresolved Git LFS pointer or differs. The launch names the run kind and the cap
 refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. The queue's
 units are captured in one child process per group of sources (``publisher_lanes``) and their records become the run's one record. A lane that does not finish
 fails the job with the lane named, after the job stored the run record with the status failed, which a retry of the run reads. At the end the job runs capture
-mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted.
+mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted. A monthly run that
+fails with no run record, before its lanes start for one, stores a failed record that lists every unit as not attempted, so its retry starts. The job's
+process (``job``) logs a failure it did not write itself as its closed codes alone.
 
 The helpers below ``main`` that save, restore and verify a state, and the one that installs plan inputs from a mirror, belong to the earlier flow, which a later
 lane removes with the mirror build.
@@ -17,8 +19,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import re
+import sys
 import tarfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -66,6 +70,23 @@ ClientFactory = Callable[[str, str], Any]
 
 class PublisherError(ValueError):
     """The job cannot start or finish. The message holds only fixed text and variable names."""
+
+
+class JobFailed(PublisherError):
+    """A failure the job did not write itself, told by its closed codes alone."""
+
+    def __init__(self, codes: Sequence[str]) -> None:
+        super().__init__(f"The publisher job failed ({', '.join(codes)}). The text of the failure is withheld, because it can hold what a provider sent.")
+        self.failure_codes = tuple(codes)
+
+
+# The failures whose text holds fixed words and names only: the job's own and those of the startup check, from its fixed lists.
+OWN_FAILURES = (PublisherError, publisher_lanes.LaneError, startup_check.StartupCheckError)
+
+
+def failure_codes_of(error: BaseException) -> list[str]:
+    """The closed codes that the failure record of the job gives an exception. Its text is never read."""
+    return list(phase_failure.record_for(phase_failure.phase_of(sys.argv), error)["codes"])
 
 
 class EvidenceCheckFailed(PublisherError):
@@ -377,6 +398,53 @@ def main(
     root = state_root(env)
     emit = publisher_lanes.log_line
     try:
+        publish(env, root, retry, factory, opener, links_of, lane_runner, emit)
+    except Exception:
+        if env["PUBLISHER_RUN_KIND"] == "monthly":
+            keep_failed_monthly_record(env, root, factory, emit)
+        raise
+
+
+def keep_failed_monthly_record(env: Mapping[str, str], root: str, factory: ClientFactory, emit: Callable[[dict], None]) -> None:
+    """After a monthly run failed, give it the run record its retry reads. A run that stored one keeps it. Otherwise the job stores a failed record that lists
+    every unit as not attempted. It stores only as the run itself would: with the task's verified identity, on a root where a bootstrap run passed. Whatever
+    stops it is logged as its closed codes, and the failure of the run stands."""
+    try:
+        storage = task_role.storage_from_environment(env, factory)
+        require_bootstrap(storage, root)
+        if read_run_record(storage, root, env["RUN_ID"]) is not None:
+            return
+        bundle = Path.cwd() / host_inputs.BUNDLE
+        run = capture_mode.CaptureRun(
+            queue_path=bundle / "queue.json",
+            specs_path=bundle / "capture_specs.json",
+            root=root,
+            run_id=env["RUN_ID"],
+            storage=storage,
+            scratch=workspace_of(env) / "scratch",
+            code_sha256=env["CODE_SHA256"],
+            bundle_sha256=json.loads((bundle / "inputs.lock.json").read_text(encoding="utf-8"))["bundle_sha256"],
+            recheck=True,
+        )
+        publisher_lanes.store_unstarted(run)
+    except Exception as error:
+        emit({"failed_run_record": "not_stored", "error_codes": failure_codes_of(error)})
+        return
+    emit({"failed_run_record": "stored"})
+
+
+def publish(
+    env: Mapping[str, str],
+    root: str,
+    retry: tuple[str, int] | None,
+    factory: ClientFactory,
+    opener: Any,
+    links_of: listing_fetch.LinksOf | None,
+    lane_runner: publisher_lanes.LaneRunner,
+    emit: Callable[[dict], None],
+) -> None:
+    """The run of a launch that was accepted: build the workspace, check it, capture the queue in lanes and check the run."""
+    try:
         bundle = host_inputs.prepare(Path.cwd(), opener, emit)
     except host_inputs.InputsError as error:
         raise PublisherError(str(error)) from None
@@ -421,5 +489,18 @@ def main(
         capture_mode.put_once(run, bootstrap_key(root, env["RUN_ID"]), body)
 
 
+def job() -> None:
+    """The entry point of the job's process: ``main``, with each failure logged as fixed text. The text of any other exception, and of a library's log record,
+    can hold what a provider sent, so neither reaches the job log. The failure keeps the closed codes of its failure record."""
+    # A handler on the root logger stops the standard library from printing a library's warning on standard error by itself.
+    logging.getLogger().addHandler(logging.NullHandler())
+    try:
+        main()
+    except OWN_FAILURES as error:
+        raise error from None
+    except Exception as error:
+        raise JobFailed(failure_codes_of(error)) from None
+
+
 if __name__ == "__main__":
-    resource_peaks.recorded(main)
+    resource_peaks.recorded(job)

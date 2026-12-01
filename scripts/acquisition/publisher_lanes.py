@@ -57,6 +57,8 @@ PARENT_CHECK_SECONDS = 0.2
 MANUAL_FIELDS = ("stale_units", "missing_units", "robots", "manual_counts", "manual_http_requests", "manual_bytes_downloaded")
 # The unit lists that hold unit keys or source IDs, which a run sorts; each other list is in queue order, the manual handler's units first.
 SORTED_LISTS = frozenset({"skipped_complete", "skipped_recent_stale", "paused_sources"})
+# The reason a failed run record gives each lane of a run that failed before it started them.
+UNSTARTED = "the job failed before its lanes started"
 
 # Runs one lane's specification until a cutoff of the monotonic clock and returns its exit status. It raises ``LaneNotStarted`` when asked at or after the
 # cutoff and ``TimeoutExpired`` when the lane reaches it.
@@ -317,6 +319,19 @@ def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_
     return merged, state
 
 
+def marked_failed(record: Mapping[str, Any], failures: Mapping[str, str]) -> dict[str, Any]:
+    """The run record of a run that failed: its status and each lane that did not finish, with why."""
+    return {**record, "status": "failed", "failed_lanes": [{"lane": name, "reason": reason} for name, reason in failures.items()]}
+
+
+def store_unstarted(run: capture_mode.CaptureRun) -> None:
+    """Store the failed record of a run that failed before it started its lanes: every lane named and every unit of the queue it would capture listed as not
+    attempted, so a retry of the run captures each one."""
+    units, specs, queue_sha256 = capture_mode.load_inputs(run)
+    record, state = capture_mode.unfinished_run(run, units, specs, queue_sha256, {}, run.clock())
+    capture_mode.store_run(run, marked_failed(record, dict.fromkeys(split(units), UNSTARTED)), state)
+
+
 def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: Callable[[dict], None], runner: LaneRunner) -> dict[str, Any]:
     """Capture the whole queue in source lanes, then store and return the one run record of the run. When a lane does not finish, the record is stored with the
     status ``failed`` and the job fails with the lanes named."""
@@ -339,7 +354,7 @@ def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: 
             parts.append((found["record"], found["state"]))
     record, state = merge(parts, units, started.isoformat(), run.clock().isoformat())
     if failures:
-        record |= {"status": "failed", "failed_lanes": [{"lane": name, "reason": reason} for name, reason in failures.items()]}
+        record = marked_failed(record, failures)
     stored = capture_mode.store_run(run, record, state)
     if failures:
         named = "; ".join(f"lane {name} {reason}" for name, reason in failures.items())

@@ -11,6 +11,7 @@ import datetime
 import fcntl
 import io
 import json
+import logging
 import os
 import sys
 import time
@@ -162,6 +163,14 @@ class SharedCloud:
         self.bucket = bucket
 
     def factory(self, service: str, _region: str) -> Any:
+        """The identity client or the shared bucket. ``library_log`` is logged as a library's warning would be when a process asks for the identity client, and
+        ``client_error`` fails the bucket client of the process it names."""
+        planted = control(self.bucket.folder)
+        if service == "sts" and "library_log" in planted and lane_name() == planted["library_log"]["lane"]:
+            logging.getLogger("urllib3.connectionpool").warning(planted["library_log"]["message"])
+        failure = planted.get("client_error", {})
+        if service == "s3" and failure and failure["lane"] == lane_name():
+            raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": failure["message"]}}, "CreateClient")
         return self if service == "sts" else self.bucket
 
     def get_caller_identity(self) -> dict:

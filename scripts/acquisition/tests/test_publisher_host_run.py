@@ -722,13 +722,14 @@ def test_the_job_reads_no_staged_archive_and_saves_no_state(host: Host, monkeypa
 
 
 def test_the_publisher_entry_point_runs_through_the_resource_peaks_recorder() -> None:
-    """Like every job entry point, the publisher's ``__main__`` runs ``main`` through ``resource_peaks.recorded``, so its first host run logs its peaks."""
+    """Like every job entry point, the publisher's ``__main__`` runs its job, ``main`` with fixed failure text, through ``resource_peaks.recorded``, so its
+    first host run logs its peaks."""
     import ast
 
     tree = ast.parse(Path(publisher_run.__file__).read_text(encoding="utf-8"))
     guards = [node for node in tree.body if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"]
     check(len(guards) == 1, "one __main__ block")
-    check([ast.unparse(statement) for statement in guards[0].body] == ["resource_peaks.recorded(main)"], "the __main__ block runs main through the recorder")
+    check([ast.unparse(statement) for statement in guards[0].body] == ["resource_peaks.recorded(job)"], "the __main__ block runs the job through the recorder")
 
 
 def test_a_failed_publisher_start_still_logs_one_resource_peaks_line(
