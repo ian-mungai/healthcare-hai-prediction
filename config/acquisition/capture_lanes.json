@@ -1,0 +1,13 @@
+{
+  "split": {
+    "MMD": 3,
+    "ACS": 2
+  },
+  "workers": 3,
+  "first": [
+    "BLS"
+  ],
+  "host_slots": {
+    "data.cms.gov": 3
+  }
+}

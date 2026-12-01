@@ -11,9 +11,11 @@ unit of a source that fails its contract pauses that source for the run. A publi
 resume time and reports the source paused with that time. A cooldown that cannot be read or saved never allows a request. The run writes one
 run record and, only when something was attempted, one state object under ``<root>ingestion_runs/<run_id>/``. One run owns its process while it executes:
 it replaces process-wide transport functions, host variables and redirect routes, so a second run started in the same process raises ``RunInProgress``.
-``capture_run`` returns the record and state and ``store_run`` stores them. The publisher job runs one ``capture_run`` per lane, each over the units of its
-``sources`` with its shares of the byte cap and of the free disk, and stores one record and one state merged from theirs (``publisher_lanes.py``). For a lane
-that ends before it returns them, ``unfinished_run`` gives the record of the unit outcomes it noted and lists the rest as not attempted.
+``capture_run`` returns the record and state and ``store_run`` stores them. The publisher job runs one ``capture_run`` in each of its processes, each over the
+units of its ``sources`` (and of its sub-lane ``part`` when the source is split) with its shares of the byte cap and of the free disk, and stores one record and
+one state merged from theirs (``publisher_lanes.py``, ``lane_plan.py``). The sub-lanes of a split source share pauses and cooldowns through hold files, and
+a capped host has a limit on the requests open at once (``lane_shared.py``). For a process that ends before it returns them, ``unfinished_run`` gives the record
+of the unit outcomes it noted and lists the rest as not attempted.
 It sits beside the earlier redownload and compare paths in ``redownload.py``, which later work removes.
 """
 
@@ -28,6 +30,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -45,6 +48,7 @@ from scripts.acquisition import (
     census_acs_tables_transport,
     collect_mmd_api,
     hud_api_transport,
+    lane_shared,
     manual_content,
     manual_receipt,
     manual_units,
@@ -143,11 +147,29 @@ class Observer:
     """The run's one request and byte observer. A request counts when it is sent and a response counts when its body is read, so a failed or rejected
     response counts too. The byte cap is enforced against the same count, before each transport read. The observer holds no URL, header or credential."""
 
-    def __init__(self, byte_cap: int) -> None:
-        self.byte_cap, self.requests, self.bytes = byte_cap, 0, 0
+    def __init__(self, byte_cap: int, slots: lane_shared.HostSlots | None = None) -> None:
+        self.byte_cap, self.requests, self.bytes, self.slots = byte_cap, 0, 0, slots
 
-    def sent(self) -> None:
+    def sent(self, host: str | None = None) -> None:
+        """Count a request, after it took a slot of its host when the host is capped and the process has slots."""
+        self.take(host)
         self.requests += 1
+
+    def take(self, host: str | None) -> None:
+        """Take a slot of HOST, which the request keeps until its response body is read (``finished``). A wait that passes the deadline fails the unit."""
+        if self.slots is not None and host:
+            try:
+                self.slots.take(host)
+            except lane_shared.SlotTimeout:
+                raise ContractFailure("host_slot_timeout") from None
+
+    def current(self) -> int:
+        """The number of the take that holds this process's slot now, which a response or a connection returns when it ends."""
+        return 0 if self.slots is None else self.slots.generation
+
+    def finished(self, generation: int | None = None) -> None:
+        if self.slots is not None:
+            self.slots.release(generation)
 
     def read(self, read: Callable[[Any, int], bytes], response: Any, size: int) -> bytes:
         """Read at most SIZE bytes of a response and never a byte past the cap. A read the cap cuts short is refused, so no cut response passes as a whole one;
@@ -157,6 +179,8 @@ class Observer:
         if left <= 0:
             raise ContractFailure("byte_cap_exceeded")
         body = read(response, min(size, left))
+        if not body:
+            self.finished(self.current())
         self.bytes += len(body)
         if size > left and len(body) >= left:
             raise ContractFailure("byte_cap_exceeded")
@@ -171,14 +195,42 @@ class Observer:
 
 
 def count_request(handler: Any, request: Any) -> Any:
-    """The preprocessor urllib calls for each HTTPS request an opener sends, a redirect's next request included."""
-    handler.observer.sent()
+    """The preprocessor urllib calls for each HTTPS request an opener sends, a redirect's next request included. A capped host's slot is taken here."""
+    handler.observer.sent(urllib.parse.urlsplit(request.full_url).hostname)
     return request
+
+
+def slot_request(handler: Any, request: Any) -> Any:
+    """The same preprocessor for a handler that takes slots and counts nothing."""
+    handler.observer.take(urllib.parse.urlsplit(request.full_url).hostname)
+    return request
+
+
+def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
+    """The post-processor of each response: its slot is returned when the response is closed, which also covers a redirect's response that urllib closes
+    before it sends the next request."""
+    close, generation = response.close, handler.observer.current()
+
+    def closing() -> None:
+        try:
+            close()
+        finally:
+            handler.observer.finished(generation)
+
+    response.close = closing
+    return response
 
 
 def request_counter(observer: Observer) -> Any:
     """A handler that reports the opener's requests. urllib finds its ``https_request`` by name, so the class is built with that name."""
-    handler = type("RequestCounter", (urllib.request.BaseHandler,), {"https_request": count_request})()
+    handler = type("RequestCounter", (urllib.request.BaseHandler,), {"https_request": count_request, "https_response": release_with_response})()
+    handler.observer = observer
+    return handler
+
+
+def slot_gate(observer: Observer) -> Any:
+    """A handler that only holds the slots of the capped hosts, for the requests that the manual unit handler counts itself."""
+    handler = type("SlotGate", (urllib.request.BaseHandler,), {"https_request": slot_request, "https_response": release_with_response})()
     handler.observer = observer
     return handler
 
@@ -194,14 +246,24 @@ def observed_connection(observer: Observer, original: Callable[..., Any]) -> Cal
     """A connection factory whose connections report each request they send."""
 
     def connect(netloc: str, timeout: float) -> Any:
+        # The slot is taken before the connection is made, so a wait for it never counts against the request's own clock.
+        observer.take(netloc.split(":")[0])
         connection = original(netloc, timeout)
-        send = connection.request
+        send, close, generation = connection.request, getattr(connection, "close", None), observer.current()
 
         def request(*arguments: Any, **options: Any) -> Any:
             observer.sent()
             return send(*arguments, **options)
 
+        def closing() -> None:
+            try:
+                if close is not None:
+                    close()
+            finally:
+                observer.finished(generation)
+
         connection.request = request
+        connection.close = closing
         return connection
 
     return connect
@@ -238,6 +300,7 @@ def observing(observer: Observer) -> Iterator[None]:
     try:
         yield
     finally:
+        observer.finished()
         redownload_controls.read = read
         for module, original in saved:
             module.https_connection = original
@@ -350,6 +413,8 @@ class CaptureRun:
     recheck: bool = False
     recheck_units: frozenset[str] = frozenset()
     sources: frozenset[str] | None = None
+    # A sub-lane of a split source: (index, count), the units at that position modulo the count among the source's active units in queue order.
+    part: tuple[int, int] | None = None
     byte_cap: int = BYTE_CAP
     # A lane's fixed share of the scratch volume's free space; None for a run that has the volume to itself.
     disk_share: int | None = None
@@ -358,6 +423,9 @@ class CaptureRun:
     stale_retry: timedelta = STALE_RETRY
     clock: Callable[[], datetime] = utc_now
     log: Callable[[dict], None] | None = None
+    # The pauses a split source shares across its sub-lane processes, and the slots of the capped hosts (``lane_shared``); None for a whole-source process.
+    holds: lane_shared.Holds | None = None
+    slots: lane_shared.HostSlots | None = None
     cache: dict[str, Any] = field(default_factory=dict)
     journal: Journal | None = None
 
@@ -1243,6 +1311,8 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
             raise ContractFailure("payload_differs_after_storage")
         return close_unit(run, unit, key, target, records.encode(body), expected)
     finally:
+        if run.slots is not None:
+            run.slots.release()
         shutil.rmtree(folder)
 
 
@@ -1494,9 +1564,24 @@ def capture_run(run: CaptureRun) -> tuple[dict[str, Any], dict[str, Any]]:
                     os.environ[name] = value
 
 
+def selected(units: Iterable[dict], sources: frozenset[str] | None, part: tuple[int, int] | None) -> list[dict]:
+    """The queue's active units of SOURCES (all when None), and of one sub-lane PART (index, count) when given: the units at that position modulo the count
+    among each source's active units in queue order, which holds for a queue whatever the unit's state."""
+    chosen: list[dict] = []
+    seen: Counter = Counter()
+    for unit in units:
+        source = unit["source_id"]
+        if unit["disposition"] not in redownload.ACTIVE or (sources is not None and source not in sources):
+            continue
+        position, seen[source] = seen[source], seen[source] + 1
+        if part is None or position % part[1] == part[0]:
+            chosen.append(unit)
+    return chosen
+
+
 def units_of(run: CaptureRun, units: Iterable[dict]) -> list[dict]:
-    """The queue's active units that the run captures: all of them, or those of its sources."""
-    return [unit for unit in units if unit["disposition"] in redownload.ACTIVE and (run.sources is None or unit["source_id"] in run.sources)]
+    """The queue's active units that the run captures: all of them, those of its sources, or those of its sub-lane."""
+    return selected(units, run.sources, run.part)
 
 
 def manual_unit(unit: dict) -> bool:
@@ -1534,8 +1619,10 @@ def unfinished_run(
 def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sha256: str) -> tuple[dict[str, Any], dict[str, Any]]:
     base = run.opener if run.opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
     require(isinstance(base, transport.ReviewedTransport), "The opener must be a reviewed transport, so its redirects are reviewed")
-    observer, journal = Observer(run.byte_cap), Journal()
+    observer, journal = Observer(run.byte_cap, run.slots), Journal()
     opener = CountingTransport(base, observer)
+    # The manual unit handler counts its own requests; the slots of a capped host still hold for them.
+    manual_base = base if run.slots is None else transport.ReviewedTransport(*base.handlers, slot_gate(observer))
     run = replace(run, storage=JournalStorage(run.storage, journal), journal=journal, api_request=observed_request(observer, run.api_request))
     clear_scratch(run.scratch)
     started = run.clock()
@@ -1547,9 +1634,26 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     tried: set[str] = set()
     checked: set[str] = set()
     cooling: dict[str, str] = {}
+
+    def pause(source: str, reason: str) -> None:
+        """Pause SOURCE for this run, and for the other sub-lanes of a split source through a hold file."""
+        paused.add(source)
+        if run.holds is not None:
+            run.holds.make(source, reason)
+
+    def adopt_hold(source: str) -> None:
+        """Take over the pause that another sub-lane of SOURCE set: a cooldown with its resume time, any other hold as a pause."""
+        if (held := run.holds.find(source) if run.holds is not None else None) is None:
+            return
+        if held.resume_at_utc:
+            checked.add(source)
+            cooling[source] = held.resume_at_utc
+        else:
+            paused.add(source)
+
     with observing(observer):
         active = units_of(run, units)
-        manual_report = serve_manual(run, [unit for unit in active if served_by_handler(unit)], specs, base, opener, state, done, counters)
+        manual_report = serve_manual(run, [unit for unit in active if served_by_handler(unit)], specs, manual_base, opener, state, done, counters)
         for unit in active:
             note_progress(run, done, outside)
             if manual_unit(unit):
@@ -1557,6 +1661,8 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                     outside["manual_not_attempted"].append(unit["snapshot_id"])
                 continue
             source = unit["source_id"]
+            if source not in paused and source not in cooling:
+                adopt_hold(source)
             if source in paused:
                 outside["paused_not_attempted"].append(unit["snapshot_id"])
                 continue
@@ -1577,7 +1683,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 )
                 log_unit(run, done["failed"][-1], "failed")
                 if first:
-                    paused.add(source)
+                    pause(source, "spec_incomplete")
                 continue
             decided = journal.faults
             try:
@@ -1588,10 +1694,10 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                     {"unit_key": key, "source_id": source, "snapshot_id": unit["snapshot_id"], "reason": failure_reason(error), "detail": failure_detail(error)}
                 )
                 log_unit(run, done["failed"][-1], "failed")
-                paused.add(source)
+                pause(source, done["failed"][-1]["reason"])
                 continue
             if journal.faults != decided:
-                paused.add(source)
+                pause(source, "storage_contract")
             if verdict != "go":
                 if verdict == "complete":
                     done["skipped_complete"].append(key)
@@ -1627,10 +1733,12 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             if result.reason == source_cooldown.REASON:
                 seconds, form = (limited.retry_after_seconds, limited.form) if limited else (source_cooldown.DEFAULT_SECONDS, "default")
                 cooling[source] = save_cooldown(run, source, seconds, form).isoformat()
+                if run.holds is not None:
+                    run.holds.make(source, source_cooldown.REASON, cooling[source])
             if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and (first or result.reason in PAUSING):
-                paused.add(source)
+                pause(source, str(result.reason))
             if journal.faults != started_with:
-                paused.add(source)
+                pause(source, "storage_contract")
             if result.status in {"unchanged", "changed"}:
                 counters[result.status] += 1
             done[result.status].append(entry(result))

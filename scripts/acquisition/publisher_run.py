@@ -1,11 +1,12 @@
-"""The publisher job of the host: build the run's workspace from the tracked inputs in the code archive, check them and run capture mode in source lanes.
+"""The publisher job of the host: build the run's workspace from the tracked inputs in the code archive, check them and run capture mode in parallel processes.
 
 Nothing is staged for the run but its code archive. The job takes its inputs from ``config/acquisition/baseline_run/`` (checked against ``inputs.lock.json``)
 and from the bootstrap seed folder (checked against its manifest). ``host_inputs.prepare`` stops the run before any request when a file is missing, is an
 unresolved Git LFS pointer or differs. The launch names the run kind and the capture root only, and a launch that names an inputs archive or a prior state is
 refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. The queue's
-units are captured in one child process per group of sources (``publisher_lanes``) and their records become the run's one record. A lane that does not finish
-fails the job with the lane named, after the job stored the run record with the status failed, which a retry of the run reads. At the end the job runs capture
+units are captured in child processes (``publisher_lanes``: sub-lanes of MMD and ACS, one process for each other source) and their records become the run's one
+record. A process that does not finish fails the job with the process named, after the job stored the run record with the status failed, which a retry of the
+run reads. At the end the job runs capture
 mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted. A monthly run that
 fails with no run record, before its lanes start for one, stores a failed record that lists every unit as not attempted, so its retry starts. The job's
 process (``job``) logs a failure it did not write itself as its closed codes alone.
@@ -384,9 +385,9 @@ def main(
     links_of: listing_fetch.LinksOf | None = None,
     lane_runner: publisher_lanes.LaneRunner = publisher_lanes.run_lane_process,
 ) -> None:
-    """Run one publisher task. The job writes one line per lane, with the lane's peak memory, and its lanes write one line per unit: its snapshot ID, source
-    and status, and for a failed or refused unit its reason and bounded detail. When the evidence check finds problems it also writes one line that counts their
-    kinds and shows the first texts, which hold unit keys, snapshot IDs and object keys. No line holds a credential or a response body."""
+    """Run one publisher task. The job writes one line per process, with its peak memory and byte share, and its processes write one line per unit: its
+    snapshot ID, source and status, and for a failed or refused unit its reason and bounded detail. When the evidence check finds problems it also writes one
+    line that counts their kinds and shows the first texts, which hold unit keys, snapshot IDs and object keys. No line holds a credential or a body."""
     env = os.environ if environment is None else environment
     missing = [name for name in REQUIRED if not env.get(name)]
     if missing:

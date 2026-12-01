@@ -26,7 +26,17 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from scripts.acquisition import capture_mode, collection_layout, host_inputs, manual_content, publisher_run, run_manual_units_e2e, s3_store, transport
+from scripts.acquisition import (
+    capture_mode,
+    collection_layout,
+    host_inputs,
+    lane_plan,
+    manual_content,
+    publisher_run,
+    run_manual_units_e2e,
+    s3_store,
+    transport,
+)
 from scripts.acquisition import completion_record as record
 from scripts.acquisition import redownload_route as route
 from scripts.acquisition.tests.test_ahrq_manual_units import BASE, BODIES, XLSX_NAME, plan_of
@@ -484,6 +494,13 @@ def free_space(monkeypatch: pytest.MonkeyPatch, free: int) -> list[str]:
     return asked
 
 
+def runtime_admission_only(monkeypatch: pytest.MonkeyPatch, free: int) -> list[str]:
+    """``free_space`` without the plan's own refusal of a unit that cannot fit its process's share, so the cases that test each unit's admission at run time
+    (which the plan check does not replace) still reach it."""
+    monkeypatch.setattr(lane_plan, "disk_problems", lambda *_arguments, **_options: [])
+    return free_space(monkeypatch, free)
+
+
 def admission_of_one_archive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[ManualHost, int, int]:
     """A host with one archive that is small and declares a large expanded size, and the free space that the old admission (twice the file and 1 GiB) allows."""
     manual = ManualHost(tmp_path, [1], padding=PADDING)
@@ -496,7 +513,7 @@ PADDING = 8_000_000
 
 def test_the_host_admits_the_expanded_size_of_an_archive_before_it_copies_or_expands_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manual, _, old_threshold = admission_of_one_archive(monkeypatch, tmp_path)
-    free_space(monkeypatch, old_threshold + 2**20)
+    runtime_admission_only(monkeypatch, old_threshold + 2**20)
     monkeypatch.setattr(manual_content, "expand_tree", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("the archive was expanded before admission")))
     copied: list[tuple[Any, ...]] = []
     real_copy = shutil.copyfile
@@ -516,7 +533,7 @@ def test_the_host_admits_the_expanded_size_of_an_archive_before_it_copies_or_exp
 def test_the_capture_path_admits_the_expansion_of_an_archive_it_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Enough room for the staged copy and its expansion, not for the expansion that the capture path makes again beside the stored files."""
     manual, size, _ = admission_of_one_archive(monkeypatch, tmp_path)
-    free_space(monkeypatch, 2 * size + PADDING + 2**30 + 2**20)
+    runtime_admission_only(monkeypatch, 2 * size + PADDING + 2**30 + 2**20)
     with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
         manual.run(monkeypatch)
     run = manual.run_record()
@@ -541,7 +558,7 @@ def test_a_lane_stages_a_seed_archive_only_into_its_share_of_the_free_disk(tmp_p
     """The free space holds the archive's staged copy and its expansion once, but not in one of the two lanes' halves: the other lane may take the rest."""
     manual, size, _ = admission_of_one_archive(monkeypatch, tmp_path)
     add_a_unit_of_another_lane(manual)
-    free_space(monkeypatch, 2 * size + PADDING + 2**30 + 2**20)
+    runtime_admission_only(monkeypatch, 2 * size + PADDING + 2**30 + 2**20)
     copied: list[tuple[Any, ...]] = []
     real_copy = shutil.copyfile
 
@@ -676,7 +693,7 @@ def test_a_nested_archive_is_refused_before_it_is_copied_when_the_free_space_is_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manual = ManualHost(tmp_path, [1], nested=True)
-    free_space(monkeypatch, REVIEWED_FREE)
+    runtime_admission_only(monkeypatch, REVIEWED_FREE)
     monkeypatch.setattr(manual_content, "expand_tree", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("the archive was expanded before admission")))
     with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
         manual.run(monkeypatch)
@@ -689,7 +706,8 @@ def test_a_nested_archive_with_the_space_the_shared_bound_asks_is_captured(
 ) -> None:
     manual = ManualHost(tmp_path, [1], nested=True)
     size = len(manual.units[0][3])
-    free_space(monkeypatch, 2 * size + manual_content.TREE_BYTES + manual_content.ADMISSION_HEADROOM + 2**20)
+    # The direct unit and the archive unit are two processes, so the plan gives each half of the free space.
+    free_space(monkeypatch, 2 * (2 * size + manual_content.TREE_BYTES + manual_content.ADMISSION_HEADROOM + 2**20))
     manual.run(monkeypatch)
     check(evidence_problems(capsys) == 0, "the evidence check passed")
     check(len(manual.run_record()["units"]["completed"]) == 2, "the direct unit and the nested archive completed")

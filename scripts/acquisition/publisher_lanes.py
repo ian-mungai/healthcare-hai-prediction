@@ -1,23 +1,29 @@
-"""The publisher job's capture run in source lanes: one child process for each group of sources, then the one run record and state a single run would write.
+"""The publisher job's capture run in processes: sub-lanes of MMD and ACS, one process per other source, then the run's one record and state.
 
-The queue's active units are split by source, so every unit of a source is in one lane and its request spacing, pauses and cooldowns are those of one run. MMD
-and ACS, the two sources with the most download time, each have a lane of their own, and every other source is in ``other``. A source with a unit that the
-manual unit handler serves is also in ``other``, because the handler spaces its requests and reads robots.txt within one process. Each lane is a child process
-of this module that runs capture mode over its sources (``capture_mode.capture_run``) in its own scratch folder, with its share of the run's byte cap and of the
-scratch volume's free space. It stores no run record or run state: it writes both to its result file, and its log lines reach the job log while it runs. When
-every lane ended, the job merges the records and states in queue order and stores them (``capture_mode.store_run``).
+``lane_plan`` splits the queue's active units into processes. The sources named in the settings (MMD, ACS) run in several sub-lane processes, which start
+with the job. Every other source runs in a process of its own, which a pool of ``workers`` processes at a time hands out, the sources of ``first`` before the
+rest. The sources that the manual unit handler serves are one job. Each process is a child process of this module that runs capture mode over its units
+(``capture_mode.capture_run``) in its own scratch folder. It stores no run record or run state: it writes both to its result file, and its log lines reach the
+job log while it runs. When every process ended, the job merges the records and states in queue order and stores them (``capture_mode.store_run``). The
+sub-lanes of one source merge into one source entry, and the paused sources and cooldowns of all processes are joined.
 
-Every lane ends by one cutoff on the monotonic clock, set when the job starts the capture: no lane starts after it, and one that reaches it is stopped. A lane
-ends with the job: an interrupt or SIGTERM of the job stops every lane, and a lane whose job is gone ends itself, which covers a SIGKILL. A lane's log holds its
-own JSON lines only, so no text of an exception or of a library, which could hold what a provider sent, reaches a log.
+The parent holds the one byte ledger (``lane_plan.ByteLedger``): a process gets its share of the run's byte cap when it starts and returns the unused part
+when it ends. The free scratch space is divided into one fixed share for each process that can run at once, and a plan with a unit that cannot be staged in
+its process's share fails before any request, naming the unit. The sub-lanes of a split source share their pauses and cooldowns through hold files under the
+job's scratch folder, and the settings can cap the requests open at once to a host through slot files there (``lane_shared``).
 
-A lane that fails or passes the cutoff fails the job with the lane named. The other lanes still finish. The job first stores the run record with ``status``
-``failed`` and ``failed_lanes``: each unit that a failed lane finished keeps its outcome, from the lane's progress file, and each other unit of that lane is
-listed as not attempted. A retry of that run captures those units, and a new run skips every unit with a verified completion record. A failed lane's requests,
-bytes and writes are unknown, so the record's counts of them cover the other lanes. When the lanes ended and their outcomes were merged but the run's state or
-record cannot be stored, the job stores the merged outcomes in a failed record without the state, so a retry skips every unit that finished (``LanesEnded``).
-The same holds when the launch of the lanes fails after their specifications were written: each lane with no result is named, and the job's broad record of
-unattempted units (``publisher_run``) is left to failures before any lane exists.
+Every process ends by one cutoff on the monotonic clock, set when the job starts the capture: no process starts after it, and one that reaches it is stopped.
+A process ends with the job: an interrupt or SIGTERM of the job stops every process, and a process whose job is gone ends itself, which covers a SIGKILL. A
+process's log holds its own JSON lines only, so no text of an exception or of a library, which could hold what a provider sent, reaches a log.
+
+A process that fails or passes the cutoff fails the job with the process named (its source, and its sub-lane number for a split source). The other processes
+still finish, and the pool goes on with its jobs. The job first stores the run record with ``status`` ``failed`` and ``failed_lanes``: each unit that a failed
+process finished keeps its outcome, from the process's progress file, and each other unit of it is listed as not attempted. A retry of that run captures those
+units, and a new run skips every unit with a verified completion record. A failed process's requests, bytes and writes are unknown, so the record's counts of
+them cover the other processes. When the processes ended and their outcomes were merged but the run's state or record cannot be stored, the job stores the
+merged outcomes in a failed record without the state, so a retry skips every unit that finished (``LanesEnded``). The same holds when the launch of the
+processes fails after their specifications were written: each process with no result is named, and the job's broad record of unattempted units
+(``publisher_run``) is left to failures before any process exists.
 """
 
 from __future__ import annotations
@@ -41,13 +47,10 @@ from types import FrameType
 from typing import Any, TextIO
 
 from scripts import phase_failure
-from scripts.acquisition import capture_mode, redownload, stored_mirror, task_role, transport
+from scripts.acquisition import capture_mode, lane_plan, lane_shared, stored_mirror, task_role, transport
 from scripts.process import LaunchPool, TimeoutExpired, run_command
 
 LANE_MODULE = "scripts.acquisition.publisher_lanes"
-OWN_LANES = {"MMD": "mmd", "ACS": "acs"}
-OTHER_LANE = "other"
-LANE_ORDER = ("mmd", "acs", OTHER_LANE)
 DEADLINE_VARIABLE = "HAI_DEADLINE_UTC"
 # The publisher job deadline of config/orchestration/direct_jobs.json, the bound of a run that names no deadline.
 DEADLINE_SECONDS = 86400
@@ -87,7 +90,8 @@ class LaneNotStarted(Exception):
 
 @dataclass(frozen=True)
 class Job:
-    """One lane to run: its name and sources, how many active units it has, and its specification, log, progress and result files."""
+    """One process to run: its name and sources, how many active units it has, and its specification, log, progress and result files. ``part`` is the
+    sub-lane of a split source, ``pooled`` is whether the pool hands the job out, and ``recorded`` is the bytes the queue records for its units."""
 
     name: str
     sources: tuple[str, ...]
@@ -96,6 +100,9 @@ class Job:
     log: Path
     progress: Path
     result: Path
+    part: tuple[int, int] | None = None
+    pooled: bool = False
+    recorded: int = 0
 
 
 def write_line(stream: TextIO, item: Mapping[str, Any]) -> None:
@@ -105,30 +112,6 @@ def write_line(stream: TextIO, item: Mapping[str, Any]) -> None:
 
 def log_line(item: Mapping[str, Any]) -> None:
     write_line(sys.stdout, item)
-
-
-def active_units(units: Sequence[dict]) -> list[dict]:
-    return [unit for unit in units if unit["disposition"] in redownload.ACTIVE]
-
-
-def split(units: Sequence[dict]) -> dict[str, tuple[str, ...]]:
-    """The sources of each lane that has an active unit, in ``LANE_ORDER``."""
-    active = active_units(units)
-    manual = {unit["source_id"] for unit in active if capture_mode.served_by_handler(unit)}
-    found: dict[str, set[str]] = {}
-    for source in {unit["source_id"] for unit in active}:
-        found.setdefault(OTHER_LANE if source in manual else OWN_LANES.get(source, OTHER_LANE), set()).add(source)
-    return {name: tuple(sorted(found[name])) for name in LANE_ORDER if name in found}
-
-
-def byte_caps(units: Sequence[dict], lanes: Mapping[str, tuple[str, ...]], cap: int) -> dict[str, int]:
-    """Each lane's share of the run's byte cap, so the lanes together never pass it: its recorded bytes and an equal part of the rest, or, when the recorded
-    bytes pass the cap, a part of the cap in proportion to them."""
-    recorded = {name: sum(unit["bytes"] for unit in active_units(units) if unit["source_id"] in sources) for name, sources in lanes.items()}
-    total = sum(recorded.values())
-    if total <= cap:
-        return {name: size + (cap - total) // len(lanes) for name, size in recorded.items()}
-    return {name: cap * size // total for name, size in recorded.items()}
 
 
 def lane_cutoff(environment: Mapping[str, str], wall: float, monotonic: float) -> float:
@@ -147,31 +130,37 @@ def lane_cutoff(environment: Mapping[str, str], wall: float, monotonic: float) -
     return monotonic + left
 
 
-def write_jobs(run: capture_mode.CaptureRun, units: Sequence[dict], lanes: Mapping[str, tuple[str, ...]]) -> list[Job]:
-    """Write each lane's specification and remove the log, progress and result an earlier attempt in this workspace left. Each lane gets its share of the byte
-    cap and an equal, fixed share of the scratch volume's free space as it is now, so the lanes together never pass the cap or admit more than the volume
-    holds."""
+def write_jobs(run: capture_mode.CaptureRun, processes: Sequence[lane_plan.Process], settings: lane_plan.Settings, disk_share: int, seconds: int) -> list[Job]:
+    """Write each process's specification and remove the log, progress and result an earlier attempt in this workspace left, and the holds and slots of that
+    attempt. Each process gets an equal, fixed share of the scratch volume's free space as it is now. The byte cap is written when the process starts."""
     folder = run.scratch / "lanes"
     folder.mkdir(parents=True, exist_ok=True)
-    caps = byte_caps(units, lanes, run.byte_cap)
-    disk_share = shutil.disk_usage(folder).free // len(lanes)
+    holds, slots = run.scratch / "holds", run.scratch / "slots"
+    shutil.rmtree(holds, ignore_errors=True)
+    holds.mkdir(parents=True, exist_ok=True)
+    slots.mkdir(parents=True, exist_ok=True)
     jobs = []
-    for name, sources in lanes.items():
+    for process in processes:
+        name = process.name
         job = Job(
             name,
-            sources,
-            sum(unit["source_id"] in sources for unit in active_units(units)),
+            process.sources,
+            process.units,
             folder / f"{name}.spec.json",
             folder / f"{name}.log",
             folder / f"{name}.progress.json",
             folder / f"{name}.result.json",
+            process.part,
+            process.pooled,
+            process.recorded,
         )
         for left in (job.log, job.progress, job.result):
             left.unlink(missing_ok=True)
         document = {
             "lane": name,
             "parent": os.getpid(),
-            "sources": list(sources),
+            "sources": list(process.sources),
+            "part": None if process.part is None else list(process.part),
             "queue": str(run.queue_path),
             "specs": str(run.specs_path),
             "hosts": str(run.hosts),
@@ -183,11 +172,14 @@ def write_jobs(run: capture_mode.CaptureRun, units: Sequence[dict], lanes: Mappi
             "bundle_sha256": run.bundle_sha256,
             "recheck": run.recheck,
             "recheck_units": sorted(run.recheck_units),
-            "byte_cap": caps[name],
+            "byte_cap": 0,
             "disk_share": disk_share,
             "stale_retry_seconds": run.stale_retry.total_seconds(),
             "keys": run.task_keys is not None,
             "scratch": str(run.scratch / f"lane_{name}"),
+            "holds": str(holds) if process.part is not None else None,
+            "slots": {"folder": str(slots), "caps": dict(settings.host_slots)} if settings.host_slots else None,
+            "slot_seconds": seconds,
             "log": str(job.log),
             "progress": str(job.progress),
             "result": str(job.result),
@@ -265,25 +257,65 @@ def stopping_on_sigterm(pool: LaunchPool) -> Iterator[None]:
             signal.raise_signal(signal.SIGTERM)
 
 
-def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, str], cutoff: float, emit: Callable[[dict], None]) -> dict[str, str]:
-    """Run every lane at once until the cutoff, forward their logs while they run and report each as it ends. Returns, in lane order, what is wrong with each
-    lane that did not finish. An interrupt or SIGTERM of the job stops every lane."""
+def start_job(job: Job, ledger: lane_plan.ByteLedger) -> int:
+    """Give the process its share of the byte cap, which the ledger fixes now, in its specification (a read and write, so a change another step made to the
+    specification stays). Returns the share."""
+    share = ledger.start(job.name)
+    document = json.loads(job.spec.read_text(encoding="utf-8"))
+    job.spec.write_text(json.dumps(document | {"byte_cap": share}, sort_keys=True), encoding="utf-8")
+    return share
+
+
+def bytes_used(job: Job) -> int | None:
+    """What a process that finished read, for the ledger; None when the job does not know."""
+    try:
+        found = json.loads(job.result.read_text(encoding="utf-8"))
+        return int(found["state"]["bytes_downloaded"]) + int(found["record"].get("manual_bytes_downloaded", 0))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def run_jobs(
+    jobs: Sequence[Job],
+    runner: LaneRunner,
+    environment: Mapping[str, str],
+    cutoff: float,
+    emit: Callable[[dict], None],
+    ledger: lane_plan.ByteLedger,
+    workers: int,
+) -> dict[str, str]:
+    """Run every sub-lane at once and the pooled jobs ``workers`` at a time until the cutoff, forward their logs while they run and report each as it ends.
+    Returns, in plan order, what is wrong with each process that did not finish. A process that ends hands its job's place to the next pooled job. An
+    interrupt or SIGTERM of the job stops every process."""
     failures: dict[str, str] = {}
-    tails = {job.name: LogTail(job.log) for job in jobs}
+    tails: dict[str, LogTail] = {}
+    shares: dict[str, int] = {}
     began = time.monotonic()
-    pool = LaunchPool(max_workers=len(jobs))
+    waiting = [job for job in jobs if job.pooled]
+    first = [job for job in jobs if not job.pooled] + waiting[:workers]
+    del waiting[:workers]
+    pool = LaunchPool(max_workers=len(first))
+    pending: dict[Future[int], Job] = {}
+
+    def start(job: Job) -> None:
+        shares[job.name] = start_job(job, ledger)
+        tails[job.name] = LogTail(job.log)
+        pending[pool.submit(runner, job.spec, environment, cutoff)] = job
+
     with stopping_on_sigterm(pool), pool:
+        for job in first:
+            start(job)
         # Each runner ends at the cutoff, so every future ends and this loop with it.
-        pending = {pool.submit(runner, job.spec, environment, cutoff): job for job in jobs}
         while pending:
             ended, _ = wait(pending, timeout=TAIL_SECONDS, return_when=FIRST_COMPLETED)
             for tail in tails.values():
                 tail.forward()
             for future in ended:
                 job = pending.pop(future)
-                tails[job.name].forward(final=True)
+                tails.pop(job.name).forward(final=True)
                 reason = failure_of(future, job, cutoff - began)
                 memory = None if reason else json.loads(job.result.read_text(encoding="utf-8"))["peak_memory_bytes"]
+                ledger.end(job.name, None if reason else bytes_used(job))
                 emit(
                     {
                         "lane": job.name,
@@ -292,11 +324,14 @@ def run_jobs(jobs: Sequence[Job], runner: LaneRunner, environment: Mapping[str, 
                         "status": "failed" if reason else "finished",
                         "seconds": round(time.monotonic() - began, 1),
                         "peak_memory_bytes": memory,
+                        "byte_share": shares[job.name],
                     }
                     | ({"reason": reason} if reason else {})
                 )
                 if reason:
                     failures[job.name] = reason
+                if job.pooled and waiting:
+                    start(waiting.pop(0))
     return {job.name: failures[job.name] for job in jobs if job.name in failures}
 
 
@@ -309,7 +344,7 @@ def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_
     def joined(name: str) -> list:
         items = [item for record in records for item in record["units"][name]]
         if name in SORTED_LISTS:
-            return sorted(items)
+            return sorted(set(items)) if name == "paused_sources" else sorted(items)
         return sorted(items, key=lambda item: place[item["snapshot_id"] if isinstance(item, dict) else item])
 
     merged = {name: value for name, value in records[0].items() if name not in (*MANUAL_FIELDS, "source_cooldowns")} | {
@@ -343,7 +378,11 @@ def store_unstarted(run: capture_mode.CaptureRun) -> None:
     attempted, so a retry of the run captures each one."""
     units, specs, queue_sha256 = capture_mode.load_inputs(run)
     record, state = capture_mode.unfinished_run(run, units, specs, queue_sha256, {}, run.clock())
-    capture_mode.store_run(run, marked_failed(record, dict.fromkeys(split(units), UNSTARTED)), state)
+    try:
+        names = [process.name for process in lane_plan.plan(units, lane_plan.load_settings(), specs)]
+    except lane_plan.PlanError:
+        names = ["job"]
+    capture_mode.store_run(run, marked_failed(record, dict.fromkeys(names, UNSTARTED)), state)
 
 
 def keep_outcomes(run: capture_mode.CaptureRun, record: Mapping[str, Any]) -> bool:
@@ -357,19 +396,35 @@ def keep_outcomes(run: capture_mode.CaptureRun, record: Mapping[str, Any]) -> bo
     return True
 
 
-def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: Callable[[dict], None], runner: LaneRunner) -> dict[str, Any]:
-    """Capture the whole queue in source lanes, then store and return the one run record of the run. When a lane does not finish, the record is stored with the
+def execute(
+    run: capture_mode.CaptureRun,
+    environment: Mapping[str, str],
+    emit: Callable[[dict], None],
+    runner: LaneRunner,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Capture the whole queue in processes, then store and return the one run record of the run. When a lane does not finish, the record is stored with the
     status ``failed`` and the job fails with the lanes named. Once the outcomes of the lanes are merged, a failed write of the run's state or record keeps them
     (``keep_outcomes``)."""
-    cutoff = lane_cutoff(environment, time.time(), time.monotonic())
+    now = time.monotonic()
+    cutoff = lane_cutoff(environment, time.time(), now)
     units, specs, queue_sha256 = capture_mode.preflight(run)
-    lanes = split(units)
-    if not lanes:
-        raise LaneError("The queue holds no active unit.")
-    started = run.clock()
-    jobs = write_jobs(run, units, lanes)
     try:
-        failures = run_jobs(jobs, runner, environment, cutoff, emit)
+        settings = lane_plan.load_settings(settings_path or lane_plan.SETTINGS_PATH)
+        processes = lane_plan.plan(units, settings, specs)
+        if not processes:
+            raise LaneError("The queue holds no active unit.")
+        run.scratch.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(run.scratch).free
+        if problems := lane_plan.disk_problems(processes, free, settings):
+            raise LaneError("The free disk space cannot stage a unit in its process's share: " + "; ".join(problems))
+        ledger = lane_plan.ByteLedger(run.byte_cap, {process.name: process.recorded for process in processes})
+    except lane_plan.PlanError as error:
+        raise LaneError(str(error)) from None
+    started = run.clock()
+    jobs = write_jobs(run, processes, settings, free // lane_plan.at_once(processes, settings), max(1, int(cutoff - now)))
+    try:
+        failures = run_jobs(jobs, runner, environment, cutoff, emit, ledger, settings.workers)
     except Exception:
         # The pool stopped every lane that ran, so each lane with no result ended unfinished, and its progress file holds what it noted.
         failures = {job.name: STOPPED for job in jobs if not job.result.is_file()} or {"job": STOPPED}
@@ -377,7 +432,7 @@ def execute(run: capture_mode.CaptureRun, environment: Mapping[str, str], emit: 
     for job in jobs:
         if job.name in failures:
             progress = json.loads(job.progress.read_text(encoding="utf-8")) if job.progress.is_file() else {}
-            lane = replace(run, sources=frozenset(job.sources))
+            lane = replace(run, sources=frozenset(job.sources), part=job.part)
             parts.append(capture_mode.unfinished_run(lane, units, specs, queue_sha256, progress, started))
         else:
             found = json.loads(job.result.read_text(encoding="utf-8"))
@@ -456,11 +511,14 @@ def run_lane(
         recheck=spec["recheck"],
         recheck_units=frozenset(spec["recheck_units"]),
         sources=frozenset(spec["sources"]),
+        part=None if spec["part"] is None else (spec["part"][0], spec["part"][1]),
         byte_cap=spec["byte_cap"],
         disk_share=spec["disk_share"],
         progress=partial(note_lane_progress, Path(spec["progress"])),
         stale_retry=timedelta(seconds=spec["stale_retry_seconds"]),
         log=log,
+        holds=None if spec["holds"] is None else lane_shared.Holds(Path(spec["holds"]), spec["lane"]),
+        slots=None if spec["slots"] is None else lane_shared.HostSlots(Path(spec["slots"]["folder"]), spec["slots"]["caps"], spec["slot_seconds"]),
     )
     record, state = capture_mode.capture_run(run)
     write_document(Path(spec["result"]), {"record": record, "state": state, "peak_memory_bytes": peak_memory_bytes()})

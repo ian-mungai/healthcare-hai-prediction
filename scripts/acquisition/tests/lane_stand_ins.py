@@ -35,6 +35,9 @@ from scripts.acquisition.tests.test_task_owners import Answer
 STATE, GUARD, CONTROL, ASKED, BARRIER = "bucket.json", "bucket.lock", "control.json", "asked.jsonl", "barrier"
 # Every process the stand-ins were installed in: each lane that started, whatever it did next. And each identity call a lane made, its first call of AWS.
 STARTED, IDENTITIES = "started.jsonl", "identities.jsonl"
+# One line for each request that opened (+1) and each response that ended (-1), from every process, in the order they happened.
+OPEN = "open.log"
+HOLD_WAIT_SECONDS = 30.0
 BARRIER_SECONDS = 60.0
 HANG_SECONDS = 600.0
 
@@ -116,6 +119,36 @@ class SharedBucket(Bucket):
             return super().list_object_versions(**arguments)
 
 
+def note_open(folder: Path, change: int) -> None:
+    with (folder / GUARD).open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        with (folder / OPEN).open("a", encoding="utf-8") as handle:
+            handle.write(f"{change}\n")
+
+
+class Counted(Answer):
+    """A reply that notes when it ends: at the end of its body or when it is closed, whichever comes first."""
+
+    def __init__(self, folder: Path, *arguments: Any) -> None:
+        super().__init__(*arguments)
+        self.folder, self.counting = folder, True
+
+    def end(self) -> None:
+        if self.counting:
+            self.counting = False
+            note_open(self.folder, -1)
+
+    def read(self, *arguments: Any) -> bytes:
+        body = self.fp.read(*arguments)
+        if not body:
+            self.end()
+        return body
+
+    def close(self) -> None:
+        self.end()
+        super().close()
+
+
 class SharedPublisher(urllib.request.HTTPSHandler):
     """The publisher of the lanes. It notes each request with the lane and process that sent it, holds each lane's first request until ``barrier`` lanes have
     sent theirs (so lanes that did not run at once fail), never answers ``hang_url`` and answers ``rate_limit_url`` with HTTP 429. With ``stderr_noise`` it
@@ -130,6 +163,9 @@ class SharedPublisher(urllib.request.HTTPSHandler):
         url, planted = request.full_url, control(self.folder)
         with (self.folder / ASKED).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"lane": lane_name(), "pid": os.getpid(), "url": url}) + "\n")
+        note_open(self.folder, 1)
+        self.wait_for_hold(url, planted.get("wait_for_hold"))
+        time.sleep(planted.get("hold_seconds", 0))
         if planted.get("stderr_noise"):
             sys.stderr.write(planted["stderr_noise"] + "\n")
             sys.stderr.flush()
@@ -146,7 +182,18 @@ class SharedPublisher(urllib.request.HTTPSHandler):
         headers = Message()
         for name, value in reply.headers.items():
             headers[name] = value
-        return Answer(io.BytesIO(reply.read()), headers, url, reply.status)
+        return Counted(self.folder, io.BytesIO(reply.read()), headers, url, reply.status)
+
+    def wait_for_hold(self, url: str, waiting: dict[str, Any] | None) -> None:
+        """Keep the request open until a process held the source: a hold file is in the folder."""
+        if not waiting or url not in waiting["urls"]:
+            return
+        folder = Path(waiting["folder"])
+        deadline = time.monotonic() + HOLD_WAIT_SECONDS
+        while not (folder.is_dir() and any(folder.glob("*.json"))):
+            if time.monotonic() > deadline:
+                raise Crash(f"no hold was made within {HOLD_WAIT_SECONDS} s")
+            time.sleep(0.05)
 
     def wait_for_the_other_lanes(self, expected: int) -> None:
         if not expected:
