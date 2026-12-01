@@ -30,6 +30,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -221,16 +222,39 @@ def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
     return response
 
 
+def watch_open(handler: Any, parent: Any) -> None:
+    """The ``add_parent`` of both handlers: an open that fails without a response (a refused or timed out connection, a refused redirect) returns the
+    request's slot at once, before the caller's retry backoff, because no response exists whose close would return it. An HTTP error status is a response,
+    whose body is still to be read, and keeps the slot until it is closed."""
+    urllib.request.BaseHandler.add_parent(handler, parent)
+    opened = parent.open
+
+    def open_(*arguments: Any, **options: Any) -> Any:
+        try:
+            return opened(*arguments, **options)
+        except urllib.error.HTTPError:
+            raise
+        except BaseException:
+            handler.observer.finished()
+            raise
+
+    parent.open = open_
+
+
 def request_counter(observer: Observer) -> Any:
     """A handler that reports the opener's requests. urllib finds its ``https_request`` by name, so the class is built with that name."""
-    handler = type("RequestCounter", (urllib.request.BaseHandler,), {"https_request": count_request, "https_response": release_with_response})()
+    handler = type(
+        "RequestCounter", (urllib.request.BaseHandler,), {"https_request": count_request, "https_response": release_with_response, "add_parent": watch_open}
+    )()
     handler.observer = observer
     return handler
 
 
 def slot_gate(observer: Observer) -> Any:
     """A handler that only holds the slots of the capped hosts, for the requests that the manual unit handler counts itself."""
-    handler = type("SlotGate", (urllib.request.BaseHandler,), {"https_request": slot_request, "https_response": release_with_response})()
+    handler = type(
+        "SlotGate", (urllib.request.BaseHandler,), {"https_request": slot_request, "https_response": release_with_response, "add_parent": watch_open}
+    )()
     handler.observer = observer
     return handler
 
@@ -1338,6 +1362,28 @@ def failure_detail(error: Exception) -> str:
     return type(error).__name__
 
 
+def recorded_units(run: CaptureRun, units: Iterable[dict], specs: Mapping[str, Any]) -> frozenset[str]:
+    """The snapshot IDs of the active units that already have a completion record under the root, from one listing of the root's records. A run that
+    rechecks downloads every unit again, so none is recorded for it. A listing that fails, or a unit whose key cannot be made, gives no record: the caller
+    then plans for the unit as one that needs staging."""
+    folder = f"{run.root}{records.UNITS_FOLDER}"
+    try:
+        names = {item["Key"][len(folder) :].split("/", 1)[0] for item in list_objects(run.storage, folder)}
+    except StorageError:
+        return frozenset()
+    found: set[str] = set()
+    for unit in selected(units, None, None):
+        spec = specs.get(unit["snapshot_id"])
+        if spec is None or rechecks(run, unit):
+            continue
+        try:
+            if unit_key_of(unit, spec) in names:
+                found.add(unit["snapshot_id"])
+        except SpecError:
+            continue
+    return frozenset(found)
+
+
 def decide_skip(run: CaptureRun, unit: Mapping[str, Any], key: str, now: datetime, expected: Mapping[str, Any]) -> tuple[str, str | None]:
     """Before any request: ``complete`` (a verified record), ``refused`` (a record that does not verify), ``stale`` (retry interval not over) or ``go``."""
     if not rechecks(run, unit):
@@ -1366,9 +1412,14 @@ def cooldown_status(run: CaptureRun, source: str, now: datetime) -> tuple[str, d
 
 
 def save_cooldown(run: CaptureRun, source: str, seconds: int, form: str) -> datetime:
-    """Save the source's cooldown create-once and return its resume time. A failed save raises, so the run stops before another request."""
+    """Save the source's cooldown create-once and return its resume time. A failed save raises, so the run stops before another request.
+
+    The other sub-lanes of a split source are held first, with the resume time, and the hold stays when the save fails: they must send no request while the
+    save is pending or after it failed."""
     observed = run.clock()
     until = source_cooldown.resume_time(observed, seconds)
+    if run.holds is not None:
+        run.holds.make(source, source_cooldown.REASON, until.isoformat())
     put_once(run, source_cooldown.key(run.root, source, until, run.run_id), source_cooldown.body(source, run.run_id, observed, seconds, form, until))
     return until
 
@@ -1733,8 +1784,6 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             if result.reason == source_cooldown.REASON:
                 seconds, form = (limited.retry_after_seconds, limited.form) if limited else (source_cooldown.DEFAULT_SECONDS, "default")
                 cooling[source] = save_cooldown(run, source, seconds, form).isoformat()
-                if run.holds is not None:
-                    run.holds.make(source, source_cooldown.REASON, cooling[source])
             if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and (first or result.reason in PAUSING):
                 pause(source, str(result.reason))
             if journal.faults != started_with:

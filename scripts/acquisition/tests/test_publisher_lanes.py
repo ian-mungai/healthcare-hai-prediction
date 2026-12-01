@@ -134,7 +134,7 @@ def fill(world: World, names: list[tuple[str, str]]) -> None:
 
 
 class LaneHost(Host):
-    """The host of ``test_publisher_host_run`` with units of the three lanes, whose bucket and publisher the lane processes share through ``shared``."""
+    """The host of ``test_publisher_host_run`` with the units of NAMES (``UNITS``), whose bucket and publisher the processes share through ``shared``."""
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: list[tuple[str, str]] | None = None) -> None:
         super().__init__(tmp_path, ["a.csv"])

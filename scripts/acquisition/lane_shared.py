@@ -21,6 +21,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 POLL_SECONDS = 0.05
@@ -120,8 +121,8 @@ class Holds:
             written.unlink(missing_ok=True)
 
     def find(self, source: str) -> Hold | None:
-        """A hold on SOURCE, or None. The first hold in name order that carries a resume time wins, else the first one. A folder or a file that cannot be read
-        gives a hold with the reason ``hold_unreadable``."""
+        """A hold on SOURCE, or None. The hold with the latest resume time wins, else the first one in name order. A folder or a file that cannot be read, or a
+        resume time that is no time, gives a hold with the reason ``hold_unreadable``."""
         folder = self.folder_of(source)
         try:
             if not folder.exists():
@@ -135,9 +136,13 @@ class Holds:
         for path in names:
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
-                found.append(Hold(source, str(item["by"]), str(item["reason"]), item.get("resume_at_utc")))
+                resume = item.get("resume_at_utc")
+                if resume is not None and datetime.fromisoformat(resume).tzinfo is None:
+                    raise ValueError("A resume time has no zone.")
+                found.append(Hold(source, str(item["by"]), str(item["reason"]), resume))
             except (OSError, ValueError, KeyError, TypeError):
                 found.append(Hold(source, path.stem, "hold_unreadable"))
         if not found:
             return None
-        return next((hold for hold in found if hold.resume_at_utc), found[0])
+        timed = [hold for hold in found if hold.resume_at_utc]
+        return max(timed, key=lambda hold: datetime.fromisoformat(hold.resume_at_utc or ""), default=found[0])

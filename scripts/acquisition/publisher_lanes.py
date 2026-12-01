@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -335,6 +335,20 @@ def run_jobs(
     return {job.name: failures[job.name] for job in jobs if job.name in failures}
 
 
+def later_cooldown(first: str | None, second: str) -> str:
+    """The later of two resume times of one source, which sub-lanes of a split source can each report. A value that is no time (``unreadable``) gives way to a
+    time, so the merged record never advertises an earlier resume time than a stored one."""
+    if first is None:
+        return second
+    times = []
+    for text in (first, second):
+        try:
+            times.append((datetime.fromisoformat(text), text))
+        except ValueError:
+            continue
+    return max(times)[1] if times else first
+
+
 def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_utc: str, finished_at_utc: str) -> tuple[dict, dict]:
     """The run record and run state of the whole run from each lane's: counters and bytes added, writes and unit lists joined in the order one run gives."""
     place = {unit["snapshot_id"]: (not capture_mode.served_by_handler(unit), number) for number, unit in enumerate(units)}
@@ -354,10 +368,13 @@ def merge(parts: Sequence[tuple[dict, dict]], units: Sequence[dict], started_at_
         "writes": sorted(key for record in records for key in record["writes"]),
         "units": {name: joined(name) for name in records[0]["units"]},
     }
-    cooling = {source: until for record in records for source, until in record.get("source_cooldowns", {}).items()}
+    cooling: dict[str, str] = {}
+    for record in records:
+        for source, until in record.get("source_cooldowns", {}).items():
+            cooling[source] = later_cooldown(cooling.get(source), until)
     if cooling:
         merged["source_cooldowns"] = dict(sorted(cooling.items()))
-    # Only the lane with the manual handler's sources has these fields (``split``).
+    # Only the process of the manual unit handler's sources has these fields.
     for record in records:
         merged |= {name: record[name] for name in MANUAL_FIELDS if name in record}
     state = {
@@ -411,7 +428,7 @@ def execute(
     units, specs, queue_sha256 = capture_mode.preflight(run)
     try:
         settings = lane_plan.load_settings(settings_path or lane_plan.SETTINGS_PATH)
-        processes = lane_plan.plan(units, settings, specs)
+        processes = lane_plan.plan(units, settings, specs, capture_mode.recorded_units(run, units, specs))
         if not processes:
             raise LaneError("The queue holds no active unit.")
         run.scratch.mkdir(parents=True, exist_ok=True)

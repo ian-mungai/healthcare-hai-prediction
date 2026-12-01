@@ -105,9 +105,10 @@ def staging_need(unit: Mapping[str, Any], spec: Mapping[str, Any] | None) -> int
     return 2 * unit["bytes"] + expansion + HEADROOM
 
 
-def plan(units: Sequence[dict], settings: Settings, specs: Mapping[str, Any] | None = None) -> list[Process]:
+def plan(units: Sequence[dict], settings: Settings, specs: Mapping[str, Any] | None = None, complete: frozenset[str] = frozenset()) -> list[Process]:
     """The processes of the run in start order: the sub-lanes of the split sources (in the settings' order), then the pool's jobs. Only a source with an active
-    unit has a process. A source that the manual handler serves is never split."""
+    unit has a process. A source that the manual handler serves is never split. A unit in COMPLETE (a snapshot ID with a completion record) is still in its
+    process, which skips it with no request, but needs no staging space, so the disk check never charges it."""
     active = [unit for unit in units if unit["disposition"] in redownload.ACTIVE]
     manual = sorted({unit["source_id"] for unit in active if capture_mode.served_by_handler(unit)})
     sources = list(dict.fromkeys(unit["source_id"] for unit in active))
@@ -115,8 +116,8 @@ def plan(units: Sequence[dict], settings: Settings, specs: Mapping[str, Any] | N
 
     def make(name: str, group: tuple[str, ...], part: tuple[int, int] | None, pooled: bool) -> Process:
         chosen = capture_mode.selected(units, frozenset(group), part)
-        needs = [(staging_need(unit, (specs or {}).get(unit["snapshot_id"])), unit["snapshot_id"]) for unit in chosen]
-        need, snapshot = max(needs, key=lambda item: item[0])
+        needs = [(staging_need(unit, (specs or {}).get(unit["snapshot_id"])), unit["snapshot_id"]) for unit in chosen if unit["snapshot_id"] not in complete]
+        need, snapshot = max(needs, key=lambda item: item[0], default=(0, ""))
         return Process(name, group, part, pooled, len(chosen), sum(unit["bytes"] for unit in chosen), need, snapshot)
 
     for source, parts in settings.split.items():
@@ -157,7 +158,7 @@ def disk_problems(processes: Sequence[Process], free: int, settings: Settings) -
     return [
         f"unit {process.largest_unit} of process {process.name} needs {process.largest_need} bytes free and the share of each process is {share}"
         for process in processes
-        if process.largest_need >= share
+        if process.largest_unit and process.largest_need >= share
     ]
 
 

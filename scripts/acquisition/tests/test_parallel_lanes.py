@@ -7,24 +7,31 @@ of ``lane_stand_ins``. No AWS call and no request leaves the machine. Each run o
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import platform
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from scripts.acquisition import capture_mode, lane_plan, lane_shared, publisher_lanes, publisher_run, redownload
+from scripts.acquisition import capture_mode, lane_plan, lane_shared, publisher_lanes, publisher_run, redownload, source_cooldown, transport
+from scripts.acquisition import completion_record as record
 from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.acquisition.tests import lane_stand_ins
 from scripts.acquisition.tests.test_capture_mode import World
+from scripts.acquisition.tests.test_manual_host_run import free_space
 from scripts.acquisition.tests.test_publisher_host_run import HTML
 from scripts.acquisition.tests.test_publisher_lanes import LaneHost, fill, isolate, lane_lines, named_units, snapshots_of
+from scripts.acquisition.tests.test_task_owners import Answer
 from scripts.process import run_command, start
 from tests.support import check
 
@@ -413,3 +420,205 @@ def test_the_publisher_module_has_no_name_of_the_old_lane_layout() -> None:
         not hasattr(publisher_lanes, "OWN_LANES") and not hasattr(publisher_lanes, "split") and not hasattr(publisher_lanes, "byte_caps"),
         "obsolete names are gone",
     )
+
+
+def add_to_the_lane_site(code: str) -> None:
+    """Add code to the ``sitecustomize.py`` that every lane process runs first, after the stand-ins are installed."""
+    site = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py"
+    with site.open("a", encoding="utf-8") as stream:
+        stream.write(code)
+
+
+COOLDOWN_WRITE_FAILS = """
+import time
+from botocore.exceptions import ClientError
+from scripts.acquisition.tests import lane_stand_ins as rig
+
+old_put = rig.SharedBucket.put_object
+
+def delay_then_fail(self, **arguments):
+    if rig.lane_name() == "mmd_1" and "/ingestion_cooldowns/MMD/" in arguments["Key"]:
+        pending = self.folder / "cooldown_pending"
+        pending.mkdir()
+        (pending / "started.json").touch()
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if any(name in (self.folder / rig.ASKED).read_text() for name in ("mmd_5.csv", "mmd_6.csv")):
+                break
+            time.sleep(0.02)
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+    return old_put(self, **arguments)
+
+rig.SharedBucket.put_object = delay_then_fail
+"""
+
+
+def test_a_429_holds_the_peer_sub_lanes_before_its_cooldown_is_stored_and_keeps_the_hold_when_the_store_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The storage write of the cooldown is held open for five seconds and then fails. The peers' first replies end while it is open; neither may send its
+    next request, whether the write is pending or has failed."""
+    lanes = LaneHost(tmp_path, monkeypatch, MMD_UNITS[:6])
+    lanes.settings(host_slots={})
+    pending = lanes.shared / "cooldown_pending"
+    lanes.plant(rate_limit_url=lanes.url("mmd_1.csv"), wait_for_hold={"folder": str(pending), "urls": [lanes.url("mmd_2.csv"), lanes.url("mmd_3.csv")]})
+    add_to_the_lane_site(COOLDOWN_WRITE_FAILS)
+    with pytest.raises(publisher_lanes.LanesEnded, match="mmd_1"):
+        lanes.job()
+    check((pending / "started.json").is_file(), "the cooldown write began")
+    asked = sorted(item["url"].rsplit("/", 1)[-1] for item in lanes.asked())
+    check(asked == ["mmd_1.csv", "mmd_2.csv", "mmd_3.csv"], f"no peer sent a second request while the write was pending or after it failed: {asked}")
+    check(not lanes.keys("raw/ingestion_cooldowns/MMD/"), "the cooldown was not stored")
+    held = json.loads(next((lanes.workspace / "scratch" / "holds" / "MMD").iterdir()).read_text(encoding="utf-8"))
+    check(held["reason"] == "http_429" and held["resume_at_utc"] is not None, f"the hold names the resume time and stays: {held}")
+    failed = lanes.run_record()
+    check(failed["status"] == "failed" and failed["failed_lanes"][0]["lane"] == "mmd_1", f"{failed.get('failed_lanes')}")
+    EVIDENCE["cases"]["hold_before_the_cooldown_write"] = {"asked": asked}
+
+
+TWO_DELAYS = """
+from scripts.acquisition.tests import lane_stand_ins as rig
+
+original = rig.SharedPublisher.https_open
+
+def distinct_retry_after(self, request):
+    response = original(self, request)
+    if request.full_url.endswith("mmd_1.csv"):
+        response.headers.replace_header("Retry-After", "300")
+    if request.full_url.endswith("mmd_2.csv"):
+        response.code = 429
+        response.headers["Retry-After"] = "60"
+    return response
+
+rig.SharedPublisher.https_open = distinct_retry_after
+"""
+
+
+def test_two_concurrent_429s_leave_the_latest_stored_expiry_in_the_merged_record_and_in_the_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lanes = LaneHost(tmp_path, monkeypatch, MMD_UNITS[:3])
+    lanes.settings(host_slots={})
+    lanes.plant(rate_limit_url=lanes.url("mmd_1.csv"), barrier=3)
+    add_to_the_lane_site(TWO_DELAYS)
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        lanes.job()
+    keys = lanes.keys("raw/ingestion_cooldowns/MMD/")
+    check(len(keys) == 2 and len(lanes.asked()) == 3, f"both limited replies stored a cooldown: {sorted(keys)}")
+    stored = source_cooldown.latest("raw/", "MMD", keys)
+    merged = datetime.fromisoformat(lanes.run_record()["source_cooldowns"]["MMD"])
+    check(stored is not None and abs((stored - merged).total_seconds()) < 1, f"merged {merged.isoformat()}, latest stored {stored}")
+    EVIDENCE["cases"]["merged_cooldown_is_the_latest"] = {"merged": merged.isoformat(), "latest_stored": None if stored is None else stored.isoformat()}
+
+
+def test_a_hold_with_several_resume_times_gives_the_latest_whatever_the_file_order(tmp_path: Path) -> None:
+    early, late = lane_shared.Holds(tmp_path, "mmd_1"), lane_shared.Holds(tmp_path, "mmd_2")
+    early.make("MMD", "http_429", "2026-12-02T00:01:00+00:00")
+    late.make("MMD", "http_429", "2026-12-02T00:05:00+00:00")
+    found = early.find("MMD")
+    check(found is not None and found.resume_at_utc == "2026-12-02T00:05:00+00:00", f"the later resume time wins over the earlier file name: {found}")
+
+
+class NoSocket(urllib.request.HTTPSHandler):
+    """A publisher that gives no socket at the first open, as a connection timeout does, and a reply at the second."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def https_open(self, request: Any) -> Any:
+        self.asked.append(request.full_url)
+        if len(self.asked) == 1:
+            raise urllib.error.URLError(TimeoutError())
+        headers = Message()
+        headers["Content-Type"] = "text/csv"
+        return Answer(io.BytesIO(b"id,value\n1,2\n"), headers, request.full_url, 200)
+
+
+def test_a_failed_open_returns_its_slot_before_the_retry_backoff_and_takes_one_again_for_the_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HAI_CAPTURE_ROOT")
+    slots = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.15)
+    rival = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.15)
+    during_backoff: list[str] = []
+
+    class TransportTime:
+        monotonic = staticmethod(time.monotonic)
+
+        @staticmethod
+        def sleep(seconds: float) -> None:
+            try:
+                rival.take(CMS_HOST)
+                during_backoff.append("free")
+            except lane_shared.SlotTimeout:
+                during_backoff.append("held")
+            finally:
+                rival.release()
+
+    monkeypatch.setattr(transport, "time", TransportTime)
+    observer = capture_mode.Observer(1000, slots)
+    publisher = NoSocket()
+    opener = capture_mode.CountingTransport(transport.ReviewedTransport(publisher), observer)
+    with capture_mode.observing(observer):
+        result = transport.download(
+            f"https://{CMS_HOST}/unit.csv", tmp_path / "download", "unit.csv", "csv", "data", transport.Limits(attempts=2), opener=opener
+        )
+    check(result.complete and len(publisher.asked) == 2, f"the retry ran and succeeded: {publisher.asked}")
+    check(during_backoff == ["free"], f"a second requester got the slot during the backoff: {during_backoff}")
+    check(observer.requests == 2, f"both opens were counted: {observer.requests}")
+    EVIDENCE["cases"]["failed_open_releases_its_slot"] = {"second_requester_during_backoff": during_backoff[0]}
+
+
+def test_a_rerun_of_a_complete_root_is_not_refused_for_disk_and_sends_no_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    lanes = LaneHost(tmp_path, monkeypatch, [("cost_1.csv", "CMS_HCRIS_PUF")])
+    free_space(monkeypatch, 8 * 2**30)
+    lanes.job()
+    check(len(lanes.keys("raw/ingestion_units/")) == 1, "the first run completed its unit")
+    lanes.plant()
+    capfd.readouterr()
+    free_space(monkeypatch, 2**29)
+    lanes.job(run_id="ingestion_0a1b2c3e")
+    check(lanes.asked() == [], f"no request: {lanes.asked()}")
+    second = lanes.run_record("ingestion_0a1b2c3e")
+    check(second["counters"]["skipped_complete"] == 1 and second["counters"]["http_requests"] == 0, f"{second['counters']}")
+    EVIDENCE["cases"]["complete_root_rerun_on_a_small_disk"] = {"free_bytes": 2**29, "skipped_complete": 1, "requests": 0}
+
+
+def test_a_unit_without_a_completion_record_is_still_refused_by_name_beside_a_complete_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lanes = LaneHost(tmp_path, monkeypatch, [("cost_1.csv", "CMS_HCRIS_PUF"), ("gv_1.csv", "CMS_GV")])
+    free_space(monkeypatch, 16 * 2**30)
+    lanes.job()
+    gone = lanes.world.unit_key(1)
+    with lanes.bucket.shared(write=True):
+        for key in [key for key in lanes.bucket.objects if key.startswith(record.unit_prefix("raw/", gone))]:
+            del lanes.bucket.objects[key]
+        lanes.bucket.versions = [item for item in lanes.bucket.versions if not item["Key"].startswith(record.unit_prefix("raw/", gone))]
+    lanes.plant()
+    free_space(monkeypatch, 2**29)
+    with pytest.raises(publisher_lanes.LaneError, match="unit CMS_GV__") as caught:
+        lanes.job(run_id="ingestion_0a1b2c3e")
+    check("CMS_HCRIS_PUF__" not in str(caught.value), f"the complete unit is not named: {caught.value}")
+    check(lanes.asked() == [], "the plan failed before any request")
+
+
+def test_the_plan_charges_staging_only_to_units_without_a_completion_record() -> None:
+    units, specs, settings = tracked()
+    mmd = [unit for unit in units if unit["source_id"] == "MMD"]
+    every = lane_plan.plan(mmd, settings, specs)
+    done = frozenset(unit["snapshot_id"] for unit in mmd)
+    none_left = lane_plan.plan(mmd, settings, specs, done)
+    check(all(process.largest_need > 0 for process in every) and all(process.largest_need == 0 for process in none_left), "complete units need no staging")
+    check(
+        [(process.name, process.units, process.recorded) for process in every] == [(process.name, process.units, process.recorded) for process in none_left],
+        "the split is the same",
+    )
+
+
+def test_a_monthly_run_charges_staging_to_every_unit_because_it_downloads_each_one_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lanes = LaneHost(tmp_path, monkeypatch, [("cost_1.csv", "CMS_HCRIS_PUF")])
+    free_space(monkeypatch, 8 * 2**30)
+    lanes.job()
+    lanes.plant()
+    free_space(monkeypatch, 2**29)
+    with pytest.raises(publisher_lanes.LaneError, match="unit CMS_HCRIS_PUF__"):
+        lanes.job(run_id="ingestion_0a1b2c3e", PUBLISHER_RUN_KIND="monthly")
+    check(lanes.asked() == [], "the plan failed before any request")
