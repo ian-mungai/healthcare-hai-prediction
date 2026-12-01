@@ -39,9 +39,9 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
    a launch, it is refused (``FamilyBusy``, nothing claimed, so the run can launch later) while ECS lists a task of the family's host definition that it
    does not show STOPPED (running, pending or stopping) or while a run in the write-once family index has a claimed attempt without an end record. A
    listing that fails refuses too. An unfinished launch is settled by the gate itself (``auto_settle``, automatic launch recovery, owner Nov 11 2026). A
-   task that ECS shows STOPPED is judged by the acceptance judge and the launch records its real outcome, ``succeeded`` or ``failed`` (owner, Dec 1 2026: a
-   passed training must not be recorded as cancelled, because the research DAG counts only passed trainings), except that a task that did not pass beside a
-   durable cancel request is recorded as ``cancelled``. A task that cannot be read, or still runs, is cancelled instead, which ends the launch
+   task that ECS shows STOPPED is judged by the acceptance judge and the launch records ``succeeded`` for a task that passed (owner, Dec 1 2026: a
+   passed training must not be recorded as cancelled, because the research DAG counts only passed trainings), and for a task that did not pass ``cancelled``
+   when a durable cancel request exists and ``failed`` otherwise. A task that cannot be read, or still runs, is cancelled instead, which ends the launch
    only with proof: its task is found by identity and its stop is confirmed, or no RunTask call was ever sent. A launch whose
    call may have been sent and whose task is not found, and a launch whose saved task ECS no longer describes, stay unresolved at the gate, and the new run is
    refused with the old run, job, attempt, task identity and saved ARN: no timer, no send window and no empty listing ends it, because ECS lists a new task
@@ -1342,18 +1342,19 @@ class Launcher:
 
     def auto_settle(self, run_id: str, job: str, claim: Mapping[str, Any] | None = None) -> Outcome:
         """Settle a launch that has no end record, with no statement of the owner (automatic launch recovery). A launch whose task ECS shows STOPPED
-        is judged first (``judge_stopped_task``): its end record is the task's real outcome, ``succeeded`` or ``failed``, never ``cancelled``. Any
-        other launch is cancelled: the cancel request is recorded, so no sender of the launch sends again after its next check, and the launch ends
-        only with proof about its task: the task is found by identity and its stop is confirmed (``cancelled``), or no RunTask call was ever sent and
-        the close token is won (``cancelled`` without a task). Otherwise the launch stays unresolved and this raises ``FamilyBusy`` with the launch's
-        run, job, attempt and task identity: when a saved task's stop cannot be confirmed (ECS does not describe it, or the stop is not confirmed in
-        time) the message also holds the saved ARN, and when a RunTask call may have been sent and no task is found the end of the send window and an
-        empty family listing prove nothing, because ECS lists a new task late and a request that passed its guard may still be in flight. A launch
-        record that cannot be read or written now, at any step of the settle, is a temporary failure, not a refusal: it raises
-        ``RecordStoreUnavailable`` (a ``LaunchUnavailable``) with the launch's identity as far as it is known, claims no cancel and no end, and the
-        same call repeats the settle. The caller may pass the claim it read (a claim is write-once), which the settle then does not read again. A
-        repeat, or a second caller at the same moment, reads the one end record, because every record is write-once. A launch this leaves unresolved
-        is ended only by a host stop with the proof of ``HostStopSettler``; the ``FamilyBusy`` message says so."""
+        is judged first (``judge_stopped_task``): a task that passed ends the launch as ``succeeded``, and a task that did not pass ends it as
+        ``cancelled`` when a durable cancel request of the launch exists and as ``failed`` otherwise. Any other launch is cancelled: the cancel
+        request is recorded, so no sender of the launch sends again after its next check, and the launch ends only with proof about its task: the task
+        is found by identity and its stop is confirmed (``cancelled``), or no RunTask call was ever sent and the close token is won (``cancelled``
+        without a task). Otherwise the launch stays unresolved and this raises ``FamilyBusy`` with the launch's run, job, attempt and task identity:
+        when a saved task's stop cannot be confirmed (ECS does not describe it, or the stop is not confirmed in time) the message also holds the saved
+        ARN, and when a RunTask call may have been sent and no task is found the end of the send window and an empty family listing prove nothing,
+        because ECS lists a new task late and a request that passed its guard may still be in flight. A launch record that cannot be read or written
+        now, at any step of the settle, is a temporary failure, not a refusal: it raises ``RecordStoreUnavailable`` (a ``LaunchUnavailable``) with the
+        launch's identity as far as it is known, claims no cancel and no end, and the same call repeats the settle. The caller may pass the claim it
+        read (a claim is write-once), which the settle then does not read again. A repeat, or a second caller at the same moment, reads the one end
+        record, because every record is write-once. A launch this leaves unresolved is ended only by a host stop with the proof of
+        ``HostStopSettler``; the ``FamilyBusy`` message says so."""
         try:
             if claim is None:
                 claim = self.store.run_record(run_id, job, "claim")
@@ -1391,12 +1392,13 @@ class Launcher:
             ) from None
 
     def judge_stopped_task(self, claim: Mapping[str, Any]) -> Outcome | None:
-        """The real outcome of a launch whose task ECS shows STOPPED: the end record the task's own run would have written, judged by ``judge`` against the
-        acceptance checks of the claim (``succeeded``, or ``failed`` with its exit code and reason): a task that ended on its own, or was stopped from outside
-        with no cancel request, is never recorded as cancelled, and a passed training must count as passed. A task that did not pass while a durable cancel
-        request exists was stopped by that cancel, so it is recorded as ``cancelled`` with the exit code of a cancel and the request's reason. None when the
-        launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose close was decided: the cancel of
-        ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
+        """The outcome of a launch whose task ECS shows STOPPED, from the result of ``judge`` against the acceptance checks of the claim and from
+        whether a durable cancel request of the launch exists. A task that passed is recorded as ``succeeded``, and the cancel record is not read,
+        so a read failure of it cannot block the success. A task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
+        request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and reason: a task that ended on its
+        own or was stopped from outside is never recorded as cancelled. None when the launch has no task, one that still runs, one that cannot be
+        read (a temporary or a refused read) or one whose close was decided: the cancel of ``auto_settle`` then settles it. The end record is
+        write-once, so a second caller reads this one."""
         run_id, job, attempt = str(claim["run_id"]), str(claim["job"]), int(claim["attempt"])
         events = self.events(run_id, job, attempt)
         if "end" in events:
@@ -1419,9 +1421,10 @@ class Launcher:
         if report.state not in ENDED:
             return None
         outcome, code, reason = self.judge(report, claim["acceptance"])
-        requested = self.store.run_record(run_id, job, "cancel")
-        if outcome != "succeeded" and requested is not None:
-            outcome, code, reason = "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
+        if outcome != "succeeded":  # a passed task never reads the cancel record, so a failed read of it cannot block the success
+            requested = self.store.run_record(run_id, job, "cancel")
+            if requested is not None:
+                outcome, code, reason = "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
         end = self.finalize(claim, attempt, attempt, outcome, code, reason, arn)
         return outcome_of(end)
 

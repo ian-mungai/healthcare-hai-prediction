@@ -83,7 +83,7 @@ from typing import Any, cast
 from unittest import mock
 
 import jinja2
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 from orchestration import graph, training_contract
 from orchestration.ecs_adapter import EcsAdapter, EcsSettings, TaskUnavailable
@@ -3030,10 +3030,15 @@ def an_unresolved_queue_training_keeps_the_queue_slot() -> None:
 def a_stopped_peer_launch_is_judged_and_not_cancelled() -> None:
     """A queue training whose launch task failed on an unreadable task leaves a launch with no end record. When ECS then shows its task stopped, the gate of
     the next queue training judges the task with the acceptance judge and records its real outcome: a passed task is recorded as succeeded, so the research
-    DAG counts it as a passed training, and a failed task as failed. Neither is recorded as cancelled, and the next training launches in both cases."""
+    DAG counts it as a passed training, and a failed task as failed. Neither is recorded as cancelled, and the next training launches in both cases. A passed
+    task never reads the old launch's cancel record, so a read failure of that record neither blocks the success nor fails the next training's launch."""
     contract = importlib.import_module("orchestration.training_contract")
     promotion = importlib.import_module("orchestration.promotion_chain")
-    for label, failing, outcome in (("a passed task", False, "succeeded"), ("a failed task", True, "failed")):
+    for label, failing, outcome, unreadable_cancel in (
+        ("a passed task", False, "succeeded", False),
+        ("a failed task", True, "failed", False),
+        ("a passed task whose cancel record cannot be read", False, "succeeded", True),
+    ):
         rig = Rig()
         first, later = contract.trained_run_id(OTHER_BASE, "m1"), contract.trained_run_id(FEATURES_RUN, "m5")
         rig.stage_runs(first, later)
@@ -3048,8 +3053,16 @@ def a_stopped_peer_launch_is_judged_and_not_cancelled() -> None:
         rig.ecs.hold = False
         containers = [item["name"] for item in rig.ecs.tasks[running]["containers"]]
         rig.ecs.finish(running, {containers[0]: 1} if failing else None)
+
+        def cancel_record_times_out(key: str, run: str = first) -> None:
+            if run in key and key.endswith("cancel.json"):
+                raise ReadTimeoutError(endpoint_url="https://s3.invalid")
+
+        if unreadable_cancel:
+            rig.records.read_hook = cancel_record_times_out
         with world(rig, "training_dag", training_params("m5", later)) as current:
             states = current.run_dag("training_dag.py")
+        rig.records.read_hook = None
         end = rig.end(first, "train_m1")
         require(end is not None and end["outcome"] == outcome, f"{label} was not recorded as {outcome}")
         require(states.get("release_run") == "success", f"m5 did not launch after the gate judged {label}")
