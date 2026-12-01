@@ -68,7 +68,7 @@ variable "openmetadata_bot_token_names" {
 }
 
 variable "openmetadata_memory_mib" {
-  description = "Hard limit and reservation in MiB of each OpenMetadata container, and the fixed JVM heap in MiB of the server and of OpenSearch. These are estimates for a catalog of a few hundred tables, not measurements: replace them after the peak measurement under load (ECS reports task memory, docker stats shows each container). A limit is at least its reservation, the OpenSearch heap is at most half its limit and the server heap at most 60 percent of its limit."
+  description = "Hard limit and reservation in MiB of each OpenMetadata container, and the fixed JVM heap in MiB of the server and of OpenSearch. The limits and heaps are estimates for a catalog of a few hundred tables. The server task reserves 3264 MiB, its Nov 28 2026 peak of 2605 MiB / 0.80 rounded up to 64 MiB (owner B, Nov 30 2026); the split across its containers is not measured. A limit is at least its reservation, the OpenSearch heap is at most half its limit and the server heap at most 60 percent of its limit."
   type = object({
     server    = object({ limit = number, reservation = number, heap_mib = number })
     search    = object({ limit = number, reservation = number, heap_mib = number })
@@ -76,8 +76,8 @@ variable "openmetadata_memory_mib" {
     bootstrap = object({ limit = number, reservation = number })
   })
   default = {
-    server    = { limit = 1792, reservation = 1280, heap_mib = 1024 }
-    search    = { limit = 1792, reservation = 1280, heap_mib = 896 }
+    server    = { limit = 1792, reservation = 1504, heap_mib = 1024 }
+    search    = { limit = 1792, reservation = 1504, heap_mib = 896 }
     migrate   = { limit = 768, reservation = 256 }
     bootstrap = { limit = 512, reservation = 256 }
   }

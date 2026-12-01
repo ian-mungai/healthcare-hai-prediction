@@ -31,7 +31,12 @@
     "drift",
     "promote",
     "serve",
-    "metadata"
+    "metadata",
+    "train_m1",
+    "train_m2",
+    "train_m4",
+    "train_m5",
+    "train_m6"
   ],
   "host_jobs_enabled": true,
   "host_private_ip": "<host_ip>",

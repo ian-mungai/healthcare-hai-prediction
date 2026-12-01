@@ -5,7 +5,7 @@ variables {
   # not set a switch tests it off, so the fixture sets each one explicitly.
   host_jobs_enabled      = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   aws_profile            = "example_project_dev"
   aws_region             = "us-west-2"
   expected_account_id    = "111111111111"
@@ -80,7 +80,7 @@ variables {
   serve_enabled                         = true
 }
 
-# Every job runs as an ECS task on the host (owner decisions of Nov 9 and Nov 11 2026). This plan holds the sixteen host definitions (ten jobs and six model sets) and the publisher. Its resources are
+# Every job runs as an ECS task on the host (owner decisions of Nov 9 and Nov 11 2026). This plan holds the twenty-one host definitions (ten jobs, six model sets and five training families) and the publisher. Its resources are
 # read as plan data by scripts/infrastructure/run_jobs_host_only_e2e.py, which refuses any task definition of the whole plan, child modules included, that is not an
 # EC2 bridge task, and which plants a Fargate task through each way a definition can be written to prove the check catches it.
 run "every_planned_task_definition_is_an_ec2_bridge_task" {
@@ -94,7 +94,7 @@ run "every_planned_task_definition_is_an_ec2_bridge_task" {
     condition = alltrue([
       for task in concat(values(aws_ecs_task_definition.host), aws_ecs_task_definition.publisher_host) :
       toset(task.requires_compatibilities) == toset(["EC2"]) && task.network_mode == "bridge"
-    ]) && length(aws_ecs_task_definition.host) == 16 && length(aws_ecs_task_definition.publisher_host) == 1
-    error_message = "Every planned job definition is an EC2 bridge task: the sixteen host families (ten jobs and six model sets) and the publisher."
+    ]) && length(aws_ecs_task_definition.host) == 21 && length(aws_ecs_task_definition.publisher_host) == 1
+    error_message = "Every planned job definition is an EC2 bridge task: the twenty-one host families (ten jobs, six model sets and five training families) and the publisher."
   }
 }

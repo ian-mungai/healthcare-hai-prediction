@@ -41,6 +41,8 @@ from orchestration.training_contract import (
     MODELS,
     PIPELINE_RUN,
     PROMOTION_MODELS,
+    TRAINING_JOB,
+    TRAINING_SLOTS,
     chain_layer_run,
     chain_parameters_for,
     compose_run_id,
@@ -57,6 +59,7 @@ from orchestration.training_contract import (
     serving_parameters_for,
     stored_record_key,
     trained_run_id,
+    training_family,
 )
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 
@@ -89,7 +92,7 @@ CAPTURE_ROOT = re.compile(rf"raw/|ingestion_test/{INGESTION_RUN_PATTERN}/")
 DEADLINE_VARIABLE = "HAI_DEADLINE_UTC"
 # The job room that a family without reserve takes at task level: the services defaults job_cpu_units and host_job_cap_mib (a case compares them).
 JOB_ROOM_CPU_UNITS = 3072
-JOB_ROOM_MEMORY_MIB = 22128
+JOB_ROOM_MEMORY_MIB = 21616
 GATE = "@gate"
 CHAIN = "chain"
 CHAIN_LAYERS = ("silver", "gold", "features")
@@ -592,6 +595,14 @@ def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             jobs[name] = jobs[need["like"]]
     if set(host["jobs"]) != set(jobs) or not set(host["dags"].values()) <= set(jobs) | {CHAIN}:
         raise LaunchRefused(f"{HOST_FILE.name} names other jobs than {JOBS_FILE.name}")
+    slots = host.get("training_slots")
+    if (
+        not isinstance(slots, dict)
+        or sorted(slots) != sorted(TRAINING_SLOTS)
+        or not all(isinstance(models, list) and models for models in slots.values())
+        or sorted(model for models in slots.values() for model in models) != sorted(MODELS)
+    ):
+        raise LaunchRefused(f"{HOST_FILE.name}: training_slots must put each of {', '.join(MODELS)} in exactly one of the slots {', '.join(TRAINING_SLOTS)}")
     for job, need in host["jobs"].items():
         reserved = (need.get("cpu_units"), need.get("memory_mib"))
         if need.get("reserve"):
@@ -618,10 +629,12 @@ def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return document, host
 
 
-def family_of(steps: Mapping[str, str | None], host: Mapping[str, Any], template: str, dag_id: str) -> str | None:
-    """The host family a step of ``dag_id`` launches in: the job of its template, or the DAG's own family when the host table makes that family like the
-    job (a model set's features DAG launches in its set's family, so six sets run beside each other)."""
+def family_of(steps: Mapping[str, str | None], host: Mapping[str, Any], template: str, dag_id: str, model: str | None = None) -> str | None:
+    """The host family a step of ``dag_id`` launches in: the job of its template, the family of ``model`` for a training step, or the DAG's own family when
+    the host table makes that family like the job (a model set's features DAG launches in its set's family, so six sets run beside each other)."""
     job = steps[template]
+    if job == TRAINING_JOB and model is not None:
+        return training_family(host["jobs"], model)
     family = host["dags"].get(dag_id)
     if job is not None and family not in (None, CHAIN, job) and host["jobs"].get(family, {}).get("like") == job:
         return str(family)
@@ -688,7 +701,7 @@ class Preflight:
     def prepare(self, request: SubmissionRequest) -> JobSpec | None:
         if request.template not in self.steps:
             raise LaunchRefused(f"{request.template} has no ECS job")
-        job = family_of(self.steps, self.host, request.template, request.dag_id)
+        job = family_of(self.steps, self.host, request.template, request.dag_id, (request.training or {}).get("model"))
         if job == GATE:
             self.bind_pipeline(request.template, request.run_id)
             return None

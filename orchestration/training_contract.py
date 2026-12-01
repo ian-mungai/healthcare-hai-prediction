@@ -342,6 +342,24 @@ MODEL_LISTS = {
     "m6": ("m6_fixed_effects",),
 }
 MODELS = tuple(MODEL_LISTS)
+# The ECS job of every training. Each model trains in a host family of its own, so that two trainings can run side by side: m3 (Mixed effects) in the job's own
+# family, which reserves the room it needs, and the others in a family like it (config/orchestration/host_jobs.json).
+TRAINING_JOB = "train"
+# The training DAG launches each model through the launch task of its slot (``training_slots`` of the host table names the models of each): ``choose_slot``
+# picks one, and the first step of the train job joins the launch it made.
+TRAINING_SLOTS = ("alone", "long", "queue")
+CHOOSE_SLOT_TASK = "choose_slot"
+LAUNCH_STEP = "guard"
+
+
+def launch_task(slot: str) -> str:
+    return f"launch_{slot}"
+
+
+def training_family(host_jobs: Mapping[str, Any], model: str) -> str:
+    """The host family that ``model`` trains in: ``train_<model>`` where the host table makes that family like the training job, else the job's own."""
+    family = f"{TRAINING_JOB}_{model}"
+    return family if host_jobs.get(family, {}).get("like") == TRAINING_JOB else TRAINING_JOB
 
 
 def check_model_names(names: Mapping[str, str], models: tuple[str, ...]) -> None:

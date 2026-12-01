@@ -22,12 +22,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from orchestration.training_contract import (
+    CHOOSE_SLOT_TASK,
     FEATURE_DAGS,
+    LAUNCH_STEP,
     MODEL_LABELS,
     MODELS,
     PROMOTION_MODELS,
+    TRAINING_SLOTS,
     TRAINING_STEPS,
     features_dag_display_name,
+    launch_task,
     model_label,
     model_param_schema,
     model_title,
@@ -91,6 +95,10 @@ COLLAPSED_UPSTREAM = {
 PIPELINE_CHAINS = {
     "training_dag": TRAINING_STEPS,
 }
+# The pipeline chains whose job is launched by one of several launch tasks: ``choose_slot`` follows the step before the join step, each launch task follows
+# the choice only, and the join step follows the launch tasks and runs when the chosen one succeeded.
+SLOT_LAUNCHES = {"training_dag": (LAUNCH_STEP, tuple(launch_task(slot) for slot in TRAINING_SLOTS))}
+JOIN_RULE = "none_failed_min_one_success"
 # The pipeline chains that start another DAG after their release: a task that builds the request, then the trigger, which is the only leaf.
 CHAIN_TRIGGERS = {"training_dag": ("research_request", "trigger_research")}
 # The pipeline chains that also start the catalog after their release: one more leaf, directly behind the release, that nothing follows.
@@ -125,12 +133,19 @@ def requirements(dag_id: str) -> tuple[dict[str, frozenset[str]], dict[str, str]
     chain = PIPELINE_CHAINS[dag_id]
     upstream = {chain[0]: frozenset(), **{name: frozenset({chain[index - 1]}) for index, name in enumerate(chain) if index}}
     upstream.update({"catalog_release": frozenset(chain), "final_gate": frozenset((*chain, "catalog_release")), "release_run": frozenset({"final_gate"})})
+    rules = {name: "all_done" for name in ("catalog_release", "final_gate", "release_run")}
+    if dag_id in SLOT_LAUNCHES:
+        joined, launches = SLOT_LAUNCHES[dag_id]
+        upstream[CHOOSE_SLOT_TASK] = upstream[joined]
+        upstream.update(dict.fromkeys(launches, frozenset({CHOOSE_SLOT_TASK})))
+        upstream[joined] = frozenset(launches)
+        rules[joined] = JOIN_RULE
     if dag_id in CHAIN_TRIGGERS:
         request, trigger = CHAIN_TRIGGERS[dag_id]
         upstream.update({request: frozenset({"release_run"}), trigger: frozenset({request})})
     if dag_id in CHAIN_STARTS:
         upstream[CHAIN_STARTS[dag_id]] = frozenset({"release_run"})
-    return upstream, {name: "all_done" for name in ("catalog_release", "final_gate", "release_run")}
+    return upstream, rules
 
 
 @dataclass(frozen=True)

@@ -330,9 +330,9 @@ variable "host_usable_memory_mib" {
 }
 
 variable "host_job_cap_mib" {
-  description = "The host job cap in MiB: the memory one host job gets (one host job runs at a time). The stack renders it into every Airflow container as HAI_LAUNCH_HOST_JOB_CAP_MIB, which the launch preflight reads at every host launch (a missing or invalid value refuses the launch), and hands it to the jobs stack as the job memory (output host_job_memory_mib) and in the capacity binding. It must fit the room the services leave: the usable memory less host_system_reserve_mib and the always-on service reservations (output host_job_memory_mib refuses a larger cap). The default is the largest cap that fits with every service on, the optional ones included (the Evidently UI, the Prometheus history shipper and restore, the Postgres backup and restore and the MLflow user task): they reserve 8592 MiB on a 32768 MiB host, so 32768 - 2048 - 8592 = 22128 MiB. The services of the committed defaults alone reserve 8080 MiB and would leave 22640 MiB. A change of the cap is a host job cap change: it starts with the reviewed jobs inputs and their SHA-256 (--jobs-inputs and --jobs-sha256 of terraform.sh --keep-launch-hold) and ends with services_apply finish after the jobs apply. The authoritative procedure is the docstring of scripts/infrastructure/services_apply.py."
+  description = "The host job cap in MiB: the memory of a host job that takes the whole job room (a family with its own row in config/orchestration/host_jobs.json reserves less, so several can share it). The stack renders it into every Airflow container as HAI_LAUNCH_HOST_JOB_CAP_MIB, which the launch preflight reads at every host launch (a missing or invalid value refuses the launch), and hands it to the jobs stack as the job memory (output host_job_memory_mib) and in the capacity binding. It must fit the room the services leave: the usable memory less host_system_reserve_mib and the always-on service reservations (output host_job_memory_mib refuses a larger cap). The default is the largest cap that fits with every service on, the optional ones included (the Evidently UI, the Prometheus history shipper and restore, the Postgres backup and restore and the MLflow user task): they reserve 9104 MiB on a 32768 MiB host, so 32768 - 2048 - 9104 = 21616 MiB. The services of the committed defaults alone reserve 8576 MiB and would leave 22144 MiB. A change of the cap is a host job cap change: it starts with the reviewed jobs inputs and their SHA-256 (--jobs-inputs and --jobs-sha256 of terraform.sh --keep-launch-hold) and ends with services_apply finish after the jobs apply. The authoritative procedure is the docstring of scripts/infrastructure/services_apply.py."
   type        = number
-  default     = 22128
+  default     = 21616
   nullable    = false
 
   validation {
@@ -545,7 +545,7 @@ variable "alerts_topic_arn" {
 }
 
 variable "monitoring_memory_mib" {
-  description = "Hard limit and reservation in MiB of each monitoring container. The reservations sum to 464 MiB (Prometheus, Grafana, the StatsD exporter and the preparation container 304, the Pushgateway 32, the host state exporter 56 and the Redis, Postgres and node exporters 24 each, owner decisions of Nov 17 2026), which makes the job cap at most 22640 MiB with every service on. These are estimates, not measurements: replace them after the chain run shows the real peak (ECS reports task memory, and docker stats shows each container). Each limit must be at least 128 MiB for Prometheus and Grafana, 64 MiB for the host state exporter and the three exporters, and 32 MiB for the StatsD exporter and the Pushgateway, and at least its reservation."
+  description = "Hard limit and reservation in MiB of each monitoring container. The reservations sum to 640 MiB, the task's Nov 28 2026 peak of 466 MiB / 0.80 rounded up to 64 MiB (owner B, Nov 30 2026): Prometheus and Grafana 216 each, the StatsD exporter and the Pushgateway 32 each, the host state exporter 56, the Redis, Postgres and node exporters 24 each and the preparation container 16. The split across the containers is not measured (ECS reports task memory, and docker stats shows each container). Each limit must be at least 128 MiB for Prometheus and Grafana, 64 MiB for the host state exporter and the three exporters, and 32 MiB for the StatsD exporter and the Pushgateway, and at least its reservation."
   type = object({
     prometheus          = object({ limit = number, reservation = number })
     grafana             = object({ limit = number, reservation = number })
@@ -557,8 +557,8 @@ variable "monitoring_memory_mib" {
     node_exporter       = object({ limit = number, reservation = number })
   })
   default = {
-    prometheus          = { limit = 256, reservation = 128 }
-    grafana             = { limit = 256, reservation = 128 }
+    prometheus          = { limit = 256, reservation = 216 }
+    grafana             = { limit = 256, reservation = 216 }
     statsd_exporter     = { limit = 64, reservation = 32 }
     pushgateway         = { limit = 96, reservation = 32 }
     host_state_exporter = { limit = 128, reservation = 56 }

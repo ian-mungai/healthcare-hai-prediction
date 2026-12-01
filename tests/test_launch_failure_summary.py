@@ -511,7 +511,7 @@ def test_a_training_run_that_fitted_nothing_is_recorded_as_a_failed_launch_with_
     check(stored_end["failure"]["facts"] == {"exit_code": 1}, f"no number but the exit code: {stored_end['failure']}")
     expected = "phase train failed in container train: no requested type was fitted; HAI_1 is not estimable"
     check(outcome.failure == expected, f"the message names the reason and the status of the type: {outcome.failure!r}")
-    check(not promotion_chain.trained(launcher.store, RUN), "the promotion chain counts the failed launch as a passed training run")
+    check(not promotion_chain.trained(launcher.store, RUN, "train"), "the promotion chain counts the failed launch as a passed training run")
 
 
 def test_a_training_run_that_fitted_a_type_is_recorded_as_a_passed_launch() -> None:
@@ -521,4 +521,4 @@ def test_a_training_run_that_fitted_a_type_is_recorded_as_a_passed_launch() -> N
         {"prepare": 0, "extract": 0, "train": 0}, ['{"outcome": "partly_fitted", "unfitted": {"HAI_2": {"status": "not_estimable"}}}']
     )
     outcome = launcher.conclude(launch)
-    check(outcome.outcome == "succeeded" and promotion_chain.trained(launcher.store, RUN), f"a run with a fitted type: {outcome}")
+    check(outcome.outcome == "succeeded" and promotion_chain.trained(launcher.store, RUN, "train"), f"a run with a fitted type: {outcome}")

@@ -2,9 +2,10 @@
 
 A DAG of one job is one chain of four tasks (``build_job_chain``): ``preflight`` (the gates, no launch), ``job`` (the one ECS task of the job, in the
 launch pool), ``evidence`` (the durable launch record says the job and its acceptance checks passed) and ``gate`` (runs after a failure too, fails the DAG
-run unless the three passed and carries the asset event). The features and training DAGs still have one task per step (``build_tasks``): ``run_step`` runs
+run unless the three passed and carries the asset event). The training DAG still has one task per step (``build_tasks``): ``run_step`` runs
 a task's fixed template through ``orchestration/airflow_steps.py``, where a job step launches or joins its job's one ECS task and a control step (acquire,
-seal, release, the gates) launches nothing.
+seal, release, the gates) launches nothing. The training job is launched by the launch task of the run's slot, which alone takes the host pool, so two
+trainings run side by side (``build_slot_launches``).
 There is no other path: the DAGs hold no broker client.
 """
 
@@ -31,22 +32,28 @@ from airflow.sdk import Asset, TriggerRule, get_current_context, task
 from orchestration.ingestion_schedule import RETRY_KIND, pipeline_after_retry, resolve_kind, resolve_retry, resolve_run_id, retry_run_id
 from orchestration.interface import SubmissionRequest
 from orchestration.training_contract import (
+    CHOOSE_SLOT_TASK,
     DAG_PARAM_DEFAULTS,
     DAGS,
     FEATURE_DAGS,
     LAUNCH_LANES,
+    LAUNCH_STEP,
     MODELS,
     PIPELINE_DAG,
     PROMOTION_MODELS,
+    TRAINING_SLOTS,
     drift_attempt_of,
+    launch_task,
     metadata_run_for_base,
     model_drift_run_id,
     model_features_run_id,
+    model_label,
     model_training_run_id,
     parameters_for,
     research_dag_run_id,
     route_run_conf,
     serving_parameters_for,
+    training_family,
 )
 
 LOG = logging.getLogger(__name__)
@@ -523,13 +530,13 @@ def whole_setting(name: str) -> int:
 
 
 def host_row(family: str | None) -> dict[str, Any]:
-    """The row of ``family`` in the host table (an empty row for ``None``, as the steps of the other DAGs name no family)."""
+    """The row of ``family`` in the host table (an empty row for ``None``, a step of a DAG with no family of its own)."""
     return json.loads(HOST_TABLE.read_text())["jobs"][family] if family is not None else {}
 
 
 def pool_slots_of(family: str | None) -> int:
-    """The pool slots of a job in ``family``: all of them for a family that reserves the whole job room (``None`` too, as the steps of the other DAGs
-    do), so such a job runs alone; the larger of its CPU slots and its memory slots for a family that reserves its own size, so several run together
+    """The pool slots of a job in ``family``: all of them for a family that reserves the whole job room (``None`` too, a job whose DAG names no family),
+    so such a job runs alone; the larger of its CPU slots and its memory slots for a family that reserves its own size, so several run together
     (``config/orchestration/host_jobs.json``). A deployment that sets no slot count has the one-slot pool: one slot each."""
     if POOL_SLOTS_SETTING not in os.environ:
         return 1
@@ -540,6 +547,23 @@ def pool_slots_of(family: str | None) -> int:
     by_cpu = math.ceil(int(need["cpu_units"]) / whole_setting(POOL_SLOT_CPU_SETTING))
     by_memory = math.ceil(int(need["memory_mib"]) * slots / whole_setting(JOB_CAP_SETTING))
     return min(slots, max(by_cpu, by_memory))
+
+
+def training_slots() -> dict[str, list[str]]:
+    """The models of each training slot, from the host table."""
+    return json.loads(HOST_TABLE.read_text())["training_slots"]
+
+
+def launch_settings(slot: str) -> dict[str, Any]:
+    """The task settings of a slot's launch task: the host pool, one running instance across runs (so two trainings of one family never meet and the queue slot
+    runs its models one after another) and, where the deployment sets a slot count, the most slots a family of the slot takes, also as its priority weight, so
+    that the scheduler starts m3 (Mixed effects), which takes every slot, before m4 (Gradient boosting) and m4 before the others."""
+    settings: dict[str, Any] = {"pool": launch_pool(), "max_active_tis_per_dag": 1}
+    if POOL_SLOTS_SETTING in os.environ:
+        jobs = json.loads(HOST_TABLE.read_text())["jobs"]
+        weight = max(pool_slots_of(training_family(jobs, model)) for model in training_slots()[slot])
+        settings |= {"pool_slots": weight, "priority_weight": weight}
+    return settings
 
 
 def pool_settings(family: str | None = None) -> dict[str, Any]:
@@ -846,21 +870,59 @@ def task_states(task_ids: tuple[str, ...]) -> dict[str, str | None]:
     return {name: states.get(name) for name in task_ids}
 
 
+def build_slot_launches(step: str) -> tuple[Any, list[Any]]:
+    """Create ``choose_slot``, which picks the launch task of the run's model, and one launch task for each training slot, which runs the job's launch step in
+    the host pool. Return the choice and the launch tasks."""
+    from airflow.providers.standard.operators.python import BranchPythonOperator  # imported here: only the training DAG branches
+
+    def choose_slot() -> str:
+        model = get_current_context()["params"]["model"]
+        return next(launch_task(slot) for slot, models in training_slots().items() if model in models)
+
+    choice = BranchPythonOperator(task_id=CHOOSE_SLOT_TASK, python_callable=choose_slot, retries=0, execution_timeout=CHECK_TIMEOUT)
+
+    def launch(slot: str) -> Any:
+        shown = f"Launch slot {slot}: {', '.join(model_label(model) for model in training_slots()[slot])}"
+
+        @task(task_id=launch_task(slot), task_display_name=shown, retries=0, execution_timeout=STEP_TIMEOUT, **launch_settings(slot))
+        def run() -> str:
+            return run_step(step)
+
+        return run().operator
+
+    launches = [launch(slot) for slot in TRAINING_SLOTS]
+    for node in launches:
+        choice >> node
+    return choice, launches
+
+
 def build_tasks(work_steps: tuple[str, ...], family: str) -> Any:
-    """Create an ordered work chain, an always-run catalog release and a failure-preserving release leaf, and return the release operator."""
+    """Create the training work chain, an always-run catalog release and a failure-preserving release leaf, and return the release operator. The job of the
+    chain is launched by the launch task of the run's slot (``build_slot_launches``), which alone takes the host pool; the job's first step and its later
+    steps join that launch, so they launch nothing and hold no host slot."""
 
     def step(name: str, rule: TriggerRule = TriggerRule.ALL_SUCCESS) -> Any:
         outlets = [Asset(ASSETS[name])] if name in ASSETS else []
 
-        @task(task_id=name, trigger_rule=rule, retries=0, execution_timeout=STEP_TIMEOUT, outlets=outlets, **pool_settings())
+        @task(task_id=name, trigger_rule=rule, retries=0, execution_timeout=STEP_TIMEOUT, outlets=outlets)
         def run() -> str:
             return run_step(name)
 
         return run().operator
 
-    work = [step(name) for name in work_steps]
-    for before, after in zip(work, work[1:], strict=False):
-        before >> after
+    work: list[Any] = []
+    for name in work_steps:
+        if name != LAUNCH_STEP:
+            node = step(name)
+            if work:
+                work[-1] >> node
+        else:
+            choice, launches = build_slot_launches(name)
+            work[-1] >> choice
+            node = step(name, TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS)
+            for launched in launches:
+                launched >> node
+        work.append(node)
     catalog_release = step("catalog_release", TriggerRule.ALL_DONE)
     for operation in work:
         operation >> catalog_release

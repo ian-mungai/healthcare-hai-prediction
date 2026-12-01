@@ -11,7 +11,7 @@ locals {
       readonlyRootFilesystem = true
       # Measured peak 1869 MiB in the first 90 s with basic auth on, Nov 5 2026. Keep this limit until a fresh measurement supports a change.
       memory            = 2560
-      memoryReservation = 2048
+      memoryReservation = 576
       stopTimeout       = 60
       entryPoint        = ["python", "-I", "/opt/mlflow/start_server.py"]
       # While monitoring is on, MLflow also writes its own request counters (prometheus-flask-exporter, in the rebuilt image) to a folder in /tmp, which is a

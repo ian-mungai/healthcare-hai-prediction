@@ -36,7 +36,7 @@ variables {
   prometheus_history_task_role_arn = "arn:aws:iam::111111111111:role/example-prometheus-history"
   prometheus_restore_task_role_arn = "arn:aws:iam::111111111111:role/example-prometheus-restore"
   prometheus_history_bucket_name   = "example-project-data-dev"
-  host_job_cap_mib                 = 22592
+  host_job_cap_mib                 = 22080
 
   log_group_names = {
     postgres     = "/example/postgres"
@@ -113,10 +113,10 @@ run "the_history_service_is_the_shipper_with_its_own_role_and_a_read_only_data_m
       && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].entryPoint == ["python"]
       && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].command == ["-m", "monitoring.prometheus_history", "ship", "--data-dir", "/prometheus", "--interval", "300"]
       && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].memory == 128
-      && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].memoryReservation == 48
+      && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].memoryReservation == 64
       && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"]
     )
-    error_message = "The shipper runs the reviewed module as the Prometheus user on a read-only root file system with no capability, every 300 seconds, 48 MiB reserved and 128 MiB at most."
+    error_message = "The shipper runs the reviewed module as the Prometheus user on a read-only root file system with no capability, every 300 seconds, 64 MiB reserved and 128 MiB at most."
   }
 
   assert {
@@ -193,20 +193,20 @@ run "prometheus_keeps_only_two_hour_blocks_so_a_finished_block_is_never_rewritte
   }
 }
 
-run "the_shipper_reserves_48_mib_so_the_cap_is_at_most_22592" {
+run "the_shipper_reserves_64_mib_so_the_cap_is_at_most_22080" {
   command = plan
 
   assert {
-    condition     = output.reserved_memory_mib == 8128 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib == 32768
-    error_message = "The reservations are 8128 MiB with the shipper, and the cap of 22592 MiB plus them plus the 2048 MiB reserve fills the 32768 MiB host exactly."
+    condition     = output.reserved_memory_mib == 8640 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib == 32768
+    error_message = "The reservations are 8640 MiB with the shipper, and the cap of 22080 MiB plus them plus the 2048 MiB reserve fills the 32768 MiB host exactly."
   }
 }
 
-run "a_cap_of_22593_is_refused_with_the_shipper" {
+run "a_cap_of_22081_is_refused_with_the_shipper" {
   command = plan
 
   variables {
-    host_job_cap_mib = 22593
+    host_job_cap_mib = 22081
   }
 
   expect_failures = [output.host_job_memory_mib]
@@ -216,7 +216,7 @@ run "the_cap_of_the_stack_without_history_is_refused_with_it" {
   command = plan
 
   variables {
-    host_job_cap_mib = 22640
+    host_job_cap_mib = 22144
   }
 
   expect_failures = [output.host_job_memory_mib]
@@ -229,17 +229,17 @@ run "without_the_roles_there_is_no_shipper_no_restore_and_prometheus_keeps_its_f
     prometheus_history_task_role_arn = null
     prometheus_restore_task_role_arn = null
     prometheus_history_bucket_name   = null
-    host_job_cap_mib                 = 22640
+    host_job_cap_mib                 = 22144
   }
 
   assert {
     condition = (
       !contains(keys(aws_ecs_task_definition.service), "prometheus_history")
       && !contains(keys(aws_ecs_task_definition.one_shot), "prometheus_restore")
-      && output.reserved_memory_mib == 8080
+      && output.reserved_memory_mib == 8576
       && !contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[1].command, "--storage.tsdb.min-block-duration=2h")
     )
-    error_message = "With no role the stack is the stack of before: no service, no one-shot, 8080 MiB reserved and the default block durations."
+    error_message = "With no role the stack is the stack of before: no service, no one-shot, 8576 MiB reserved and the default block durations."
   }
 }
 
@@ -289,7 +289,7 @@ run "history_needs_monitoring" {
   variables {
     monitoring_enabled = false
     alerts_topic_arn   = null
-    host_job_cap_mib   = 22128
+    host_job_cap_mib   = 21616
   }
 
   expect_failures = [var.prometheus_history_task_role_arn]

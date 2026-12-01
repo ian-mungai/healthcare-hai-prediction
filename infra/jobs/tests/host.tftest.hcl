@@ -7,7 +7,7 @@ variables {
   host_jobs_enabled      = false
   publisher_job_enabled  = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   aws_profile            = "example_project_dev"
   aws_region             = "us-west-2"
   expected_account_id    = "111111111111"
@@ -97,7 +97,7 @@ run "flag_off" {
   }
 }
 
-run "flag_on_plans_the_ten_host_definitions_and_the_six_model_sets" {
+run "flag_on_plans_the_ten_host_definitions_the_six_model_sets_and_the_training_families" {
   command = plan
 
   variables {
@@ -107,9 +107,9 @@ run "flag_on_plans_the_ten_host_definitions_and_the_six_model_sets" {
   assert {
     condition = toset(keys(aws_ecs_task_definition.host)) == toset([
       "silver", "gold", "features", "bronze", "bronze_stage", "train", "drift", "promote", "serve", "metadata",
-      "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6"
+      "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"
     ])
-    error_message = "The flag plans exactly one host definition for each of the ten families (the bronze stage job is the tenth) and for each of the six model sets, which are families of their own."
+    error_message = "The flag plans exactly one host definition for each of the ten families (the bronze stage job is the tenth), for each of the six model sets and for the five training families beside train (m3 trains in train), which are families of their own."
   }
 
   assert {
@@ -123,12 +123,12 @@ run "flag_on_plans_the_ten_host_definitions_and_the_six_model_sets" {
 
   assert {
     condition = alltrue([for family, size in {
-      silver   = [3072, 23552], gold = [3072, 23552], features = [3072, 23552], bronze = [3072, 23552], train = [3072, 23552],
-      metadata = [1024, 2048], bronze_stage = [512, 2048], drift = [2048, 8192], promote = [1024, 4096], serve = [1024, 4096]
+      silver   = [3072, 23552], gold = [3072, 23552], features = [3072, 23552], bronze = [3072, 23552], train = [3072, 21120],
+      metadata = [1024, 1472], bronze_stage = [512, 2048], drift = [2048, 1152], promote = [1024, 4096], serve = [1024, 192]
       } : (
       aws_ecs_task_definition.host[family].cpu == tostring(size[0]) && aws_ecs_task_definition.host[family].memory == tostring(size[1])
     )])
-    error_message = "Every host job gets the 3072 CPU units and the memory the services stack leaves for one job (host_job_memory_mib), whatever the job."
+    error_message = "A whole-room job gets the 3072 CPU units and the memory the services stack leaves for one job (host_job_memory_mib); a family with its own row (m3 trains in train) reserves that row."
   }
 
   assert {
@@ -303,13 +303,13 @@ run "every_host_job_gets_the_computed_cap" {
 
   variables {
     host_jobs_enabled     = true
-    host_job_memory_mib   = 20480
-    host_capacity_binding = "job_memory_mib=20480 usable_memory_mib=27648 system_reserve_mib=2048 service_reservations_mib=5120"
+    host_job_memory_mib   = 21504
+    host_capacity_binding = "job_memory_mib=21504 usable_memory_mib=28672 system_reserve_mib=2048 service_reservations_mib=5120"
   }
 
   assert {
     condition = alltrue([for family in ["silver", "gold", "features"] : (
-      aws_ecs_task_definition.host[family].cpu == "3072" && aws_ecs_task_definition.host[family].memory == "20480"
+      aws_ecs_task_definition.host[family].cpu == "3072" && aws_ecs_task_definition.host[family].memory == "21504"
     )])
     error_message = "A host job's size comes from the host room, not from a size of its own: one job runs at a time and its engines derive their limits from the task."
   }
@@ -378,12 +378,12 @@ run "a_job_memory_below_the_room_is_accepted" {
   # The services cap host_job_cap_mib may be lower than the room it must fit (Nov 11 2026): every host job gets the cap.
   variables {
     host_jobs_enabled     = true
-    host_job_memory_mib   = 20480
-    host_capacity_binding = "job_memory_mib=20480 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
+    host_job_memory_mib   = 21504
+    host_capacity_binding = "job_memory_mib=21504 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
   }
 
   assert {
-    condition     = aws_ecs_task_definition.host["silver"].memory == "20480"
+    condition     = aws_ecs_task_definition.host["silver"].memory == "21504"
     error_message = "A host job gets the cap even when the room is larger."
   }
 }
@@ -420,14 +420,14 @@ run "run_task_and_dispatch_contract" {
   assert {
     condition = alltrue([for family, task in output.host_run_tasks : (
       task.task_definition == "example_project_dev_job_${family}_host" && task.capacity_provider == "example_project_host_dev" && task.network_mode == "bridge" &&
-      task.propagate_tags == "TASK_DEFINITION" && task.network == merge(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs, jsondecode(file("${path.module}/../../config/orchestration/direct_jobs.json")).jobs)[startswith(family, "features_m") ? "features" : family].network
+      task.propagate_tags == "TASK_DEFINITION" && task.network == merge(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs, jsondecode(file("${path.module}/../../config/orchestration/direct_jobs.json")).jobs)[startswith(family, "features_m") ? "features" : (startswith(family, "train_m") ? "train" : family)].network
     )])
     error_message = "Every host run-task entry names its _host definition, the host capacity provider, bridge mode and the network class of the job table."
   }
 
   assert {
     condition = (
-      toset(keys(output.host_run_tasks)) == setunion(toset(keys(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs)), toset(["bronze_stage", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6"])) &&
+      toset(keys(output.host_run_tasks)) == setunion(toset(keys(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs)), toset(["bronze_stage", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"])) &&
       alltrue([for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] :
         output.host_run_tasks[family].container_environment == jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs[family].containers
       ]) &&
@@ -480,7 +480,8 @@ run "host_definitions_pass_the_secret_flow_check" {
       "host_silver/pin", "host_silver/build", "host_silver/verify", "host_silver/publish", "host_gold/pin", "host_gold/publish", "host_gold/maintain", "host_features/pin",
       "host_features/publish", "host_features/feast", "host_bronze/load", "host_train/extract", "host_train/train", "host_drift/baseline", "host_drift/current",
       "host_promote/promote", "host_serve/serve", "host_metadata/ingest"
-    ], flatten([for set in ["m1", "m2", "m3", "m4", "m5", "m6"] : ["host_features_${set}/pin", "host_features_${set}/publish", "host_features_${set}/feast"]])))
+      ], flatten([for set in ["m1", "m2", "m3", "m4", "m5", "m6"] : ["host_features_${set}/pin", "host_features_${set}/publish", "host_features_${set}/feast"]]),
+    flatten([for model in ["m1", "m2", "m4", "m5", "m6"] : ["host_train_${model}/extract", "host_train_${model}/train"]])))
     error_message = "The containers that receive a secret are the ones that receive a secret, and the flow check follows each of them."
   }
 }
@@ -641,9 +642,9 @@ run "the_metadata_job_is_one_ingestion_client_of_the_persistent_catalog" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["metadata"].memory == "2048" && aws_ecs_task_definition.host["metadata"].cpu == "1024"
+      aws_ecs_task_definition.host["metadata"].memory == "1472" && aws_ecs_task_definition.host["metadata"].cpu == "1024"
     )
-    error_message = "The metadata job keeps its own size, 1024 CPU units and 2048 MiB (its row in config/orchestration/host_jobs.json), so it shares the host with other jobs."
+    error_message = "The metadata job keeps its own size, 1024 CPU units and 1472 MiB (its row in config/orchestration/host_jobs.json), so it shares the host with other jobs."
   }
 }
 
@@ -1015,23 +1016,23 @@ run "model_sets_reserve_their_own_size_and_every_other_family_the_job_room" {
 
   assert {
     condition = alltrue([for set, size in {
-      m1 = [512, 4096], m3 = [512, 4096], m5 = [512, 4096], m6 = [512, 4096], m2 = [1024, 13312], m4 = [1024, 13312]
+      m1 = [512, 4096], m3 = [512, 4096], m5 = [512, 4096], m6 = [512, 4096], m2 = [1024, 11264], m4 = [1024, 11264]
       } : (
       aws_ecs_task_definition.host["features_${set}"].cpu == tostring(size[0]) && aws_ecs_task_definition.host["features_${set}"].memory == tostring(size[1])
     )])
-    error_message = "A model set reserves the size its measured peak asks for: 512 units and 4096 MiB (m1, m3, m5, m6) or 1024 units and 13312 MiB (m2, m4), each peak at most 70% of the reservation."
+    error_message = "A model set reserves 512 units and 4096 MiB (m1, m3, m5, m6; the engine floor of a features phase beside its guard) or 1024 units and 11264 MiB (m2, m4; their peak / 0.80 rounded up to 64 MiB, owner B, Nov 30 2026)."
   }
 
   assert {
-    condition = alltrue([for family in ["silver", "gold", "features", "bronze", "train"] : (
+    condition = alltrue([for family in ["silver", "gold", "features", "bronze"] : (
       aws_ecs_task_definition.host[family].cpu == "3072" && aws_ecs_task_definition.host[family].memory == tostring(var.host_job_memory_mib)
     )])
-    error_message = "Silver, gold, the features base build, bronze and train still reserve the whole job room."
+    error_message = "Silver, gold, the features base build and bronze still reserve the whole job room."
   }
 
   assert {
-    condition     = sum([for set in ["m1", "m2", "m3"] : tonumber(aws_ecs_task_definition.host["features_${set}"].cpu)]) <= 3072 && sum([for set in ["m1", "m2", "m3"] : tonumber(aws_ecs_task_definition.host["features_${set}"].memory)]) <= 22128
-    error_message = "A first wave of one large set and two small ones must fit the 3072 CPU units and the 22128 MiB job cap of the services default (one large set and three small ones need 25600 MiB and no longer fit)."
+    condition     = sum([for set in ["m1", "m2", "m3"] : tonumber(aws_ecs_task_definition.host["features_${set}"].cpu)]) <= 3072 && sum([for set in ["m1", "m2", "m3"] : tonumber(aws_ecs_task_definition.host["features_${set}"].memory)]) <= 21616
+    error_message = "A first wave of one large set and two small ones must fit the 3072 CPU units and the 21616 MiB job cap of the services default."
   }
 
   assert {
@@ -1053,7 +1054,7 @@ run "model_sets_reserve_their_own_size_and_every_other_family_the_job_room" {
   }
 
   assert {
-    condition     = output.host_dispatch_contract.family_cpu_units["features_m2"] == 1024 && output.host_dispatch_contract.family_cpu_units["features_m1"] == 512 && output.host_dispatch_contract.family_cpu_units["silver"] == 3072 && output.host_dispatch_contract.family_memory_mib["features_m2"] == 13312
+    condition     = output.host_dispatch_contract.family_cpu_units["features_m2"] == 1024 && output.host_dispatch_contract.family_cpu_units["features_m1"] == 512 && output.host_dispatch_contract.family_cpu_units["silver"] == 3072 && output.host_dispatch_contract.family_memory_mib["features_m2"] == 11264
     error_message = "The dispatch contract names each family's own reservation."
   }
 }
@@ -1076,9 +1077,9 @@ run "the_smaller_jobs_keep_their_own_size_and_binding" {
 
   assert {
     condition = alltrue([for pair in [["drift", "metadata"], ["drift", "features_m2"]] : (
-      sum([for family in pair : tonumber(aws_ecs_task_definition.host[family].cpu)]) <= 3072 && sum([for family in pair : tonumber(aws_ecs_task_definition.host[family].memory)]) <= 22128
+      sum([for family in pair : tonumber(aws_ecs_task_definition.host[family].cpu)]) <= 3072 && sum([for family in pair : tonumber(aws_ecs_task_definition.host[family].memory)]) <= 21616
     )])
-    error_message = "Drift fits beside metadata (3,072 CPU units, 10,240 MiB) and beside a large model set (3,072 CPU units, 21,504 MiB) within the 3,072 CPU units and the 22,128 MiB job cap of the services default, so different tests can share the host. A third family beside drift and metadata needs more than 3,072 CPU units."
+    error_message = "Drift fits beside metadata (3,072 CPU units, 2,624 MiB) and beside a large model set (3,072 CPU units, 12,416 MiB) within the 3,072 CPU units and the 21,616 MiB job cap of the services default, so different tests can share the host. A third family beside drift and metadata needs more than 3,072 CPU units."
   }
 }
 
@@ -1091,7 +1092,56 @@ run "a_model_set_may_not_reserve_more_than_the_job_room" {
     host_capacity_binding = "job_memory_mib=8192 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
   }
 
-  expect_failures = [aws_ecs_task_definition.host["features_m2"], aws_ecs_task_definition.host["features_m4"]]
+  expect_failures = [aws_ecs_task_definition.host["features_m2"], aws_ecs_task_definition.host["features_m4"], aws_ecs_task_definition.host["train"]]
+}
+
+run "the_training_families_reserve_their_slot_sizes" {
+  command = plan
+
+  variables {
+    host_jobs_enabled = true
+  }
+
+  assert {
+    condition = alltrue([for family, size in {
+      train = [3072, 21120], train_m1 = [1024, 6528], train_m2 = [1024, 6528], train_m4 = [2048, 6528], train_m5 = [1024, 6528], train_m6 = [1024, 6528]
+      } : (
+      aws_ecs_task_definition.host[family].cpu == tostring(size[0]) && aws_ecs_task_definition.host[family].memory == tostring(size[1]) &&
+      aws_ecs_task_definition.host[family].cpu == tostring(jsondecode(file("${path.module}/../../config/orchestration/host_jobs.json")).jobs[family].cpu_units) &&
+      aws_ecs_task_definition.host[family].memory == tostring(jsondecode(file("${path.module}/../../config/orchestration/host_jobs.json")).jobs[family].memory_mib) &&
+      jsondecode(output.host_container_definitions[family])[0].dockerLabels == { "hai.host_capacity" = "job_memory_mib=${size[1]} usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120" } &&
+      [for container in jsondecode(output.host_container_definitions[family]) : container.name] == [for container in jsondecode(output.host_container_definitions["train"]) : container.name] &&
+      aws_ecs_task_definition.host[family].task_role_arn == aws_ecs_task_definition.host["train"].task_role_arn &&
+      output.host_run_tasks[family].network == "training"
+    )])
+    error_message = "Each training family reserves its row of config/orchestration/host_jobs.json (m3 trains in train with the room it needs; m4 takes 2048 of the 3072 CPU units), carries the binding with that job memory and runs the training containers, role and network."
+  }
+
+  assert {
+    condition = (
+      tonumber(aws_ecs_task_definition.host["train_m4"].cpu) + tonumber(aws_ecs_task_definition.host["train_m1"].cpu) <= 3072 &&
+      tonumber(aws_ecs_task_definition.host["train_m4"].memory) + tonumber(aws_ecs_task_definition.host["train_m2"].memory) <= 21616 &&
+      tonumber(aws_ecs_task_definition.host["train"].memory) <= 21616 &&
+      tonumber(aws_ecs_task_definition.host["train"].memory) + tonumber(aws_ecs_task_definition.host["serve"].memory) + tonumber(aws_ecs_task_definition.host["promote"].memory) > 21616
+    )
+    error_message = "m4 and one other training fit the job room together, and m3 takes the room it needs."
+  }
+
+  assert {
+    condition     = length(distinct([for family in ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] : output.host_run_tasks[family].scratch["workspace"]])) == 6
+    error_message = "Each training family has its own scratch folder, so one training wipes nothing of another that runs beside it."
+  }
+}
+
+run "a_training_family_needs_the_train_family" {
+  command = plan
+
+  variables {
+    host_jobs_enabled = true
+    host_jobs         = ["train_m4"]
+  }
+
+  expect_failures = [var.host_jobs]
 }
 
 run "a_model_set_needs_the_features_family" {
@@ -1117,11 +1167,11 @@ run "every_host_container_pushes_its_metrics_to_the_pushgateway_with_its_family_
       for family, definition in aws_ecs_task_definition.host : [
         for container in jsondecode(definition.container_definitions) : (
           contains(container.environment, { name = "PUSHGATEWAY_URL", value = "http://10.0.1.20:9091" })
-          && contains(container.environment, { name = "HAI_JOB", value = startswith(family, "features_m") ? "features" : (family == "bronze_stage" ? "bronze" : family) })
+          && contains(container.environment, { name = "HAI_JOB", value = startswith(family, "features_m") ? "features" : (startswith(family, "train_m") ? "train" : (family == "bronze_stage" ? "bronze" : family)) })
         )
       ]
     ]))
-    error_message = "Every container of every host family gets the Pushgateway address on the host private IP (port 9091) and its job family name, which a model set family takes from the features family. The job code pushes its own metrics there."
+    error_message = "Every container of every host family gets the Pushgateway address on the host private IP (port 9091) and its job family name, which a model set family takes from the features family and a training family from train. The job code pushes its own metrics there."
   }
 
   # The six model sets share the features family, so each set pushes under its own grouping key HAI_JOB_SET (m1 to m6): a later set no longer replaces the

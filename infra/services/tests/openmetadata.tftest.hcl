@@ -86,16 +86,16 @@ run "flag_off_plans_nothing_new_and_keeps_every_limit" {
       }
       } == {
       airflow_apiserver     = { airflow_apiserver = [1536, 256], airflow_migrate = [640, 256] }
-      airflow_dag_processor = { airflow_dag_processor = [1280, 192] }
-      airflow_scheduler     = { airflow_scheduler = [1536, 320] }
-      airflow_triggerer     = { airflow_triggerer = [768, 256] }
+      airflow_dag_processor = { airflow_dag_processor = [1280, 320] }
+      airflow_scheduler     = { airflow_scheduler = [1536, 960] }
+      airflow_triggerer     = { airflow_triggerer = [768, 320] }
       host_prepare          = { host_prepare = [128, 64] }
-      polaris               = { polaris = [2048, 320] }
+      polaris               = { polaris = [2048, 512] }
       polaris_bootstrap     = { polaris_bootstrap = [1024, 512] }
-      postgres              = { postgres = [2048, 128], postgres_databases = [128, 64] }
-      redis                 = { redis = [2304, 64] }
+      postgres              = { postgres = [2048, 192], postgres_databases = [128, 64] }
+      redis                 = { redis = [2304, 320] }
     }
-    error_message = "With the flag off every hard limit is the deployed one and every reservation is the measured one of the services stack (D19)."
+    error_message = "With the flag off every hard limit is the deployed one and every reservation is the one of the services stack (the 80% rule of Nov 30 2026)."
   }
 
   assert {
@@ -439,9 +439,9 @@ run "memory_fits_r7g_xlarge" {
   assert {
     condition = (
       output.reserved_memory_mib == sum(flatten([for key, definition in aws_ecs_task_definition.service : [for container in jsondecode(definition.container_definitions) : container.memoryReservation]]))
-      && output.reserved_memory_mib == 4672
+      && output.reserved_memory_mib == 6464
     )
-    error_message = "Recorded figure: with OpenMetadata the always-on reservations total 4672 MiB. Current: ${output.reserved_memory_mib}"
+    error_message = "Recorded figure: with OpenMetadata the always-on reservations total 6464 MiB. Current: ${output.reserved_memory_mib}"
   }
 
   assert {
@@ -464,14 +464,14 @@ run "measured_services_keep_their_measured_reservations_with_the_flag_on" {
       if contains(["postgres", "redis", "polaris", "airflow_apiserver", "airflow_dag_processor", "airflow_scheduler", "airflow_triggerer"], key)
       } == {
       airflow_apiserver     = { airflow_apiserver = [1536, 256] }
-      airflow_dag_processor = { airflow_dag_processor = [1280, 192] }
-      airflow_scheduler     = { airflow_scheduler = [1536, 320] }
-      airflow_triggerer     = { airflow_triggerer = [768, 256] }
-      polaris               = { polaris = [2048, 320] }
-      postgres              = { postgres = [2048, 128] }
-      redis                 = { redis = [2304, 64] }
+      airflow_dag_processor = { airflow_dag_processor = [1280, 320] }
+      airflow_scheduler     = { airflow_scheduler = [1536, 960] }
+      airflow_triggerer     = { airflow_triggerer = [768, 320] }
+      polaris               = { polaris = [2048, 512] }
+      postgres              = { postgres = [2048, 192] }
+      redis                 = { redis = [2304, 320] }
     }
-    error_message = "With the flag on the seven measured services keep their measured reservations and their deployed limits (D19)."
+    error_message = "With the flag on the seven measured services keep their reservations of the 80% rule and their deployed limits."
   }
 }
 

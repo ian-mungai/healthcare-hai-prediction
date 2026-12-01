@@ -909,6 +909,12 @@ def cases_catalog() -> dict[str, Scenario]:
     def joined(rig: Any, facts: dict[str, Any]) -> None:
         require(not facts["task_definitions"], f"a joined run sent task definitions: {facts['task_definitions']}")
 
+    def training_step(params: dict[str, Any], skipped: tuple[str, ...] = (), **changes: Any) -> Step:
+        """A training run: it sends one task in its model's own family, through the launch task of the model's slot, and skips the other slots' launches."""
+        model = str(params["model"])
+        others = tuple(name for name in c.TRAINING_LAUNCHES if name != c.LAUNCH_OF[model])
+        return Step("training_dag", params, 1, family(c.TRAINING_FAMILIES[model]), skipped=(*others, *skipped), **changes)
+
     drift_params = {"run_id": drift, "mode": "real", "mlflow": "aws", "model": "m1", "features_run": features_m1}
     drift_states = {"drift_run": DONE_STATE, "decide": DONE_STATE, "trigger_training": "skipped"}  # a quiet run maps no training request
     # The training run that the drift run starts when its gate trains: its own model's set, the primary population and the drift run as its trigger.
@@ -1231,7 +1237,7 @@ def cases_catalog() -> dict[str, Scenario]:
                 check=joined,
             ),
             # A hand-built training run names no base run, so it starts neither the research nor the catalog; the automatic route names its base (drift DAG).
-            Step("training_dag", train_params, 1, family("train"), skipped=("trigger_research", "start_metadata")),
+            training_step(train_params, skipped=("trigger_research", "start_metadata")),
             Step("model_promotion_dag", dict(c.PROMOTE_PARAMS), 1, family("promote"), job_states()),
             Step("serving_deploy_dag", dict(c.SERVE_FORM), 1, family("serve"), job_states(), sent=serving_request_is(stable_request)),
             Step("drift_live_check_dag", dict(c.LIVE_PARAMS), 1, family("drift"), job_states(), prepare=lambda rig: rig.stage_runs(c.LIVE_RUN)),
@@ -1265,7 +1271,7 @@ def cases_catalog() -> dict[str, Scenario]:
     def trained(model: str) -> Step:
         """The training run of a model on the base run, as the chain of its features, drift and training run IDs names it, which the gate bound to the code."""
         params = {**c.TRAIN_PARAMS, "run_id": training.trained_run_id(base, model), "model": model}
-        return Step("training_dag", params, 1, family("train"), skipped=("trigger_research", "start_metadata"))
+        return training_step(params, skipped=("trigger_research", "start_metadata"))
 
     def stage_first_champion(rig: Any) -> None:
         """A research record that names no Production version and no canary result."""
@@ -1400,11 +1406,8 @@ def cases_catalog() -> dict[str, Scenario]:
         Scenario(
             "training_dag_starts_the_research_for_its_base",
             (
-                Step(
-                    "training_dag",
+                training_step(
                     {**c.TRAIN_PARAMS, "run_id": trigger_run, "model": "m4", "base_run": trigger_base},
-                    1,
-                    family("train"),
                     prepare=lambda rig: rig.stage_runs(trigger_run),
                     after=research_started,
                 ),

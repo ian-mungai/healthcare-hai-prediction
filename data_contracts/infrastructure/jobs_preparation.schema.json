@@ -358,7 +358,12 @@
               "promote",
               "serve",
               "silver",
-              "train"
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6"
             ]
           }
         },

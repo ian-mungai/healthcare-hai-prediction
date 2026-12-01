@@ -136,21 +136,21 @@ run "airflow_launch_role_is_narrow" {
   }
 
   assert {
-    condition     = jsonencode(output.airflow_launch_roles["airflow_launch_task"].families) == jsonencode(["train"]) && output.airflow_launch_roles["airflow_launch_task"].record_prefix == "lakehouse/launch_records/"
+    condition     = jsonencode(output.airflow_launch_roles["airflow_launch_task"].families) == jsonencode(["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]) && output.airflow_launch_roles["airflow_launch_task"].record_prefix == "lakehouse/launch_records/"
     error_message = "The output names the role, the families and the record prefix, so the services stack and the owner read the same values."
   }
 }
 
-run "default_family_is_train_host_only" {
+run "default_family_is_the_train_hosts_only" {
   command = plan
 
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Sid == "RunNamedHostJobs" &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*"] &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["train"]
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*"] &&
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
     )
-    error_message = "Without other families the run grant names the train host definition and the train tag only, and no Fargate definition."
+    error_message = "Without other families the run grant names the training host definitions (train and the five training families beside it) and their tags only, and no Fargate definition."
   }
 
   assert {
@@ -177,8 +177,13 @@ run "named_families_widen_the_grant_by_name_only" {
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
       ] &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["gold", "silver", "train"] &&
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["gold", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
         "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
         "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
@@ -210,10 +215,10 @@ run "every_family_passes_its_own_role_and_no_other" {
         "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
         "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
       ] &&
-      length(jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource) == 15 &&
+      length(jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource) == 20 &&
       alltrue([for arn in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource : endswith(arn, "_host:*")])
     )
-    error_message = "All nine families and the six model sets (the features task role) pass the execution role and eight task roles (promote reuses train), and every run grant names a host definition."
+    error_message = "All nine families, the six model sets (the features task role) and the five training families (the training task role) pass the execution role and eight task roles (promote reuses train), and every run grant names a host definition."
   }
 }
 
@@ -343,7 +348,7 @@ run "stop_and_describe_need_the_job_tag" {
 
   assert {
     condition = (
-      [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Condition.StringEquals["aws:ResourceTag/HaiJob"] if statement.Sid == "StopAndDescribeNamedJobTasks"][0] == ["train"] &&
+      [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Condition.StringEquals["aws:ResourceTag/HaiJob"] if statement.Sid == "StopAndDescribeNamedJobTasks"][0] == ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Action if statement.Sid == "StopAndDescribeNamedJobTasks"][0] == ["ecs:StopTask", "ecs:DescribeTasks"] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "StopAndDescribeNamedJobTasks"][0] == "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
     )
@@ -574,6 +579,11 @@ run "the_publisher_family_starts_its_host_task_and_reads_its_staged_request" {
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_publisher_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
       ] &&
       contains([for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0], "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev") &&
       jsondecode(aws_iam_role_policy.airflow_launch_requests[0].policy).Statement[0].Resource == ["arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/publisher_request.json"]
@@ -594,6 +604,11 @@ run "the_bronze_stage_family_starts_its_host_task_and_adds_no_object_grant" {
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_stage_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
       ] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
         "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
@@ -726,7 +741,7 @@ run "the_drift_family_reads_only_the_drift_records" {
         "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
         "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
       ] &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["drift", "promote", "serve", "train"] &&
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["drift", "promote", "serve", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
       length(aws_iam_role_policy.airflow_launch_requests) == 0
     )
     error_message = "The four families of the Airflow DAG launches pass the drift, serve and train task roles (promote reuses the train role) with the execution role, tag their four jobs and read no staged request."
@@ -890,7 +905,7 @@ run "the_promote_family_reads_only_the_research_records" {
   }
 }
 
-run "the_features_family_brings_its_six_model_sets" {
+run "the_features_and_train_families_bring_their_model_families" {
   command = plan
 
   variables {
@@ -908,15 +923,33 @@ run "the_features_family_brings_its_six_model_sets" {
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
         "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
       ] &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train"] &&
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
         "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
         "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
         "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
       ]
     )
-    error_message = "A launch role that may start the features family may also start its six model set families (the same host definitions, tags and the same features task role) and no other."
+    error_message = "A launch role that may start the features family may also start its six model set families, and one that may start train its five training families (the same features or training task role) and no other."
+  }
+}
+
+run "without_the_train_family_no_training_family_is_granted" {
+  command = plan
+
+  variables {
+    airflow_launch_families = ["gold"]
+  }
+
+  assert {
+    condition     = !anytrue([for arn in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource : strcontains(arn, "job_train")])
+    error_message = "Without the train family no training host definition is granted."
   }
 }
 

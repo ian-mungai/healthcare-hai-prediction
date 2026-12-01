@@ -1,6 +1,6 @@
 # The committed defaults of the services stack are the live settings: given only the inputs the renderer builds from .env and the platform outputs (the
 # profile, the account, the roles, the buckets and addresses, the repositories and the image digests), a plan turns on MLflow, the model API, the page,
-# monitoring, persistent OpenMetadata and HTTP lineage on and gives a host job 22128 MiB.
+# monitoring, persistent OpenMetadata and HTTP lineage on and gives a host job 21616 MiB.
 
 mock_provider "aws" {
   override_during = plan
@@ -119,7 +119,7 @@ run "the_defaults_are_the_live_settings" {
   }
 
   assert {
-    condition     = var.host_job_cap_mib == 22128 && output.reserved_memory_mib == 8080 && output.host_job_memory_mib == 22128 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib <= 32768
-    error_message = "A host job gets 22128 MiB beside the services of the defaults, which reserve 8080 MiB."
+    condition     = var.host_job_cap_mib == 21616 && output.reserved_memory_mib == 8576 && output.host_job_memory_mib == 21616 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib <= 32768
+    error_message = "A host job gets 21616 MiB beside the services of the defaults, which reserve 8576 MiB."
   }
 }

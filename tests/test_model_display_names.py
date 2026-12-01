@@ -77,10 +77,13 @@ def run_dag_file(
         setattr(sdk, key, value)
     trigger = ModuleType("airflow.providers.standard.operators.trigger_dagrun")
     trigger.__dict__["TriggerDagRunOperator"] = StandInTrigger
+    branching = ModuleType("airflow.providers.standard.operators.python")
+    branching.__dict__["BranchPythonOperator"] = stand_ins.branch_operator
     providers = {part: ModuleType(part) for part in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
+    modules = {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **providers, trigger.__name__: trigger, branching.__name__: branching}
     previous = sys.modules.pop("orchestration.dag_runtime", None)
     try:
-        with mock.patch.dict(sys.modules, {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **providers, trigger.__name__: trigger}):
+        with mock.patch.dict(sys.modules, modules):
             return runpy.run_path(str(folder / f"{name}.py"))
     finally:
         sys.modules.pop("orchestration.dag_runtime", None)

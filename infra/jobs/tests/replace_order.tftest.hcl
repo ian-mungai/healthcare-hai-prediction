@@ -73,7 +73,7 @@ variables {
   promote_enabled                       = true
   serve_enabled                         = true
   mlflow_metadata_reader_password_name  = "/example_project/mlflow_metadata_reader_password"
-  host_jobs                             = ["bronze", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  host_jobs                             = ["bronze", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
 }
 
 # A jobs apply that replaces a task definition must register the new revision before it retires the old one, so a failed registration leaves the old revision in
@@ -89,12 +89,12 @@ run "register_every_definition" {
   }
 
   assert {
-    condition     = length(aws_ecs_task_definition.host) == 15 && length(aws_ecs_task_definition.publisher_host) == 1
-    error_message = "The state holds the fifteen host definitions and the publisher before the replacement."
+    condition     = length(aws_ecs_task_definition.host) == 20 && length(aws_ecs_task_definition.publisher_host) == 1
+    error_message = "The state holds the twenty host definitions and the publisher before the replacement."
   }
 }
 
-# The mock provider cannot decide which change forces a new registration (the real provider does), so the run replaces the sixteen definitions by address. A task
+# The mock provider cannot decide which change forces a new registration (the real provider does), so the run replaces the twenty-one definitions by address. A task
 # definition that this list does not name stays unchanged in the plan, and the E2E refuses a plan that holds any task definition outside the replaced ones.
 run "replace_every_definition" {
   command = plan
@@ -120,12 +120,17 @@ run "replace_every_definition" {
       aws_ecs_task_definition.host["serve"],
       aws_ecs_task_definition.host["silver"],
       aws_ecs_task_definition.host["train"],
+      aws_ecs_task_definition.host["train_m1"],
+      aws_ecs_task_definition.host["train_m2"],
+      aws_ecs_task_definition.host["train_m4"],
+      aws_ecs_task_definition.host["train_m5"],
+      aws_ecs_task_definition.host["train_m6"],
       aws_ecs_task_definition.publisher_host[0]
     ]
   }
 
   assert {
-    condition     = length(aws_ecs_task_definition.host) == 15 && length(aws_ecs_task_definition.publisher_host) == 1
-    error_message = "The replacement plan still declares the fifteen host definitions and the publisher."
+    condition     = length(aws_ecs_task_definition.host) == 20 && length(aws_ecs_task_definition.publisher_host) == 1
+    error_message = "The replacement plan still declares the twenty host definitions and the publisher."
   }
 }

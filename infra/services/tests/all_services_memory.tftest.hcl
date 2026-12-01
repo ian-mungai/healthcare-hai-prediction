@@ -3,9 +3,11 @@ mock_provider "aws" {
 }
 
 # The memory rule with every service on (owner decision B, Nov 17 2026): the host job cap plus the service reservations plus the 2048 MiB system reserve must fit the
-# 32768 MiB host. The monitoring task reserves 464 MiB (the preparation container 16, Prometheus 128, Grafana 128, the StatsD exporter 32, the Pushgateway 32, the host
-# state exporter 56 and the Redis, Postgres and node exporters 24 each), so the reservations of the default services are 8080 MiB. The optional services add 512 MiB (the probe of Nov 17 2026 on the merged tree: 8592 MiB with all of them on), so the cap is at most 22128 MiB. The live cap of 22800 MiB fits only the stack without the Pushgateway,
-# the host state exporter and the three exporters. These cases read the plan only: no image runs and nothing reaches AWS. The cap value itself is set where the settings live, not here.
+# 32768 MiB host. Every service task reserves at least its measured peak / 0.80, rounded up to 64 MiB (owner B, Nov 30 2026; peaks of the Nov 28 host run), except the
+# model API, the Evidently UI, Streamlit, the Airflow API server and the Postgres backup, which keep their sizes until a peak under real load exists. The default services
+# reserve 8576 MiB and the optional ones add 528 MiB (the Evidently UI 272, the Prometheus history shipper 64, the Postgres backup 128 and the restore fetch 64): 9104 MiB
+# with all of them on, so the cap is at most 21616 MiB. These cases read the plan only: no image runs and nothing reaches AWS. The cap value itself is set where the
+# settings live, not here.
 variables {
   aws_profile                      = "example_project_dev"
   environment                      = "dev"
@@ -35,7 +37,7 @@ variables {
   model_api_mlflow_uri             = "http://127.0.0.1:5100"
   host_private_ip                  = "10.0.1.20"
   mlflow_artifact_bucket           = "example-project-data-dev"
-  host_job_cap_mib                 = 22128
+  host_job_cap_mib                 = 21616
   evidently_ui_enabled             = true
   evidently_ui_task_role_arn       = "arn:aws:iam::111111111111:role/example-evidently-ui"
   evidently_ui_bucket_name         = "example-project-data-dev"
@@ -116,25 +118,59 @@ variables {
   }
 }
 
-run "the_full_stack_reserves_8592_mib_and_a_cap_of_22128_fits" {
+run "each_service_task_reserves_its_measured_peak_over_80_percent" {
   command = plan
 
   assert {
-    condition     = output.reserved_memory_mib == 8592
-    error_message = "With every service on, the optional ones included (the Evidently UI, the Prometheus history shipper and restore, the Postgres backup and restore and the MLflow user task), the reservations are 8592 MiB: 8080 for the default services and 512 for the optional ones."
+    condition = {
+      for key, definition in aws_ecs_task_definition.service : key => sum([for container in jsondecode(definition.container_definitions) : container.memoryReservation])
+      } == {
+      airflow_apiserver     = 512
+      airflow_dag_processor = 320
+      airflow_scheduler     = 960
+      airflow_triggerer     = 320
+      evidently_ui          = 272
+      mlflow                = 576
+      model_api             = 640
+      monitoring            = 640
+      openmetadata          = 3264
+      polaris               = 512
+      postgres              = 320
+      postgres_backup       = 128
+      prometheus_history    = 64
+      redis                 = 320
+      streamlit             = 256
+    }
+    error_message = "Each service task reserves its target of the 80% rule (owner B, Nov 30 2026). Current: ${jsonencode({ for key, definition in aws_ecs_task_definition.service : key => sum([for container in jsondecode(definition.container_definitions) : container.memoryReservation]) })}"
   }
 
   assert {
-    condition     = output.host_job_memory_mib == 22128 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib == 32768
-    error_message = "The cap of 22128 MiB plus the reservations plus the 2048 MiB system reserve fills the 32768 MiB host exactly."
+    condition = alltrue(flatten([
+      for definition in values(aws_ecs_task_definition.service) : [for container in jsondecode(definition.container_definitions) : container.memoryReservation <= container.memory]
+    ]))
+    error_message = "No container reserves more than its hard limit."
   }
 }
 
-run "the_cap_of_22800_does_not_fit_the_full_stack" {
+run "the_full_stack_reserves_9104_mib_and_a_cap_of_21616_fits" {
+  command = plan
+
+  assert {
+    condition     = output.reserved_memory_mib == 9104
+    error_message = "With every service on, the optional ones included (the Evidently UI, the Prometheus history shipper and restore, the Postgres backup and restore and the MLflow user task), the reservations are 9104 MiB: 8576 for the default services and 528 for the optional ones."
+  }
+
+  assert {
+    condition     = output.host_job_memory_mib == 21616 && output.host_job_memory_mib + output.reserved_memory_mib + var.host_system_reserve_mib == 32768
+    error_message = "The cap of 21616 MiB plus the reservations plus the 2048 MiB system reserve fills the 32768 MiB host exactly."
+  }
+}
+
+run "the_cap_of_22128_no_longer_fits_the_full_stack" {
   command = plan
 
   variables {
-    host_job_cap_mib = 22800
+    host_job_cap_mib = 22128
   }
 
   expect_failures = [output.host_job_memory_mib]
@@ -144,7 +180,7 @@ run "a_cap_one_mib_over_the_room_is_refused" {
   command = plan
 
   variables {
-    host_job_cap_mib = 22129
+    host_job_cap_mib = 21617
   }
 
   expect_failures = [output.host_job_memory_mib]

@@ -7,19 +7,19 @@ locals {
   om_code_mount   = "/opt/hai/repo"
   om_bootstrap_py = "${local.om_code_mount}/scripts/infrastructure/openmetadata_persistent_bootstrap.py"
 
-  # Memory profile. The seven host services reserve their measured use rounded up to 64 MiB and keep the limits they had (D19, measured during the real gold run on Nov 3 2026,
-  # data/local_keep/gold_20261103/host_memory_sample.txt; the host is r7g.xlarge with 32 GiB), in both profiles. The services that were not measured (the Airflow migration and the
-  # Polaris bootstrap) take the lowered values below when the flag is on and the deployed ones when it is off. A peak sample under load on the new host sets the final limits.
+  # Memory profile. Each service task reserves at least its measured peak / 0.80, rounded up to 64 MiB and split across its containers (owner B, Nov 30 2026; peaks of the
+  # Nov 28 2026 host run, one-minute samples of task totals), and keeps the limits it had; the Airflow API server task keeps its 512 MiB. The services that were not measured
+  # (the Airflow migration and the Polaris bootstrap) take the lowered values below when the flag is on and the deployed ones when it is off.
   memory_profile = {
-    postgres = { limit = 2048, reservation = 128 }
+    postgres = { limit = 2048, reservation = 192 }
     # Redis keeps maxmemory 2048mb with noeviction for the online feature store, so its limit is that plus 256 MiB.
-    redis             = { limit = 2304, reservation = 64 }
-    polaris           = { limit = 2048, reservation = 320 }
+    redis             = { limit = 2304, reservation = 320 }
+    polaris           = { limit = 2048, reservation = 512 }
     airflow_migrate   = { limit = local.om_on ? 512 : 640, reservation = 256 }
     airflow_apiserver = { limit = 1536, reservation = 256 }
-    airflow_scheduler = { limit = 1536, reservation = 320 }
-    airflow_dag_proc  = { limit = 1280, reservation = 192 }
-    airflow_triggerer = { limit = 768, reservation = 256 }
+    airflow_scheduler = { limit = 1536, reservation = 960 }
+    airflow_dag_proc  = { limit = 1280, reservation = 320 }
+    airflow_triggerer = { limit = 768, reservation = 320 }
     polaris_bootstrap = { limit = local.om_on ? 512 : 1024, reservation = local.om_on ? 256 : 512 }
   }
 

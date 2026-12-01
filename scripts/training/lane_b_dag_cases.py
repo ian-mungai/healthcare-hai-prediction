@@ -20,10 +20,11 @@ from scripts.training.lane_b_cases import PARAMETERS, REGISTRY_ID, ROOT, RUN, Ca
 
 
 class Rule(StrEnum):
-    """The two trigger rules the builders use."""
+    """The trigger rules the builders use."""
 
     ALL_SUCCESS = "all_success"
     ALL_DONE = "all_done"
+    NONE_FAILED_MIN_ONE_SUCCESS = "none_failed_min_one_success"
 
 
 class Node:
@@ -82,6 +83,15 @@ def task(**settings: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     return decorate
 
 
+def branch_operator(**settings: Any) -> Node:
+    """The stand-in of the standard provider's ``BranchPythonOperator``: a task node of the DAG; its callable is not run."""
+    if Dag.current is None:
+        raise ValueError("a branch was created outside its declared DAG")
+    node = Node(settings["task_id"], Rule.ALL_SUCCESS)
+    Dag.current.task_dict[node.task_id] = node
+    return node
+
+
 class TriggerDagRunOperator:
     """The stand-in of the standard provider's operator: a trigger mapped over the requests that another task returns."""
 
@@ -135,8 +145,10 @@ def run() -> list[dict[str, Any]]:
     try:
         trigger = ModuleType("airflow.providers.standard.operators.trigger_dagrun")
         trigger.__dict__["TriggerDagRunOperator"] = TriggerDagRunOperator
+        branching = ModuleType("airflow.providers.standard.operators.python")
+        branching.__dict__["BranchPythonOperator"] = branch_operator
         providers = {name: ModuleType(name) for name in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
-        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **providers, trigger.__name__: trigger}):
+        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **providers, trigger.__name__: trigger, branching.__name__: branching}):
             runtime = importlib.import_module("orchestration.dag_runtime")
             for dag_id in ("training_dag", "model_promotion_dag"):
                 loaded = runpy.run_path(str(ROOT / "dags" / f"{dag_id}.py"))
@@ -145,9 +157,9 @@ def run() -> list[dict[str, Any]]:
                 def check_graph(dag: Dag = dag, dag_id: str = dag_id) -> None:
                     require(not graph.validate_transform_graph(graph.graph_from_dag(dag), dag_id), "actual DAG builder differs from the accepted graph")
 
-                def check_limits(dag: Dag = dag) -> None:
+                def check_limits(dag: Dag = dag, dag_id: str = dag_id) -> None:
                     require(
-                        dag.settings["max_active_runs"] == 1
+                        dag.settings["max_active_runs"] == (6 if dag_id == "training_dag" else 1)  # training: one active run for each model
                         and dag.settings["schedule"] is None
                         and dag.settings["catchup"] is False
                         and dag.settings["default_args"]["retries"] == 0,

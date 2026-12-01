@@ -51,10 +51,10 @@ run "train_definition_shape" {
       aws_ecs_task_definition.host["train"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["train"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["train"].network_mode == "bridge" &&
       aws_ecs_task_definition.host["train"].runtime_platform[0].cpu_architecture == "ARM64" && aws_ecs_task_definition.host["train"].runtime_platform[0].operating_system_family == "LINUX" &&
-      aws_ecs_task_definition.host["train"].cpu == "3072" && aws_ecs_task_definition.host["train"].memory == "23552" &&
+      aws_ecs_task_definition.host["train"].cpu == "3072" && aws_ecs_task_definition.host["train"].memory == "21120" &&
       aws_ecs_task_definition.host["train"].skip_destroy && !aws_ecs_task_definition.host["train"].enable_fault_injection
     )
-    error_message = "The training task is one ARM64 Linux host definition with its own role, the execution role and the host job cap."
+    error_message = "The training task is one ARM64 Linux host definition with its own role, the execution role and the 21120 MiB that m3 (Mixed effects), the model of the train family, needs."
   }
 
   assert {

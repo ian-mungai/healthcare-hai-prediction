@@ -2056,6 +2056,7 @@
     "scripts/orchestration/trigger_dag_cases.py",
     "scripts/orchestration/xcom_dump.py",
     "scripts/orchestration/xcom_dump_cases.py",
+    "scripts/phase_failure.py",
     "scripts/process.py",
     "scripts/pseudonym_core.py",
     "scripts/quality/docker_calls.py",

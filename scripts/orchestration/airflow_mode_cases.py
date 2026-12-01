@@ -49,6 +49,12 @@ the Airflow image after a provider or Airflow upgrade. The failure modes, each w
    missing (``launch_during_the_hold_is_refused``); the fit probe rereads the hold before every RunTask, so a hold set after the preflight sends no
    RunTask (``a_hold_set_after_the_preflight_withholds_runtask``, ``a_hold_set_after_the_probe_withholds_runtask``), the fit probe never offers more
    memory than the cap (``the_fit_probe_never_offers_more_than_the_cap``) and a cleared hold lets a launch run (``a_cleared_hold_lets_the_launch_run``).
+13. The six trainings run in two slots (owner B, Nov 30 2026): each training launches through its slot's launch task in its model's own family
+    (``trainings_launch_in_their_own_families``), a failed launch fails the run (``a_failed_training_launch_fails_the_run``), only the launch tasks take the
+    pool, each one at a time (``training_launches_take_the_pool``), the six take about 162 minutes with m3 alone (``six_trainings_run_in_two_slots``), one
+    family's running task never blocks another's (``a_training_runs_beside_a_training_of_another_family``) and the graph rules hold the slots
+    (``training_graph_rules_hold_the_slots``). Every reservation keeps the 80% margin (``every_reservation_keeps_the_80_percent_margin``) and passes the
+    engine floor of its phases (``every_reservation_leaves_its_engines_room``).
 """
 
 from __future__ import annotations
@@ -79,7 +85,7 @@ from botocore.exceptions import ClientError
 
 from orchestration import graph, training_contract
 from orchestration.ecs_adapter import EcsAdapter, EcsSettings
-from orchestration.ecs_launch import EcsFitProbe, Launcher, LaunchRefused, LaunchUnavailable, S3LaunchStore, launch_record_prefix
+from orchestration.ecs_launch import EcsFitProbe, Launcher, LaunchError, LaunchRefused, LaunchUnavailable, S3LaunchStore, launch_record_prefix
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.ecs_preflight import HeldCapProbe, InputNotReady, S3CodeRuns
 from orchestration.interface import SubmissionRequest
@@ -167,6 +173,7 @@ CAPACITY = "usable_memory_mib=30720 system_reserve_mib=2048"
 BINDING = f"job_memory_mib={JOB_MEMORY} {CAPACITY} service_reservations_mib=5120"
 NOMINAL_BINDING = "job_memory_mib=25600 usable_memory_mib=32768 system_reserve_mib=2048 service_reservations_mib=5120"
 TRIGGER_MODULE = "airflow.providers.standard.operators.trigger_dagrun"
+PYTHON_OPERATORS = "airflow.providers.standard.operators.python"
 
 
 class StageBucket(FakeS3):
@@ -450,12 +457,20 @@ class World:
 
         trigger = Trigger()
 
+        def branch(**settings: Any) -> Operator:
+            """The stand-in of ``BranchPythonOperator``: its callable names the downstream tasks that go on; the others are skipped."""
+            node = Operator(**settings)
+            node.function = settings["python_callable"]
+            built.append(node)
+            return node
+
         with (
             mock.patch.object(sys.modules["airflow.sdk"], "task", task),
             mock.patch.object(sys.modules["airflow.sdk"], "DAG", FormDag),
             mock.patch.object(sys.modules["airflow.sdk"], "get_current_context", lambda: self.context),
             mock.patch.object(self.runtime, "task", task),
             mock.patch.object(sys.modules[TRIGGER_MODULE], "TriggerDagRunOperator", trigger),
+            mock.patch.object(sys.modules[PYTHON_OPERATORS], "BranchPythonOperator", branch, create=True),
         ):
             runpy.run_path(str(ROOT / "dags" / dag_file))
         for form in forms:  # Airflow fills a parameter the trigger leaves out with the form's default, and refuses the trigger before any task runs
@@ -472,16 +487,28 @@ class World:
                 pattern = settings.get("pattern")
                 if pattern and re.search(pattern, value) is None:  # the form's patterns apply to strings, which the type check above guarantees
                     raise FormRefused(f"{name}={value!r} does not match {pattern}")
+        left_out: set[str] = set()  # the tasks that a branch did not choose
         for node in built:
             self.enter(node.task_id)
             before_states = [self.states.get(before.task_id) for before in node.upstream]
-            if not all(state == "success" for state in before_states) and node.settings.get("trigger_rule") != "all_done":
+            rule = node.settings.get("trigger_rule")
+            if node.task_id in left_out:
+                self.states[node.task_id] = "skipped"
+                continue
+            joins = rule == "none_failed_min_one_success" and "success" in before_states and set(before_states) <= {"success", "skipped"}
+            if not joins and not all(state == "success" for state in before_states) and rule != "all_done":
                 # A skipped upstream task skips an all_success task and a failed one fails it, as Airflow does.
                 self.states[node.task_id] = "skipped" if all(state in ("success", "skipped") for state in before_states) else "upstream_failed"
                 continue
             try:
                 self.results[node.task_id] = node.function() if node.function else None
                 self.states[node.task_id] = "success"
+                if "python_callable" in node.settings:
+                    chosen = self.results[node.task_id]
+                    names = {chosen} if isinstance(chosen, str) else set(chosen)
+                    below = {other.task_id for other in built if node in other.upstream}
+                    require(names <= below, f"{node.task_id} chose {sorted(names - below)}, which do not follow it")
+                    left_out |= below - names
             except Skipped as error:
                 self.results[node.task_id] = f"{type(error).__name__}: {error}"
                 self.states[node.task_id] = "skipped"
@@ -507,7 +534,7 @@ def world(rig: Rig, dag_id: str, params: dict[str, Any]) -> Iterator[World]:
     sdk = ModuleType("airflow.sdk")
     for name, value in (
         ("Asset", str),
-        ("TriggerRule", SimpleNamespace(ALL_SUCCESS="all_success", ALL_DONE="all_done")),
+        ("TriggerRule", SimpleNamespace(ALL_SUCCESS="all_success", ALL_DONE="all_done", NONE_FAILED_MIN_ONE_SUCCESS="none_failed_min_one_success")),
         ("DAG", Dag),
         ("Param", lambda *a, **k: (a, k)),
         ("task", lambda **_: lambda f: f),
@@ -524,6 +551,7 @@ def world(rig: Rig, dag_id: str, params: dict[str, Any]) -> Iterator[World]:
     modules["airflow.sdk.exceptions"] = ModuleType("airflow.sdk.exceptions")
     modules["airflow.sdk.exceptions"].__dict__["AirflowSkipException"] = Skipped
     modules[TRIGGER_MODULE] = SimpleNamespace(TriggerDagRunOperator=lambda **settings: Operator(**settings))
+    modules[PYTHON_OPERATORS] = SimpleNamespace(BranchPythonOperator=lambda **settings: Operator(**settings))
     try:
         with mock.patch.dict(sys.modules, modules):
             runtime = importlib.import_module("orchestration.dag_runtime")
@@ -1682,17 +1710,24 @@ def five_dags_run_end_to_end() -> None:
     ) as current:
         states = current.run_dag("training_dag.py")
         require(states.pop("start_metadata") == "skipped", "a hand-started training run with no base run started the catalog")
+        pop_other_launches(states, "m1")
         failed = {name: state for name, state in states.items() if state != "success"}
         require(not failed and current.results["release_run"] == "released", f"training_dag did not finish: {failed} {current.results}")
     require(rig.tasks_started() == 6, f"one task per job was expected: {rig.tasks_started()} tasks")
     require(
-        all((rig.end(run, job) or {}).get("outcome") == "succeeded" for run, job in ((drift, "drift"), (training, "train"))),
+        all((rig.end(run, job) or {}).get("outcome") == "succeeded" for run, job in ((drift, "drift"), (training, TRAINING_FAMILIES["m1"]))),
         "drift or training has no success record",
     )
     again = rig.tasks_started()
     with world(rig, "gold_transform_dag", {"run_id": gold, "mode": "real", "silver_snapshot_run": silver}) as current:
         current.run_dag("gold_transform_dag.py")
     require(rig.tasks_started() == again, "a second run of the same DAG run launched again")
+
+
+def pop_other_launches(states: dict[str, str], model: str) -> None:
+    """Take the launch tasks of the other training slots out of a training run's states; each of them must have ended skipped."""
+    others = {name: states.pop(name, None) for name in TRAINING_LAUNCHES if name != LAUNCH_OF[model]}
+    require(set(others.values()) == {"skipped"}, f"{model}: the other slots' launch tasks ended {others}")
 
 
 def form_mode_defaults() -> dict[str, Any]:
@@ -1744,7 +1779,7 @@ def dags_run_with_their_form_defaults() -> None:
         ("silver_transform_dag", {"run_id": silver}, "silver", silver),
         ("gold_transform_dag", {"run_id": gold, "silver_snapshot_run": silver}, "gold", gold),
         ("features_base_dag", {"run_id": features, "gold_snapshot_run": gold}, "features", features),
-        ("training_dag", {"run_id": training, "model": "m1"}, "train", training),
+        ("training_dag", {"run_id": training, "model": "m1"}, TRAINING_FAMILIES["m1"], training),
     )
     for dag_id, params, job, run in plan:
         rig.stage_runs(run)
@@ -1753,6 +1788,7 @@ def dags_run_with_their_form_defaults() -> None:
             states = current.run_dag(f"{dag_id}.py")
             if dag_id == "training_dag":
                 require(states.pop("start_metadata") == "skipped", "a training run with no base run started the catalog")
+                pop_other_launches(states, "m1")
             failed = {name: current.results[name] for name, state in states.items() if state != "success"}
             require(bool(states) and not failed, f"{dag_id} with only its required inputs did not finish: {failed}")
         require(rig.tasks_started() == before + 1, f"{dag_id} started {rig.tasks_started() - before} tasks, not one")
@@ -2215,39 +2251,110 @@ def model_dags_share_the_host_pool() -> None:
             )
 
 
-# The model sets' reservations from the measured peaks of the runs 20261113T192848Z-* (the memory peak is at most 70% of the reservation; scratch peaked at
-# 413 MiB): m2 and m4 peaked at 8976 MiB in the feast phase, the others at 2215 MiB.
+# The model sets' reservations (owner B, Nov 30 2026: at least the measured peak / 0.80, rounded up to 64 MiB; peaks of the Nov 13 and Nov 28 runs, scratch
+# peaked at 413 MiB). m2 and m4 peaked at 8976 MiB in the feast phase. The others keep 4096 MiB: the margin alone gives less than the 3328 MiB that the
+# engine floor of a features phase beside its guard needs (``every_reservation_leaves_its_engines_room``).
 SET_SIZES = {
     "m1": {"cpu_units": 512, "memory_mib": 4096, "scratch_gib": 2},
-    "m2": {"cpu_units": 1024, "memory_mib": 13312, "scratch_gib": 2},
+    "m2": {"cpu_units": 1024, "memory_mib": 11264, "scratch_gib": 2},
     "m3": {"cpu_units": 512, "memory_mib": 4096, "scratch_gib": 2},
-    "m4": {"cpu_units": 1024, "memory_mib": 13312, "scratch_gib": 2},
+    "m4": {"cpu_units": 1024, "memory_mib": 11264, "scratch_gib": 2},
     "m5": {"cpu_units": 512, "memory_mib": 4096, "scratch_gib": 2},
     "m6": {"cpu_units": 512, "memory_mib": 4096, "scratch_gib": 2},
 }
-# The smaller jobs keep their own sizes (owner A, Nov 3 2026), so they share the host with the model sets: Fargate-era table sizes, not host peaks.
+# The six trainings are host families of their own: m3 (Mixed effects) keeps the family ``train`` and the others are like it. m4 (Gradient boosting) takes
+# 2048 of the 3072 job CPU units, so that one of the others (1024 units) runs beside it. m1 takes the training slot of 6528 MiB: its own peak / 0.80
+# (2752 MiB) is below the engine floor of a training phase, and in the queue slot a larger reservation costs no pool slots.
+TRAINING_SIZES = {
+    "m1": {"cpu_units": 1024, "memory_mib": 6528, "scratch_gib": 50},
+    "m2": {"cpu_units": 1024, "memory_mib": 6528, "scratch_gib": 50},
+    "m3": {"cpu_units": 3072, "memory_mib": 21120, "scratch_gib": 50},
+    "m4": {"cpu_units": 2048, "memory_mib": 6528, "scratch_gib": 50},
+    "m5": {"cpu_units": 1024, "memory_mib": 6528, "scratch_gib": 50},
+    "m6": {"cpu_units": 1024, "memory_mib": 6528, "scratch_gib": 50},
+}
+TRAINING_FAMILIES = {model: "train" if model == "m3" else f"train_{model}" for model in TRAINING_SIZES}
+# The smaller jobs keep their own sizes (owner A, Nov 3 2026), so they share the host with the model sets: the Nov 28 peaks / 0.80 for drift, serve and
+# metadata; promote keeps 4096 MiB (its phases derive their limits, and the engine floor needs 3072 MiB); the publisher and the bronze stage job have no
+# measured host peak, so they keep their sizes.
 OWN_SIZES = {
-    "drift": {"cpu_units": 2048, "memory_mib": 8192, "scratch_gib": 30},
+    "drift": {"cpu_units": 2048, "memory_mib": 1152, "scratch_gib": 30},
     "promote": {"cpu_units": 1024, "memory_mib": 4096, "scratch_gib": 21},
-    "serve": {"cpu_units": 1024, "memory_mib": 4096, "scratch_gib": 21},
-    "metadata": {"cpu_units": 1024, "memory_mib": 2048, "scratch_gib": 1},
+    "serve": {"cpu_units": 1024, "memory_mib": 192, "scratch_gib": 21},
+    "metadata": {"cpu_units": 1024, "memory_mib": 1472, "scratch_gib": 1},
     "publisher": {"cpu_units": 2048, "memory_mib": 8192, "scratch_gib": 30},
     "bronze_stage": {"cpu_units": 512, "memory_mib": 2048, "scratch_gib": 4},
 }
+# The largest measured memory peak of each family, MiB: the features sets (Nov 13 and Nov 28), each training's largest step (Nov 28) and the Nov 28 peaks of
+# drift (check), metadata, promote and serve.
 SET_PEAKS_MIB = {"m1": 1348, "m2": 8976, "m3": 1844, "m4": 8969, "m5": 1613, "m6": 2215}
+TRAINING_PEAKS_MIB = {"m1": 2169, "m2": 5074, "m3": 16849, "m4": 5083, "m5": 5144, "m6": 5205}
+MEASURED_PEAKS_MIB = {
+    **{f"features_{model}": peak for model, peak in SET_PEAKS_MIB.items()},
+    **{TRAINING_FAMILIES[model]: peak for model, peak in TRAINING_PEAKS_MIB.items()},
+    "drift": 896,
+    "metadata": 1133,
+    "promote": 187,
+    "serve": 132,
+}
 # The capacity of the r7g.xlarge host as the services stack computes it: 4096 CPU units less the services' 1024 leave 3072 for jobs; 32768 MiB usable less
-# the 2048 system reserve and the 8592 service reservations (every service on, the optional ones included) leave the 22128 MiB job cap (22640 with only
+# the 2048 system reserve and the 9104 service reservations (every service on, the optional ones included) leave the 21616 MiB job cap (22144 with only
 # the default services). A pool slot is 64 CPU units, so the pool has 48 slots.
 POOL_SLOTS = 48
 POOL_ENVIRONMENT = {
     "HAI_LAUNCH_POOL": "host_jobs",
     "HAI_LAUNCH_POOL_SLOTS": str(POOL_SLOTS),
     "HAI_LAUNCH_POOL_SLOT_CPU_UNITS": "64",
-    "HAI_LAUNCH_HOST_JOB_CAP_MIB": "22128",
+    "HAI_LAUNCH_HOST_JOB_CAP_MIB": "21616",
 }
-JOB_CAPS_MIB = (22128, 22640, 22384)
+JOB_CAPS_MIB = (21616, 22144)
+# The pool weights of a large and a small model set at each job cap: the larger of their CPU slots and their memory slots, rounded up.
+SET_POOL_WEIGHTS = {21616: (26, 10), 22144: (25, 9)}
 JOB_ROOM_CPU = 3072
-JOB_ROOM_MIB = 22128
+JOB_ROOM_MIB = 21616
+
+
+def margin_reservation(peak_mib: int) -> int:
+    """The smallest reservation the 80% rule allows for a measured peak: the peak / 0.80, rounded up to 64 MiB."""
+    return -(-peak_mib * 5 // 4 // 64) * 64
+
+
+def every_reservation_keeps_the_80_percent_margin() -> None:
+    """Owner B, Nov 30 2026: every family with a measured host peak reserves at least its peak / 0.80, rounded up to 64 MiB, and the table states that rule."""
+    _, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
+    for family, peak in MEASURED_PEAKS_MIB.items():
+        need = host["jobs"][family]["memory_mib"]
+        require(need >= margin_reservation(peak), f"{family} reserves {need} MiB, below its peak {peak} MiB / 0.80 ({margin_reservation(peak)} MiB)")
+    note = str(host.get("reserve_note", ""))
+    require("owner B, Nov 30 2026" in note and "0.80" in note, "the host table does not state the 80% rule of Nov 30 2026")
+    require("Nov 13 2026): a reservation is at least the peak divided by 0.7" not in note, "the host table still states the 70% rule")
+
+
+def every_reservation_leaves_its_engines_room() -> None:
+    """Each job phase that derives its engine limits (``task_capacity``) must pass the engine floor with its family's reservation: the layer phases run
+    beside their guard, the training and promotion phases alone. A training also gets one thread for each of its CPUs, as its CPU split assumes."""
+    capacity = importlib.import_module("scripts.lakehouse.task_capacity")
+    _, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
+
+    def derived(family: str, siblings: int, profile: str) -> Any:
+        need = host["jobs"][family]
+        found = capacity.Capacity(need["memory_mib"] * 2**20, "table", max(1, need["cpu_units"] // 1024), "table", siblings, "table", None)
+        try:
+            return capacity.derive(found, profile)
+        except capacity.CapacityError as error:
+            raise AssertionError(f"{family} at {need['memory_mib']} MiB is refused under the {profile} profile: {error}") from None
+
+    for family in ("silver", "gold", "features", *(f"features_{model}" for model in SET_SIZES)):
+        derived(family, 1, "default")
+    for family in ("features", *(f"features_{model}" for model in SET_SIZES)):
+        derived(family, 1, "features_build")
+    derived("bronze", 0, "default")
+    derived("promote", 0, "default")
+    for model, family in TRAINING_FAMILIES.items():
+        threads = derived(family, 0, "training").threads
+        require(threads == host["jobs"][family]["cpu_units"] // 1024, f"{model} gets {threads} threads for {host['jobs'][family]['cpu_units']} CPU units")
+
+
 # How long one set's job ran on the host, in minutes: the gaps between the task start times of the one-at-a-time run 20261113T192848Z-* (describe.json of
 # evidence_run_m<n>_20261113T195509Z), which include the launch. The run of m6 has no recorded start of a successor, so m6 takes the small-set value.
 SET_MINUTES = {"m1": 3.4, "m2": 4.9, "m3": 3.6, "m4": 4.9, "m5": 3.5, "m6": 3.5}
@@ -2271,13 +2378,10 @@ def model_sets_have_their_own_families() -> None:
         need = host["jobs"][family]
         size = SET_SIZES[model]
         require({key: need.get(key) for key in size} == size and need.get("reserve") is True, f"{family} does not reserve its own size: {need}")
-        require(
-            SET_PEAKS_MIB[model] <= 0.7 * need["memory_mib"],
-            f"{family} reserves {need['memory_mib']} MiB, but its measured peak {SET_PEAKS_MIB[model]} MiB is above 70% of it",
-        )
     require(
-        {name for name, need in host["jobs"].items() if need.get("reserve")} == {f"features_{model}" for model in SET_SIZES} | set(OWN_SIZES),
-        "the families that reserve less than the job room are not the model sets and the six smaller jobs (silver, gold, features, bronze, train: the room)",
+        {name for name, need in host["jobs"].items() if need.get("reserve")}
+        == {f"features_{model}" for model in SET_SIZES} | set(OWN_SIZES) | set(TRAINING_FAMILIES.values()),
+        "the families that reserve less than the job room are not the model sets, the trainings and the smaller jobs",
     )
     for name, size in OWN_SIZES.items():
         require({key: host["jobs"][name].get(key) for key in size} == size, f"{name} does not keep its own size: {host['jobs'][name]}")
@@ -2337,7 +2441,7 @@ def pool_makespan(order: tuple[str, ...], weights: dict[str, int], priorities: d
 
 
 def six_model_sets_fit_the_host_in_two_waves() -> None:
-    """The set reservations in waves: all six together do not fit the job room (the large m2 and m4 hold 13312 MiB each), but at each job cap the pool lets one
+    """The set reservations in waves: all six together do not fit the job room (the large m2 and m4 hold 11264 MiB each), but at each job cap the pool lets one
     large and two small sets run together and never two large ones, and the large sets have the higher priority weight, so the six finish in two waves
     whatever order their tasks arrive in; a full-size job takes every slot so it waits for the sets and they wait for it."""
     with world(Rig(), "silver_transform_dag", SILVER) as current:
@@ -2349,10 +2453,12 @@ def six_model_sets_fit_the_host_in_two_waves() -> None:
             weights = {model: runtime.pool_slots_of(f"features_{model}") for model in sets}
             priorities = {model: runtime.pool_settings(f"features_{model}")["priority_weight"] for model in sets}
             full = runtime.pool_slots_of(None)
+        large, small = SET_POOL_WEIGHTS[cap]
         require(
-            weights == {"m1": 9, "m2": 29, "m3": 9, "m4": 29, "m5": 9, "m6": 9} and full == POOL_SLOTS,
+            weights == {model: large if model in ("m2", "m4") else small for model in sets},
             f"at {cap} MiB the pool weights are {weights} and {full}",
         )
+        require(full == POOL_SLOTS, f"at {cap} MiB a whole-room job takes {full} slots")
         require(
             sum(weights.values()) > POOL_SLOTS and full + min(weights.values()) > POOL_SLOTS,
             f"at {cap} MiB the pool lets a full-size job run beside a set, or all six sets at once",
@@ -2382,14 +2488,14 @@ def six_model_sets_fit_the_host_in_two_waves() -> None:
 
 
 WEIGHTS = {
-    **{f"features_{model}_dag.py": (29 if model in ("m2", "m4") else 9) for model in ("m1", "m2", "m3", "m4", "m5", "m6")},
+    **{f"features_{model}_dag.py": (26 if model in ("m2", "m4") else 10) for model in ("m1", "m2", "m3", "m4", "m5", "m6")},
     "model_promotion_dag.py": 16,  # 1,024 units: 16 slots of 64
     "serving_deploy_dag.py": 16,
 }
 
 
 def model_jobs_weigh_their_pool_slots() -> None:
-    """With the deployment's slot settings, the job task of a model DAG takes the slots of its set (nine, or twenty-nine for m2 and m4) and the same number
+    """With the deployment's slot settings, the job task of a model DAG takes the slots of its set (ten, or twenty-six for m2 and m4) and the same number
     as its priority weight, so the large sets come first. The job task of every other host DAG takes the slots of its share and no priority weight, and no
     other task takes slots. Without the settings no task names slots."""
     rig = Rig()
@@ -2429,6 +2535,195 @@ def model_jobs_weigh_their_pool_slots() -> None:
                     priorities == wanted,
                     f"{dag_file} has the priority weights {priorities}, expected {wanted}: only a model set takes its slots as its priority",
                 )
+
+
+# The launch task of each training slot: m3 alone with the whole room, m4 in the long slot and the other four one after another in the queue slot. A launch
+# task takes the pool slots of its slot's family (the same number as its priority weight, so m3 starts first and then m4) and runs once at a time.
+TRAINING_LAUNCHES = {"launch_alone": ("m3",), "launch_long": ("m4",), "launch_queue": ("m1", "m2", "m5", "m6")}
+LAUNCH_OF = {model: name for name, models in TRAINING_LAUNCHES.items() for model in models}
+LAUNCH_WEIGHTS = {"launch_alone": 48, "launch_long": 32, "launch_queue": 16}
+# The minutes of each training run on Nov 28 2026 (chain 4367119d, Airflow DagRun lines) less its wait before prepare: m1 36.3 - 14.7, m2 30.8 - 0.3,
+# m3 26.9 - 0.3, m4 136.0 - 0.3, m5 18.1 - 0.4 and m6 15.5 - 2.4. The chain ran them one after another in 265.3 minutes. The times were measured with
+# three CPUs for each training, so they are not a measurement of the CPU split.
+TRAINING_MINUTES = {"m1": 21.6, "m2": 30.5, "m3": 26.6, "m4": 135.7, "m5": 17.7, "m6": 13.1}
+SERIAL_CHAIN_MINUTES = 265.3
+TWO_SLOT_MINUTES = TRAINING_MINUTES["m3"] + TRAINING_MINUTES["m4"]  # m3 alone, then m4, with the other four beside it one after another
+
+
+def training_params(model: str, run: str | None = None) -> dict[str, Any]:
+    return {**TRAIN_PARAMS, "model": model, **({} if run is None else {"run_id": run})}
+
+
+def trainings_launch_in_their_own_families() -> None:
+    """Each training run chooses the launch task of its model's slot and skips the other two, sends one task for the host definition of its model's own family
+    (m3 keeps the family train) with that family's reservation, and its later steps join that launch; the graph rules accept the DAG."""
+    for model, family in TRAINING_FAMILIES.items():
+        rig = Rig()
+        run = str(TRAIN_PARAMS["run_id"])
+        with world(rig, "training_dag", training_params(model)) as current:
+            states = current.run_dag("training_dag.py")
+            require(states.pop("start_metadata") == "skipped", f"{model}: a run with no base run started the catalog")
+            skipped = {name for name, state in states.items() if state == "skipped"}
+            require(skipped == set(TRAINING_LAUNCHES) - {LAUNCH_OF[model]}, f"{model} skipped {sorted(skipped)}")
+            failed = {name: current.results.get(name) for name, state in states.items() if state not in ("success", "skipped")}
+            require(not failed and current.results["release_run"] == "released", f"{model} did not finish: {failed}")
+            violations = graph.validate_transform_graph(task_graph(current), "training_dag")
+            require(not violations, f"training_dag breaks the graph rules: {violations}")
+        require(len(rig.ecs.sent) == 1, f"{model} sent {len(rig.ecs.sent)} tasks, not one")
+        sent = rig.ecs.sent[0].rsplit("/", 1)[-1].rsplit(":", 1)[0]
+        require(sent == f"example_dev_job_{family}_host", f"{model} sent {sent}, not the definition of {family}")
+        claim = rig.launcher.store.run_record(run, family, "claim") or {}
+        size = TRAINING_SIZES[model]
+        want = {"cpu_units": size["cpu_units"], "memory_mib": size["memory_mib"], "scratch_bytes": size["scratch_gib"] * 2**30}
+        require(claim.get("need") == want, f"{model}'s claim asks the host for {claim.get('need')}, not {want}")
+        require((rig.end(run, family) or {}).get("outcome") == "succeeded", f"{model} left no success record in {family}")
+        require(family == "train" or rig.end(run, "train") is None, f"{model} left a record under the train family")
+
+
+def a_failed_training_launch_fails_the_run() -> None:
+    """A launch whose job fails leaves the join step upstream_failed, so the gate rejects the run, and no other launch task or step starts a second task."""
+    rig = Rig()
+    rig.ecs.plan = {"train": 1}
+    with world(rig, "training_dag", training_params("m5")) as current:
+        states = current.run_dag("training_dag.py")
+    require(states["launch_queue"] == "failed" and states["guard"] == "upstream_failed", f"the failed launch did not stop the chain: {states}")
+    require(states["final_gate"] == "success" and current.results["final_gate"] == "rejected", f"the gate did not reject: {current.results}")
+    require(states["release_run"] == "failed" and states["extract"] == "upstream_failed", f"a later step ran: {states}")
+    require(rig.tasks_started() == 1, f"a failed training started {rig.tasks_started()} tasks")
+
+
+def training_launches_take_the_pool() -> None:
+    """With the deployment's slot settings only the three launch tasks take the host pool, with their slot's weight as pool slots and priority weight, and each
+    runs one at a time across runs; every other training task stays out of the pool, so a finished launch's later steps never wait behind another training.
+    Six training runs may be active at once. Without slot settings the launch tasks still take the pool and run one at a time."""
+    for environment, weighted in ((POOL_ENVIRONMENT, True), ({"HAI_LAUNCH_POOL": "host_jobs"}, False)):
+        rig = Rig()
+        with world(rig, "training_dag", training_params("m4")) as current, mock.patch.dict("os.environ", environment, clear=True):
+            current.run_dag("training_dag.py")
+            pooled = {node.task_id: node.settings.get("pool") for node in current.built if node.settings.get("pool") is not None}
+            require(pooled == dict.fromkeys(TRAINING_LAUNCHES, "host_jobs"), f"the training tasks in the pool are {pooled}")
+            for key in ("pool_slots", "priority_weight"):
+                found = {node.task_id: node.settings.get(key) for node in current.built if node.settings.get(key) is not None}
+                require(found == (LAUNCH_WEIGHTS if weighted else {}), f"the {key} of the training tasks are {found}")
+            once = {node.task_id: node.settings.get("max_active_tis_per_dag") for node in current.built if "max_active_tis_per_dag" in node.settings}
+            require(once == dict.fromkeys(TRAINING_LAUNCHES, 1), f"the launch tasks do not run one at a time: {once}")
+            require(current.dag_settings.get("max_active_runs") == 6, f"training_dag admits {current.dag_settings.get('max_active_runs')} runs, not six")
+
+
+def training_schedule(arrivals: Mapping[str, float], limits: Mapping[str, int]) -> dict[str, tuple[float, float]]:
+    """The start and end minute of each training in a pool of ``POOL_SLOTS`` slots: at every arrival or end the scheduler walks the waiting launch tasks by
+    descending priority weight, then by arrival, and starts each one that fits the free slots and whose launch task is not at its ``max_active_tis_per_dag``
+    limit; a task that does not fit is skipped and one behind it can start (scheduler_job_runner.py of apache-airflow-core 3.4.0,
+    ``_executable_task_instances_to_queued``)."""
+    waiting = dict(arrivals)
+    running: dict[str, float] = {}
+    found: dict[str, tuple[float, float]] = {}
+    now = min(arrivals.values())
+    while waiting or running:
+        ready = sorted((model for model, at in waiting.items() if at <= now), key=lambda item: (-LAUNCH_WEIGHTS[LAUNCH_OF[item]], waiting[item]))
+        for model in ready:
+            used = sum(LAUNCH_WEIGHTS[LAUNCH_OF[other]] for other in running)
+            same = sum(LAUNCH_OF[other] == LAUNCH_OF[model] for other in running)
+            if used + LAUNCH_WEIGHTS[LAUNCH_OF[model]] <= POOL_SLOTS and same < limits[LAUNCH_OF[model]]:
+                running[model] = now + TRAINING_MINUTES[model]
+                found[model] = (now, running[model])
+                del waiting[model]
+        events = [*running.values(), *(at for at in waiting.values() if at > now)]
+        if not events:
+            break
+        now = min(events)
+        for model in [model for model, end in running.items() if end <= now]:
+            del running[model]
+    require(set(found) == set(arrivals), f"some trainings never started: {sorted(set(arrivals) - set(found))}")
+    return found
+
+
+def overlapping(found: Mapping[str, tuple[float, float]]) -> list[set[str]]:
+    """The sets of trainings that run at the same time, one for each start."""
+    return [{other for other, (start, end) in found.items() if start <= at < end} for at, _ in found.values()]
+
+
+def six_trainings_run_in_two_slots() -> None:
+    """The six trainings with their measured minutes: m3 runs alone with the room it needs, then m4 in one slot and the other four one after another in the
+    other, whatever order the six launch tasks arrive in: about 162 minutes against the 265 of the serial chain. For staggered arrivals as the chain can give
+    them (the three promotion trainings start together) m3 never shares the host, at most two trainings run, never two of the queue slot, and the running
+    reservations fit the job room. Without the one-at-a-time limit of the queue launch, two queue trainings run together, so the limit is what holds."""
+    _, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
+    limits = dict.fromkeys(TRAINING_LAUNCHES, 1)
+
+    def check_room(found: Mapping[str, tuple[float, float]], arrivals: Mapping[str, float]) -> None:
+        for together in overlapping(found):
+            require(len(together) <= 2, f"{sorted(together)} run together for {arrivals}")
+            require("m3" not in together or together == {"m3"}, f"m3 shares the host with {sorted(together)} for {arrivals}")
+            require(sum(LAUNCH_OF[model] == "launch_queue" for model in together) <= 1, f"two queue trainings run together: {sorted(together)}")
+            rows = [host["jobs"][TRAINING_FAMILIES[model]] for model in together]
+            require(
+                sum(row["memory_mib"] for row in rows) <= JOB_ROOM_MIB and sum(row["cpu_units"] for row in rows) <= JOB_ROOM_CPU,
+                f"{sorted(together)} reserve more than the job room",
+            )
+
+    for order in itertools.permutations(TRAINING_MINUTES):
+        arrivals = {model: index * 0.001 for index, model in enumerate(order)}
+        found = training_schedule(arrivals, limits)
+        check_room(found, arrivals)
+    together = dict.fromkeys(TRAINING_MINUTES, 0.0)
+    found = training_schedule(together, limits)
+    require(found["m3"] == (0.0, TRAINING_MINUTES["m3"]) and found["m4"][0] == TRAINING_MINUTES["m3"], f"m3 then m4 did not start first: {found}")
+    makespan = max(end for _, end in found.values())
+    require(abs(makespan - TWO_SLOT_MINUTES) < 0.05, f"the six take {makespan:.1f} minutes, not {TWO_SLOT_MINUTES:.1f}")
+    require(makespan < SERIAL_CHAIN_MINUTES - 100, f"two slots save less than 100 minutes of the {SERIAL_CHAIN_MINUTES} serial minutes")
+    for early in itertools.product((0.0, 3.0, 12.0), repeat=3):
+        for trio in (0.0, 6.0, 15.0):
+            arrivals = {**dict(zip(("m3", "m5", "m6"), early, strict=True)), **dict.fromkeys(("m1", "m2", "m4"), trio)}
+            check_room(training_schedule(arrivals, limits), arrivals)
+    loose = {**limits, "launch_queue": len(TRAINING_MINUTES)}
+    arrivals = {"m5": 0.0, "m6": 0.0, "m1": 5.0, "m2": 5.0, "m3": 5.0, "m4": 5.0}
+    require(
+        any(sum(LAUNCH_OF[model] == "launch_queue" for model in group) > 1 for group in overlapping(training_schedule(arrivals, loose))),
+        "without the one-at-a-time limit no two queue trainings run together, so the limit proves nothing",
+    )
+
+
+def a_training_runs_beside_a_training_of_another_family() -> None:
+    """While m4's training task runs, m2's training run launches and passes in its own family, and a second m4 training is refused by the family gate: each
+    family keeps its own scratch folder, which the next task of the family empties."""
+    contract = importlib.import_module("orchestration.training_contract")
+    rig = Rig()
+    runs = {name: contract.trained_run_id(base, model) for name, base, model in (("m4", OTHER_BASE, "m4"), ("m2", OTHER_BASE, "m2"))}
+    again = contract.trained_run_id(FEATURES_RUN, "m4")
+    rig.stage_runs(*runs.values(), again)
+
+    def spec_of(run: str, model: str) -> Any:
+        training = {**TRAIN_LAUNCH, "model": model}
+        return rig.preflight.prepare(SubmissionRequest("guard", run, "real", 1, "training_dag", "launch_long", "manual__test", None, training=training))
+
+    rig.ecs.hold = True
+    rig.launcher.start(rig.launcher.attach(spec_of(runs["m4"], "m4")))
+    running = list(rig.ecs.tasks)
+    rig.ecs.hold = False
+    with world(rig, "training_dag", training_params("m2", runs["m2"])) as current:
+        states = current.run_dag("training_dag.py")
+    require(states["release_run"] == "success", f"m2 did not train while m4 ran: {current.results}")
+    require(rig.ecs.tasks[running[0]]["lastStatus"] != "STOPPED", "m4's task stopped, so m2 did not run beside it")
+    error = refuses(LaunchError, lambda: rig.launcher.start(rig.launcher.attach(spec_of(again, "m4"))))
+    require("train_m4" in str(error) and "has not stopped" in str(error), f"a second m4 training was not refused by the family gate: {error}")
+    require(rig.tasks_started() == 2, f"{rig.tasks_started()} tasks started, not the two")
+
+
+def training_graph_rules_hold_the_slots() -> None:
+    """The graph rules accept the training DAG only with one choose task, the three launch tasks behind it and the join step behind all three under
+    none_failed_min_one_success."""
+    reference = graph.reference_graph("training_dag")
+    require(not graph.validate_transform_graph(reference, "training_dag"), "the rules refuse their own training graph")
+    require(set(TRAINING_LAUNCHES) <= set(reference), f"the training graph lacks the launch tasks: {sorted(reference)}")
+    planted = {
+        "a missing launch": {name: node for name, node in reference.items() if name != "launch_long"},
+        "an all_success join": {**reference, "guard": replace(reference["guard"], trigger_rule=graph.ALL_SUCCESS)},
+        "a launch beside the choice": {**reference, "launch_queue": replace(reference["launch_queue"], upstream=frozenset({"snapshot_training"}))},
+        "a join that skips a launch": {**reference, "guard": replace(reference["guard"], upstream=frozenset({"launch_alone", "launch_queue"}))},
+    }
+    for name, nodes in planted.items():
+        require(bool(graph.validate_transform_graph(nodes, "training_dag")), f"the graph rules accept {name}")
 
 
 def graph_rules_cover_the_feature_dags() -> None:
@@ -2950,6 +3245,23 @@ def host_table_agrees_with_the_reservations() -> None:
             path.write_text(json.dumps(document))
             error = refuses(LaunchRefused, partial(preflight.load_tables, root))
             require("host_jobs.json" in str(error), f"{label} was not named by the table check: {error}")
+    slot_mutations: dict[str, Callable[[dict[str, Any]], object]] = {
+        "no training slots": lambda table: table.pop("training_slots"),
+        "a model in no slot": lambda table: table["training_slots"]["queue"].remove("m5"),
+        "a model in two slots": lambda table: table["training_slots"]["long"].append("m1"),
+        "an unknown slot": lambda table: table["training_slots"].update(spare=table["training_slots"].pop("long")),
+        "an empty slot": lambda table: table["training_slots"].update(long=[], queue=[*table["training_slots"]["queue"], "m4"]),
+    }
+    for label, mutate in slot_mutations.items():
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shutil.copytree(ROOT / "config/orchestration", root / "config/orchestration")
+            path = root / "config/orchestration/host_jobs.json"
+            document = json.loads(path.read_text())
+            mutate(document)
+            path.write_text(json.dumps(document))
+            error = refuses(LaunchRefused, partial(preflight.load_tables, root))
+            require("training_slots" in str(error), f"{label} was not named by the table check: {error}")
 
 
 # The host scratch volume: scratch_volume_gb of infra/platform (60 GiB, PR 83, owner decision of Oct 30 to Nov 3 2026). The filesystem keeps about 5 GiB, so
@@ -3141,9 +3453,9 @@ def host_definitions_hold_the_init_step_and_the_layer_guards() -> None:
     folders, then the containers of the table row (the host table's where it names them), then the guard for the three layer jobs only."""
     table, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
     planned = host_planned_containers()
-    # Ten host twins (nine jobs and the bronze stage job) and the six model sets planned by infra/jobs/host.tf, and the publisher's own host definition
-    # (pinned from feat/run3-route-direct's plan).
-    require(set(planned) == set(table["jobs"]) and len(planned) == 17, f"seventeen host families were expected: {sorted(planned)}")
+    # Ten host twins (nine jobs and the bronze stage job), the six model sets and the five training families beside train planned by infra/jobs/host.tf, and
+    # the publisher's own host definition (pinned from feat/run3-route-direct's plan).
+    require(set(planned) == set(table["jobs"]) and len(planned) == 22, f"twenty-two host families were expected: {sorted(planned)}")
     for job, row in table["jobs"].items():
         expected = [
             "init",
@@ -3608,6 +3920,14 @@ CASES: dict[str, Callable[[], None]] = {
     "model_sets_launch_in_their_own_task_definitions": model_sets_launch_in_their_own_task_definitions,
     "six_model_sets_fit_the_host_in_two_waves": six_model_sets_fit_the_host_in_two_waves,
     "model_jobs_weigh_their_pool_slots": model_jobs_weigh_their_pool_slots,
+    "every_reservation_keeps_the_80_percent_margin": every_reservation_keeps_the_80_percent_margin,
+    "every_reservation_leaves_its_engines_room": every_reservation_leaves_its_engines_room,
+    "trainings_launch_in_their_own_families": trainings_launch_in_their_own_families,
+    "a_failed_training_launch_fails_the_run": a_failed_training_launch_fails_the_run,
+    "training_launches_take_the_pool": training_launches_take_the_pool,
+    "six_trainings_run_in_two_slots": six_trainings_run_in_two_slots,
+    "a_training_runs_beside_a_training_of_another_family": a_training_runs_beside_a_training_of_another_family,
+    "training_graph_rules_hold_the_slots": training_graph_rules_hold_the_slots,
     "graph_rules_cover_the_feature_dags": graph_rules_cover_the_feature_dags,
     "model_dags_trigger_their_drift_check": model_dags_trigger_their_drift_check,
     "drift_dag_takes_its_model_and_features_run": drift_dag_takes_its_model_and_features_run,

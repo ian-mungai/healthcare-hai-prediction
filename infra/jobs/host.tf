@@ -8,17 +8,17 @@ variable "host_jobs_enabled" {
 variable "host_jobs" {
   description = "The job families whose host definition is registered while host_jobs_enabled is true. Each needs the inputs of its containers: the images, the roles, the parameter names and its own enable flag."
   type        = set(string)
-  default     = ["drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  default     = ["drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   nullable    = false
 
   validation {
-    condition     = !anytrue([for family in var.host_jobs : contains(keys(local.host_set_families), family)]) || contains(var.host_jobs, "features")
-    error_message = "A model set family (features_m1 to features_m6) is registered only with the features family: it has the containers and roles of the features job."
+    condition     = alltrue([for family in var.host_jobs : contains(var.host_jobs, lookup(local.host_set_families, family, family))])
+    error_message = "A model set family (features_m1 to features_m6) is registered only with the features family and a training family (train_m1, train_m2, train_m4, train_m5, train_m6) only with the train family: it has the containers and roles of that job."
   }
 
   validation {
     condition     = length(setsubtract(var.host_jobs, toset(local.host_families))) == 0
-    error_message = "Select only the ten job families (bronze, bronze_stage, drift, features, gold, metadata, promote, serve, silver and train) and the six model sets features_m1 to features_m6."
+    error_message = "Select only the ten job families (bronze, bronze_stage, drift, features, gold, metadata, promote, serve, silver and train), the six model sets features_m1 to features_m6 and the training families train_m1, train_m2, train_m4, train_m5 and train_m6."
   }
 
   validation {
@@ -40,7 +40,7 @@ variable "host_scratch_root" {
 }
 
 variable "host_job_memory_mib" {
-  description = "Memory MiB of every host job, the publisher included: the services stack output host_job_memory_mib (its host job cap host_job_cap_mib, which fits the memory the always-on services leave), rendered by scripts/infrastructure/render_jobs_config.py. One job runs at a time, so each job gets the whole room and its engines derive their limits from it."
+  description = "Memory MiB of every host job, the publisher included: the services stack output host_job_memory_mib (its host job cap host_job_cap_mib, which fits the memory the always-on services leave), rendered by scripts/infrastructure/render_jobs_config.py. A family without a row of its own in config/orchestration/host_jobs.json gets the whole room and its engines derive their limits from their task."
   type        = number
   default     = null
   nullable    = true
@@ -108,7 +108,7 @@ locals {
   host_families    = concat(["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "serve", "silver", "train"], keys(local.host_set_families))
   # The capacity provider that infra/platform registers: format("<project>_%s_<environment>", "host").
   host_provider = "${var.project_name}_host_${var.environment}"
-  # The host has 4096 CPU units. One job runs at a time and gets 3072 units and the host job cap (host_job_memory_mib, from the services stack).
+  # The host has 4096 CPU units. Jobs share 3072 of them: a family without a row of its own gets all 3072 units and the host job cap (host_job_memory_mib, from the services stack).
   # A job derives its threads, memory and spill cap from these task-level limits when it starts, so the host rewrites no engine value.
   host_cpu_cap    = 3072
   host_memory_cap = var.host_job_memory_mib
@@ -144,10 +144,10 @@ locals {
   }
   host_selected = {
     for family, spec in merge(local.host_specs, { for family, base in local.host_set_families : family => local.host_specs[base] }) : family => spec
-    if var.host_jobs_enabled && contains(var.host_jobs, family) && (!contains(keys(local.host_set_families), family) || contains(var.host_jobs, "features"))
+    if var.host_jobs_enabled && contains(var.host_jobs, family) && contains(var.host_jobs, lookup(local.host_set_families, family, family))
   }
   host_layer_containers = { for layer in local.layer_jobs : layer => concat(local.layer_containers[layer], [local.layer_guards[layer]]) }
-  host_source_containers = merge(local.host_layer_containers, {
+  host_job_containers = merge(local.host_layer_containers, {
     bronze       = local.bronze_containers
     bronze_stage = local.bronze_family_containers["bronze_stage"]
     train        = local.train_containers
@@ -155,7 +155,8 @@ locals {
     promote      = local.promote_containers
     serve        = local.serve_containers
     metadata     = local.host_metadata_containers
-  }, { for family, base in local.host_set_families : family => lookup(local.host_layer_containers, base, []) })
+  })
+  host_source_containers = merge(local.host_job_containers, { for family, base in local.host_set_families : family => lookup(local.host_job_containers, base, []) })
   # The persistent catalog runs as a service on the host. The metadata job is only its client: after the init step, one container sends the Glue mirror and dbt metadata to the catalog API.
   host_repo_mount = "/opt/hai/repo"
   host_metadata_mounts = [
@@ -243,14 +244,14 @@ locals {
   }
   host_last_phase = { for family, names in local.host_phase_names : family => length(names) > 0 ? names[length(names) - 1] : "" }
   # The job code pushes its own metrics to the Pushgateway on the host (scripts/metrics_push.py): the address is the host private IP and port 9091, and the job
-  # family is the family name, or the features family for a model set, which also names its set (m1 to m6) so each set has its own Pushgateway group. No address leaves the containers as they were. The environment adds no container.
+  # family is the family name, or the family it is like. A model set also names its set (m1 to m6) so each set has its own Pushgateway group; a training family groups by the model of its own parameters. No address leaves the containers as they were. The environment adds no container.
   host_metrics_environment = {
     for family in keys(local.host_selected) : family => var.host_private_ip == null ? [] : concat(
       [
         { name = "PUSHGATEWAY_URL", value = "http://${var.host_private_ip}:9091" },
         { name = "HAI_JOB", value = family == "bronze_stage" ? "bronze" : lookup(local.host_set_families, family, family) },
       ],
-      contains(keys(local.host_set_families), family) ? [{ name = "HAI_JOB_SET", value = trimprefix(family, "features_") }] : []
+      lookup(local.host_set_families, family, "") == "features" ? [{ name = "HAI_JOB_SET", value = trimprefix(family, "features_") }] : []
     )
   }
   host_containers = {

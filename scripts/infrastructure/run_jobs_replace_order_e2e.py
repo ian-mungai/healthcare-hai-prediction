@@ -29,7 +29,7 @@ FIXTURE_TEST = "tests/replace_order.tftest.hcl"
 REPLACE_RUN = "replace_every_definition"
 TASK_TYPE = "aws_ecs_task_definition"
 HOST_ADDRESS = re.compile(r'^aws_ecs_task_definition\.(host\["[a-z0-9_]+"\]|publisher_host\[0\])$')
-EXPECTED_DEFINITIONS = 16
+EXPECTED_DEFINITIONS = 21
 CREATE_FIRST = ["create", "delete"]
 CREATE_BEFORE_DESTROY = re.compile(r"^(\s*)create_before_destroy(\s*)=(\s*)true\s*\n", re.MULTILINE)
 PLANTED_DEFINITION = """
@@ -45,7 +45,7 @@ resource "aws_ecs_task_definition" "planted" {
 """
 ORDER_CHECK = "every replaced task definition is created before the old revision is retired"
 KEEP_CHECK = "every replaced definition keeps its old revision: the state before and the plan after have skip_destroy on"
-COUNT_CHECK = "the plan replaces the fifteen host definitions and the publisher, and no other task definition"
+COUNT_CHECK = "the plan replaces the twenty host definitions and the publisher, and no other task definition"
 
 
 def plan_changes(events: list[dict[str, Any]], run_name: str) -> list[dict[str, Any]]:

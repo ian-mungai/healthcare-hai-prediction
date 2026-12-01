@@ -49,7 +49,7 @@ run "the_metadata_job_is_one_host_task_with_the_catalog_roles" {
       aws_ecs_task_definition.host["metadata"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["metadata"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["metadata"].network_mode == "bridge" &&
       aws_ecs_task_definition.host["metadata"].runtime_platform[0].cpu_architecture == "ARM64" &&
-      aws_ecs_task_definition.host["metadata"].cpu == "1024" && aws_ecs_task_definition.host["metadata"].memory == "2048"
+      aws_ecs_task_definition.host["metadata"].cpu == "1024" && aws_ecs_task_definition.host["metadata"].memory == "1472"
     )
     error_message = "The metadata job is one ARM64 host definition with the execution role, the catalog task role and its reservation of the host."
   }

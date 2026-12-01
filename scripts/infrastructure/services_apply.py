@@ -29,7 +29,7 @@ only when the services are stable, the services give the frozen binding and ever
 its job memory. It never takes a later render as the selection: it refuses when the rendered jobs inputs (``infra/jobs/deployment.auto.tfvars.json``, which
 step 5 wrote) disagree with the frozen selection, binding or identity.
 
-Before step 1, choose the cap. The committed default of ``host_job_cap_mib`` is 22128, the largest cap that fits with every service on. To
+Before step 1, choose the cap. The committed default of ``host_job_cap_mib`` is 21616, the largest cap that fits with every service on. To
 change the cap for good, change that default in infra/services/variables.tf and commit it, and save SERVICES_INPUTS with an empty ``variables`` object. To
 try one other cap, save SERVICES_INPUTS as a Git-ignored overrides file with ``"host_job_cap_mib": 22528`` (or your cap) in its ``variables``; an
 overrides file never reaches main. Save the jobs overrides as JOBS_INPUTS, with an empty ``variables`` object when you override nothing: the hold freezes
@@ -141,7 +141,7 @@ JOB_MEMORY = re.compile(r"job_memory_mib=([1-9][0-9]*) ")
 JOBS_INPUTS_RENDERED = REPO_ROOT / "infra" / "jobs" / "deployment.auto.tfvars.json"
 JOBS_HOST_VARIABLES = REPO_ROOT / "infra" / "jobs" / "host.tf"
 JOBS_PUBLISHER_VARIABLES = REPO_ROOT / "infra" / "jobs" / "publisher.tf"
-# The host table: which families reserve their own size (a model set) instead of the whole job room.
+# The host table: which families reserve their own size (a model set, a training or a smaller job) instead of the whole job room.
 HOST_TABLE = REPO_ROOT / "config" / "orchestration" / "host_jobs.json"
 FAMILY_NAME = re.compile(r"[a-z][a-z0-9_]*")
 # The hold value written by this command is one JSON object with separate fields, so reason text is only ever the reason: "state" (HELD or
@@ -165,8 +165,8 @@ def finish_command(token: str) -> str:
 
 
 def reserved_memory(family: str) -> int | None:
-    """The task memory in MiB that the host table gives a family that reserves its own size (a model set), or None for a family that reserves the whole
-    job room. ``family`` is the full definition family name, ``<project>_<environment>_job_<job>_host``."""
+    """The task memory in MiB that the host table gives a family that reserves its own size (such as a model set or a training), or None for a family that
+    reserves the whole job room. ``family`` is the full definition family name, ``<project>_<environment>_job_<job>_host``."""
     found = re.search(r"_job_([a-z][a-z0-9_]*)_host$", family)
     need = json.loads(HOST_TABLE.read_text())["jobs"].get(found.group(1) if found else "", {})
     return int(need["memory_mib"]) if need.get("reserve") else None
@@ -186,7 +186,7 @@ def registration_problem(definitions: dict[str, dict[str, Any]], binding: str) -
         label = str(labels.get(HOST_CAPACITY_LABEL) or "") if isinstance(labels, dict) else ""
         if found.get("status") != "ACTIVE":
             return f"{family} has no active revision"
-        own = reserved_memory(family)  # a model set reserves its own memory; every other family the whole job room
+        own = reserved_memory(family)  # a family with its own row reserves that memory; every other family the whole job room
         expected = binding if own is None else JOB_MEMORY.sub(f"job_memory_mib={own} ", binding, count=1)
         if label != expected:
             return f"{family} is bound to {label[:120] or 'no capacity binding'}, but the services give {expected}"

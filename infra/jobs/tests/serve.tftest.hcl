@@ -55,7 +55,7 @@ run "serve_definition_shape" {
       aws_ecs_task_definition.host["serve"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["serve"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["serve"].network_mode == "bridge" &&
       aws_ecs_task_definition.host["serve"].runtime_platform[0].cpu_architecture == "ARM64" &&
-      aws_ecs_task_definition.host["serve"].cpu == "1024" && aws_ecs_task_definition.host["serve"].memory == "4096" &&
+      aws_ecs_task_definition.host["serve"].cpu == "1024" && aws_ecs_task_definition.host["serve"].memory == "192" &&
       aws_ecs_task_definition.host["serve"].skip_destroy && !aws_ecs_task_definition.host["serve"].enable_fault_injection
     )
     error_message = "The serve task is one ARM64 host definition with its own task role and the shared execution role."

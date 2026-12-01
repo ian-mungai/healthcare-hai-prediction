@@ -61,8 +61,13 @@ variable "services_apply_lock_parameter_name" {
 locals {
   # The task role each family runs with, as the host definitions of infra/jobs take them. Promote reuses the training role.
   airflow_launch_family_roles = {
-    train  = "job_train_task"
-    bronze = "job_write_bronze_task"
+    train    = "job_train_task"
+    train_m1 = "job_train_task"
+    train_m2 = "job_train_task"
+    train_m4 = "job_train_task"
+    train_m5 = "job_train_task"
+    train_m6 = "job_train_task"
+    bronze   = "job_write_bronze_task"
     # The bronze stage job (infra/jobs/bronze.tf) runs the bronze task role: it writes the run's request and source inventory (infra/iam/bronze_writer.tf).
     bronze_stage = "job_write_bronze_task"
     silver       = "job_write_silver_task"
@@ -86,9 +91,12 @@ locals {
     bronze    = "bronze_request.json"
     publisher = "publisher_request.json"
   }
-  # The six model sets of the features job are host families of their own (infra/jobs/host_sets.tf) that run as the features task role. A launch role that
-  # may start the features family may start them too, so no family list has to name them.
-  airflow_launch_set_families    = contains(var.airflow_launch_families, "features") ? [for set in ["m1", "m2", "m3", "m4", "m5", "m6"] : "features_${set}"] : []
+  # The six model sets of the features job and the five training families beside train are host families of their own (infra/jobs/host_sets.tf) that run as the
+  # features or training task role. A launch role that may start the features or train family may start theirs too, so no family list has to name them.
+  airflow_launch_set_families = concat(
+    contains(var.airflow_launch_families, "features") ? [for set in ["m1", "m2", "m3", "m4", "m5", "m6"] : "features_${set}"] : [],
+    contains(var.airflow_launch_families, "train") ? [for model in ["m1", "m2", "m4", "m5", "m6"] : "train_${model}"] : []
+  )
   airflow_launch_families_sorted = sort(concat(var.airflow_launch_families, local.airflow_launch_set_families))
   airflow_launch_request_arns = [
     for family in local.airflow_launch_families_sorted : "arn:aws:s3:::${var.data_bucket_name}/lakehouse/run_stage/*/inputs/${local.airflow_launch_request_files[family]}"

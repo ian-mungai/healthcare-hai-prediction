@@ -62,6 +62,7 @@ from orchestration.ecs_preflight import (
     ssm_launch_hold_reader,
 )
 from orchestration.interface import SubmissionRequest
+from orchestration.training_contract import training_family
 
 LOG = logging.getLogger(__name__)
 UNAVAILABLE_SECONDS = 600.0
@@ -442,7 +443,8 @@ def evidence_step(request: SubmissionRequest, context: Mapping[str, Any], select
 def research_missing_models(request: SubmissionRequest) -> list[str]:
     """The promotion-eligible models that have no passed training run on the research request's base run, read from the launch records. Nothing is launched."""
     base_run = str((request.training or {})["base_run"])
-    return promotion_chain.missing_models(services().preflight.store, base_run)
+    preflight = services().preflight
+    return promotion_chain.missing_models(preflight.store, base_run, partial(training_family, preflight.host["jobs"]))
 
 
 def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) -> str:

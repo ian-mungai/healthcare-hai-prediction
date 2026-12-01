@@ -227,5 +227,65 @@
     "start_with_scratch_wipe": [
       "init"
     ]
+  },
+  "train_m1": {
+    "containers": [
+      "init",
+      "fetch",
+      "prepare",
+      "extract",
+      "train"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
+  },
+  "train_m2": {
+    "containers": [
+      "init",
+      "fetch",
+      "prepare",
+      "extract",
+      "train"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
+  },
+  "train_m4": {
+    "containers": [
+      "init",
+      "fetch",
+      "prepare",
+      "extract",
+      "train"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
+  },
+  "train_m5": {
+    "containers": [
+      "init",
+      "fetch",
+      "prepare",
+      "extract",
+      "train"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
+  },
+  "train_m6": {
+    "containers": [
+      "init",
+      "fetch",
+      "prepare",
+      "extract",
+      "train"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
   }
 }

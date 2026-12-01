@@ -337,7 +337,11 @@ def test_a_training_run_with_a_base_starts_the_research_through_the_mapped_trigg
     scenario = real_image_dags.cases_catalog()["training_dag_starts_the_research_for_its_base"]
     (step,) = scenario.steps
     base = str(step.params["base_run"])
-    check(step.dag_id == "training_dag" and step.params["model"] in contract.PROMOTION_MODELS and not step.skipped, f"the step: {step}")
+    launches = {contract.launch_task(slot) for slot in contract.TRAINING_SLOTS}
+    check(
+        step.dag_id == "training_dag" and step.params["model"] in contract.PROMOTION_MODELS and set(step.skipped) == launches - {contract.launch_task("long")},
+        f"the step runs the research and catalog triggers and skips only the launches of the other slots: {step}",
+    )
     check(step.params["run_id"] == contract.trained_run_id(base, str(step.params["model"])), "the training run is not the model's run on the base")
     check(step.after is not None, "the scenario does not check the research run the trigger created")
     request = contract.research_requests(str(step.params["model"]), str(step.params["run_id"]), base, "primary", list(step.params["hai_types"]), "aws")

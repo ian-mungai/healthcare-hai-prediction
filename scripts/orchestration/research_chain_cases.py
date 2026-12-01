@@ -19,7 +19,7 @@ from botocore.exceptions import ClientError
 from orchestration import airflow_steps, graph, promotion_chain, training_contract
 from orchestration.ecs_launch import LaunchRefused
 from orchestration.interface import SubmissionRequest
-from scripts.orchestration.airflow_mode_cases import RUN_KEY, FormRefused, Rig, task_graph, world
+from scripts.orchestration.airflow_mode_cases import RUN_KEY, FormRefused, Rig, pop_other_launches, task_graph, world
 from scripts.orchestration.ecs_adapter_cases import require
 from scripts.orchestration.ecs_launch_cases import refuses
 
@@ -904,6 +904,7 @@ def training_dag_starts_the_research_after_its_release() -> None:
         ]
         require(catalog == (wanted if base else []), f"{model} on {base!r}: the catalog start was {catalog}")
         require(states.pop("start_metadata") == ("success" if base else "skipped"), f"{model} on {base!r}: {states}")
+        pop_other_launches(states, model)
         require(set(states.values()) == {"success"}, f"{model}: {states}")
         require(len(current.results["research_request"]) == count, f"{model} on {base!r}: the request is {current.results['research_request']}")
         trigger = next(node for node in current.built if node.task_id == "trigger_research")

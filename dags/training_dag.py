@@ -1,5 +1,9 @@
 """Fit and evaluate one model of a training run through the training job of the direct ECS launch library.
 
+Its job runs in the host family of its model, launched by the launch task of the model's slot (``choose_slot`` picks it): m3 (Mixed effects) alone with the
+room it needs, m4 (Gradient boosting) beside one of m1 (OLS baseline), m2 (Elastic Net), m5 (Spatial) and m6 (Fixed effects), which run one after another
+in the other slot. Only the launch tasks take the host jobs pool, each one at a time across runs, so up to six runs may be active at once.
+
 After its release, a training run of m1 (OLS baseline), m2 (Elastic Net) or m4 (Gradient boosting) that names its base run (``base_run``) starts
 ``research_dag`` for that base; the DAG skips until all three models have run on it. Another model, a hand start with no base and a run that did not
 pass its release start nothing. The same release also starts the catalog (``metadata_ingest_dag``, a ``start_metadata`` task, under the catalog run of the
@@ -32,7 +36,7 @@ with DAG(
     doc_md=f"{__doc__}\n\nModels: {model_choices()}. Research starts for {model_choices(PROMOTION_MODELS)}.",
     schedule=None,
     catchup=False,
-    max_active_runs=1,
+    max_active_runs=6,  # one for each model: the launch tasks and the host pool decide which trainings run at once
     tags=["training"],
     params={
         "run_id": Param(type="string", pattern=f"^{run_id_pattern('training', qualified=True)}$"),

@@ -15,7 +15,7 @@ variables {
   train_enabled          = false
   publisher_job_enabled  = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   host_repo_path         = null
   serve_manifest_prefix  = ""
   aws_profile            = "example_project_dev"

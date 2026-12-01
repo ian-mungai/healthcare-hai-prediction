@@ -57,7 +57,6 @@ from typing import Any, Protocol
 
 from orchestration.training_contract import PROMOTION_MODELS, STORED_RUN, chain_run_id, release_parameters_for, stored_record_key, trained_run_id
 
-TRAIN_JOB = "train"
 Launch = Callable[[str, str, dict[str, Any]], None]
 Read = Callable[[str], bytes | None]
 
@@ -90,18 +89,18 @@ class Challenger:
     first_champion: bool = False
 
 
-def trained(store: RunStore, run_id: str) -> bool:
-    """True when the training job of the run ended with every acceptance check passed."""
-    claim = store.run_record(run_id, TRAIN_JOB, "claim")
+def trained(store: RunStore, run_id: str, family: str) -> bool:
+    """True when the training job of the run, launched in its model's host ``family``, ended with every acceptance check passed."""
+    claim = store.run_record(run_id, family, "claim")
     if claim is None:
         return False
-    end = {record["event"]: record for record in store.records(run_id, TRAIN_JOB, [claim["attempt"]])}.get("end")
+    end = {record["event"]: record for record in store.records(run_id, family, [claim["attempt"]])}.get("end")
     return end is not None and end.get("outcome") == "succeeded"
 
 
-def missing_models(store: RunStore, base_run: str) -> list[str]:
+def missing_models(store: RunStore, base_run: str, family_of_model: Callable[[str], str]) -> list[str]:
     """The promotion-eligible models without a passed training run on the base run, in model order."""
-    return [model for model in PROMOTION_MODELS if not trained(store, trained_run_id(base_run, model))]
+    return [model for model in PROMOTION_MODELS if not trained(store, trained_run_id(base_run, model), family_of_model(model))]
 
 
 def parse(read: Read, key: str) -> dict[str, Any]:

@@ -6,7 +6,7 @@ variables {
   host_jobs_enabled      = false
   publisher_job_enabled  = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   aws_profile            = "example_project_dev"
   aws_region             = "us-west-2"
   expected_account_id    = "111111111111"
@@ -108,7 +108,7 @@ run "no_host_definition_has_more_containers_than_ecs_allows" {
 
   assert {
     condition = (
-      length(aws_ecs_task_definition.host) == 16 &&
+      length(aws_ecs_task_definition.host) == 21 &&
       alltrue([for family, task in aws_ecs_task_definition.host : length(jsondecode(task.container_definitions)) <= 10])
     )
     error_message = "A host task definition holds more than 10 containers, which ECS refuses at registration (ClientException: Too many containers): ${jsonencode({ for family, task in aws_ecs_task_definition.host : family => length(jsondecode(task.container_definitions)) })}"

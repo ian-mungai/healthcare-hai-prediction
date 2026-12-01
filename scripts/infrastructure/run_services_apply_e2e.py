@@ -550,12 +550,13 @@ BINDING = "job_memory_mib=22528 usable_memory_mib=30720 system_reserve_mib=2048 
 PENDING = MIGRATION + " by services_apply at 2026-11-11T00:00:00Z: jobs apply pending"
 PREFIX = "example_project_dev_job_"
 SET_FAMILIES = [f"features_m{number}" for number in range(1, 7)]
-ALL_FAMILIES = ["bronze", "bronze_stage", "drift", "features", *SET_FAMILIES, "gold", "metadata", "promote", "serve", "silver", "train"]
+TRAINING_FAMILIES = [f"train_m{number}" for number in (1, 2, 4, 5, 6)]
+ALL_FAMILIES = ["bronze", "bronze_stage", "drift", "features", *SET_FAMILIES, "gold", "metadata", "promote", "serve", "silver", "train", *TRAINING_FAMILIES]
 
 
 def set_revision(name: str) -> tuple[str, str] | tuple[()]:
-    """The binding and task memory of a family's revision: a family whose host table row says reserve (a model set, drift, promote, serve, metadata and the
-    publisher) carries its own job memory, the others the room."""
+    """The binding and task memory of a family's revision: a family whose host table row says reserve (a model set, a training, drift, promote, serve,
+    metadata and the publisher) carries its own job memory, the others the room."""
     need = json.loads((ROOT / "config/orchestration/host_jobs.json").read_text())["jobs"][name]
     if not need.get("reserve"):
         return ()

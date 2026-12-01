@@ -397,12 +397,12 @@ run "memory_limits_are_small_and_stated" {
   assert {
     condition = {
       for container in jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions) : container.name => "${container.memoryReservation}/${container.memory}"
-    } == { monitoring_prepare = "16/32", prometheus = "128/256", grafana = "128/256", statsd_exporter = "32/64", pushgateway = "32/96", host_state_exporter = "56/128", redis_exporter = "24/64", postgres_exporter = "24/64", node_exporter = "24/64" }
-    error_message = "The default monitoring memory reserves 464 MiB (owner decisions of Nov 17): Prometheus 128, Grafana 128, the StatsD exporter 32, the Pushgateway 32, the host state exporter 56, the three exporters 24 each and the preparation container 16."
+    } == { monitoring_prepare = "16/32", prometheus = "216/256", grafana = "216/256", statsd_exporter = "32/64", pushgateway = "32/96", host_state_exporter = "56/128", redis_exporter = "24/64", postgres_exporter = "24/64", node_exporter = "24/64" }
+    error_message = "The default monitoring memory reserves 640 MiB (its Nov 28 peak of 466 MiB / 0.80, rounded up): Prometheus 216, Grafana 216, the StatsD exporter 32, the Pushgateway 32, the host state exporter 56, the three exporters 24 each and the preparation container 16."
   }
 
   assert {
-    condition     = output.monitoring.memory_mib == { grafana = { limit = 256, reservation = 128 }, host_state_exporter = { limit = 128, reservation = 56 }, node_exporter = { limit = 64, reservation = 24 }, postgres_exporter = { limit = 64, reservation = 24 }, prometheus = { limit = 256, reservation = 128 }, pushgateway = { limit = 96, reservation = 32 }, redis_exporter = { limit = 64, reservation = 24 }, statsd_exporter = { limit = 64, reservation = 32 } }
+    condition     = output.monitoring.memory_mib == { grafana = { limit = 256, reservation = 216 }, host_state_exporter = { limit = 128, reservation = 56 }, node_exporter = { limit = 64, reservation = 24 }, postgres_exporter = { limit = 64, reservation = 24 }, prometheus = { limit = 256, reservation = 216 }, pushgateway = { limit = 96, reservation = 32 }, redis_exporter = { limit = 64, reservation = 24 }, statsd_exporter = { limit = 64, reservation = 32 } }
     error_message = "The monitoring output states the limits, so a measurement can be compared with them."
   }
 

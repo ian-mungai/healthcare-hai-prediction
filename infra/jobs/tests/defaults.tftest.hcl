@@ -12,8 +12,8 @@ variables {
   environment           = "dev"
   data_bucket_name      = "example-project-data-dev"
   log_group_name        = "healthcare_hai_prediction_jobs_dev"
-  host_job_memory_mib   = 22128
-  host_capacity_binding = "job_memory_mib=22128 usable_memory_mib=32768 system_reserve_mib=2048 service_reservations_mib=8592"
+  host_job_memory_mib   = 21616
+  host_capacity_binding = "job_memory_mib=21616 usable_memory_mib=32768 system_reserve_mib=2048 service_reservations_mib=9104"
   host_private_ip       = "10.0.1.20"
   alerts_topic_arn      = "arn:aws:sns:us-west-2:111111111111:healthcare_hai_prediction_alerts_dev"
   images = {
@@ -80,7 +80,7 @@ run "the_defaults_are_the_live_settings" {
 
   assert {
     condition = toset(keys(aws_ecs_task_definition.host)) == toset([
-      "silver", "gold", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "drift", "promote", "serve", "metadata"
+      "silver", "gold", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6", "drift", "promote", "serve", "metadata"
     ])
     error_message = "The default host families are the live ones, with no bronze definition."
   }
