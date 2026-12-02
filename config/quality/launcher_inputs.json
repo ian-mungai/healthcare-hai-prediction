@@ -1981,6 +1981,7 @@
     "scripts/lakehouse/run_resource_checks.py",
     "scripts/lakehouse/run_silver_e2e.py",
     "scripts/lakehouse/run_staging_e2e.py",
+    "scripts/lakehouse/run_staging_memory_cases.py",
     "scripts/lakehouse/run_storage_single_copy_e2e.py",
     "scripts/lakehouse/run_task_capacity_cases.py",
     "scripts/lakehouse/session.py",

@@ -293,18 +293,18 @@ having count(distinct county_fips) = 1
 {%- endmacro %}
 
 {% macro state_missing_token_list() %}
-{#- The missing tokens as a SQL list. -#}
-({% for item in state_missing_tokens() %}'{{ item }}'{% if not loop.last %}, {% endif %}{% endfor %})
+{#- The missing tokens as a SQL list literal, tested with list_contains: a column compared with the 11 tokens as x in (...) plans a heavy membership check per use, which at 8 threads and 214 columns took 3.7 GiB for 15 rows. -#}
+[{% for item in state_missing_tokens() %}'{{ item }}'{% if not loop.last %}, {% endif %}{% endfor %}]
 {%- endmacro %}
 
 {% macro state_numeric_safe(column) %}
 {#- True for a value that is blank, a reviewed missing token or a plain number once thousands separators are removed. Any other text is never carried into silver. -#}
-(coalesce(trim({{ column }}), '') = '' or trim({{ column }}) in {{ state_missing_token_list() }} or ({{ state_number(column) }}) is not null)
+(coalesce(trim({{ column }}), '') = '' or list_contains({{ state_missing_token_list() }}, trim({{ column }})) or ({{ state_number(column) }}) is not null)
 {%- endmacro %}
 
 {% macro state_uncast_count(column) %}
 {#- The rows whose non-blank published value neither types as a number nor is a reviewed missing token. -#}
-count(*) filter (where trim({{ column }}) <> '' and ({{ state_number(column) }}) is null and trim({{ column }}) not in {{ state_missing_token_list() }})
+count(*) filter (where trim({{ column }}) <> '' and ({{ state_number(column) }}) is null and not list_contains({{ state_missing_token_list() }}, trim({{ column }})))
 {%- endmacro %}
 
 {% macro state_nulled_entry(name, column) %}
