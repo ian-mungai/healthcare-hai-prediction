@@ -865,15 +865,18 @@ def layer_run_hands_its_dbt_and_quality_results_to_the_exit_push(root: Path) -> 
         job = layer_run.Job(layer="gold", run="gold_0a1b2c3d", mode="real", code=code)
         (job.folder / "target").mkdir(parents=True)
         (job.folder / "target/run_results.json").write_text(json.dumps({"results": [{"unique_id": "model.hai.a", "status": "success"}]}), encoding="utf-8")
-        (job.folder / "quality_gold").mkdir()
-        (job.folder / "quality_gold/result.json").write_text(json.dumps({"counts": {"pass": 5, "fail": 0, "warn": 0}}), encoding="utf-8")
+        (job.folder / "quality_cross").mkdir()
+        (job.folder / "quality_cross/result.json").write_text(json.dumps({"counts": {"pass": 5, "fail": 0, "warn": 0}}), encoding="utf-8")
+        (job.folder / "quality_gold").mkdir()  # a result of the retired separate gold pass: nothing reads it
+        (job.folder / "quality_gold/result.json").write_text(json.dumps({"counts": {"pass": 9, "fail": 0, "warn": 0}}), encoding="utf-8")
         metrics_push.drain()
         layer_run.push_dbt_results(job)
         layer_run.push_quality_results(job)
         found = pending()
     return {
         "the dbt run of the build is counted": found.get(("hai_dbt_models", (("status", "success"),))) == 1,
-        "the gold quality checks are counted": found.get(("hai_quality_checks_run", (("kind", "gold"),))) == 5,
+        "the gold quality checks are counted once, as the cross pass": found.get(("hai_quality_checks_run", (("kind", "cross"),))) == 5,
+        "gold has no quality series of its own": not any(dict(labels).get("kind") == "gold" for _, labels in found),
     }
 
 
@@ -890,8 +893,8 @@ def layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command(ro
                 results = [{"unique_id": "model.hai.a", "status": "error"}, {"unique_id": "test.hai.b", "status": "fail"}]
                 (job.folder / "target/run_results.json").write_text(json.dumps({"results": results}), encoding="utf-8")
             else:
-                (job.folder / "quality_gold").mkdir(parents=True, exist_ok=True)
-                (job.folder / "quality_gold/result.json").write_text(json.dumps({"counts": {"pass": 4, "fail": 1, "warn": 0}}), encoding="utf-8")
+                (job.folder / "quality_cross").mkdir(parents=True, exist_ok=True)
+                (job.folder / "quality_cross/result.json").write_text(json.dumps({"counts": {"pass": 4, "fail": 1, "warn": 0}}), encoding="utf-8")
             raise layer_run.StepError("the command exited with 1")
 
         return run
@@ -924,8 +927,8 @@ def layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command(ro
         "the failed dbt model is counted": built.get(("hai_dbt_models", (("status", "error"),))) == 1,
         "the failed dbt test is counted": built.get(("hai_dbt_tests", (("status", "fail"),))) == 1,
         "validate still raises the error of its failed command": validate_error == "the command exited with 1",
-        "the failed quality check is counted": validated.get(("hai_quality_checks_failed", (("kind", "gold"),))) == 1,
-        "the checks that ran are counted": validated.get(("hai_quality_checks_run", (("kind", "gold"),))) == 5,
+        "the failed quality check is counted": validated.get(("hai_quality_checks_failed", (("kind", "cross"),))) == 1,
+        "the checks that ran are counted": validated.get(("hai_quality_checks_run", (("kind", "cross"),))) == 5,
     }
 
 

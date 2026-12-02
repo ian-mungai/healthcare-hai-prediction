@@ -62,6 +62,7 @@ FEAST_LOAD_PUBLICATION: dict[
 ] = {}  # the fields of the publication that the stand-in single path materialize of a run names, when they differ
 FEAST_COMMITTED_AT: dict[str, str] = {}  # the commit time that the stand-in Feast apply of a run records, when it is not the usual one
 UPLOADS: list[tuple[str, str]] = []
+QUALITY_CALLS: list[tuple[str, str, tuple[str, ...]]] = []  # each quality module a case ran: the module, the run's layer and the suite folders it was given
 
 
 def require(condition: bool, evidence: object = "") -> None:
@@ -175,6 +176,17 @@ def argument_contract(module: str, arguments: Sequence[str | Path]) -> None:
     require(not problems, "; ".join(problems))
 
 
+def suite_folders(arguments: Sequence[str | Path]) -> tuple[str, ...]:
+    """The folders after ``--suites``, up to the next option."""
+    values = [str(item) for item in arguments]
+    names: list[str] = []
+    for item in values[values.index("--suites") + 1 :]:
+        if item.startswith("--"):
+            break
+        names.append(item)
+    return tuple(names)
+
+
 def standin(job: Job, module: str, arguments: Sequence[str | Path], environment: dict[str, str] | None = None) -> None:
     """One stand-in for every module the driver runs; the digest checks are the ones the real modules make."""
     argument_contract(module, arguments)
@@ -211,6 +223,7 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
         if name == "feature_validation":
             validation_files(job, arguments)
         database = Path(option(arguments, "--database"))
+        QUALITY_CALLS.append((name, job.layer, suite_folders(arguments)))
         counts = {"pass": 3, "warn": 1 if "quality_warn" in DEFECTS else 0, "fail": 0}
         result: dict[str, Any] = {"counts": counts, "build_file_sha256": sha_of(database)}
         if name == "gold_reconcile":
@@ -691,6 +704,7 @@ class Case:
         CATALOG[:] = [root / "catalog"]
         CATALOG[0].mkdir()
         UPLOADS.clear()
+        QUALITY_CALLS.clear()
         DEFECTS.clear()
         FEAST_PUBLICATION.clear()
         FEAST_LOAD_PUBLICATION.clear()
@@ -1240,6 +1254,35 @@ def case_quality_warning_stops_the_chain(case: Case) -> None:
     refuses(case, "silver", ["pin", "build", "validate"], "validate")
     require(case.phase("silver", "export") != 0, "export must refuse an unvalidated build")
     require(writes() == [], "no shared write")
+
+
+def gold_validate_up_to(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build", "validate"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+
+
+def case_gold_validate_runs_every_quality_check_once(case: Case) -> None:
+    gold_validate_up_to(case)
+    gold_calls = [call for call in QUALITY_CALLS if call[1] == "gold"]
+    suites = "data_contracts/great_expectations/"
+    require(gold_calls == [("gold_reconcile", "gold", (suites + "suites", suites + "gold"))], f"gold validate ran {gold_calls}")
+    require(not (case.root / "w_gold/code/data/analytics/dbt/runs" / GOLD_RUN / "quality_gold").exists(), "a separate gold quality result was written")
+    result = read_json(case.root / "w_gold/code/data/analytics/dbt/runs" / GOLD_RUN / "quality_cross/result.json")
+    require(result["counts"]["fail"] == 0 and bool(result.get("reconciliation")), result)
+
+
+def case_a_failing_gold_quality_check_fails_gold_validate(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    DEFECTS.add("quality_warn")
+    refuses(case, "gold", ["pin", "build", "validate"], "validate")
+    require(case.phase("gold", "export") != 0, "export must refuse a gold build whose quality result has a warning")
+
+
+def case_gold_without_its_cross_result_cannot_export(case: Case) -> None:
+    gold_validate_up_to(case)
+    (case.root / "w_gold/code/data/analytics/dbt/runs" / GOLD_RUN / "quality_cross/result.json").unlink()
+    require(case.phase("gold", "export") != 0, "export must refuse a gold build without its cross-layer result")
 
 
 def case_snapshot_tamper(case: Case) -> None:
@@ -1792,6 +1835,9 @@ CASES: dict[str, Callable[[Case], None]] = {
     "gold and features refuse a missing input run": case_missing_input_run,
     "gold refuses a silver run that was never committed": case_input_run_not_published,
     "a quality warning stops validate and export": case_quality_warning_stops_the_chain,
+    "gold validate runs every quality check once, in the cross pass": case_gold_validate_runs_every_quality_check_once,
+    "a failing gold quality check fails gold validate": case_a_failing_gold_quality_check_fails_gold_validate,
+    "a gold build without its cross-layer result cannot export": case_gold_without_its_cross_result_cannot_export,
     "a changed code snapshot stops build": case_snapshot_tamper,
     "a fingerprint mismatch stops before any table or run row is written": case_reconcile_mismatch_stops_before_commit,
     "a row count mismatch stops before the run row": case_reconcile_rows_mismatch,

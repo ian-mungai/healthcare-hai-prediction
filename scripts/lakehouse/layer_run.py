@@ -143,7 +143,7 @@ FEATURE_FILES = [
     "--contract",
     "data_contracts/lakehouse/features_publish.json",
 ]  # in the code folder
-QUALITY = {"silver": ("silver",), "gold": ("gold", "cross"), "features": ("features",)}
+QUALITY = {"silver": ("silver",), "gold": ("cross",), "features": ("features",)}  # gold's cross pass runs the gold suites too, so gold has no pass of its own
 PIN_FILE = {"silver": "pins.json", "gold": "silver_pins.json", "features": "gold_pins.json"}
 INPUT_FOLDER = {"gold": "silver_input", "features": "gold_input"}
 RECORD_FILE = {"silver": "silver_snapshot.json", "features": "features_snapshot.json"}  # gold records nothing: its snapshot set is the commit record
@@ -691,7 +691,7 @@ def validate(job: Job) -> None:
         for kind in QUALITY[job.layer]:
             output = job.folder / f"quality_{kind}"
             output.mkdir(exist_ok=True)
-            suites = {"silver": ["suites"], "gold": ["gold"], "cross": ["suites", "gold"], "features": ["features"]}[kind]
+            suites = {"silver": ["suites"], "cross": ["suites", "gold"], "features": ["features"]}[kind]
             arguments: list[str | Path] = [
                 "--database",
                 job.folder / "staging.duckdb",
