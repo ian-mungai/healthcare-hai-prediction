@@ -404,6 +404,22 @@ def fingerprint(ctx: Context, columns: Sequence[Sequence[str]], source: str) -> 
     return int(row[0]), str(row[1])
 
 
+def canonical_type(kind: Any) -> str:
+    """A type as text with the child IDs, child names and nullability of its nested types and without comments, so two types compare by structure: the printed
+    form of a list or map omits the IDs and nullability, and that of a struct carries comments."""
+    if kind.isPrimitiveType():
+        return str(kind.toString())
+    kind_id = str(kind.typeId().name())
+    if kind_id == "STRUCT":
+        children = ", ".join(f"{child.fieldId()}:{child.name()}:{child.isRequired()}:{canonical_type(child.type())}" for child in kind.asStructType().fields())
+        return f"struct<{children}>"
+    if kind_id == "LIST":
+        items = kind.asListType()
+        return f"list<{items.elementId()}:{items.isElementRequired()}:{canonical_type(items.elementType())}>"
+    pairs = kind.asMapType()
+    return f"map<{pairs.keyId()}:{canonical_type(pairs.keyType())}, {pairs.valueId()}:{pairs.isValueRequired()}:{canonical_type(pairs.valueType())}>"
+
+
 def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
     """The Iceberg fields (ID, name and type) of the table's current schema, or of the schema that ``snapshot`` was written with. A snapshot read by ID uses
     its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot."""
@@ -415,19 +431,19 @@ def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[i
         if schema_id is None:
             raise PublishError(f"{name}: snapshot {snapshot} records no schema ID")
         schema = table.schemas().get(schema_id)
-    return {int(field.fieldId()): (str(field.name()), str(field.type())) for field in schema.columns()}
+    return {int(field.fieldId()): (str(field.name()), canonical_type(field.type())) for field in schema.columns()}
 
 
 def schema_gap(ctx: Context, name: str, snapshot: int, columns: Sequence[Sequence[str]]) -> list[str]:
     """The export's columns that the schema of ``snapshot`` predates, or a refusal for a column that the snapshot holds as another field.
 
-    A column is the same field when the snapshot holds its Iceberg field ID under its name and type. The same ID under another name is a rename, the name
-    under another ID is a field that replaced a dropped one, and another type is a type change: none of these is a supported addition, and none can be compared
-    with the export by fingerprint."""
+    A column is the same field when the snapshot holds its Iceberg field ID under its name and type. The same ID under another name is a rename. The name
+    under another ID is a field that replaced a dropped one; Spark resolves names without regard to case, so the case of letters is ignored there, and more
+    than one match is refused as ambiguous. Another type is a type change. None of these is a supported addition, and none can be compared with the export
+    by fingerprint."""
     live = table_fields(ctx, name)
     then = table_fields(ctx, name, snapshot)
     by_name = {field[0]: (field_id, field[1]) for field_id, field in live.items()}
-    then_names = {field[0]: field_id for field_id, field in then.items()}
     missing: list[str] = []
     for column in (str(item[0]) for item in columns):
         field_id, kind = by_name[column]
@@ -437,9 +453,12 @@ def schema_gap(ctx: Context, name: str, snapshot: int, columns: Sequence[Sequenc
                 raise PublishError(f"{name}: snapshot {snapshot} holds column `{column}` as the field that was renamed from `{old_name}`")
             if old_kind != kind:
                 raise PublishError(f"{name}: snapshot {snapshot} holds column `{column}` with type {old_kind}, not {kind}; a type change is not published")
-        elif column in then_names:
-            raise PublishError(f"{name}: snapshot {snapshot} holds a column `{column}` that was replaced by another field of the same name")
         else:
+            same_name = [other for other, field in then.items() if field[0].casefold() == column.casefold()]
+            if len(same_name) > 1:
+                raise PublishError(f"{name}: snapshot {snapshot} holds several fields whose names match column `{column}` by case; the match is ambiguous")
+            if same_name:
+                raise PublishError(f"{name}: snapshot {snapshot} holds a column `{column}` that was replaced by another field of the same name, up to case")
             missing.append(column)
     return missing
 

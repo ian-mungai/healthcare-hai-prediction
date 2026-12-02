@@ -1467,7 +1467,7 @@ def added_column_all_null(h: Harness) -> Check:
     run_steps(ctx, ("reconcile", "backup", "commit"))
     committed = int((publish.published_head(ctx) or {})["snapshot_set"]["fct_visit"])
     nulls = q(spark, NULL_ORDINAL_AT_Q, table=ctx.fq("fct_visit"), snapshot=committed).collect()
-    checks["the committed ID reads the new column, null in every row"] = nulls[0][0] > 0
+    checks["the committed ID reads the new column, null in every row"] = nulls[0][0] == len(rows_for("fct_visit", 1)[1])
     return checks
 
 

@@ -826,6 +826,7 @@ def column_added_after_the_snapshot(work: Path) -> Check:
     nulls.spark.exports["dim_site"] = tuple((index, None) for index in range(3))
     table = nulls.spark.tables["dim_site"]
     table.refs["main"] = old_schema(table, tuple((index, None) for index in range(3)), NO_V)
+    nulls_main = {name: nulls.spark.tables[name].refs.get("main") for name in PLAN.tables}
     with with_export(nulls.folder):
         try:
             nulls.candidates()
@@ -836,7 +837,7 @@ def column_added_after_the_snapshot(work: Path) -> Check:
             "dim_site" in refused and "`v`" in refused and "no snapshot" in refused
         )
         checks["the refused run's record is not complete and main did not move"] = (
-            nulls.record()["complete"] is False and nulls.spark.tables["dim_site"].refs["main"] == table.refs["main"]
+            nulls.record()["complete"] is False and {name: nulls.spark.tables[name].refs.get("main") for name in nulls_main} == nulls_main
         )
     return checks
 
@@ -896,6 +897,70 @@ def reconcile_refuses_an_older_schema(work: Path) -> Check:
     return checks
 
 
+class JavaType:
+    """The part of an Iceberg ``Type`` that ``canonical_type`` reads: a primitive, or a struct, list or map with child IDs and nullability."""
+
+    def __init__(
+        self, kind: str, text: str = "", fields: Sequence[Any] = (), ids: Sequence[int] = (), required: bool = False, inner: Sequence[Any] = ()
+    ) -> None:
+        self.kind, self.text, self.field_list, self.ids, self.required, self.inner = kind, text, fields, ids, required, inner
+
+    def isPrimitiveType(self) -> bool:
+        return self.kind == "primitive"
+
+    def toString(self) -> str:
+        return self.text
+
+    def typeId(self) -> Any:
+        return SimpleNamespace(name=lambda: self.kind.upper())
+
+    def asStructType(self) -> Any:
+        return SimpleNamespace(fields=lambda: self.field_list)
+
+    def asListType(self) -> Any:
+        return SimpleNamespace(elementId=lambda: self.ids[0], isElementRequired=lambda: self.required, elementType=lambda: self.inner[0])
+
+    def asMapType(self) -> Any:
+        return SimpleNamespace(
+            keyId=lambda: self.ids[0],
+            valueId=lambda: self.ids[1],
+            isValueRequired=lambda: self.required,
+            keyType=lambda: self.inner[0],
+            valueType=lambda: self.inner[1],
+        )
+
+
+def java_field(field_id: int, name: str, kind: JavaType, required: bool = False, doc: str | None = None) -> Any:
+    return SimpleNamespace(fieldId=lambda: field_id, name=lambda: name, type=lambda: kind, isRequired=lambda: required, doc=lambda: doc)
+
+
+def nested_types_are_compared_structurally(work: Path) -> Check:
+    """Two schemas whose nested types print alike still differ when a child ID, a child name or a nullability differs; a comment alone does not differ."""
+    checks: Check = {}
+    text = JavaType("primitive", "string")
+    number = JavaType("primitive", "long")
+    base = JavaType("struct", fields=[java_field(10, "a", text), java_field(11, "b", number)])
+    comment = JavaType("struct", fields=[java_field(10, "a", text, doc="note"), java_field(11, "b", number)])
+    renamed = JavaType("struct", fields=[java_field(10, "a2", text), java_field(11, "b", number)])
+    renumbered = JavaType("struct", fields=[java_field(12, "a", text), java_field(11, "b", number)])
+    required = JavaType("struct", fields=[java_field(10, "a", text, required=True), java_field(11, "b", number)])
+    canon = publish.canonical_type
+    checks["a comment on a struct child does not change the type"] = canon(base) == canon(comment)
+    checks["a renamed struct child changes the type"] = canon(base) != canon(renamed)
+    checks["a struct child with another field ID changes the type"] = canon(base) != canon(renumbered)
+    checks["a struct child that became required changes the type"] = canon(base) != canon(required)
+    listing = JavaType("list", "list<string>", ids=[20], inner=[text])
+    checks["a list with another element ID prints alike and differs"] = canon(listing) != canon(JavaType("list", "list<string>", ids=[21], inner=[text]))
+    checks["a list whose element became required differs"] = canon(listing) != canon(JavaType("list", "list<string>", ids=[20], required=True, inner=[text]))
+    mapping = JavaType("map", "map<string, long>", ids=[30, 31], inner=[text, number])
+    checks["a map with another value ID differs"] = canon(mapping) != canon(JavaType("map", "map<string, long>", ids=[30, 32], inner=[text, number]))
+    checks["a map whose value became required differs"] = canon(mapping) != canon(
+        JavaType("map", "map<string, long>", ids=[30, 31], required=True, inner=[text, number])
+    )
+    checks["equal nested types are equal"] = canon(mapping) == canon(JavaType("map", "map<string, long>", ids=[30, 31], inner=[text, number]))
+    return checks
+
+
 def column_identity_is_checked_by_field_id(work: Path) -> Check:
     """The snapshot holds a name that is not the export's column: a renamed field, a field that replaced a dropped one under the same name and a retyped field
     are each refused by table and column, whatever the rows hold."""
@@ -905,6 +970,9 @@ def column_identity_is_checked_by_field_id(work: Path) -> Check:
         "a renamed field": ({1: ("k", "bigint"), 2: ("old_v", "string")}, "renamed"),
         "a field that replaced a dropped one under the same name": ({1: ("k", "bigint"), 5: ("v", "string")}, "replaced"),
         "a retyped field": ({1: ("k", "bigint"), 2: ("v", "int")}, "type"),
+        "a field that replaced a dropped one under a name that differs by case": ({1: ("k", "bigint"), 5: ("V", "string")}, "replaced"),
+        "a field renamed by case only": ({1: ("k", "bigint"), 2: ("V", "string")}, "renamed"),
+        "two fields whose names match the column by case": ({1: ("k", "bigint"), 5: ("V", "string"), 6: ("v", "string")}, "ambiguous"),
     }
     for index, (label, (fields, word)) in enumerate(variants.items()):
         run = rig(work / f"identity_{index}", main=unchanged)
@@ -1503,6 +1571,7 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "column_added_after_the_snapshot": column_added_after_the_snapshot,
     "reconcile_refuses_an_older_schema": reconcile_refuses_an_older_schema,
     "column_identity_is_checked_by_field_id": column_identity_is_checked_by_field_id,
+    "nested_types_are_compared_structurally": nested_types_are_compared_structurally,
     "commit_refuses_a_moved_branch": commit_refuses_a_moved_branch,
     "old_fingerprint_versions_are_regenerated": old_fingerprint_versions_are_regenerated,
     "legacy_manifest_resumes_at_build": legacy_manifest_resumes_at_build,
