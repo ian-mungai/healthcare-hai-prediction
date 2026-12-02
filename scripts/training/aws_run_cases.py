@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import contextlib
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -12,13 +13,14 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import tarfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -502,6 +504,7 @@ def extract_cases(cases: Any, folder: Path) -> None:
 
 FETCH = Path(__file__).resolve().parents[2] / "services/training/fetch_code.py"
 START = Path(__file__).resolve().parents[2] / "services/mlflow/start_server.py"
+SCHEMA = START.with_name("schema_check.py")
 
 
 class FakeObjects:
@@ -782,7 +785,7 @@ def start_cases(cases: Any, folder: Path) -> None:
         launched: list[list[str]] = []
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = int(module.main(argv, environ, lambda arguments: launched.append(list(arguments)), work))
+            code = int(module.main(argv, environ, lambda arguments: launched.append(list(arguments)), work, lambda _environ: None))
         return code, err.getvalue(), launched, environ
 
     def started() -> None:
@@ -864,6 +867,266 @@ def start_cases(cases: Any, folder: Path) -> None:
     refuses("refuses_a_command_that_names_its_own_app", "--app-name", argv=[*options, "--app-name", "other"])
 
 
+TRACKING_HEAD_3_17_2 = "dc11669786a5"
+TRACKING_HEAD_3_18_0 = "f4a9b2c7d1e6"
+USERS_HEAD = "f1a2b3c4d5e6"
+TRACKING_URL = "postgresql+psycopg2://mlflow@127.0.0.1:5432/mlflow"
+AUTH_URL = "postgresql+psycopg2://mlflow@127.0.0.1:5432/mlflow_auth"
+SCHEMA_HEADS = {"tracking": TRACKING_HEAD_3_18_0, "auth": USERS_HEAD}
+UPGRADE_WORDS = "mlflow db upgrade"
+
+
+def schema_database(path: Path, revision: str | None, table: str = "alembic_version", populated: bool = True) -> None:
+    """A SQLite file that stands in for one database of the server: the tables of a populated store and, when ``revision`` is set, its version row."""
+    with contextlib.closing(sqlite3.connect(path)) as database:
+        if populated:
+            database.execute("CREATE TABLE experiments (experiment_id INTEGER PRIMARY KEY, name TEXT)")
+            database.execute("CREATE TABLE runs (run_uuid TEXT PRIMARY KEY)")
+        if revision is not None and table == "alembic_version":
+            database.execute("CREATE TABLE alembic_version (version_num TEXT NOT NULL)")
+            database.execute("INSERT INTO alembic_version VALUES (?)", (revision,))
+        if revision is not None and table == "alembic_version_auth":
+            database.execute("CREATE TABLE alembic_version_auth (version_num TEXT NOT NULL)")
+            database.execute("INSERT INTO alembic_version_auth VALUES (?)", (revision,))
+        database.commit()
+
+
+def schema_listing(path: Path) -> tuple[list[str], str]:
+    """The sorted table names of a stand-in database and the SHA-256 of its file."""
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as database:
+        names = sorted(row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
+    return names, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def schema_reader(files: Mapping[str, Path], writes: bool = False) -> Callable[[str, str], tuple[str | None, frozenset[str]]]:
+    """The read seam of ``schema_check`` over stand-in files: one SQLite file per database address, opened read-only unless ``writes`` plants a defect."""
+
+    def read(url: str, version_table: str) -> tuple[str | None, frozenset[str]]:
+        path = files[url]
+        mode = "rw" if writes else "ro"
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode={mode}", uri=True)) as database:
+            if writes:
+                database.execute("CREATE TABLE IF NOT EXISTS skills (skill_id INTEGER PRIMARY KEY)")
+                database.commit()
+            names = frozenset(row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
+            versions = (
+                sorted(row[0] for row in database.execute("SELECT version_num FROM alembic_version"))
+                if version_table == "alembic_version" and version_table in names
+                else []
+            )
+            versions += (
+                sorted(row[0] for row in database.execute("SELECT version_num FROM alembic_version_auth"))
+                if version_table == "alembic_version_auth" and version_table in names
+                else []
+            )
+        return (",".join(versions) or None), names
+
+    return read
+
+
+def load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"{path} is missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def schema_run(
+    work: Path,
+    tracking: tuple[str | None, bool] = (TRACKING_HEAD_3_17_2, True),
+    auth: str | None = USERS_HEAD,
+    folder: Path | None = None,
+    writes: bool = False,
+    wrapper: bool = False,
+    drop: str | None = None,
+) -> dict[str, Any]:
+    """Start the server stand-in over two stand-in databases and report the exit code, the error, the launches and the tables and hashes before and after.
+
+    ``folder`` holds the two scripts to run (the planted copies); the real ones run when it is empty. ``wrapper`` starts through ``schema_check.main`` (compose)
+    and not through ``start_server.main`` (the ECS path). ``drop`` removes one environment variable.
+    """
+    work.mkdir(parents=True)
+    scripts = folder or START.parent
+    tracking_file, auth_file = work / "tracking.db", work / "auth.db"
+    schema_database(tracking_file, tracking[0], populated=tracking[1])
+    schema_database(auth_file, auth, "alembic_version_auth")
+    before = {name: schema_listing(path) for name, path in (("tracking", tracking_file), ("auth", auth_file))}
+    files = {TRACKING_URL: tracking_file, AUTH_URL: auth_file}
+    schema = load_module("schema_check", scripts / "schema_check.py")
+    environ = {
+        "MLFLOW_ADMIN_PASSWORD": "A" * 8 + "b1-" + "C" * 8,
+        "MLFLOW_AUTH_DATABASE_URI": AUTH_URL,
+        "MLFLOW_BACKEND_STORE_URI": TRACKING_URL,
+        "PATH": "/usr/bin",
+    }
+    if drop:
+        environ.pop(drop)
+    reader = schema_reader(files, writes)
+    launched: list[list[str]] = []
+    error = io.StringIO()
+
+    def head(kind: str) -> str:
+        return SCHEMA_HEADS[kind]
+
+    with contextlib.redirect_stderr(error):
+        if wrapper:
+            code = int(schema.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), reader, head))
+        else:
+            start = load_module("start_server", scripts / "start_server.py")
+            checked = functools.partial(start.schema_check, read=reader, head=head)
+            code = int(start.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), work, checked))
+    after = {name: schema_listing(path) for name, path in (("tracking", tracking_file), ("auth", auth_file))}
+    return {"code": code, "error": error.getvalue(), "launched": launched, "before": before, "after": after, "ini": (work / "mlflow_auth.ini").exists()}
+
+
+def stale_problems(result: dict[str, Any], expected_found: str = TRACKING_HEAD_3_17_2) -> list[str]:
+    """What is wrong with a start over a database that is not at the head: the server must not start and nothing may be written."""
+    problems = []
+    if result["code"] == 0 or result["launched"]:
+        problems.append(f"the server started: code {result['code']}, launches {result['launched']}")
+    for revision in (expected_found, TRACKING_HEAD_3_18_0, UPGRADE_WORDS):
+        if revision not in result["error"]:
+            problems.append(f"the message does not name {revision}: {result['error']!r}")
+    if result["before"] != result["after"]:
+        problems.append(f"the check changed a database: {result['before']} then {result['after']}")
+    if result["ini"]:
+        problems.append("a refused start wrote the auth file")
+    return problems
+
+
+def current_problems(result: dict[str, Any]) -> list[str]:
+    """What is wrong with a start over databases at the head: the server starts through its one launch and nothing is written."""
+    problems = []
+    if result["code"] != 0 or len(result["launched"]) != 1:
+        problems.append(f"the server did not start: code {result['code']}, {result['error']!r}, launches {result['launched']}")
+    if result["before"] != result["after"]:
+        problems.append("the check changed a database")
+    return problems
+
+
+def schema_copy(work: Path, edits: Sequence[tuple[str, str, str]]) -> Path:
+    """A copy of the two scripts with each ``(file, old, new)`` text edit applied; an edit that matches nothing is an error."""
+    work.mkdir(parents=True)
+    for source in (START, SCHEMA):
+        shutil.copy2(source, work / source.name)
+    for name, old, new in edits:
+        text = (work / name).read_text()
+        require(old in text, f"the planted edit has nothing to change in {name}: {old!r}")
+        (work / name).write_text(text.replace(old, new, 1))
+    return work
+
+
+def schema_cases(cases: Any, folder: Path) -> None:
+    """The server starts only over databases at the revision this MLflow expects, and the check writes nothing, because the 3.18.0 store migrates at start."""
+
+    def stale_ecs() -> None:
+        result = schema_run(folder / "stale_ecs")
+        require(not stale_problems(result), "; ".join(stale_problems(result)))
+        require("skills" not in result["after"]["tracking"][0], "a table of the new schema exists")
+
+    def stale_compose() -> None:
+        result = schema_run(folder / "stale_compose", wrapper=True)
+        require(not stale_problems(result), "; ".join(stale_problems(result)))
+
+    def current_ecs() -> None:
+        result = schema_run(folder / "current_ecs", tracking=(TRACKING_HEAD_3_18_0, True))
+        require(not current_problems(result), "; ".join(current_problems(result)))
+
+    def current_compose() -> None:
+        result = schema_run(folder / "current_compose", tracking=(TRACKING_HEAD_3_18_0, True), wrapper=True)
+        require(not current_problems(result), "; ".join(current_problems(result)))
+        require(result["launched"] == [["server", "--port", "5100"]], f"the compose path launches: {result['launched']}")
+
+    def fresh_database() -> None:
+        result = schema_run(folder / "fresh", tracking=(None, False))
+        require(not current_problems(result), "; ".join(current_problems(result)))
+        require(result["after"]["tracking"][0] == [], "the check created a table in an empty database")
+
+    def unversioned_database() -> None:
+        result = schema_run(folder / "unversioned", tracking=(None, True))
+        require(
+            result["code"] != 0 and not result["launched"] and "none" in result["error"] and UPGRADE_WORDS in result["error"],
+            f"{result['code']} {result['error']!r}",
+        )
+        require(result["before"] == result["after"], "the check changed a database")
+
+    def stale_auth_database() -> None:
+        result = schema_run(folder / "stale_auth", tracking=(TRACKING_HEAD_3_18_0, True), auth="0000000000aa")
+        require(result["code"] != 0 and not result["launched"], f"{result['code']} {result['launched']}")
+        require("auth" in result["error"] and "0000000000aa" in result["error"] and USERS_HEAD in result["error"], result["error"])
+        require(result["before"] == result["after"], "the check changed a database")
+
+    def missing_address() -> None:
+        result = schema_run(folder / "missing", tracking=(TRACKING_HEAD_3_18_0, True), drop="MLFLOW_BACKEND_STORE_URI")
+        require(result["code"] != 0 and not result["launched"] and "MLFLOW_BACKEND_STORE_URI" in result["error"], f"{result['code']} {result['error']!r}")
+
+    def launch_path_problems(compose: str, dockerfile: str, start: str) -> list[str]:
+        problems = []
+        if "entrypoint: [python, -I, /opt/mlflow/schema_check.py]" not in compose:
+            problems.append("the compose service does not start through schema_check.py")
+        if "schema_check.py /opt/mlflow/schema_check.py" not in dockerfile:
+            problems.append("the image does not carry schema_check.py")
+        if "schema_check" not in start:
+            problems.append("start_server.py (the ECS entry point) does not run the check")
+        return problems
+
+    def launch_paths_use_the_check() -> None:
+        problems = launch_path_problems((START.parent / "docker-compose.mlflow.yaml").read_text(), (START.parent / "Dockerfile").read_text(), START.read_text())
+        require(not problems, "; ".join(problems))
+        from orchestration import mlflow_service
+
+        body: dict[str, Any] = {
+            "User": "10005:10005",
+            "HostConfig": {"PortBindings": {"5100/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5100"}]}, "ReadonlyRootfs": True, "CapDrop": ["ALL"]},
+            "Env": [f"MLFLOW_BACKEND_STORE_URI={mlflow_service.BACKEND_URI}", "PGPASSWORD=x", "MLFLOW_DISABLE_TELEMETRY=true", "DO_NOT_TRACK=true"],
+            "Entrypoint": ["python", "-I", "/opt/mlflow/schema_check.py"],
+            "Cmd": mlflow_service.COMMAND,
+        }
+        mlflow_service.validate_bindings("mlflow", body)
+        try:
+            mlflow_service.validate_bindings("mlflow", {**body, "Entrypoint": ["mlflow", "server"]})
+        except ValueError:
+            return
+        raise AssertionError("the launcher contract accepts a server that starts without the check")
+
+    def planted_launch_path() -> None:
+        compose, dockerfile, start = (START.parent / "docker-compose.mlflow.yaml").read_text(), (START.parent / "Dockerfile").read_text(), START.read_text()
+        plants = {
+            "compose_starts_the_server_directly": (compose.replace("[python, -I, /opt/mlflow/schema_check.py]", "[mlflow, server]"), dockerfile, start),
+            "image_lacks_the_check_script": (compose, dockerfile.replace("COPY --chmod=0444 schema_check.py /opt/mlflow/schema_check.py\n", ""), start),
+            "ecs_entry_point_lacks_the_check": (compose, dockerfile, start.replace("schema_check", "other_check")),
+        }
+        for name, texts in plants.items():
+            require(launch_path_problems(*texts), f"the planted defect {name} was not reported")
+
+    cases.check("mlflow_schema_stale_tracking_database_stops_the_ecs_start_and_writes_nothing", stale_ecs)
+    cases.check("mlflow_schema_stale_tracking_database_stops_the_compose_start_and_writes_nothing", stale_compose)
+    cases.check("mlflow_schema_current_databases_start_through_the_ecs_entry_point", current_ecs)
+    cases.check("mlflow_schema_current_databases_start_through_the_compose_entry_point", current_compose)
+    cases.check("mlflow_schema_empty_database_starts_and_stays_empty", fresh_database)
+    cases.check("mlflow_schema_populated_database_without_a_version_stops_the_start", unversioned_database)
+    cases.check("mlflow_schema_stale_auth_database_stops_the_start", stale_auth_database)
+    cases.check("mlflow_schema_missing_tracking_address_stops_the_start", missing_address)
+    cases.check("mlflow_schema_both_launch_paths_run_the_check_and_the_contract_names_it", launch_paths_use_the_check)
+    cases.check("mlflow_schema_plant_a_launch_path_without_the_check_is_reported", planted_launch_path)
+
+    def planted(name: str, edits: Sequence[tuple[str, str, str]] = (), writes: bool = False) -> None:
+        def case() -> None:
+            scripts = schema_copy(folder / f"plant_{name}_scripts", edits)
+            result = schema_run(folder / f"plant_{name}", folder=scripts, writes=writes)
+            require(stale_problems(result), f"the planted defect {name} was not reported")
+
+        cases.check(f"mlflow_schema_plant_{name}_is_reported", case)
+
+    planted("revisions_never_differ", [("schema_check.py", "if revision != expected:", "if False:")])
+    planted("start_server_skips_the_check", [("start_server.py", "        check(environ)\n", "")])
+    planted("message_omits_the_found_revision", [("schema_check.py", "{found}", "unknown")])
+    planted("message_omits_the_upgrade_step", [("schema_check.py", "run mlflow db upgrade on a staging clone", "see the documentation")])
+    planted("check_writes_to_the_database", writes=True)
+
+
 def scenarios(cases: Any, folder: Path) -> None:
     """Register every AWS runner case."""
     prepare_cases(cases, folder / "prepare")
@@ -871,6 +1134,7 @@ def scenarios(cases: Any, folder: Path) -> None:
     extract_cases(cases, folder / "extract")
     fetch_cases(cases, folder / "fetch")
     start_cases(cases, folder / "start")
+    schema_cases(cases, folder / "schema")
     promote_cases(cases, folder / "promote")
 
 

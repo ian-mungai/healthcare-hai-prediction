@@ -841,7 +841,7 @@ ENTRY_IMAGES = {
         "file:feature_store/feature_store_aws.yaml",
     ],
     "streamlit": ["file:scripts/streamlit_app/app.py", "file:.streamlit/config.toml"],
-    "mlflow": ["file:/opt/mlflow/start_server.py"],
+    "mlflow": ["file:/opt/mlflow/start_server.py", "file:/opt/mlflow/schema_check.py"],
     "training": ["file:/opt/hai/fetch_code.py"],
 }
 

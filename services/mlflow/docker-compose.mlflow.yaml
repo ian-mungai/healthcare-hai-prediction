@@ -21,8 +21,10 @@ services:
 
   mlflow:
     image: hai-mlflow:3.18.0
+    # The folder that holds the Dockerfile of this image, from the repository root: the mount check reads its COPY lines to place the entry point.
+    build: services/mlflow
     user: "10005:10005"
-    entrypoint: [mlflow, server]
+    entrypoint: [python, -I, /opt/mlflow/schema_check.py]
     command:
       - --host
       - 0.0.0.0

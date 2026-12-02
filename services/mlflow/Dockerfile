@@ -9,10 +9,12 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r /opt/mlflow/requirements.txt
 
 COPY --chmod=0444 start_server.py /opt/mlflow/start_server.py
+COPY --chmod=0444 schema_check.py /opt/mlflow/schema_check.py
 
 ENV PATH=/opt/venv/bin:${PATH}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MLFLOW_DISABLE_TELEMETRY=true DO_NOT_TRACK=true
 
+# schema_check.py refuses to start the server over a database whose schema revision is not the head of this MLflow, so a start never migrates a database.
 # Run as an unprivileged user. The task definition runs /opt/mlflow/start_server.py with the server options, a read-only root and a temporary /tmp.
 # The script starts the server with basic authentication and no default permission.
 RUN useradd --create-home --uid 10005 mlflow

@@ -13,7 +13,8 @@ locals {
       memory            = 2560
       memoryReservation = 576
       stopTimeout       = 60
-      entryPoint        = ["python", "-I", "/opt/mlflow/start_server.py"]
+      # start_server.py first checks the schema revision of both databases and refuses to start the server over one that is not at the head of this MLflow (services/mlflow/schema_check.py).
+      entryPoint = ["python", "-I", "/opt/mlflow/start_server.py"]
       # While monitoring is on, MLflow also writes its own request counters (prometheus-flask-exporter, in the rebuilt image) to a folder in /tmp, which is a
       # 256 MiB temporary file system; one worker keeps the counters in one process. The host state exporter relays them to Prometheus with the admin credential.
       command = concat([

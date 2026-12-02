@@ -20,6 +20,7 @@ MLFLOW_SERVER_ENABLE_JOB_EXECUTION to false, and the key never reaches a job run
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import os
 import re
 import secrets
@@ -27,6 +28,7 @@ import sys
 import tempfile
 from collections.abc import Callable, MutableMapping, Sequence
 from pathlib import Path
+from typing import Any
 
 FOLDER = Path(tempfile.gettempdir())
 FILE = "mlflow_auth.ini"
@@ -57,13 +59,33 @@ def write_private(path: Path, text: str) -> None:
     os.replace(partial, path)
 
 
+def schema_check(environ: MutableMapping[str, str], **seams: Any) -> None:
+    """Run the read-only check of schema_check.py (next to this file) over the databases that the environment names; it raises when one is not at the head."""
+    path = Path(__file__).with_name("schema_check.py")
+    spec = importlib.util.spec_from_file_location("schema_check", path)
+    if spec is None or spec.loader is None:
+        raise StartRefused(f"{path.name} is missing next to the start script")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        module.check(environ, **seams)
+    except module.SchemaRefused as refusal:
+        raise StartRefused(str(refusal)) from refusal
+
+
 def launch(arguments: Sequence[str]) -> None:
     """Run the MLflow command line in this process, so the container's init process signals the server directly."""
     importlib.import_module("mlflow.cli").cli.main(args=list(arguments), standalone_mode=False)
 
 
-def main(argv: Sequence[str], environ: MutableMapping[str, str] | None = None, run: Callable[[Sequence[str]], object] = launch, folder: Path = FOLDER) -> int:
-    """Write the authentication settings and start ``mlflow server`` with them, or refuse and report the cause."""
+def main(
+    argv: Sequence[str],
+    environ: MutableMapping[str, str] | None = None,
+    run: Callable[[Sequence[str]], object] = launch,
+    folder: Path = FOLDER,
+    check: Callable[[MutableMapping[str, str]], None] = schema_check,
+) -> int:
+    """Check the databases, write the authentication settings and start ``mlflow server`` with them, or refuse and report the cause."""
     environ = os.environ if environ is None else environ
     try:
         if any(argument == "--app-name" or argument.startswith("--app-name=") for argument in argv):
@@ -71,6 +93,7 @@ def main(argv: Sequence[str], environ: MutableMapping[str, str] | None = None, r
         password = setting(environ, "MLFLOW_ADMIN_PASSWORD", PASSWORD)
         user = setting(environ, "MLFLOW_ADMIN_USERNAME", USER, "admin")
         database = setting(environ, "MLFLOW_AUTH_DATABASE_URI", DATABASE)
+        check(environ)
         path = folder / FILE
         lines = [
             "[mlflow]",

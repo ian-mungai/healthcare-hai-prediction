@@ -36,6 +36,7 @@ PYTHON_SOURCES = {
     "airflow_plugins": "entry",
     "services/lineage": "entry",
     "services/analytics": "entry",
+    "services/mlflow": "entry",
     "feature_store": "entry",
 }
 

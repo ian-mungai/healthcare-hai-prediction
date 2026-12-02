@@ -144,7 +144,7 @@
       "repository_group": "always",
       "runs_as": "ECS service on the host when mlflow_enabled is true",
       "entry_check": {
-        "files": ["/opt/mlflow/start_server.py"]
+        "files": ["/opt/mlflow/start_server.py", "/opt/mlflow/schema_check.py"]
       }
     },
     "training": {

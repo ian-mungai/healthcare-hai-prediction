@@ -23,6 +23,7 @@ RELEASE_SECONDS = 120.0
 AUTH_ENV = "PGPASSWORD"
 BACKEND_URI = "postgresql+psycopg2://mlflow@mlflow-db:5432/mlflow"
 SETTINGS = frozenset({"HAI_MLFLOW_STATE", "HAI_MLFLOW_DB_MEMORY", "HAI_MLFLOW_MEMORY"})
+ENTRYPOINT = ["python", "-I", "/opt/mlflow/schema_check.py"]
 COMMAND = [
     "--host",
     str(ipaddress.IPv4Address(0)),
@@ -82,7 +83,7 @@ def validate_bindings(service: str, body: Mapping[str, Any]) -> None:
         environment = dict(item.split("=", 1) for item in body.get("Env", []))
         if environment.get("MLFLOW_BACKEND_STORE_URI") != BACKEND_URI or not environment.get(AUTH_ENV):
             raise ValueError("MLflow requires PostgreSQL with its password only in the environment")
-        if body.get("Entrypoint") != ["mlflow", "server"] or body.get("Cmd") != COMMAND:
+        if body.get("Entrypoint") != ENTRYPOINT or body.get("Cmd") != COMMAND:
             raise ValueError("MLflow startup command differs from its closed contract")
         if any(environment.get(name) != "true" for name in ("MLFLOW_DISABLE_TELEMETRY", "DO_NOT_TRACK")):
             raise ValueError("MLflow telemetry must be disabled")
