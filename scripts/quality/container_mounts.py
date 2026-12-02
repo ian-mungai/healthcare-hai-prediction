@@ -348,67 +348,105 @@ class Declarations:
         return None
 
     @staticmethod
-    def own_bindings(scope: ast.AST, name: str) -> list[ast.AST]:
-        """Return the nodes that bind ``name`` in this scope, leaving out the bodies of nested functions, classes and lambdas but not their own names."""
-        found: list[ast.AST] = []
-        stack = list(ast.iter_child_nodes(scope))
-        while stack:
-            node = stack.pop()
+    def resolved_digest_calls(tree: ast.Module, name: str, module: str) -> set[int]:
+        """Return the ids of the calls ``name.verify_snapshot(...)`` whose ``name`` is one direct module-body ``from <module> import <name>``.
+
+        One walk records which scope binds the name and where the calls sit. A function, lambda, class or comprehension is a scope of its own, and a walrus
+        binds in the nearest scope that is not a comprehension. The nearest scope that binds the name decides: it must be the module scope with that single
+        import statement, no alias and no other binding of the name (wildcard import, match capture and nonlocal included). A global declaration of the
+        name, an attribute write on it and a setattr or delattr call on it reject every call."""
+        bound: dict[int, list[ast.AST]] = {}
+        calls: list[tuple[ast.Call, list[ast.AST]]] = []
+        tampered = False
+        comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+        def bind(scope: ast.AST, node: ast.AST) -> None:
+            bound.setdefault(id(scope), []).append(node)
+
+        def visit(node: ast.AST, chain: list[ast.AST]) -> None:
+            nonlocal tampered
+            scope = chain[-1]
             if isinstance(node, ast.Import | ast.ImportFrom):
-                found.extend(node for alias in node.names if alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == name)
+                if any(alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == name for alias in node.names):
+                    bind(scope, node)
+            elif isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store | ast.Del):
+                bind(scope, node)
             elif (
-                (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store | ast.Del))
-                or (isinstance(node, ast.ExceptHandler) and node.name == name)
+                (isinstance(node, ast.ExceptHandler) and node.name == name)
+                or (isinstance(node, ast.MatchAs | ast.MatchStar) and node.name == name)
+                or (isinstance(node, ast.MatchMapping) and node.rest == name)
                 or (isinstance(node, ast.Global | ast.Nonlocal) and name in node.names)
             ):
-                found.append(node)
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                if node.name == name:
-                    found.append(node)
-                stack.extend(node.decorator_list)
+                bind(scope, node)
+                tampered = tampered or isinstance(node, ast.Global)
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del) and dotted(node.value) == name:
+                tampered = True
+            elif isinstance(node, ast.Call):
+                if dotted(node.func) == f"{name}.verify_snapshot":
+                    calls.append((node, chain))
+                elif dotted(node.func) in {"setattr", "delattr"} and node.args and dotted(node.args[0]) == name:
+                    tampered = True
+            if isinstance(node, ast.NamedExpr):
+                home = next(item for item in reversed(chain) if not isinstance(item, comprehensions))
+                if isinstance(node.target, ast.Name) and node.target.id == name:
+                    bind(home, node.target)
+                visit(node.value, chain)
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+                if not isinstance(node, ast.Lambda) and node.name == name:
+                    bind(scope, node)
+                outer = [*node.decorator_list] if not isinstance(node, ast.Lambda) else []
+                if isinstance(node, ast.ClassDef):
+                    outer += [*node.bases, *(keyword.value for keyword in node.keywords)]
+                else:
+                    arguments = node.args
+                    outer += [*arguments.defaults, *(default for default in arguments.kw_defaults if default is not None)]
+                for part in outer:
+                    visit(part, chain)
+                inner = [*chain, node]
                 if not isinstance(node, ast.ClassDef):
-                    stack.extend(node.args.defaults + [d for d in node.args.kw_defaults if d is not None])
-                continue
-            if isinstance(node, ast.Lambda):
-                stack.extend(node.args.defaults + [d for d in node.args.kw_defaults if d is not None])
-                continue
-            stack.extend(ast.iter_child_nodes(node))
-        return found
+                    arguments = node.args
+                    for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg):
+                        if argument is not None and argument.arg == name:
+                            bind(node, argument)
+                body = node.body if isinstance(node.body, list) else [node.body]
+                for statement in body:
+                    visit(statement, inner)
+            elif isinstance(node, comprehensions):
+                generators = node.generators
+                visit(generators[0].iter, chain)
+                inner = [*chain, node]
+                for position, generator in enumerate(generators):
+                    visit(generator.target, inner)
+                    if position:
+                        visit(generator.iter, inner)
+                    for condition in generator.ifs:
+                        visit(condition, inner)
+                for part in (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,):
+                    visit(part, inner)
+            else:
+                for child in ast.iter_child_nodes(node):
+                    visit(child, chain)
 
-    def digest_resolves(self, tree: ast.Module, build: ast.FunctionDef) -> bool:
-        """Say whether ``code_digest`` at the builder's calls is the module-level ``from orchestration import code_digest`` and nothing replaces it.
-
-        The module scope has that one import and no other binding or wildcard import. No function of the module declares it global, nothing writes an attribute
-        of it or calls setattr or delattr on it, and no scope inside the builder (its parameters included) binds the name."""
-        module = self.own_bindings(tree, "code_digest")
-        if not (
-            len(module) == 1
-            and isinstance(module[0], ast.ImportFrom)
-            and module[0].level == 0
-            and module[0].module == "orchestration"
-            and [(alias.name, alias.asname) for alias in module[0].names if alias.name == "code_digest" or alias.name == "*"] == [("code_digest", None)]
-        ):
-            return False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Global) and "code_digest" in node.names:
-                return False
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del) and dotted(node.value) == "code_digest":
-                return False
-            if isinstance(node, ast.Call) and dotted(node.func) in {"setattr", "delattr"} and node.args and dotted(node.args[0]) == "code_digest":
-                return False
-        parameters = build.args
-        names = [arg.arg for arg in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg) if arg]
-        if "code_digest" in names:
-            return False
-        scopes = [node for node in ast.walk(build) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef)]
-        for scope in scopes:
-            if scope is not build and isinstance(scope, ast.Lambda | ast.FunctionDef | ast.AsyncFunctionDef):
-                inner = scope.args
-                if "code_digest" in [arg.arg for arg in (*inner.posonlyargs, *inner.args, *inner.kwonlyargs, inner.vararg, inner.kwarg) if arg]:
-                    return False
-            if not isinstance(scope, ast.Lambda) and self.own_bindings(scope, "code_digest"):
-                return False
-        return True
+        visit_chain: list[ast.AST] = [tree]
+        for statement in tree.body:
+            visit(statement, visit_chain)
+        if tampered:
+            return set()
+        ok: set[int] = set()
+        for call, chain in calls:
+            owner = next((item for item in reversed(chain) if id(item) in bound), None)
+            nodes = bound.get(id(owner), []) if owner is not None else []
+            if (
+                owner is tree
+                and len(nodes) == 1
+                and nodes[0] in tree.body
+                and isinstance(nodes[0], ast.ImportFrom)
+                and nodes[0].level == 0
+                and nodes[0].module == module
+                and [(alias.name, alias.asname) for alias in nodes[0].names if alias.name in (name, "*")] == [(name, None)]
+            ):
+                ok.add(id(call))
+        return ok
 
     def training(self) -> tuple[tuple[Bind, ...], set[str]]:
         """Derive the training snapshot binds, action mounts and entry modules from the digest roots and the renderer's specification builder."""
@@ -429,13 +467,12 @@ class Declarations:
         modules: set[str] = set()
         comprehensions = {id(node.elt): node for node in ast.walk(build) if isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp)}
         stores = [node.id for node in ast.walk(build) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
-        digest_imported = self.digest_resolves(self.trees[TRAINING], build)
+        digest_calls = self.resolved_digest_calls(self.trees[TRAINING], "code_digest", "orchestration")
         verified = {
             node.args[0].id
             for node in ast.walk(build)
             if isinstance(node, ast.Call)
-            and dotted(node.func) == "code_digest.verify_snapshot"
-            and digest_imported
+            and id(node) in digest_calls
             and node.args
             and isinstance(node.args[0], ast.Name)
             and stores.count(node.args[0].id) <= 1

@@ -198,6 +198,89 @@ def scenarios(source: dict[str, str]) -> list[Case]:
             exit_code=0,
         ),
         Case(
+            "training_snapshot_digest_type_checking",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "from orchestration import code_digest, training_contract",
+                    "from typing import TYPE_CHECKING\nfrom orchestration import training_contract\n\n"
+                    "if TYPE_CHECKING:\n    from orchestration import code_digest",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_in_try",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "from orchestration import code_digest, training_contract",
+                    "from orchestration import training_contract\n\ntry:\n    from orchestration import code_digest\nexcept ImportError:\n    pass",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_match_capture",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "    record = code_digest.verify_snapshot(",
+                    '    match {}:\n        case {"code_digest": code_digest}:\n            pass\n' + "    record = code_digest.verify_snapshot(",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_match_star",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "    record = code_digest.verify_snapshot(",
+                    "    match []:\n        case [*code_digest]:\n            pass\n" + "    record = code_digest.verify_snapshot(",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_match_rest",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "    record = code_digest.verify_snapshot(",
+                    "    match {}:\n        case {**code_digest}:\n            pass\n" + "    record = code_digest.verify_snapshot(",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_module_match",
+            {TRAINING: source[TRAINING] + "\nmatch 1:\n    case code_digest:\n        pass\n"},
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_ok_comprehension_target",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "    record = code_digest.verify_snapshot(",
+                    "    unused = [code_digest for code_digest in ()]\n" + "    record = code_digest.verify_snapshot(",
+                )
+            },
+            exit_code=0,
+        ),
+        Case(
+            "training_snapshot_digest_ok_nested_helper_parameter",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "    record = code_digest.verify_snapshot(",
+                    "    def helper(code_digest):\n        return code_digest\n\n    helper(1)\n" + "    record = code_digest.verify_snapshot(",
+                )
+            },
+            exit_code=0,
+        ),
+        Case(
             "past_quality_engine",
             {QUALITY: quality_import, engine: engine_code},
             messages=(engine, "orchestration.pipeline_protocol", "container docker-compose.yaml:quality"),
