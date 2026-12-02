@@ -164,6 +164,7 @@ class SharedPublisher(urllib.request.HTTPSHandler):
         with (self.folder / ASKED).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"lane": lane_name(), "pid": os.getpid(), "url": url}) + "\n")
         note_open(self.folder, 1)
+        self.wait_until_open(planted.get("open_gate"))
         self.wait_for_hold(url, planted.get("wait_for_hold"))
         time.sleep(planted.get("hold_seconds", 0) + planted.get("delay_urls", {}).get(url, 0))
         if planted.get("stderr_noise"):
@@ -187,6 +188,25 @@ class SharedPublisher(urllib.request.HTTPSHandler):
             if not (planted.get("no_content_length") and name == "Content-Length"):
                 headers[name] = value
         return Counted(self.folder, io.BytesIO(reply.read()), headers, url, reply.status)
+
+    def open_now(self) -> int:
+        path = self.folder / OPEN
+        return sum(int(line) for line in path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+
+    def wait_until_open(self, gate: dict[str, Any] | None) -> None:
+        """Keep each request open until ``count`` are open at once, the first time that happens in the run (a flag file records it), so a case about the most
+        requests open at once reaches that number whatever the speed of the machine. A wait that passes ``seconds`` fails the request visibly."""
+        flag = self.folder / "open_gate_reached"
+        if not gate or flag.exists():
+            return
+        deadline = time.monotonic() + gate["seconds"]
+        while self.open_now() < gate["count"]:
+            if flag.exists():
+                return
+            if time.monotonic() > deadline:
+                raise Crash(f"{gate['count']} requests were never open at once within {gate['seconds']} s")
+            time.sleep(0.02)
+        flag.touch()
 
     def times_asked(self, url: str) -> int:
         """How many times any process asked for URL, this ask included."""

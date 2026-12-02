@@ -136,7 +136,7 @@ def stand_in(monkeypatch: pytest.MonkeyPatch, store: Store) -> Any:
         store.objects[key] = body
 
     monkeypatch.setattr(mode, "put_once", put)
-    return SimpleNamespace(storage=None, root=ROOT, run_id="ingestion_ab12cd34", clock=lambda: NOW)
+    return SimpleNamespace(storage=None, root=ROOT, run_id="ingestion_ab12cd34", clock=lambda: NOW, holds=None)
 
 
 def test_a_saved_cooldown_blocks_only_its_source_until_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,9 +245,9 @@ def test_every_keyed_adapter_turns_a_typed_rate_limit_into_the_pausing_failure_w
         monkeypatch.setattr(collector, "execute", limited)
         monkeypatch.setattr(mode, "planned_item", lambda _run, _handler, _spec: ({}, {}))
         monkeypatch.setattr(mode, "client_for", lambda _run, _handler: None)
-        run: Any = SimpleNamespace(api_request=None, clock=lambda: NOW, storage=None)
+        run: Any = SimpleNamespace(api_request=None, clock=lambda: NOW, storage=None, holds=None)
         with pytest.raises(mode.RateLimit) as caught:
-            getattr(mode, adapter)({}, {"mmd": {"measure_id": "synthetic", "year": 2023}}, Path("."), run, None)
+            getattr(mode, adapter)({"source_id": "SYNTHETIC"}, {"mmd": {"measure_id": "synthetic", "year": 2023}}, Path("."), run, None)
         check((caught.value.retry_after_seconds, caught.value.form) == expected, f"{adapter} {header!r}: {caught.value.retry_after_seconds}")
         check(str(caught.value) == "http_429", "the fixed reason that pauses the source")
     check("http_429" in mode.PAUSING, "that reason pauses")

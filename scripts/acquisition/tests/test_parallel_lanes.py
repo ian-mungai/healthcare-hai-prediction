@@ -293,7 +293,9 @@ def test_the_capped_host_never_has_more_than_three_requests_open_with_mmd_sub_la
     lanes = LaneHost(tmp_path, monkeypatch, SLOT_UNITS)
     lanes.settings(host_slots={CMS_HOST: 3} if capped else {})
     # Without a cap every process is held at its first request until all six sent theirs, so the stand-in sees them open together.
-    lanes.plant(hold_seconds=0.3, **({} if capped else {"barrier": 6}))
+    # With the cap, each request is held open until three are open at once (the first time), so the peak is three on any machine; a cap that lets only two
+    # through fails visibly at the end of the wait. Without it every process is held at its first request until all six sent theirs.
+    lanes.plant(hold_seconds=0.3, **({"open_gate": {"count": 3, "seconds": 30}} if capped else {"barrier": 6}))
     lanes.job()
     peak = peak_open(lanes.shared)
     out = capfd.readouterr().out
