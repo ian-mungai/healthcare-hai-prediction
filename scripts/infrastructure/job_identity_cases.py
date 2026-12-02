@@ -91,18 +91,6 @@ NEWEST = {
     "hai_drift_current_rows": "hai_job_finish_timestamp_seconds",
     "hai_drift_status": "hai_job_finish_timestamp_seconds",
     "hai_drift_unmonitored": "hai_job_finish_timestamp_seconds",
-    "hai_feature_set_online_mode": "hai_job_finish_timestamp_seconds",
-    "hai_feature_reload_result": "hai_job_finish_timestamp_seconds",
-    "hai_feature_release_result": "hai_job_finish_timestamp_seconds",
-    "hai_training_holdout_rmse": "hai_job_finish_timestamp_seconds",
-    "hai_training_selected": "hai_job_finish_timestamp_seconds",
-    "hai_training_challenger_registered": "hai_job_finish_timestamp_seconds",
-    "hai_research_candidate_rmse": "hai_job_finish_timestamp_seconds",
-    "hai_research_challenger": "hai_job_finish_timestamp_seconds",
-    "hai_research_production_version": "hai_job_finish_timestamp_seconds",
-    "hai_canary_result": "hai_job_finish_timestamp_seconds",
-    "hai_promotion_executed": "hai_job_finish_timestamp_seconds",
-    "hai_promotion_version": "hai_job_finish_timestamp_seconds",
 }
 
 
@@ -133,22 +121,98 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
 
 
 FIXTURE = "monitoring/promtool/dashboard_newest_run_test.yml"
+# The dashboard panels that read a result of a finished run keep the newest group that reports the metric, ordered by the Pushgateway push time. The alert
+# rules that read some of these metrics are not in this list: they have their own cards.
+PUSHED_RESULTS = (
+    "hai_feature_set_online_mode",
+    "hai_feature_release_result",
+    "hai_training_holdout_rmse",
+    "hai_training_selected",
+    "hai_training_challenger_registered",
+    "hai_research_candidate_rmse",
+    "hai_research_challenger",
+    "hai_research_production_version",
+    "hai_canary_result",
+    "hai_promotion_executed",
+    "hai_promotion_version",
+    "hai_promotion_notice",
+)
+# Each fixture test names the dashboard target whose expression it evaluates: the file, the panel title and the target.
+FIXTURE_TARGETS = {
+    "feature_store_online_mode_reads_the_newest_group_that_reports_it": ("hai_feature_store.json", "Online mode of the latest publish, by feature set", "A"),
+    "models_holdout_rmse_reads_the_newest_group_and_breaks_a_tie_by_push_time": ("hai_models.json", "Holdout RMSE, by HAI type, model and slot", "A"),
+    "models_owner_notice_reads_the_newest_group": ("hai_models.json", "Owner notice verdict, by HAI type", "A"),
+    "feature_store_host_start_reload_keeps_each_set_when_another_set_fails": (
+        "hai_feature_store.json",
+        "Result of the reload at host start, by feature set",
+        "A",
+    ),
+}
 
 
-def the_promtool_fixture_evaluates_the_panel_expressions(root: Path) -> dict[str, bool]:
-    """The promtool fixture of the newest-run selection evaluates the panel expressions themselves, so a change to a panel without its fixture is found."""
-    document = monitoring_files.yaml.safe_load((root / FIXTURE).read_text(encoding="utf-8"))
-    evaluated = [step["expr"] for test in document["tests"] for step in test["promql_expr_test"]]
-    panels = {expr for _, expr in expressions(root)}
+def dashboard_targets(root: Path) -> list[tuple[str, str, str, str]]:
+    """Every dashboard target as (file, panel title, ref ID, expression)."""
+    found = []
+    for path in sorted((root / DASHBOARDS).glob("*.json")):
+        for panel in json.loads(path.read_text(encoding="utf-8")).get("panels", []):
+            for target in panel.get("targets", []):
+                found.append((path.name, str(panel.get("title")), str(target.get("refId")), str(target.get("expr"))))
+    return found
+
+
+def keeps_the_newest_reporting_group(expr: str, metric: str) -> bool:
+    """True when the metric is read only through the group with the newest push time among the groups that carry it."""
+    return bool(re.search(rf"max by \([^)]*\) \(push_time_seconds and on \([^)]*\) {metric}\)", expr)) and bool(re.search(rf"\b{metric} and on \(", expr))
+
+
+def dashboard_result_panels_keep_the_newest_reporting_group(root: Path) -> dict[str, bool]:
+    targets = dashboard_targets(root)
+    reads = [(where, expr) for where, _, _, expr in targets for metric in PUSHED_RESULTS if re.search(rf"\b{metric}\b", expr)]
+    broken = [
+        f"{where} {title}"
+        for where, title, _, expr in targets
+        for metric in PUSHED_RESULTS
+        if re.search(rf"\b{metric}\b", expr) and not keeps_the_newest_reporting_group(expr, metric)
+    ]
     return {
-        "the fixture evaluates two panels": len(evaluated) == 2,
-        "each evaluated expression is a panel expression": all(expr in panels for expr in evaluated),
+        "the panels that read these results were found, the owner notice among them": len(reads) >= 12
+        and any("hai_promotion_notice" in expr for _, expr in reads),
+        "every one of them keeps the newest reporting group": broken == [],
+        "no panel reads the shared feast group for a reload, the host-start series carry the result of each set": not any(
+            "hai_feature_reload_result" in expr for _, _, _, expr in targets
+        ),
+        "the parent expression of the owner notice is found by the check": not keeps_the_newest_reporting_group(
+            "max by (hai_type, verdict) (hai_promotion_notice)", "hai_promotion_notice"
+        ),
+    }
+
+
+def each_promtool_test_evaluates_its_own_dashboard_target(root: Path) -> dict[str, bool]:
+    """Each test of the fixture is bound by name to one dashboard target and evaluates exactly that expression, once. Two tests never share a target or an
+    expression, and a test that is bound to nothing is found."""
+    document = monitoring_files.yaml.safe_load((root / FIXTURE).read_text(encoding="utf-8"))
+    targets = {(file, title, ref): expr for file, title, ref, expr in dashboard_targets(root)}
+    problems = []
+    seen: list[str] = []
+    for test in document["tests"]:
+        steps = [step["expr"] for step in test["promql_expr_test"]]
+        bound = FIXTURE_TARGETS.get(test["name"])
+        if bound is None or bound not in targets:
+            problems.append(f"{test['name']}: not bound to a dashboard target")
+        elif steps != [targets[bound]]:
+            problems.append(f"{test['name']}: does not evaluate the expression of {bound}")
+        seen.extend(steps)
+    return {
+        "every test is bound to a dashboard target and evaluates its expression": problems == [],
+        "no expression is evaluated twice": len(seen) == len(set(seen)),
+        "every bound test is in the fixture": set(FIXTURE_TARGETS) == {test["name"] for test in document["tests"]},
     }
 
 
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "jobs_failure_and_latest_run_expressions_read_only_the_newest_run": failure_and_latest_run_expressions_read_only_the_newest_run,
-    "jobs_the_promtool_fixture_evaluates_the_panel_expressions": the_promtool_fixture_evaluates_the_panel_expressions,
+    "jobs_dashboard_result_panels_keep_the_newest_reporting_group": dashboard_result_panels_keep_the_newest_reporting_group,
+    "jobs_each_promtool_test_evaluates_its_own_dashboard_target": each_promtool_test_evaluates_its_own_dashboard_target,
     "jobs_every_job_and_phase_grouping_keeps_the_model_set": every_job_and_phase_grouping_keeps_the_model_set,
     "jobs_the_old_expressions_are_found_by_the_check": the_old_expressions_are_found_by_the_check,
 }

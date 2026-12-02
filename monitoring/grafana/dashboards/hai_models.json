@@ -56,7 +56,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, model, slot) (hai_training_holdout_rmse and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, model, slot) (hai_training_holdout_rmse and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_holdout_rmse) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_holdout_rmse)))",
           "legendFormat": "{{hai_type}} {{model}} {{slot}}"
         }
       ],
@@ -89,7 +89,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, model, slot) (hai_training_selected and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, model, slot) (hai_training_selected and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_selected) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_selected)))",
           "legendFormat": "{{hai_type}} {{model}} {{slot}}"
         }
       ],
@@ -122,7 +122,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, model) (hai_training_challenger_registered and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, model) (hai_training_challenger_registered and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_challenger_registered) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_challenger_registered)))",
           "legendFormat": "{{hai_type}} {{model}}"
         }
       ],
@@ -168,7 +168,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, model) (hai_research_candidate_rmse and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, model) (hai_research_candidate_rmse and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_candidate_rmse) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_candidate_rmse)))",
           "legendFormat": "{{hai_type}} {{model}}"
         }
       ],
@@ -201,7 +201,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_research_challenger and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type) (hai_research_challenger and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_challenger) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_challenger)))",
           "legendFormat": "{{hai_type}}"
         }
       ],
@@ -234,7 +234,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_research_production_version and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type) (hai_research_production_version and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_production_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_research_production_version)))",
           "legendFormat": "{{hai_type}}"
         }
       ],
@@ -280,7 +280,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, decision) (hai_canary_result and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, decision) (hai_canary_result and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_canary_result)))",
           "legendFormat": "{{hai_type}} {{decision}}"
         }
       ],
@@ -313,7 +313,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, action) (hai_promotion_executed and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, action) (hai_promotion_executed and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_executed)))",
           "legendFormat": "{{hai_type}} {{action}}"
         },
         {
@@ -322,7 +322,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_version)))",
           "legendFormat": "{{hai_type}} version"
         }
       ],
@@ -355,7 +355,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, verdict) (hai_promotion_notice and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "expr": "max by (hai_type, verdict) (hai_promotion_notice and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_notice)))",
           "legendFormat": "{{hai_type}} {{verdict}}"
         }
       ],

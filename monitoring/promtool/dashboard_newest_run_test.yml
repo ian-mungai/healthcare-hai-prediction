@@ -1,48 +1,123 @@
 # promtool fixtures of the dashboard panels that read a Pushgateway result with a group per outcome. A failed or interrupted run keeps its group until a later
-# run of the same job replaces it, so an older group can hold a higher value than the newest run. Each panel reads only the group with the newest finish time.
+# run of the same job replaces it, so an older group can hold a higher value than the newest run. Each panel reads only the newest group that reports its metric: the group with the newest Pushgateway push time among the groups that carry the metric, so an unrelated
+# operation of the same job that pushed a later finish marker hides nothing, and two groups with the same finish time are told apart by the push time.
 # Native promtool is the authority for what each query returns; run it as a heavy run:
 #   promtool test rules monitoring/promtool/dashboard_newest_run_test.yml
 # in the pinned prom/prometheus image (infra/services/images.json) with this folder mounted read only. The expr of each evaluation is the panel expression of
 # monitoring/grafana/dashboards, and scripts/infrastructure/job_identity_cases.py checks that it is.
 evaluation_interval: 30s
 tests:
-- name: feature_store_online_mode_reads_the_newest_run
+- name: feature_store_online_mode_reads_the_newest_group_that_reports_it
   interval: 30s
   input_series:
-  - series: hai_feature_set_online_mode{job="features",phase="materialize",model_set="m1",outcome="succeeded",feature_set="m1",mode="load"}
+  - series: hai_feature_set_online_mode{job="features",phase="feast",outcome="succeeded",feature_set="m1",mode="load"}
     values: 1+0x10
-  - series: hai_job_finish_timestamp_seconds{job="features",phase="materialize",model_set="m1",outcome="succeeded"}
+  - series: hai_job_finish_timestamp_seconds{job="features",phase="feast",outcome="succeeded"}
     values: 100+0x10
-  - series: hai_feature_set_online_mode{job="features",phase="materialize",model_set="m1",outcome="failed",feature_set="m1",mode="hold"}
+  - series: push_time_seconds{job="features",phase="feast",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_feature_set_online_mode{job="features",phase="feast",outcome="interrupted",feature_set="m1",mode="hold"}
     values: 1+0x10
-  - series: hai_job_finish_timestamp_seconds{job="features",phase="materialize",model_set="m1",outcome="failed"}
+  - series: hai_job_finish_timestamp_seconds{job="features",phase="feast",outcome="interrupted"}
     values: 200+0x10
+  - series: push_time_seconds{job="features",phase="feast",outcome="interrupted"}
+    values: 200+0x10
+  - series: hai_job_finish_timestamp_seconds{job="features",phase="feast",outcome="failed"}
+    values: 300+0x10
+  - series: push_time_seconds{job="features",phase="feast",outcome="failed"}
+    values: 300+0x10
   promql_expr_test:
-  - expr: max by (feature_set, mode) (hai_feature_set_online_mode and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))
+  - expr: max by (feature_set, mode) (hai_feature_set_online_mode and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_feature_set_online_mode) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_feature_set_online_mode)))
     eval_time: 2m
     exp_samples:
     - labels: '{feature_set="m1", mode="hold"}'
       value: 1
-- name: models_holdout_rmse_reads_the_newest_run
+- name: models_holdout_rmse_reads_the_newest_group_and_breaks_a_tie_by_push_time
   interval: 30s
   input_series:
-  - series: hai_training_holdout_rmse{job="train",phase="fit",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",model="m1",slot="a"}
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m1",outcome="succeeded",hai_type="HAI_1",model="m1",slot="a"}
     values: 0.9+0x10
-  - series: hai_job_finish_timestamp_seconds{job="train",phase="fit",job_type="HAI_1",outcome="succeeded"}
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m1",outcome="succeeded"}
     values: 100+0x10
-  - series: hai_training_holdout_rmse{job="train",phase="fit",job_type="HAI_1",outcome="interrupted",hai_type="HAI_1",model="m1",slot="a"}
+  - series: push_time_seconds{job="train",phase="train",model_set="m1",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m1",outcome="interrupted",hai_type="HAI_1",model="m1",slot="a"}
     values: 0.4+0x10
-  - series: hai_job_finish_timestamp_seconds{job="train",phase="fit",job_type="HAI_1",outcome="interrupted"}
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m1",outcome="interrupted"}
     values: 200+0x10
-  - series: hai_training_holdout_rmse{job="train",phase="fit",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2",model="m1",slot="a"}
-    values: 0.7+0x10
-  - series: hai_job_finish_timestamp_seconds{job="train",phase="fit",job_type="HAI_2",outcome="succeeded"}
-    values: 150+0x10
+  - series: push_time_seconds{job="train",phase="train",model_set="m1",outcome="interrupted"}
+    values: 200+0x10
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m2",outcome="succeeded",hai_type="HAI_1",model="m2",slot="a"}
+    values: 0.9+0x10
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m2",outcome="succeeded"}
+    values: 200+0x10
+  - series: push_time_seconds{job="train",phase="train",model_set="m2",outcome="succeeded"}
+    values: 205+0x10
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m2",outcome="interrupted",hai_type="HAI_1",model="m2",slot="a"}
+    values: 0.4+0x10
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m2",outcome="interrupted"}
+    values: 200+0x10
+  - series: push_time_seconds{job="train",phase="train",model_set="m2",outcome="interrupted"}
+    values: 210+0x10
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m3",outcome="succeeded",hai_type="HAI_1",model="m3",slot="a"}
+    values: 0.9+0x10
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m3",outcome="succeeded"}
+    values: 200+0x10
+  - series: push_time_seconds{job="train",phase="train",model_set="m3",outcome="succeeded"}
+    values: 210+0x10
+  - series: hai_training_holdout_rmse{job="train",phase="train",model_set="m3",outcome="interrupted",hai_type="HAI_1",model="m3",slot="a"}
+    values: 0.4+0x10
+  - series: hai_job_finish_timestamp_seconds{job="train",phase="train",model_set="m3",outcome="interrupted"}
+    values: 200+0x10
+  - series: push_time_seconds{job="train",phase="train",model_set="m3",outcome="interrupted"}
+    values: 205+0x10
   promql_expr_test:
-  - expr: max by (hai_type, model, slot) (hai_training_holdout_rmse and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))
+  - expr: max by (hai_type, model, slot) (hai_training_holdout_rmse and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_holdout_rmse) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_training_holdout_rmse)))
     eval_time: 2m
     exp_samples:
     - labels: '{hai_type="HAI_1", model="m1", slot="a"}'
       value: 0.4
-    - labels: '{hai_type="HAI_2", model="m1", slot="a"}'
-      value: 0.7
+    - labels: '{hai_type="HAI_1", model="m2", slot="a"}'
+      value: 0.4
+    - labels: '{hai_type="HAI_1", model="m3", slot="a"}'
+      value: 0.9
+- name: models_owner_notice_reads_the_newest_group
+  interval: 30s
+  input_series:
+  - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",verdict="held"}
+    values: 1+0x10
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x10
+  - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted",hai_type="HAI_1",verdict="rolled_back"}
+    values: 1+0x10
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted"}
+    values: 200+0x10
+  - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted"}
+    values: 200+0x10
+  promql_expr_test:
+  - expr: max by (hai_type, verdict) (hai_promotion_notice and on (job, phase, model_set, job_type, outcome) ((push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds and on (job, phase, model_set, job_type, outcome) hai_promotion_notice)))
+    eval_time: 2m
+    exp_samples:
+    - labels: '{hai_type="HAI_1", verdict="rolled_back"}'
+      value: 1
+- name: feature_store_host_start_reload_keeps_each_set_when_another_set_fails
+  interval: 30s
+  input_series:
+  - series: hai_online_reload_result{job="features",phase="reload",outcome="succeeded",feature_set="m1",result="skipped"}
+    values: 1+0x10
+  - series: hai_job_finish_timestamp_seconds{job="features",phase="reload",outcome="succeeded",feature_set="m1"}
+    values: 100+0x10
+  - series: hai_online_reload_result{job="features",phase="reload",outcome="failed",feature_set="m2",result="failed"}
+    values: 1+0x10
+  - series: hai_job_finish_timestamp_seconds{job="features",phase="reload",outcome="failed",feature_set="m2"}
+    values: 200+0x10
+  promql_expr_test:
+  - expr: max by (feature_set, result) (hai_online_reload_result)
+    eval_time: 2m
+    exp_samples:
+    - labels: '{feature_set="m1", result="skipped"}'
+      value: 1
+    - labels: '{feature_set="m2", result="failed"}'
+      value: 1
