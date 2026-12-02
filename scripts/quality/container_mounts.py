@@ -347,6 +347,69 @@ class Declarations:
             return f"the bind target must name the comprehension variable's own file name ({variable}.name), not {ast.unparse(part.value)}"
         return None
 
+    @staticmethod
+    def own_bindings(scope: ast.AST, name: str) -> list[ast.AST]:
+        """Return the nodes that bind ``name`` in this scope, leaving out the bodies of nested functions, classes and lambdas but not their own names."""
+        found: list[ast.AST] = []
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                found.extend(node for alias in node.names if alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == name)
+            elif (
+                (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store | ast.Del))
+                or (isinstance(node, ast.ExceptHandler) and node.name == name)
+                or (isinstance(node, ast.Global | ast.Nonlocal) and name in node.names)
+            ):
+                found.append(node)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                if node.name == name:
+                    found.append(node)
+                stack.extend(node.decorator_list)
+                if not isinstance(node, ast.ClassDef):
+                    stack.extend(node.args.defaults + [d for d in node.args.kw_defaults if d is not None])
+                continue
+            if isinstance(node, ast.Lambda):
+                stack.extend(node.args.defaults + [d for d in node.args.kw_defaults if d is not None])
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+        return found
+
+    def digest_resolves(self, tree: ast.Module, build: ast.FunctionDef) -> bool:
+        """Say whether ``code_digest`` at the builder's calls is the module-level ``from orchestration import code_digest`` and nothing replaces it.
+
+        The module scope has that one import and no other binding or wildcard import. No function of the module declares it global, nothing writes an attribute
+        of it or calls setattr or delattr on it, and no scope inside the builder (its parameters included) binds the name."""
+        module = self.own_bindings(tree, "code_digest")
+        if not (
+            len(module) == 1
+            and isinstance(module[0], ast.ImportFrom)
+            and module[0].level == 0
+            and module[0].module == "orchestration"
+            and [(alias.name, alias.asname) for alias in module[0].names if alias.name == "code_digest" or alias.name == "*"] == [("code_digest", None)]
+        ):
+            return False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global) and "code_digest" in node.names:
+                return False
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del) and dotted(node.value) == "code_digest":
+                return False
+            if isinstance(node, ast.Call) and dotted(node.func) in {"setattr", "delattr"} and node.args and dotted(node.args[0]) == "code_digest":
+                return False
+        parameters = build.args
+        names = [arg.arg for arg in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg) if arg]
+        if "code_digest" in names:
+            return False
+        scopes = [node for node in ast.walk(build) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef)]
+        for scope in scopes:
+            if scope is not build and isinstance(scope, ast.Lambda | ast.FunctionDef | ast.AsyncFunctionDef):
+                inner = scope.args
+                if "code_digest" in [arg.arg for arg in (*inner.posonlyargs, *inner.args, *inner.kwonlyargs, inner.vararg, inner.kwarg) if arg]:
+                    return False
+            if not isinstance(scope, ast.Lambda) and self.own_bindings(scope, "code_digest"):
+                return False
+        return True
+
     def training(self) -> tuple[tuple[Bind, ...], set[str]]:
         """Derive the training snapshot binds, action mounts and entry modules from the digest roots and the renderer's specification builder."""
         roots = self.constants[CODE_DIGEST].get("TRAINING_ROOTS")
@@ -366,21 +429,7 @@ class Declarations:
         modules: set[str] = set()
         comprehensions = {id(node.elt): node for node in ast.walk(build) if isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp)}
         stores = [node.id for node in ast.walk(build) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
-        # The real caller writes `from orchestration import code_digest` and calls `code_digest.verify_snapshot`: no other import form or name counts.
-        digest_imports = [
-            alias
-            for node in ast.walk(self.trees[TRAINING])
-            if isinstance(node, ast.Import | ast.ImportFrom)
-            for alias in node.names
-            if (alias.asname or alias.name.split(".")[0]) == "code_digest"
-        ]
-        digest_imported = len(digest_imports) == 1 and any(
-            isinstance(node, ast.ImportFrom)
-            and node.level == 0
-            and node.module == "orchestration"
-            and any(a is digest_imports[0] and a.asname is None for a in node.names)
-            for node in ast.walk(self.trees[TRAINING])
-        )
+        digest_imported = self.digest_resolves(self.trees[TRAINING], build)
         verified = {
             node.args[0].id
             for node in ast.walk(build)

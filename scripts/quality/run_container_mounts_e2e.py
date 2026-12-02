@@ -167,6 +167,37 @@ def scenarios(source: dict[str, str]) -> list[Case]:
             messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
         ),
         Case(
+            "training_snapshot_digest_reassigned",
+            {TRAINING: source[TRAINING] + "\ncode_digest = object()\n"},
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_parameter",
+            {TRAINING: replaced(source[TRAINING], "session: RoleSession | None) -> JobSpec:", "session: RoleSession | None, code_digest=None) -> JobSpec:")},
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_digest_wildcard",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "from orchestration import code_digest, training_contract",
+                    "from orchestration import code_digest, training_contract\nfrom scripts.training.step_records import *",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_verifier_overwritten",
+            {TRAINING: source[TRAINING] + "\ncode_digest.verify_snapshot = lambda *args, **kwargs: {}\n"},
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_unrelated_local_alias",
+            {TRAINING: source[TRAINING] + "\n\ndef unrelated():\n    from scripts.training import step_records as code_digest\n\n    return code_digest\n"},
+            exit_code=0,
+        ),
+        Case(
             "past_quality_engine",
             {QUALITY: quality_import, engine: engine_code},
             messages=(engine, "orchestration.pipeline_protocol", "container docker-compose.yaml:quality"),
