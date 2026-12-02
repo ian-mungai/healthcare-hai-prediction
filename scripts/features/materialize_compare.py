@@ -19,20 +19,20 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
-import multiprocessing
 import re
 import resource
 import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from scripts.features import feature_sets, features_build, materialize_cases
 from scripts.features.model_set_cases import base_input, build_set
 from scripts.features.run_feature_store_e2e import ROOT, LocalBuild, Report
+from scripts.lakehouse import feature_columns as columns
+from scripts.process import run_command
 
 OUT = ROOT / "data" / "e2e" / "features_materialize"
 BASE_RUN = "features_0000b001"
@@ -49,41 +49,58 @@ TABLE_HASH_SQL = 'select count(*), coalesce(sum(hash(t)::hugeint), 0)::varchar f
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
+EXPECTED_BUILDS = ("base", *feature_sets.MODEL_SETS)
+BUILD_SECONDS = 1800  # the most a measured build may run before its owned session is stopped
+VIEWS_SQL = "select view_name from duckdb_views() where database_name = '{catalog}' and schema_name = 'main' and not internal"
+
+
 def label_folder(label: str, new: bool) -> Path:
-    """The folder of a measurement: ``label`` is one plain name, the folder lies directly in the output folder, and a new measurement never reuses one."""
+    """The folder of a measurement: ``label`` is one plain name, the folder lies directly in the output folder, is no symbolic link (checked before the path
+    is resolved) and, for a new measurement, does not exist."""
     if LABEL.fullmatch(label) is None or ".." in label:
         raise ValueError(f"label {label!r} is not one plain folder name (letters, digits, underscore, dot and hyphen, at most 64)")
-    folder = (OUT / label).resolve()
+    named = OUT / label
+    if named.is_symlink():
+        raise ValueError(f"the measurement folder {label!r} is a symbolic link")
+    folder = named.resolve()
     if folder.parent != OUT.resolve():
         raise ValueError(f"label {label!r} leaves the output folder")
-    if new and (folder.exists() or folder.is_symlink()):
+    if new and folder.exists():
         raise ValueError(f"the measurement folder {label!r} exists: use a new label")
     return folder
 
 
-def isolated(call: Callable[[], Any]) -> tuple[Any, int]:
-    """Run ``call`` in a forked process and return its result with the peak memory of that process's own children, so each build has its own peak."""
-    context = multiprocessing.get_context("fork")
-    receiver, sender = context.Pipe(duplex=False)
+def isolated(arguments: list[str]) -> dict[str, Any]:
+    """Run one measured build in a child process of its own session (``child`` below) and return its record, with the peak memory of that child's own
+    build processes. ``run_command`` stops the whole session at the deadline or on an interrupt and raises when a member survives, so no build outlives its
+    measurement."""
+    done = run_command(
+        sys.executable,
+        ["-m", "scripts.features.materialize_compare", "child", *arguments],
+        cwd=ROOT,
+        env=columns.tool_environment(ROOT),
+        timeout=BUILD_SECONDS,
+        own_session=True,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"a measured build exited {done.returncode}: {(done.stdout + done.stderr)[-600:]}")
+    return dict(json.loads(done.stdout.strip().splitlines()[-1]))
 
-    def child() -> None:
-        try:
-            sender.send((call(), peak_bytes(), ""))
-        except Exception as error:
-            sender.send((None, 0, f"{type(error).__name__}: {error}"[:600]))
 
-    process = context.Process(target=child)
-    process.start()
-    sender.close()
-    if not receiver.poll(1800):
-        process.terminate()
-        process.join(30)
-        raise RuntimeError("a build did not finish within 1800 seconds")
-    result, peak, error = receiver.recv()
-    process.join(60)
-    if error:
-        raise RuntimeError(error)
-    return result, peak
+def child(kind: str, scratch: Path, name: str) -> dict[str, Any]:
+    """The body of one measured build, run by ``isolated``: ``base`` builds the base folder in ``scratch``, any other kind builds the set ``name`` there."""
+    base = Path(scratch)
+    local = LocalBuild(base)
+    local.environment = {feature_sets.VARIABLE: feature_sets.BASE}
+    if kind == "base":
+        local.make_shell()
+        local.run_folder("base", BASE_RUN, 1)
+        return {"peak": peak_bytes()}
+    directory = base / f"set_{name}"
+    pin_sha, extract_sha = (base / f"set_{name}" / "pins.txt").read_text().split()
+    done = build_set(directory, SET_RUNS[name], name, pin_sha, extract_sha)
+    (directory / "build_stdout.txt").write_text(done.stdout)
+    return {"peak": peak_bytes(), "code": done.returncode, "tail": (done.stdout + done.stderr)[-600:]}
 
 
 def peak_bytes() -> int:
@@ -164,18 +181,15 @@ def build_record(folder: Path, seconds: float, peak: int, published: set[str], d
 
 
 def measure(label: str) -> Path:
-    """Build the fixture base and every model set and write the measurement and a copy of each ``staging.duckdb``."""
+    """Build the fixture base and every model set, each in a session of its own, and write the measurement and a copy of each ``staging.duckdb``."""
     published = set(features_build.published_tables(ROOT))
     folder = label_folder(label, new=True)
     folder.mkdir(parents=True)
     record: dict[str, Any] = {"label": label, "builds": {}, "cases": []}
     with tempfile.TemporaryDirectory(prefix="features_materialize_") as scratch:
         base = Path(scratch)
-        local = LocalBuild(base)
-        local.environment = {feature_sets.VARIABLE: feature_sets.BASE}
-        local.make_shell()
         started = time.monotonic()
-        _, peak = isolated(lambda: local.run_folder("base", BASE_RUN, 1) and None)
+        peak = isolated(["base", scratch, "base"])["peak"]
         first = base / "base"
         report = Report()
         materialize_cases.run(report, first)
@@ -185,18 +199,13 @@ def measure(label: str) -> Path:
             directory = base / f"set_{name}"
             directory.mkdir()
             pin_sha, extract_sha = base_input(first, directory, run)
+            (directory / "pins.txt").write_text(f"{pin_sha} {extract_sha}\n")
             started = time.monotonic()
-
-            def one(name: str = name, run: str = run, directory: Path = directory, pin_sha: str = pin_sha, extract_sha: str = extract_sha) -> tuple[int, str]:
-                done = build_set(directory, run, name, pin_sha, extract_sha)
-                (directory / "build_stdout.txt").write_text(done.stdout)
-                return done.returncode, (done.stdout + done.stderr)[-600:]
-
-            (code, tail), peak = isolated(one)
-            if code != 0:
-                raise RuntimeError(f"set {name} exited {code}: {tail}")
+            outcome = isolated(["set", scratch, name])
+            if outcome["code"] != 0:
+                raise RuntimeError(f"set {name} exited {outcome['code']}: {outcome['tail']}")
             materialize_cases.run(report, directory, "model_set.duckdb", f"set {name}")
-            record["builds"][name] = build_record(directory, time.monotonic() - started, peak, published, "model_set.duckdb")
+            record["builds"][name] = build_record(directory, time.monotonic() - started, outcome["peak"], published, "model_set.duckdb")
             shutil.copy2(directory / "staging.duckdb", folder / f"{name}.duckdb")
         record["cases"] = report.steps
         shutil.copy2(first / "features_work" / "build" / "target" / "run_results.json", folder / "base_run_results.json")
@@ -224,6 +233,11 @@ def exact_difference(build: str, left: Path, right: Path) -> tuple[int, list[str
         connection.execute(f"attach '{left}' as one (read_only)")
         connection.execute(f"attach '{right}' as two (read_only)")
         first, second = columns_of(connection, "one"), columns_of(connection, "two")
+        if not first and not second:
+            differences.append(f"{build}: both inventories are empty")
+        for catalog, side in (("one", "before"), ("two", "after")):
+            for (view,) in connection.execute(VIEWS_SQL.format(catalog=catalog)).fetchall():
+                differences.append(f"{build}.{view}: a view in the {side} staging file")
         for table in sorted(set(first) ^ set(second)):
             differences.append(f"{build}.{table}: only in {'before' if table in first else 'after'}")
         common = sorted(set(first) & set(second))
@@ -241,23 +255,28 @@ def exact_difference(build: str, left: Path, right: Path) -> tuple[int, list[str
 
 
 def planted_check() -> bool:
-    """Whether the comparison sees planted differences: a NULL against a number, a changed column type, a repeated row and a missing table."""
+    """Whether the comparison sees planted differences: a NULL against a number (both DOUBLE), a changed column type, a repeated row, a missing table, a view
+    in the place of a table and two empty inventories."""
     duckdb: Any = importlib.import_module("duckdb")
     with tempfile.TemporaryDirectory(prefix="features_compare_check_") as scratch:
         folder = Path(scratch)
         variants = {
-            "same": "create table t as select * from (values (1.5), (null)) v(x)",
-            "null_to_number": "create table t as select * from (values (1.5), (-4.6e112)) v(x)",
+            "same": "create table t as select * from (values (1.5::double), (null::double)) v(x)",
+            "null_to_number": "create table t as select * from (values (1.5::double), (-4.6e112::double)) v(x)",
             "type": "create table t as select * from (values (1), (null)) v(x)",
-            "repeat": "create table t as select * from (values (1.5), (null), (null)) v(x)",
+            "repeat": "create table t as select * from (values (1.5::double), (null::double), (null::double)) v(x)",
             "missing": "create table u as select 1 as x",
+            "view": "create table kept as select * from (values (1.5::double), (null::double)) v(x); create view t as select * from kept",
+            "empty": "select 1",
         }
         for name, sql in variants.items():
             connection = duckdb.connect(str(folder / f"{name}.duckdb"))
             connection.execute(sql)
             connection.close()
         verdicts = {name: bool(exact_difference(name, folder / "same.duckdb", folder / f"{name}.duckdb")[1]) for name in variants}
-    return verdicts == {"same": False, "null_to_number": True, "type": True, "repeat": True, "missing": True}
+        empty = bool(exact_difference("empty", folder / "empty.duckdb", folder / "empty.duckdb")[1])
+    expected = {"same": False, "null_to_number": True, "type": True, "repeat": True, "missing": True, "view": True, "empty": True}
+    return verdicts == expected and empty
 
 
 def compare(before: str, after: str) -> bool:
@@ -266,12 +285,16 @@ def compare(before: str, after: str) -> bool:
     one, two = (json.loads((folder / "measure.json").read_text()) for folder in (one_folder, two_folder))
     differences: list[str] = [] if planted_check() else ["the comparison missed a planted difference"]
     checked = 0
-    for build in sorted(set(one["builds"]) | set(two["builds"])):
+    for measurement, name in ((one, before), (two, after)):
+        if tuple(sorted(measurement["builds"])) != tuple(sorted(EXPECTED_BUILDS)):
+            differences.append(f"{name}: the builds are {sorted(measurement['builds'])}, not base and the six sets")
+    for build in EXPECTED_BUILDS:
         if build not in one["builds"] or build not in two["builds"]:
-            differences.append(f"{build}: only in one measurement")
             continue
         count, found = exact_difference(build, one_folder / f"{build}.duckdb", two_folder / f"{build}.duckdb")
         checked += count
+        if not count:
+            differences.append(f"{build}: no table was compared")
         differences += found
         for table, entry in one["builds"][build]["tables"].items():
             if two["builds"][build]["tables"].get(table) != entry:
@@ -297,7 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     again = sub.add_parser("compare")
     again.add_argument("before")
     again.add_argument("after")
+    inner = sub.add_parser("child")
+    inner.add_argument("kind")
+    inner.add_argument("scratch")
+    inner.add_argument("name")
     args = parser.parse_args(argv)
+    if args.action == "child":
+        sys.stdout.write(json.dumps(child(args.kind, Path(args.scratch), args.name)) + "\n")
+        return 0
     if args.action == "measure":
         sys.stdout.write(f"{measure(args.label)}\n")
         return 0

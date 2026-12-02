@@ -432,7 +432,7 @@ def dbt_models(layer: str) -> set[str]:
 
 
 def materialization(path: Path, folders: dict[str, Any]) -> str:
-    """How dbt builds one model: its own ``config(materialized=...)``, else the deepest ``+materialized`` of its folders in ``dbt_project.yml``."""
+    """How dbt builds one model: its own ``config(materialized=...)``, else its own ``+materialized`` entry or the deepest one of its folders."""
     found = MATERIALIZED.search(path.read_text())
     if found:
         return found[1]
@@ -440,7 +440,7 @@ def materialization(path: Path, folders: dict[str, Any]) -> str:
     for part in path.relative_to(ROOT / "dbt/models").parts[:-1]:
         level = level.get(part) or {}
         kind = level.get("+materialized", kind)
-    return kind
+    return (level.get(path.stem) or {}).get("+materialized", kind)
 
 
 def silver_plan_steps() -> list[dict[str, Any]]:

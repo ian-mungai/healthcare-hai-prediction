@@ -6,6 +6,7 @@ A view is computed again by every test and every table that reads it, so a featu
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -35,8 +36,9 @@ EVENT = "event=slowest_nodes "
 TOP = 25
 
 
-def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int) -> bool:
+def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int, receipt_sha256: str) -> bool:
     """Whether a build's stdout holds exactly one well-formed ``slowest_nodes`` line, followed by the receipt line as its last line.
+    The receipt's digest must be the one of ``build_receipt.json`` and the displayed times must be the largest ones of the build.
 
     The event has exactly the keys ``nodes``, ``seconds`` and ``slowest``; ``slowest`` holds at most 25 entries of exactly ``node`` and ``seconds``, slowest
     first, each a node of the build with its own time; the receipt line is a JSON object with ``layer``, ``nodes`` and ``receipt_sha256``."""
@@ -53,6 +55,8 @@ def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int) -> 
         return False
     if set(receipt) != {"layer", "nodes", "receipt_sha256"} or receipt["nodes"] != nodes or payload["nodes"] != nodes:
         return False
+    if not receipt_sha256 or receipt["receipt_sha256"] != receipt_sha256:
+        return False
     shown = payload["slowest"]
     if not isinstance(shown, list) or len(shown) != min(TOP, len(seconds_by_node)):
         return False
@@ -60,7 +64,10 @@ def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int) -> 
         return False
     if any(abs(seconds_by_node.get(item["node"], -1) - item["seconds"]) > 0.001 for item in shown):
         return False
-    if len({item["node"] for item in shown}) != len(shown) or [item["seconds"] for item in shown] != sorted((item["seconds"] for item in shown), reverse=True):
+    if (
+        len({item["node"] for item in shown}) != len(shown)
+        or [item["seconds"] for item in shown] != sorted(seconds_by_node.values(), reverse=True)[: len(shown)]
+    ):
         return False
     return abs(payload["seconds"] - sum(seconds_by_node.values())) < 0.2
 
@@ -97,25 +104,40 @@ def run(report: Any, folder: Path, database: str = "features.duckdb", label: str
     )
     seconds = {item["unique_id"].split(".")[2]: round(float(item["execution_time"]), 3) for item in results}
     stdout = (folder / "build_stdout.txt").read_text()
+    digest = hashlib.sha256((folder / "build_receipt.json").read_bytes()).hexdigest()
     report.case(
         "P02",
         "FS1",
         f"the {label} build prints one well-formed slowest_nodes line of its own nodes and ends with the receipt line",
-        check_stdout(stdout, seconds, len(results)),
+        check_stdout(stdout, seconds, len(results), digest),
         nodes=len(results),
     )
     lines = [line for line in stdout.splitlines() if line.strip()]
     receipt = lines[-1] if lines else "{}"
     event = next((line for line in lines if line.startswith(EVENT)), EVENT + "{}")
-    first = next(iter(seconds), "")
+    shown = json.loads(event[len(EVENT) :]).get("slowest", [])
+    ranked = sorted(seconds.items(), key=lambda item: -item[1])
+    bottom = {"nodes": len(results), "seconds": round(sum(seconds.values()), 1), "slowest": [{"node": n, "seconds": t} for n, t in ranked[-TOP:]]}
+    wrong_digest = json.loads(receipt) | {"receipt_sha256": "0" * 64}
+
+    def with_event(payload: dict[str, Any]) -> str:
+        return "\n".join([EVENT + json.dumps(payload, sort_keys=True), receipt])
+
+    renamed = json.loads(event[len(EVENT) :])
+    if shown:
+        renamed["slowest"][0]["node"] = "no_such_node"
     broken = {
         "the receipt line first": "\n".join([receipt, event]),
         "no event": receipt,
-        "an unknown node": "\n".join([event.replace(f'"node": "{first}"', '"node": "no_such_node"'), receipt]),
+        "a displayed node renamed": with_event(renamed),
         "an extra key": "\n".join([event[:-1] + ', "extra": 1}', receipt]),
         "two events": "\n".join([event, event, receipt]),
+        "a receipt digest that is not the file's": "\n".join([event, json.dumps(wrong_digest)]),
+        "an empty receipt digest": "\n".join([event, json.dumps(json.loads(receipt) | {"receipt_sha256": ""})]),
     }
-    refused = sorted(name for name, text in broken.items() if not check_stdout(text, seconds, len(results)))
+    if len(ranked) > TOP:
+        broken["the slowest 25 of more nodes replaced by the fastest"] = with_event(bottom)
+    refused = sorted(name for name, text in broken.items() if not check_stdout(text, seconds, len(results), digest))
     report.case(
         "P03",
         "FS1",
