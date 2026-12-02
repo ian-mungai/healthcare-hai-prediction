@@ -63,9 +63,10 @@ FEAST_LOAD_PUBLICATION: dict[
 ] = {}  # the fields of the publication that the stand-in single path materialize of a run names, when they differ
 FEAST_COMMITTED_AT: dict[str, str] = {}  # the commit time that the stand-in Feast apply of a run records, when it is not the usual one
 UPLOADS: list[tuple[str, str]] = []
-MEMORY_SCRIPT: list[
-    tuple[int, int] | bytes
-] = []  # the (anon, file) bytes, or raw file bytes, that a stand-in quality module writes into the fake memory.stat, one after another
+# The (anon, file) bytes, raw file bytes or DENIED (the file stays and its reads are refused) that a stand-in quality module writes into the fake
+# memory.stat, one after another.
+MEMORY_SCRIPT: list[tuple[int, int] | bytes | str] = []
+DENIED = "denied"
 MEMORY_LAST: list[bytes] = []  # raw bytes the stand-in writes into memory.stat as its last act, with no pause after them
 QUALITY_CALLS: list[tuple[str, str, tuple[str, ...]]] = []  # each quality module a case ran: the module, the run's layer and the suite folders it was given
 
@@ -185,7 +186,14 @@ def memory_stat(text: str | bytes) -> None:
     """The fake cgroup file that the driver reads in place of /sys/fs/cgroup/memory.stat."""
     path = CATALOG[0] / "cgroup/sys/fs/cgroup/memory.stat"
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.chmod(0o600)
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+
+def deny_memory_stat() -> None:
+    """memory.stat stays in place and every read of it raises PermissionError until the next ``memory_stat``."""
+    (CATALOG[0] / "cgroup/sys/fs/cgroup/memory.stat").chmod(0)
 
 
 def suite_folders(arguments: Sequence[str | Path]) -> tuple[str, ...]:
@@ -237,7 +245,10 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
         database = Path(option(arguments, "--database"))
         QUALITY_CALLS.append((name, job.layer, suite_folders(arguments)))
         for entry in MEMORY_SCRIPT:
-            memory_stat(entry if isinstance(entry, bytes) else f"anon {entry[0]}\nfile {entry[1]}\n")
+            if entry == DENIED:
+                deny_memory_stat()
+            else:
+                memory_stat(entry if isinstance(entry, bytes | str) else f"anon {entry[0]}\nfile {entry[1]}\n")
             time.sleep(0.15)
         for raw in MEMORY_LAST:
             memory_stat(raw)
@@ -1365,6 +1376,8 @@ MEMORY_FAULTS = {
     "thread": "the sampler thread cannot start",
     "missing": "memory.stat is missing",
     "hung": "a memory.stat read hangs past the join bound",
+    "denied_start": "memory.stat cannot be read (permission denied) when validate starts",
+    "denied_during": "memory.stat turns unreadable (permission denied) while the quality check runs",
 }
 
 
@@ -1377,10 +1390,14 @@ def validate_with_memory_fault(case: Case, fault: str, crash: bool) -> None:
     # The faults apply to gold validate only: silver's quality run reads the same fake file.
     if fault != "missing":
         memory_stat(UNDECODABLE_STAT if fault == "start" else "anon 1\nfile 2\n")
-    scripts: dict[str, list[tuple[int, int] | bytes]] = {
+    if fault == "denied_start":
+        deny_memory_stat()
+    scripts: dict[str, list[tuple[int, int] | bytes | str]] = {
         "start": [(5000, 7000)],
         "during": [(5000, 7000), UNDECODABLE_STAT, (1000, 200)],
         "cleanup": [(5000, 7000)],
+        "denied_start": [(5000, 7000)],
+        "denied_during": [(5000, 7000), DENIED, (1000, 200)],
     }
     MEMORY_SCRIPT.extend(scripts.get(fault, []))
     if fault == "cleanup":
@@ -1407,15 +1424,16 @@ def validate_with_memory_fault(case: Case, fault: str, crash: bool) -> None:
     problem = str(found.get("unavailable", ""))
     if fault == "missing":
         require(found == {"phase": "validate", "readable": False}, found)
-    elif fault in ("start", "thread", "hung"):
+    elif fault in ("start", "thread", "hung", "denied_start"):
         require(found["readable"] is False, found)
-        reason = {"start": "UnicodeDecodeError", "thread": "did not start", "hung": "did not stop"}[fault]
+        reason = {"start": "UnicodeDecodeError", "thread": "did not start", "hung": "did not stop", "denied_start": "PermissionError"}[fault]
         require(reason in problem, f"the record does not say the telemetry is unavailable ({reason}): {found}")
     else:
         require(
             found["readable"] is True and found["max_anon_bytes"] == 5000 and found["max_file_bytes"] == 7000, f"the last completed sample is lost: {found}"
         )
-        require("UnicodeDecodeError" in problem, f"the record does not say the telemetry is unavailable: {found}")
+        reason = "PermissionError" if fault == "denied_during" else "UnicodeDecodeError"
+        require(reason in problem, f"the record does not say the telemetry is unavailable ({reason}): {found}")
     if fault == "hung":
         require(seconds < 2.5, f"validate waited {seconds:.1f} s for a hung sampler")
 

@@ -108,9 +108,18 @@ class Limits:
 
 
 def read_text(path: Path) -> str | None:
+    """The file's text, or None on any OSError (missing, refused or failed): a capacity source that cannot be read is passed over for the next."""
     try:
         return path.read_text().strip()
     except OSError:
+        return None
+
+
+def read_present(path: Path) -> str | None:
+    """The file's text, or None when the file is missing. Every other failed read (a refused permission, undecodable bytes) goes to the caller."""
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
         return None
 
 
@@ -120,10 +129,10 @@ def whole(path: Path, text: str) -> int:
     return int(text)
 
 
-def cgroup_file(root: Path, *names: str) -> tuple[Path, str] | None:
+def cgroup_file(root: Path, *names: str, read: Callable[[Path], str | None] = read_text) -> tuple[Path, str] | None:
     for name in names:
         path = root / CGROUP / name
-        text = read_text(path)
+        text = read(path)
         if text is not None:
             return path, text
     return None
@@ -165,14 +174,15 @@ def stat_bytes(text: str, *names: str) -> int | None:
 
 def read_memory_use(root: Path) -> dict[str, Any] | None:
     """The memory the container holds now: process memory (``anon``, v1 ``rss``), page cache (``file``, v1 ``cache``) and the cgroup's own high-water mark
-    (``memory.peak``, v1 ``memory.max_usage_in_bytes``; None when the file is missing). A record of use only: an unreadable or garbled file gives None."""
-    stat = cgroup_file(root, "memory.stat", "memory/memory.stat")
+    (``memory.peak``, v1 ``memory.max_usage_in_bytes``; None when the file is missing). A missing or garbled ``memory.stat`` gives None. Any other failed
+    read raises (an OSError, or a ValueError for undecodable bytes), so the caller can say the figures were unavailable rather than absent."""
+    stat = cgroup_file(root, "memory.stat", "memory/memory.stat", read=read_present)
     if stat is None:
         return None
     anon, file = stat_bytes(stat[1], "anon", "rss"), stat_bytes(stat[1], "file", "cache")
     if anon is None or file is None:
         return None
-    peak = cgroup_file(root, "memory.peak", "memory/memory.max_usage_in_bytes")
+    peak = cgroup_file(root, "memory.peak", "memory/memory.max_usage_in_bytes", read=read_present)
     return {
         "anon_bytes": anon,
         "file_bytes": file,

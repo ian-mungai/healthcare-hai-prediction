@@ -436,6 +436,39 @@ def case_memory_use_is_none_when_nothing_is_readable_or_garbled(root: Path) -> N
     expect(task_capacity.read_memory_use(root) is None, "no anon line")
 
 
+def denied(root: Path, relative: str) -> None:
+    """The file stays in place and cannot be read: a read raises PermissionError."""
+    (root / relative).chmod(0)
+
+
+def denied_read_reaches_the_caller(root: Path) -> bool:
+    try:
+        task_capacity.read_memory_use(root)
+    except PermissionError:
+        return True
+    return False
+
+
+def case_memory_use_lets_a_read_error_other_than_a_missing_file_through(root: Path) -> None:
+    write(root, "sys/fs/cgroup/memory.stat", "anon 1000\nfile 2500\n")
+    write(root, "sys/fs/cgroup/memory.peak", "9000\n")
+    denied(root, "sys/fs/cgroup/memory.stat")
+    expect(denied_read_reaches_the_caller(root), "a denied memory.stat read gave a result as a missing file does")
+    (root / "sys/fs/cgroup/memory.stat").chmod(0o600)
+    denied(root, "sys/fs/cgroup/memory.peak")
+    expect(denied_read_reaches_the_caller(root), "a denied memory.peak read gave a result as a missing file does")
+
+
+def case_capacity_reads_still_pass_over_a_file_they_cannot_read(root: Path) -> None:
+    v2(root, str(4 * GIB), "200000 100000", "0-1")
+    meminfo(root, 8 * 1024 * 1024)
+    denied(root, "sys/fs/cgroup/memory.max")
+    memory, source = task_capacity.read_memory(root, None)
+    expect(memory == 8 * GIB and source == "MemTotal", (memory, source))
+    denied(root, "sys/fs/cgroup/cpu.max")
+    expect(task_capacity.read_cpus(root, None, None)[0] == 2, "the cpuset still gives the CPUs when cpu.max cannot be read")
+
+
 CASES = [
     case_a_large_override_is_clipped_to_capacity,
     case_a_small_override_stays_exact,
@@ -461,6 +494,8 @@ CASES = [
     case_memory_use_reads_anon_file_and_peak_of_cgroup_v2,
     case_memory_use_reads_rss_cache_and_peak_of_cgroup_v1,
     case_memory_use_without_a_peak_file_leaves_the_peak_empty,
+    case_memory_use_lets_a_read_error_other_than_a_missing_file_through,
+    case_capacity_reads_still_pass_over_a_file_they_cannot_read,
     case_more_siblings_leave_less_memory,
     case_no_override_changes_nothing,
     case_nothing_readable_fails_by_name,
