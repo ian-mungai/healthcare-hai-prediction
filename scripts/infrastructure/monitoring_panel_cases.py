@@ -30,6 +30,7 @@ class StandIn:
         self.modes = dict(modes or {})
         self.delay = delay
         self.queries: list[str] = []
+        self.times: list[str] = []
         stand_in = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +38,7 @@ class StandIn:
                 parsed = urlparse(self.path)
                 expression = parse_qs(parsed.query).get("query", [""])[0]
                 stand_in.queries.append(expression)
+                stand_in.times.append(parse_qs(parsed.query).get("time", [""])[0])
                 mode = stand_in.modes.get(expression, "sample")
                 body: dict[str, Any]
                 if mode == "slow":
@@ -356,12 +358,15 @@ def a_malformed_allowance_is_rejected_and_widens_nothing(root: Path) -> dict[str
         "a text where the flag belongs": {"when_panel_empty": "yes"},
         "an unknown key": {"scope": "A"},
         "a target the panel lacks": {"targets": ["A", "Z"]},
+        "an attempt that names nothing": {"attempt": "", "needs": ["A"]},
+        "an attempt that is blank": {"attempt": " ", "needs": ["A"]},
+        "an attempt that the panel lacks": {"attempt": "Z", "needs": ["A"]},
+        "a needed result that the panel lacks": {"attempt": "B", "needs": ["Z"]},
     }
     for name, extra in broken.items():
         problems = problems_of({"allowed": [WHOLE, {**ATTEMPT, **extra}]}, modes)
-        found[f"{name} is reported"] = any("allowed_empty" in p or "ALLOWED" in p or "allowance" in p for p in problems)
-        if "lacks" not in name:
-            found[f"{name} widens nothing"] = any("target A has no data" in p for p in problems)
+        found[f"{name} is reported"] = any("allowance for 'Promote'" in p for p in problems)
+        found[f"{name} widens nothing"] = any("target A has no data" in p for p in problems)
     return found
 
 
@@ -372,6 +377,30 @@ def a_redundant_scope_is_reported(root: Path) -> dict[str, bool]:
     return {
         "a scope inside another scope is reported": any("redundant" in p for p in redundant),
         "a scope with another target is not": not any("redundant" in p for p in distinct),
+    }
+
+
+def a_succeeded_attempt_without_its_result_is_not_allowed_in_the_report(root: Path) -> dict[str, bool]:
+    modes = answers("empty", [{"job_type": "HAI_1", "outcome": "succeeded"}], "empty")
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn(modes) as stand_in:
+        folder = tree(Path(scratch), PROMOTE, attempt_rules())
+        problems, _, report = monitoring_panels.run_check(folder, stand_in.url, 5.0, 30.0)
+    allowed = {item["ref"]: item["allowed"] for item in report["targets"]}
+    return {
+        "the check rejects the missing result": any("HAI_1" in p for p in problems),
+        "the report does not mark the required result allowed": allowed["A"] is False,
+        "the report marks the last reported line allowed": allowed["C"] is True,
+    }
+
+
+def every_target_of_a_run_is_asked_at_one_moment(root: Path) -> dict[str, bool]:
+    """A scrape between two queries must not give one target a newer snapshot than another."""
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn() as stand_in:
+        run(tree(Path(scratch), PROMOTE + PANELS), stand_in)
+    return {
+        "every query carries an evaluation time": len(stand_in.times) == len(stand_in.queries) >= 4 and all(stand_in.times),
+        "the time is the same for every query": len(set(stand_in.times)) == 1,
+        "the time is a number": all(float(value) > 0 for value in stand_in.times),
     }
 
 
@@ -403,6 +432,8 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "panel_recurring_allowances_are_not_stale_in_a_mixed_state": recurring_allowances_are_not_stale_in_a_mixed_state,
     "panel_a_malformed_allowance_is_rejected_and_widens_nothing": a_malformed_allowance_is_rejected_and_widens_nothing,
     "panel_a_redundant_scope_is_reported": a_redundant_scope_is_reported,
+    "panel_a_succeeded_attempt_without_its_result_is_not_allowed_in_the_report": a_succeeded_attempt_without_its_result_is_not_allowed_in_the_report,
+    "panel_every_target_of_a_run_is_asked_at_one_moment": every_target_of_a_run_is_asked_at_one_moment,
     "panel_the_report_allows_only_what_the_check_allows": the_report_allows_only_what_the_check_allows,
     "panel_scoped_allowance_rejects_an_empty_latest_attempt": scoped_allowance_rejects_an_empty_latest_attempt,
     "panel_scoped_allowance_lets_a_host_without_runs_pass": scoped_allowance_lets_a_host_without_runs_pass,

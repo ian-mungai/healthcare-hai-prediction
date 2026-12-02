@@ -130,7 +130,7 @@ def entry_problem(entry: object) -> str | None:
             return f"{name} must be a list of different target IDs and not empty"
     if "when_panel_empty" in entry and not isinstance(entry["when_panel_empty"], bool):
         return "when_panel_empty must be true or false"
-    if ("attempt" in entry) != ("needs" in entry) or ("attempt" in entry and not isinstance(entry["attempt"], str)):
+    if ("attempt" in entry) != ("needs" in entry) or ("attempt" in entry and not (isinstance(entry["attempt"], str) and entry["attempt"].strip())):
         return "attempt and needs go together, and attempt is one target ID"
     return None
 
@@ -208,11 +208,11 @@ def labels_of(data: dict[str, Any]) -> list[dict[str, str]]:
     return found
 
 
-def ask(base: tuple[str, int], expression: str, timeout: float) -> tuple[str, str, list[dict[str, str]]]:
-    """One instant query: ("data", "", labels of the samples) or ("empty", "", []) or ("error", "<type>: <message>", [])."""
+def ask(base: tuple[str, int], expression: str, timeout: float, moment: float) -> tuple[str, str, list[dict[str, str]]]:
+    """One instant query at the evaluation time ``moment``: ("data", "", labels of the samples) or ("empty", "", []) or ("error", "<type>: <message>", [])."""
     connection = http.client.HTTPConnection(base[0], base[1], timeout=timeout)
     try:
-        connection.request("GET", f"/api/v1/query?query={quote(expression, safe='')}")
+        connection.request("GET", f"/api/v1/query?query={quote(expression, safe='')}&time={moment:.3f}")
         response = connection.getresponse()
         raw = response.read()
     except TimeoutError:
@@ -246,6 +246,8 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
     if not found:
         problems.append(f"{DASHBOARDS} holds no panel with an expression, so there is no panel to check")
     ends = time.monotonic() + deadline
+    # One evaluation time for every target, so a scrape between two queries cannot give one target a newer snapshot than another.
+    moment = time.time()
     outcome: dict[tuple[str, str], list[tuple[Target, str, str]]] = {}
     series: dict[tuple[str, str, str], list[dict[str, str]]] = {}
     answered = 0
@@ -261,7 +263,7 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
         try:
             if left <= 0:
                 raise DeadlinePassed
-            state, detail, labels = ask(base, text, min(request_timeout, left))
+            state, detail, labels = ask(base, text, min(request_timeout, left), moment)
         except DeadlinePassed:
             problems.append(f"the deadline of {deadline:g} seconds passed with {answered} of {len(found)} targets answered")
             break
@@ -276,31 +278,37 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
     for dashboard, title in allowed:
         if (dashboard, title) not in seen:
             problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} matches no panel; remove it")
+    lacking: set[tuple[str, str, str]] = set()
+    usable: dict[tuple[str, str], list[Allowance]] = {}
     for (dashboard, title), results in outcome.items():
-        entries = allowed.get((dashboard, title), [])
         panel_empty = all(state != "data" for _, state, _ in results)
         refs = {target.ref for target, _, _ in results}
+        entries = usable[(dashboard, title)] = []
+        for item in allowed.get((dashboard, title), []):
+            named = set(item.refs or ()) | set(item.needs) | ({item.attempt} if item.attempt else set())
+            if named <= refs:
+                entries.append(item)
+            else:
+                # An entry that names a target the panel lacks allows nothing, whatever else it names.
+                problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} names a target that the panel lacks: {sorted(named - refs)}")
         for target, state, detail in results:
             if state == "error":
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} was refused by Prometheus ({detail}): {target.expression}")
             elif state == "empty" and not permitted(entries, target.ref, panel_empty):
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} has no data: {target.expression}")
         for item in entries:
-            named = set(item.refs or ()) | set(item.needs) | ({item.attempt} if item.attempt else set())
-            if not named <= refs:
-                problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} names a target that the panel lacks: {sorted(named - refs)}")
             # Only a plain whole-panel entry is judged from one snapshot. The entries that hold while the panel is empty or beside a populated target
             # recur, and the types of one panel are in different states, so a snapshot with data in every target does not make them stale.
             if item.refs is None and not item.wholly and all(state == "data" for _, state, _ in results):
                 problems.append(f"{ALLOWED}: panel '{title}' in {dashboard} has data now; remove its allowance")
-            if item.attempt:
-                for attempted in series.get((dashboard, title, item.attempt), []):
-                    kind = attempted.get(ATTEMPT_LABEL, "")
-                    for ref in item.needs if attempted.get("outcome") == "succeeded" else ():
-                        if not any(shown.get(RESULT_LABEL) == kind for shown in series.get((dashboard, title, ref), [])):
-                            problems.append(
-                                f"{dashboard}: panel '{title}' target {item.attempt} shows a succeeded attempt of {kind} but target {ref} has no result of it"
-                            )
+            for attempted in series.get((dashboard, title, item.attempt or ""), []):
+                kind = attempted.get(ATTEMPT_LABEL, "")
+                for ref in item.needs if attempted.get("outcome") == "succeeded" else ():
+                    if not any(shown.get(RESULT_LABEL) == kind for shown in series.get((dashboard, title, ref), [])):
+                        lacking.add((dashboard, title, ref))
+                        problems.append(
+                            f"{dashboard}: panel '{title}' target {item.attempt} shows a succeeded attempt of {kind} but target {ref} has no result of it"
+                        )
     report = {
         "url": url,
         "targets": [
@@ -310,7 +318,7 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
                 "ref": target.ref,
                 "expression": target.expression,
                 "state": state,
-                "allowed": permitted(allowed.get((d, t), []), target.ref, all(s != "data" for _, s, _ in results)),
+                "allowed": (d, t, target.ref) not in lacking and permitted(usable[(d, t)], target.ref, all(s != "data" for _, s, _ in results)),
             }
             for (d, t), results in outcome.items()
             for target, state, _ in results
