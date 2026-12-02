@@ -56,7 +56,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (feature_set, mode) (hai_feature_set_online_mode)",
+          "expr": "max by (feature_set, mode) (hai_feature_set_online_mode and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
           "legendFormat": "{{feature_set}} {{mode}}"
         }
       ],
@@ -135,7 +135,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (feature_set, result) (hai_feature_reload_result)",
+          "expr": "max by (feature_set, result) (hai_feature_reload_result and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
           "legendFormat": "{{feature_set}} {{result}}"
         }
       ],
@@ -168,7 +168,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (feature_set, result) (hai_feature_release_result)",
+          "expr": "max by (feature_set, result) (hai_feature_release_result and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
           "legendFormat": "{{feature_set}} {{result}}"
         }
       ],

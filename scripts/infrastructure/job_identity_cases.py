@@ -91,6 +91,18 @@ NEWEST = {
     "hai_drift_current_rows": "hai_job_finish_timestamp_seconds",
     "hai_drift_status": "hai_job_finish_timestamp_seconds",
     "hai_drift_unmonitored": "hai_job_finish_timestamp_seconds",
+    "hai_feature_set_online_mode": "hai_job_finish_timestamp_seconds",
+    "hai_feature_reload_result": "hai_job_finish_timestamp_seconds",
+    "hai_feature_release_result": "hai_job_finish_timestamp_seconds",
+    "hai_training_holdout_rmse": "hai_job_finish_timestamp_seconds",
+    "hai_training_selected": "hai_job_finish_timestamp_seconds",
+    "hai_training_challenger_registered": "hai_job_finish_timestamp_seconds",
+    "hai_research_candidate_rmse": "hai_job_finish_timestamp_seconds",
+    "hai_research_challenger": "hai_job_finish_timestamp_seconds",
+    "hai_research_production_version": "hai_job_finish_timestamp_seconds",
+    "hai_canary_result": "hai_job_finish_timestamp_seconds",
+    "hai_promotion_executed": "hai_job_finish_timestamp_seconds",
+    "hai_promotion_version": "hai_job_finish_timestamp_seconds",
 }
 
 
@@ -120,8 +132,23 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
     }
 
 
+FIXTURE = "monitoring/promtool/dashboard_newest_run_test.yml"
+
+
+def the_promtool_fixture_evaluates_the_panel_expressions(root: Path) -> dict[str, bool]:
+    """The promtool fixture of the newest-run selection evaluates the panel expressions themselves, so a change to a panel without its fixture is found."""
+    document = monitoring_files.yaml.safe_load((root / FIXTURE).read_text(encoding="utf-8"))
+    evaluated = [step["expr"] for test in document["tests"] for step in test["promql_expr_test"]]
+    panels = {expr for _, expr in expressions(root)}
+    return {
+        "the fixture evaluates two panels": len(evaluated) == 2,
+        "each evaluated expression is a panel expression": all(expr in panels for expr in evaluated),
+    }
+
+
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "jobs_failure_and_latest_run_expressions_read_only_the_newest_run": failure_and_latest_run_expressions_read_only_the_newest_run,
+    "jobs_the_promtool_fixture_evaluates_the_panel_expressions": the_promtool_fixture_evaluates_the_panel_expressions,
     "jobs_every_job_and_phase_grouping_keeps_the_model_set": every_job_and_phase_grouping_keeps_the_model_set,
     "jobs_the_old_expressions_are_found_by_the_check": the_old_expressions_are_found_by_the_check,
 }
