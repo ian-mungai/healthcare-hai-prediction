@@ -206,10 +206,23 @@ models:
     features:
       +materialized: view
       +tags: ['features']
-      # The domain matrices and the model-set matrices are tables: their tests and the publication copy would otherwise run each query again, and
-      # DuckDB does not cache a view. The int_ models that many nodes read set the same in their own file.
+      # The domain matrices and the label matrix are tables: their tests and the publication copy would otherwise run each query again, and DuckDB does
+      # not cache a view. The model-set matrices stay views: a set build copies its matrix into staging.duckdb, so a table would be held twice against the
+      # set's 2 GiB scratch. The int_ models that many nodes read set the table in their own file.
       matrix:
         +materialized: table
+        feature_matrix_m1:
+          +materialized: view
+        feature_matrix_m2:
+          +materialized: view
+        feature_matrix_m3:
+          +materialized: view
+        feature_matrix_m4:
+          +materialized: view
+        feature_matrix_m5:
+          +materialized: view
+        feature_matrix_m6:
+          +materialized: view
       # Every output column is documented with its data type in _features__models.yml; a column or type change fails the build
       # before it reaches the feature store (scripts/lakehouse/feature_columns.py checks the same list on its own).
       +contract:

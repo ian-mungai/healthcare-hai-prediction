@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.features import feature_schema as schema_module
-from scripts.features import feature_sets, features_input, features_publish
+from scripts.features import feature_sets, features_input, features_publish, materialize_cases
 from scripts.lakehouse import feature_columns as columns
 from scripts.lakehouse import gold_export
 from scripts.process import run_command
@@ -156,6 +156,7 @@ def model_set_build_cases(report: Any, first: Path, base: Path) -> None:
         folder.mkdir()
         pin_sha, extract_sha = base_input(first, folder, run)
         done = build_set(folder, run, feature_set, pin_sha, extract_sha)
+        (folder / "build_stdout.txt").write_text(done.stdout)
         receipt = json.loads((folder / "build_receipt.json").read_text()) if (folder / "build_receipt.json").is_file() else {}
         wanted = schema_module.set_schema_sha256(feature_set, ROOT, schema)
         report.case(
@@ -166,6 +167,8 @@ def model_set_build_cases(report: Any, first: Path, base: Path) -> None:
             error=(done.stdout + done.stderr)[-300:] if done.returncode else "",
         )
         built[feature_set] = folder
+        if done.returncode == 0:
+            materialize_cases.run(report, folder, "model_set.duckdb", f"set {feature_set}")
     if len(built) != 2 or not all((folder / "staging.duckdb").is_file() for folder in built.values()):
         return
     duckdb: Any = importlib.import_module("duckdb")

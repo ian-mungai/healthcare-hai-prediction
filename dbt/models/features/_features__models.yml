@@ -1,5 +1,6 @@
 # The feature phase: research joins built from gold (the hospital-window spine, the as-of alignment steps and the SCD2 histories), not stored beside it.
-# The models are views in the build's DuckDB file (the spine and the CMI year models are tables there); the gold selections exclude the tag features.
+# The models are views in the build's DuckDB file, except the tables: the spine, the CMI year models, the bridge filters, the int_ models that many nodes read
+# (set in each file), the domain matrices and the label matrix (dbt_project.yml). The model-set matrices stay views. The gold selections exclude the tag features.
 # Registry controls come from the gold control bridge through the bridge filter models (models/features/bridge, one per retired seed) and the formula recipes in
 # dbt/seeds/features/. Only the filter models read bridge_measure_control.
 # Text carried over from the archive of the silver models at beab859 (features/archive_manifest.json).
