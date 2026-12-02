@@ -378,8 +378,8 @@ def onc_product(ccn: str, start: date, end: date, developer: str, number: str) -
 
 def tie_rows(rows: Rows) -> None:
     """The gold rows of the row-choice ties of hospital 990020: two ONC performance periods with the same end, two influenza-vaccination windows (C154) with
-    the same end and two PLACES values of one edition. The row that the as-of rule names is inserted after the other, so a model that keeps the first row of
-    a tie finds a different one from the rule."""
+    the same end and two different PLACES values of one edition (held: no row key chooses). The row that the as-of rule names is inserted
+    after the other, so a model that keeps the first row of a tie finds a different one from the rule."""
     rows["fct_pos_snapshot"].append(snapshot(TIE_CCN, date(TIE_YEAR - 1, 12, 31), state_code="GA", zip_code="30001", county_fips=TIE_COUNTY))
     rows["fct_onc_ehr_product"] += [
         onc_product(TIE_CCN, date(TIE_YEAR - 1, 1, 1), date(TIE_YEAR - 1, 6, 30), "Vendor X", "20"),

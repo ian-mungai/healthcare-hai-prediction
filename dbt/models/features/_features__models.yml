@@ -1634,7 +1634,7 @@ models:
       AL4a: one row per spine hospital-window and county control-field from PLACES, Medicare Geographic Variation, CDC
       WONDER, Mapping Medicare Disparities and RUCC, through the hospital's POS county: the latest data year (RUCC
       vintage) that ends before the HAI window starts. PLACES: all-state measure-years only, the latest release of
-      each data year. WONDER 2018 to 2020 from the single-race database. Connecticut matches on its old county or its
+      each data year; two rows of that release with different values are held (held_in_staging, value missing). WONDER 2018 to 2020 from the single-race database. Connecticut matches on its old county or its
       planning region.
     meta:
       classification: Public

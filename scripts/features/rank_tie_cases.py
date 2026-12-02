@@ -10,7 +10,8 @@ equal ends, each ending in a key that comes from the source rows and never from 
 * ONC performance period (``int_spine_operations_measures``): the later start.
 * Care Compare window (``int_spine_care_compare_measures``): the later start, then the later release, then the lower measure ID, then the published texts and
   numbers.
-* PLACES value (``int_spine_county_measures``): the later edition, then the lower ``places_row_key``.
+* PLACES value (``int_spine_county_measures``): the later edition. Rows of that edition all stay, so two with different values reach the conflict check and
+  end ``held_in_staging``; no row key picks between them (owner decision "PLACES same-edition disagreements").
 * County period of one control and field read from two sources (``int_spine_county_measures``): the lower source name.
 * Reason text of a cost-report control (``int_cost_report_domain_checks``): the reasons in alphabetical order.
 
@@ -240,8 +241,7 @@ def places_probe() -> Probe:
         for year in (2020, 2022):
             rows = [row for row in held if row[1] == year]
             newest = max(row[6] for row in rows)
-            winner = min((row for row in rows if row[6] == newest), key=lambda row: row[8])
-            found.append((winner[0], winner[1], winner[3]))
+            found += sorted((row[0], row[1], row[3]) for row in rows if row[6] == newest)
         return found
 
     return Probe(
@@ -250,9 +250,9 @@ def places_probe() -> Probe:
         ("places",),
         {"fct_places_county_value": (places, held)},
         "fct_places_county_value",
-        "select county_fips, data_year, value_number from places where release_rank = 1 order by data_year",
+        "select county_fips, data_year, value_number from places where release_rank = 1 order by data_year, value_number",
         wanted,
-        (", places_row_key asc", ""),
+        ("dense_rank()", "row_number()"),
     )
 
 
@@ -382,7 +382,7 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
     places = [row for row in rows["fct_places_county_value"] if row["county_fips"] == feature_fixture.TIE_COUNTY and row["data_year"] == year]
     onc_winner = max(onc, key=lambda row: (row["end_date"], row["start_date"]))
     care_winner = max(care, key=lambda row: (row["window_end"], row["window_start"], row["release_date"]))
-    places_winner = min(places, key=lambda row: row["places_row_key"])
+    places_values = {row["data_value"] for row in places}
     connection = duckdb.connect(str(run_folder / "features_work/features.duckdb"), read_only=True)
     try:
         found_onc = connection.execute(
@@ -392,7 +392,9 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
             "select period_start, value_number from int_spine_care_compare_measures where spine_key = ? and measure_control = 'C154' and field = 'value'", [key]
         ).fetchall()
         found_places = connection.execute(
-            "select value_number from int_spine_county_measures where spine_key = ? and measure_source = 'places' and field = 'DIABETES:AgeAdjPrv'", [key]
+            "select value_number, alignment_status from int_spine_county_measures "
+            "where spine_key = ? and measure_source = 'places' and field = 'DIABETES:AgeAdjPrv'",
+            [key],
         ).fetchall()
         found_reasons = dict(connection.execute("select measure_control, domain_reason from int_cost_report_domain_checks group by all").fetchall())
     finally:
@@ -416,10 +418,10 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
     report.case(
         "E01",
         "RT3",
-        "PLACES: two values of one edition give the one with the lower row key",
-        found_places == [(places_winner["data_value"],)],
+        "PLACES: two different values of one edition are held as missing with the reason held_in_staging",
+        len(places_values) > 1 and found_places == [(None, "held_in_staging")],
         found=found_places,
-        wanted=places_winner["data_value"],
+        values_of_the_edition=len(places_values),
     )
     wanted_reasons = {control: "; ".join(sorted(reasons)) for control, reasons in reason_texts().items() if len(reasons) > 1}
     wrong = sorted(control for control, text in wanted_reasons.items() if found_reasons.get(control) != text)

@@ -103,16 +103,17 @@ controls as (
 ),
 
 places as (
-    -- All-state measure-years only [607]; the latest release of each data year (owner decision 5).
+    -- All-state measure-years only [607]; every row of the latest release of each data year (owner decision 5). Two rows of that release with different
+    -- values reach the conflict check below and are held; no row key picks between them (owner decision "PLACES same-edition disagreements").
     select
         county_fips,
         data_year,
         data_value_published as value_text,
         data_value::double as value_number,
         measureid || ':' || datavaluetypeid as field,
-        row_number() over (
+        dense_rank() over (
             partition by county_fips, measureid, datavaluetypeid, data_year
-            order by edition desc, places_row_key asc
+            order by edition desc
         ) as release_rank
     from {{ ref('fct_places_county_value') }}
     where is_all_states
