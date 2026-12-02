@@ -984,54 +984,65 @@ def schema_run(
     return {"code": code, "error": error.getvalue(), "launched": launched, "before": before, "after": after, "ini": (work / "mlflow_auth.ini").exists()}
 
 
-def production_run(work: Path, kind: str, folder: Path | None = None) -> dict[str, Any]:
-    """Start through ``schema_check.main`` with the production reader (no injected reader) over a SQLite tracking file.
+ADDRESSES = {
+    "sqlite_file": ("sqlite:///x.db", "the scheme sqlite"),
+    "sqlite_file_uri": ("sqlite:///file:x.db?uri=true", "the scheme sqlite"),
+    "sqlite_memory": ("sqlite://", "the scheme sqlite"),
+    "mysql": ("mysql://mlflow@127.0.0.1:3306/mlflow", "the scheme mysql"),
+    "no_scheme": ("x.db", "no scheme"),
+}
 
-    ``kind`` is ``stale`` (3.17.2 head), ``current`` (3.18.0 head) or ``missing`` (no file). The result lists the folder before
-    and after and the file hash, so a created or changed file shows.
+
+def address_run(work: Path, variable: str, url: str, wrapper: bool, folder: Path | None = None) -> dict[str, Any]:
+    """Start through the production reader (no injected reader) with one database address replaced, from inside ``work``.
+
+    ``wrapper`` starts through ``schema_check.main`` (compose), otherwise through ``start_server.main`` (ECS). The result lists every file under
+    ``work`` before and after, so a database file that the check creates shows.
     """
     work.mkdir(parents=True)
-    database = work / "tracking.db"
-    if kind != "missing":
-        schema_database(database, TRACKING_HEAD_3_17_2 if kind == "stale" else TRACKING_HEAD_3_18_0)
-    schema = load_module("schema_check", (folder or START.parent) / "schema_check.py")
-    environ = {"MLFLOW_BACKEND_STORE_URI": f"sqlite:///{database}"}
-    before = sorted(entry.name for entry in work.iterdir())
-    digest = hashlib.sha256(database.read_bytes()).hexdigest() if database.exists() else None
+    scripts = folder or START.parent
+    environ = {
+        "MLFLOW_ADMIN_PASSWORD": "A" * 8 + "b1-" + "C" * 8,
+        "MLFLOW_AUTH_DATABASE_URI": AUTH_URL,
+        "MLFLOW_BACKEND_STORE_URI": TRACKING_URL,
+        "PATH": "/usr/bin",
+    }
+    environ[variable] = url
     launched: list[list[str]] = []
     error = io.StringIO()
     code = -1
-    with contextlib.redirect_stderr(error):
+
+    def head(kind: str) -> str:
+        return SCHEMA_HEADS[kind]
+
+    def listing() -> list[str]:
+        return sorted(str(entry.relative_to(work)) for entry in work.rglob("*"))
+
+    before = listing()
+    with contextlib.chdir(work), contextlib.redirect_stderr(error):
         try:
-            code = int(schema.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), head=lambda kind: SCHEMA_HEADS[kind]))
+            if wrapper:
+                schema = load_module("schema_check", scripts / "schema_check.py")
+                code = int(schema.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), head=head))
+            else:
+                start = load_module("start_server", scripts / "start_server.py")
+                checked = functools.partial(start.schema_check, head=head)
+                code = int(start.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), work, checked))
         except Exception as raised:
             error.write(f"raised {type(raised).__name__}: {raised}")
-    after = sorted(entry.name for entry in work.iterdir())
-    return {
-        "code": code,
-        "error": error.getvalue(),
-        "launched": launched,
-        "before": before,
-        "after": after,
-        "digest": digest,
-        "digest_after": hashlib.sha256(database.read_bytes()).hexdigest() if database.exists() else None,
-        "path": str(database),
-    }
+    return {"code": code, "error": error.getvalue(), "launched": launched, "before": before, "after": listing()}
 
 
-def production_problems(result: dict[str, Any], kind: str) -> list[str]:
-    """What is wrong with a start through the production reader: ``kind`` is as in ``production_run``."""
+def address_problems(result: dict[str, Any], wanted: str) -> list[str]:
+    """What is wrong with a start over an address that is not PostgreSQL: it must be refused by scheme before any connection and create no file."""
     problems = []
-    if result["before"] != result["after"] or result["digest"] != result["digest_after"]:
-        problems.append(f"the check created or changed a file: {result['before']} then {result['after']}")
-    if kind == "current":
-        if result["code"] != 0 or len(result["launched"]) != 1:
-            problems.append(f"the server did not start: {result['code']} {result['error']!r}")
-        return problems
     if result["code"] != 1 or result["launched"]:
-        problems.append(f"the server started or the check raised: {result['code']} {result['error']!r} {result['launched']}")
-    wanted = (TRACKING_HEAD_3_17_2, TRACKING_HEAD_3_18_0, UPGRADE_WORDS) if kind == "stale" else (result["path"], "does not exist")
-    problems.extend(f"the message does not name {text}: {result['error']!r}" for text in wanted if text not in result["error"])
+        problems.append(f"the address was not refused: code {result['code']}, {result['error']!r}, launches {result['launched']}")
+    for text in (wanted, "only postgresql"):
+        if text not in result["error"]:
+            problems.append(f"the message does not name {text!r}: {result['error']!r}")
+    if result["before"] != result["after"]:
+        problems.append(f"the check created a file: {result['before']} then {result['after']}")
     return problems
 
 
@@ -1212,16 +1223,21 @@ def schema_cases(cases: Any, folder: Path) -> None:
             )
             require(not current_problems(result), "; ".join(current_problems(result)))
 
-    def production_case(name: str, kind: str) -> None:
+    def address_case(name: str, variable: str, wrapper_path: bool) -> None:
+        url, wanted = ADDRESSES[name]
+        path_name = "compose" if wrapper_path else "ecs"
+        label = "tracking" if variable == "MLFLOW_BACKEND_STORE_URI" else "auth"
+
         def case() -> None:
-            result = production_run(folder / f"production_{name}", kind)
-            require(not production_problems(result, kind), "; ".join(production_problems(result, kind)))
+            result = address_run(folder / f"address_{label}_{name}_{path_name}", variable, url, wrapper_path)
+            require(not address_problems(result, wanted), "; ".join(address_problems(result, wanted)))
 
-        cases.check(f"mlflow_schema_production_reader_{name}", case)
+        cases.check(f"mlflow_schema_refuses_a_{name}_{label}_address_and_creates_nothing_{path_name}", case)
 
-    production_case("refuses_a_stale_sqlite_file_and_changes_nothing", "stale")
-    production_case("starts_over_a_current_sqlite_file_and_changes_nothing", "current")
-    production_case("refuses_a_missing_sqlite_file_and_creates_nothing", "missing")
+    for name in ADDRESSES:
+        for wrapper_path in (False, True):
+            address_case(name, "MLFLOW_BACKEND_STORE_URI", wrapper_path)
+        address_case(name, "MLFLOW_AUTH_DATABASE_URI", True)
     cases.check("mlflow_schema_same_registry_address_in_the_environment_starts", same_registry_address)
 
     def planted_options(name: str, edits: Sequence[tuple[str, str, str]], wrapper_path: bool) -> None:
@@ -1252,23 +1268,20 @@ def schema_cases(cases: Any, folder: Path) -> None:
 
         cases.check(f"mlflow_schema_plant_{name}_lets_another_registry_through", case)
 
-    def planted_production(name: str, kind: str, edits: Sequence[tuple[str, str, str]]) -> None:
+    def planted_scheme(name: str, edits: Sequence[tuple[str, str, str]]) -> None:
         def case() -> None:
             scripts = schema_copy(folder / f"plant_{name}_scripts", edits)
-            result = production_run(folder / f"plant_{name}", kind, scripts)
-            require(production_problems(result, kind), f"the planted defect {name} was not reported")
+            url, wanted = ADDRESSES["sqlite_file"]
+            result = address_run(folder / f"plant_{name}", "MLFLOW_BACKEND_STORE_URI", url, True, scripts)
+            require(address_problems(result, wanted), f"the planted defect {name} was not reported")
 
         cases.check(f"mlflow_schema_plant_{name}_is_reported", case)
 
     planted_options("option_check_removed_from_start_server", [("start_server.py", "for option in OWN_OPTIONS:", "for option in ():")], False)
     planted_options("option_check_removed_from_schema_check", [("schema_check.py", "for option in OWN_OPTIONS:", "for option in ():")], True)
     planted_registry("registry_address_check_removed", [("schema_check.py", "MLFLOW_REGISTRY_STORE_URI", "MLFLOW_REGISTRY_STORE_URI_UNUSED")])
-    planted_production("missing_sqlite_file_is_not_refused", "missing", [("schema_check.py", "if not file.is_file():", "if False:")])
-    planted_production(
-        "missing_sqlite_file_is_created",
-        "missing",
-        [("schema_check.py", "if not file.is_file():", "if False:"), ("schema_check.py", "?mode=ro", "?mode=rwc")],
-    )
+    planted_scheme("scheme_check_removed", [("schema_check.py", "if not POSTGRESQL.fullmatch(scheme):", "if False:")])
+    planted_scheme("sqlite_scheme_accepted", [("schema_check.py", 'POSTGRESQL = re.compile(r"postgresql', 'POSTGRESQL = re.compile(r"(?:sqlite|postgresql)')])
 
 
 def scenarios(cases: Any, folder: Path) -> None:

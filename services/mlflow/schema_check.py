@@ -13,7 +13,8 @@ and reads the version table.
 The check covers the databases that the environment names. The server options must not name another one: ``--backend-store-uri`` and
 ``--registry-store-uri`` are refused, and so is a registry address in the environment that is not the checked tracking address.
 
-A SQLite file is opened read-only and a missing file is refused, so the check never creates a database. PostgreSQL is read through SQLAlchemy.
+Only PostgreSQL addresses (``postgresql`` and ``postgresql+<driver>``) are checked, the ones every launch path uses. Any other scheme, SQLite included,
+is refused by name before any connection, so the check never opens or creates a file database. PostgreSQL is read through SQLAlchemy.
 
 An empty database has no tables and no version row. The server creates the head schema there, which migrates no data, so the check lets that start pass.
 A database with tables and no version row is refused.
@@ -21,11 +22,10 @@ A database with tables and no version row is refused.
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import importlib.util
 import os
-import sqlite3
+import re
 import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from pathlib import Path
@@ -34,7 +34,7 @@ TRACKING = ("tracking", "MLFLOW_BACKEND_STORE_URI", "alembic_version")
 AUTH = ("auth", "MLFLOW_AUTH_DATABASE_URI", "alembic_version_auth")
 REGISTRY = "MLFLOW_REGISTRY_STORE_URI"
 OWN_OPTIONS = ("--backend-store-uri", "--registry-store-uri")
-VERSION_QUERIES = {"alembic_version": "SELECT version_num FROM alembic_version", "alembic_version_auth": "SELECT version_num FROM alembic_version_auth"}
+POSTGRESQL = re.compile(r"postgresql(\+[a-z0-9_]+)?")
 UPGRADE_STEP = (
     "Upgrade it first with the planned step: back the database up, run mlflow db upgrade on a staging clone, then on the database, with the server stopped."
 )
@@ -51,32 +51,17 @@ class SchemaRefused(Exception):
     """A database is not at the revision this MLflow expects, or its address is missing."""
 
 
-def sqlite_path(url: str) -> str | None:
-    """The file path of a SQLite address (``sqlite:///name`` or ``sqlite:////absolute``), or ``None`` for any other database."""
-    scheme, separator, rest = url.partition(":///")
-    if not separator or (scheme != "sqlite" and not scheme.startswith("sqlite+")):
-        return None
-    return rest.partition("?")[0]
-
-
-def read_sqlite(path: str, version_table: str) -> tuple[str | None, frozenset[str]]:
-    """Read a SQLite file through a read-only file URI. A missing file is refused: opening it would create an empty database that passes as new."""
-    if path in ("", ":memory:"):
-        raise SchemaRefused("a SQLite database in memory has no file to check")
-    file = Path(path)
-    if not file.is_file():
-        raise SchemaRefused(f"the SQLite database file {file} does not exist, so it is not checked and not created. Correct the path")
-    with contextlib.closing(sqlite3.connect(f"{file.resolve().as_uri()}?mode=ro", uri=True)) as database:
-        tables = frozenset(row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
-        versions = sorted(str(row[0]) for row in database.execute(VERSION_QUERIES[version_table])) if version_table in tables else []
-    return (",".join(versions) or None), tables
+def refuse_scheme(name: str, url: str) -> None:
+    """Raise ``SchemaRefused`` unless the address is PostgreSQL. Nothing is opened: an address of another database is refused by its scheme."""
+    scheme, separator, _ = url.partition("://")
+    if not separator:
+        raise SchemaRefused(f"the {name} database address has no scheme. The check reads only postgresql and postgresql+<driver> addresses")
+    if not POSTGRESQL.fullmatch(scheme):
+        raise SchemaRefused(f"the {name} database address has the scheme {scheme}. The check reads only postgresql and postgresql+<driver> addresses")
 
 
 def read_database(url: str, version_table: str) -> tuple[str | None, frozenset[str]]:
     """Read the version rows and the table names of one database over a read-only connection. The rows are joined with a comma, ``None`` when there are none."""
-    path = sqlite_path(url)
-    if path is not None:
-        return read_sqlite(path, version_table)
     sqlalchemy = importlib.import_module("sqlalchemy")
     engine = sqlalchemy.create_engine(url)
     try:
@@ -121,6 +106,9 @@ def check(environ: Mapping[str, str], read: Reader = read_database, head: Head =
         raise SchemaRefused(f"{TRACKING[1]} is not set, so the tracking database cannot be checked")
     if environ.get(REGISTRY) and environ[REGISTRY] != environ[TRACKING[1]]:
         raise SchemaRefused(f"{REGISTRY} names another database than {TRACKING[1]}, which is the one that is checked. Unset it or make them equal")
+    for name, variable, _ in (TRACKING, AUTH):
+        if environ.get(variable):
+            refuse_scheme(name, environ[variable])
     for name, variable, table in (TRACKING, AUTH):
         url = environ.get(variable, "")
         if not url:
