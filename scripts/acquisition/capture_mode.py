@@ -164,6 +164,10 @@ class Observer:
         self.source: str | None = None
         self.refused = False
         self.reply: Any = None
+        # What the capture loop does when a reply is HTTP 429 (``on_429``: write the source's timed hold and return the typed limit), and the limit that the
+        # unit's replies showed. A split source is paused at the reply, before the transport's own wait and retry, whatever that retry would get.
+        self.on_429: Callable[[Any], Any] | None = None
+        self.limited: Any = None
 
     def sent(self, host: str | None = None) -> None:
         """Count a request, after it took a slot of its host when the host is capped and the process has slots, and after the hold check at this moment: a
@@ -172,12 +176,21 @@ class Observer:
         self.admit()
         self.requests += 1
 
-    def admit(self) -> None:
-        """Refuse the request that is about to be sent when a peer sub-lane holds this unit's source. The request is not counted and keeps no slot."""
+    def admit(self, counted: bool = False) -> None:
+        """Refuse the request that is about to be sent when a hold of this unit's source exists, a peer's or the one this process made for its own 429. The
+        request is not counted (COUNTED says that it already was) and keeps no slot."""
         if self.holds is not None and self.source is not None and self.holds.find(self.source) is not None:
             self.refused = True
+            if counted and self.requests:
+                self.requests -= 1
             self.finished()
             raise SourceHeld
+
+    def note(self, response: Any) -> None:
+        """Look at a reply when it arrives: an HTTP 429 of a split source's unit writes the source's hold at once, with the resume time."""
+        status = getattr(response, "status", None) or getattr(response, "code", None)
+        if status == 429 and self.on_429 is not None and self.source is not None and self.limited is None:
+            self.limited = self.on_429(response)
 
     def take(self, host: str | None) -> None:
         """Take a slot of HOST, which the request keeps until its response body is read (``finished``). A wait that passes the deadline fails the unit."""
@@ -237,6 +250,7 @@ def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
     before it sends the next request."""
     close, generation = response.close, handler.observer.current()
     handler.observer.reply = response
+    handler.observer.note(response)
 
     def closing() -> None:
         try:
@@ -310,6 +324,16 @@ def observed_connection(observer: Observer, original: Callable[..., Any]) -> Cal
             observer.sent()
             return send(*arguments, **options)
 
+        answer = getattr(connection, "getresponse", None)
+        if answer is not None:
+
+            def getresponse(*arguments: Any, **options: Any) -> Any:
+                response = answer(*arguments, **options)
+                observer.note(response)
+                return response
+
+            connection.getresponse = getresponse
+
         def closing() -> None:
             try:
                 if close is not None:
@@ -339,6 +363,44 @@ def owning_process() -> Iterator[None]:
         RUN_OWNER.release()
 
 
+def admitting_requests(observer: Observer) -> Callable[[], None]:
+    """Check the hold at the point where a request's first bytes are sent, on every connection of the transport (``PublicHTTPSConnection``, which the urllib
+    path and the direct API path use), after the connection is set up: the lookup, the connect and the handshake can each outlast an earlier check. A refused
+    request has sent nothing, and the observer takes its count and its slot back. Returns the function that restores the class. Only this class is touched, so
+    the storage client's own connections are never held by a source's hold."""
+    connection = transport.PublicHTTPSConnection
+    saved = {name: connection.__dict__.get(name) for name in ("putrequest", "send")}
+    putrequest, send = connection.putrequest, connection.send
+
+    def new_request(self: Any, *arguments: Any, **options: Any) -> Any:
+        self.hai_first_bytes_pending = True
+        return putrequest(self, *arguments, **options)
+
+    def first_bytes(self: Any, data: Any) -> Any:
+        if getattr(self, "hai_first_bytes_pending", False):
+            self.hai_first_bytes_pending = False
+            try:
+                if self.sock is None and self.auto_open:
+                    self.connect()
+                observer.admit(counted=True)
+            except BaseException:
+                self.close()
+                raise
+        return send(self, data)
+
+    for name, function in {"putrequest": new_request, "send": first_bytes}.items():
+        setattr(connection, name, function)
+
+    def restore() -> None:
+        for name, original in saved.items():
+            if original is None:
+                delattr(connection, name)
+            else:
+                setattr(connection, name, original)
+
+    return restore
+
+
 @contextmanager
 def observing(observer: Observer) -> Iterator[None]:
     """Route every direct API connection and every response read of the process through the observer, then restore them.
@@ -352,10 +414,12 @@ def observing(observer: Observer) -> Iterator[None]:
         module.https_connection = observed_connection(observer, module.https_connection)
     read = redownload_controls.read
     redownload_controls.read = lambda response, size: observer.read(read, response, size)
+    unwrapped = admitting_requests(observer)
     try:
         yield
     finally:
         observer.finished()
+        unwrapped()
         redownload_controls.read = read
         for module, original in saved:
             module.https_connection = original
@@ -1711,6 +1775,13 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     base = run.opener if run.opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
     require(isinstance(base, transport.ReviewedTransport), "The opener must be a reviewed transport, so its redirects are reviewed")
     observer, journal = Observer(run.byte_cap, run.slots, run.holds), Journal()
+    if run.holds is not None:
+
+        def saw_429(response: Any) -> RateLimit:
+            header = response.getheader("Retry-After", "") if hasattr(response, "getheader") else response.headers.get("Retry-After", "")
+            return rate_limit_of(run, rate_limit.from_header(header), observer.source or "")
+
+        observer.on_429 = saw_429
     opener = CountingTransport(base, observer)
     # The manual unit handler counts its own requests; the slots of a capped host still hold for them.
     manual_base = base if run.slots is None else transport.ReviewedTransport(*base.handlers, slot_gate(observer))
@@ -1815,7 +1886,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             state["attempts"][key] = state["attempts"].get(key, 0) + 1
             limited: RateLimit | None = None
             started_with = journal.faults
-            observer.source, observer.refused = source, False
+            observer.source, observer.refused, observer.limited = source, False, None
             try:
                 result = attempt(run, unit, spec, key, opener, state, expected)
             except (CaptureError, StorageError, RegistryError, ValueError, OSError, KeyError) as error:
@@ -1823,6 +1894,12 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 limited = error if isinstance(error, RateLimit) else None
             observer.source = None
             state["bytes_downloaded"] = observer.bytes
+            if observer.limited is not None and result.status in {"failed", "refused"}:
+                # The reply was a 429 when it arrived: the hold was written then, and any retry after it was refused. The unit ends as limited, with the
+                # resume time that the hold carries, whatever the transport made of the reply or of its retry.
+                limited = observer.limited
+                result = Result(key, unit, "failed", source_cooldown.REASON, source_cooldown.REASON)
+                observer.refused = False
             if observer.refused:
                 # A peer held the source before this unit's request went out, whatever became of the exception: the unit was not attempted.
                 counters["units_attempted"] -= 1

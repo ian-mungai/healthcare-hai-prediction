@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -851,3 +851,133 @@ def test_a_hold_that_is_not_an_object_pauses_the_source_and_a_zone_less_time_giv
     )
     check(publisher_lanes.later_cooldown("2026-12-02T00:05:00+00:00", "2026-12-02T00:01:00") == "2026-12-02T00:05:00+00:00", "in either order")
     check(publisher_lanes.later_cooldown("2026-12-02T00:01:00", "unreadable") == "2026-12-02T00:01:00", "two values that are no aware time keep the first")
+
+
+def test_a_429_that_the_transport_would_retry_after_one_second_pauses_the_peers_at_once_and_ends_the_unit_as_limited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first ask of ``mmd_1.csv`` gets HTTP 429 with Retry-After 1 and a second ask would get the file. The transport's own retry must not run: the
+    hold with the resume time exists when the 429 is read, the peers' next requests (their first replies end 1.5 s later) are refused, and the unit ends as
+    limited."""
+    lanes = LaneHost(tmp_path, monkeypatch, [(f"mmd_{number}.csv", "MMD") for number in range(1, 7)])
+    lanes.settings(host_slots={})
+    lanes.plant(rate_limit_once_url=lanes.url("mmd_1.csv"), delay_urls={lanes.url("mmd_2.csv"): 1.5, lanes.url("mmd_3.csv"): 1.5})
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        lanes.job()
+    asked = [item["url"].rsplit("/", 1)[-1] for item in lanes.asked()]
+    check(asked.count("mmd_1.csv") == 1, f"the limited unit was not asked again: {asked}")
+    check(set(asked) <= {"mmd_1.csv", "mmd_2.csv", "mmd_3.csv"}, f"no peer sent a request after the 429: {asked}")
+    found = lanes.run_record()
+    check([item["reason"] for item in found["units"]["failed"]] == ["http_429"], f"the unit ended as limited: {found['units']}")
+    held = json.loads(next((lanes.workspace / "scratch" / "holds" / "MMD").iterdir()).read_text(encoding="utf-8"))
+    check(held["reason"] == "http_429" and held["resume_at_utc"] == found["source_cooldowns"]["MMD"], f"the pause names the resume time: {held}")
+    check(len(lanes.keys("raw/ingestion_cooldowns/MMD/")) == 1, "the cooldown record is stored")
+    check(set(lanes.snapshots("mmd_4.csv", "mmd_5.csv", "mmd_6.csv")) <= set(found["units"]["paused_not_attempted"]), f"{found['units']}")
+    EVIDENCE["cases"]["429_with_a_short_retry_after"] = {"asked": asked}
+
+
+class FakeSocket:
+    """A socket that notes the bytes sent through it and answers nothing."""
+
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+
+    def sendall(self, data: bytes) -> None:
+        self.sent.append(bytes(data))
+
+    def settimeout(self, _seconds: float | None) -> None:
+        return None
+
+    def makefile(self, *_arguments: Any, **_options: Any) -> io.BytesIO:
+        return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    def close(self) -> None:
+        return None
+
+
+def connection_that_is_held_while_it_connects(holds: lane_shared.Holds, socket_: FakeSocket) -> Any:
+    """A real ``http.client`` connection whose lazy connection setup (``connect``) is where a peer's hold appears, as a slow name lookup or handshake allows."""
+
+    class Slowly(transport.PublicHTTPSConnection):
+        def connect(self) -> None:
+            holds.make("MMD", "http_429", "2026-12-02T00:00:00+00:00")
+            self.sock = cast(Any, socket_)
+
+    return Slowly
+
+
+def test_a_hold_that_appears_while_the_connection_is_set_up_stops_the_direct_request_before_any_byte_and_returns_the_slot(tmp_path: Path) -> None:
+    socket_ = FakeSocket()
+    slots = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.2)
+    observer = capture_mode.Observer(1000, slots, lane_shared.Holds(tmp_path / "holds", "mmd_2"))
+    observer.source = "MMD"
+    connection_class = connection_that_is_held_while_it_connects(lane_shared.Holds(tmp_path / "holds", "mmd_1"), socket_)
+    with capture_mode.observing(observer):
+        connect = capture_mode.observed_connection(observer, lambda netloc, timeout: connection_class(netloc, timeout=timeout))
+        connection = connect(CMS_HOST, 5)
+        with pytest.raises(capture_mode.SourceHeld):
+            connection.request("GET", "/data-api/v1/mmd-tool/")
+        connection.close()
+    check(socket_.sent == [], f"no byte was sent: {socket_.sent}")
+    check(observer.requests == 0 and observer.refused, f"the refused request is not counted: {observer.requests}")
+    rival = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.2)
+    rival.take(CMS_HOST)
+    check(rival.held is not None, "the slot was returned")
+
+
+def test_a_hold_that_appears_while_the_connection_is_set_up_stops_the_urllib_request_before_any_byte_and_returns_the_slot(tmp_path: Path) -> None:
+    socket_ = FakeSocket()
+    slots = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.2)
+    observer = capture_mode.Observer(1000, slots, lane_shared.Holds(tmp_path / "holds", "mmd_2"))
+    observer.source = "MMD"
+    connection_class = connection_that_is_held_while_it_connects(lane_shared.Holds(tmp_path / "holds", "mmd_1"), socket_)
+
+    class Publisher(urllib.request.HTTPSHandler):
+        def https_open(self, request: Any) -> Any:
+            return self.do_open(connection_class, request)
+
+    opener = urllib.request.build_opener(*capture_mode.CountingTransport(transport.ReviewedTransport(Publisher()), observer).handlers)
+    with capture_mode.observing(observer), pytest.raises(capture_mode.SourceHeld):
+        opener.open(urllib.request.Request(f"https://{CMS_HOST}/unit.csv"), timeout=5)
+    check(socket_.sent == [], f"no byte was sent: {socket_.sent}")
+    check(observer.requests == 0 and observer.refused, f"the refused request is not counted: {observer.requests}")
+    rival = lane_shared.HostSlots(tmp_path / "slots", {CMS_HOST: 1}, 0.2)
+    rival.take(CMS_HOST)
+    check(rival.held is not None, "the slot was returned")
+
+
+def test_a_429_reply_on_the_direct_path_writes_the_timed_hold_when_the_reply_arrives(tmp_path: Path) -> None:
+    class Limited(FakeSocket):
+        def makefile(self, *_arguments: Any, **_options: Any) -> io.BytesIO:
+            return io.BytesIO(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n")
+
+    socket_ = Limited()
+
+    class Open(transport.PublicHTTPSConnection):
+        def connect(self) -> None:
+            self.sock = cast(Any, socket_)
+
+    holds = lane_shared.Holds(tmp_path / "holds", "mmd_1")
+    run = capture_mode.CaptureRun(Path("q"), Path("s"), "raw/", "ingestion_0a1b2c3d", None, tmp_path / "scratch", "c" * 64, "b" * 64, holds=holds)
+    observer = capture_mode.Observer(1000, None, holds)
+    observer.source = "MMD"
+    observer.on_429 = lambda response: capture_mode.rate_limit_of(run, capture_mode.rate_limit.from_response(response), "MMD")
+    with capture_mode.observing(observer):
+        connection = capture_mode.observed_connection(observer, lambda netloc, timeout: Open(netloc, timeout=timeout))(CMS_HOST, 5)
+        connection.request("GET", "/x")
+        reply = connection.getresponse()
+        check(reply.status == 429, "the stand-in answered 429")
+        found = holds.find("MMD")
+        check(found is not None and found.reason == "http_429" and found.resume_at_utc is not None, f"the hold exists when the reply is read: {found}")
+        check(observer.limited is not None and observer.limited.until is not None, "the limit and its resume time are noted")
+        connection.close()
+
+
+def test_the_byte_point_check_is_installed_for_a_run_and_removed_after_it(tmp_path: Path) -> None:
+    connection = transport.PublicHTTPSConnection
+    before = {name: connection.__dict__.get(name) for name in ("putrequest", "send")}
+    inherited = {name: getattr(connection, name) for name in before}
+    with capture_mode.observing(capture_mode.Observer(1000)):
+        check(connection.send is not inherited["send"] and connection.putrequest is not inherited["putrequest"], "the check is in place during the run")
+    check({name: connection.__dict__.get(name) for name in before} == before, "the connection class has its own functions back after the run")
+    check(all(getattr(connection, name) is inherited[name] for name in before), "and it sends as before")

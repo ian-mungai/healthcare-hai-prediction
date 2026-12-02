@@ -165,7 +165,7 @@ class SharedPublisher(urllib.request.HTTPSHandler):
             handle.write(json.dumps({"lane": lane_name(), "pid": os.getpid(), "url": url}) + "\n")
         note_open(self.folder, 1)
         self.wait_for_hold(url, planted.get("wait_for_hold"))
-        time.sleep(planted.get("hold_seconds", 0))
+        time.sleep(planted.get("hold_seconds", 0) + planted.get("delay_urls", {}).get(url, 0))
         if planted.get("stderr_noise"):
             sys.stderr.write(planted["stderr_noise"] + "\n")
             sys.stderr.flush()
@@ -177,12 +177,21 @@ class SharedPublisher(urllib.request.HTTPSHandler):
             time.sleep(HANG_SECONDS)
         if url == planted.get("rate_limit_url"):
             reply = Response(b"", url, 429, {"Retry-After": "60"})
+        elif url == planted.get("rate_limit_once_url") and self.times_asked(url) == 1:
+            # The first ask is limited with a short delay and the retry gets the file: the transport's own retry would succeed.
+            reply = Response(b"", url, 429, {"Retry-After": "1"})
         else:
             reply = Response(base64.b64decode(planted["bodies"][url]), url)
         headers = Message()
         for name, value in reply.headers.items():
-            headers[name] = value
+            if not (planted.get("no_content_length") and name == "Content-Length"):
+                headers[name] = value
         return Counted(self.folder, io.BytesIO(reply.read()), headers, url, reply.status)
+
+    def times_asked(self, url: str) -> int:
+        """How many times any process asked for URL, this ask included."""
+        lines = (self.folder / ASKED).read_text(encoding="utf-8").splitlines()
+        return sum(json.loads(line)["url"] == url for line in lines)
 
     def wait_for_hold(self, url: str, waiting: dict[str, Any] | None) -> None:
         """Keep the request open until a process held the source: a hold file is in the folder."""

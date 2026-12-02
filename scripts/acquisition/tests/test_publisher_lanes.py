@@ -560,17 +560,29 @@ def test_the_lanes_together_never_read_past_the_run_byte_cap(lanes: LaneHost, mo
     monkeypatch.setattr(publisher_lanes, "execute", lambda run, *rest: executed(dataclasses.replace(run, byte_cap=cap), *rest))
     for url in lanes.world.bodies:
         lanes.world.bodies[url] = LARGE_BODY
-    lanes.plant()
+    # One unit whose body fits its share, so at least one object is stored and the comparison below is never empty.
+    small = csv_body(1)
+    lanes.world.bodies[lanes.url("bls_1.csv")] = small
+    # No Content-Length, so only the cap and not a length check can tell a cut body from a whole one.
+    lanes.plant(no_content_length=True)
     with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
         lanes.job()
     found = lanes.run_record()
     check(found["counters"]["bytes_downloaded"] <= cap, f"the lanes together stay within the cap of {cap}: {found['counters']}")
     check({item["reason"] for item in found["units"]["failed"]} == {"byte_cap_exceeded"}, f"{found['units']['failed']}")
-    # A peer sub-lane that a hold refuses before its request returns its whole share, which the last pooled job may then spend on a whole unit; no unit is
-    # ever stored from a response that the cap cut, so each completed unit accounts for its whole body.
+    # A peer sub-lane that a hold refuses before its request returns its whole share, which the last pooled job may then spend on a whole unit. Whatever is
+    # stored is the whole body: each stored data object is the bytes the publisher sent.
     completed = len(found["units"]["completed"])
     check(completed * len(LARGE_BODY) <= found["counters"]["bytes_downloaded"], f"each stored unit was read whole: {completed} {found['counters']}")
     check(completed < len(UNITS), f"the cap stopped most units: {completed}")
+    lanes.bucket.refresh()
+    stored = {key: lanes.bucket.objects[key][1] for key in lanes.keys("raw/") if "/datasets/" in key}
+    check(len(stored) == completed, f"one data object for each completed unit: {len(stored)} {completed}")
+    check(small in stored.values(), f"the small unit was stored whole: {[len(body) for body in stored.values()]}")
+    check(
+        all(body in (LARGE_BODY, small) for body in stored.values()),
+        f"every stored object holds the bytes the publisher sent: {[len(body) for body in stored.values()]}",
+    )
     keep("lanes_within_the_byte_cap", lane_lines(capfd.readouterr().out), cap=cap, bytes_downloaded=found["counters"]["bytes_downloaded"])
 
 
