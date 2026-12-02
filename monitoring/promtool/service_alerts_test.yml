@@ -168,35 +168,35 @@ tests:
 - name: one_fifth_of_requests_above_seven_seconds
   interval: 30s
   input_series:
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.005"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.005"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.01"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.01"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.025"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.025"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.05"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.05"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.075"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.075"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.1"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.1"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.25"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.25"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.5"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.75"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.75"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="1.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="1.0"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="2.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="2.5"}
     values: 0+0x110 40+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="5.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="5.0"}
     values: 0+0x110 80+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="7.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="7.5"}
     values: 0+0x110 90+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="10.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="10.0"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="+Inf"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="+Inf"}
     values: 0+0x110 100+0x19
   alert_rule_test:
   - eval_time: 60m
@@ -207,35 +207,35 @@ tests:
 - name: every_request_within_a_tenth_of_a_second
   interval: 30s
   input_series:
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.005"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.005"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.01"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.01"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.025"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.025"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.05"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.05"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.075"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.075"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.1"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.1"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.25"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.25"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.5"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.75"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.75"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="1.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="1.0"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="2.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="2.5"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="5.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="5.0"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="7.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="7.5"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="10.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="10.0"}
     values: 0+0x110 100+0x19
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="+Inf"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="+Inf"}
     values: 0+0x110 100+0x19
   alert_rule_test:
   - eval_time: 60m
@@ -243,35 +243,35 @@ tests:
 - name: no_traffic_in_the_window
   interval: 30s
   input_series:
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.005"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.005"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.01"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.01"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.025"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.025"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.05"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.05"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.075"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.075"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.1"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.1"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.25"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.25"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.5"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="0.75"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="0.75"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="1.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="1.0"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="2.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="2.5"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="5.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="5.0"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="7.5"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="7.5"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="10.0"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="10.0"}
     values: 0+0x130
-  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.17.2",le="+Inf"}
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",method="POST",status="200",mlflow_version="3.18.0",le="+Inf"}
     values: 0+0x130
   alert_rule_test:
   - eval_time: 60m

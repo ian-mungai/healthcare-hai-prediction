@@ -479,7 +479,7 @@ def a_reader_without_the_wildcard_grants_or_with_write_privilege_fails_visibly()
 
 def a_default_permission_above_read_or_a_registry_without_workspaces_is_refused() -> None:
     """The server's ``default_permission`` floors every grant, so a default above READ makes the reader more than a reader. With workspaces off any login can
-    create experiments and registered models (MLflow 3.17.2 ``_can_create_in_workspace``), which no grant can prevent."""
+    create experiments and registered models (MLflow 3.18.0 ``_can_create_in_workspace``), which no grant can prevent."""
     require = base().require
     for default in ("USE", "EDIT", "MANAGE"):
         world = World(models=("hai_model_HAI_1",), default_permission=default)

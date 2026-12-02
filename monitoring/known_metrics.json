@@ -153,7 +153,7 @@
     }
   },
   "mlflow": {
-    "emitted_by": "MLflow 3.17.2 with prometheus-flask-exporter 0.23.2 and prometheus-client 0.26.0, started with --expose-prometheus and read through the relay of the host state exporter, scraped as the mlflow job. Names and labels read from the pinned sources: mlflow/server/prometheus_exporter.py sets the prefix mlflow, excludes /health and /version and groups the latency by a function named mlflow_version, so the latency has the labels method, mlflow_version and status and no route or endpoint label. The latency uses the prometheus-client default buckets. The metrics endpoint is not counted. Only the Flask routes (the tracking and registry REST calls) are counted.",
+    "emitted_by": "MLflow 3.18.0 with prometheus-flask-exporter 0.23.2 and prometheus-client 0.26.0, started with --expose-prometheus and read through the relay of the host state exporter, scraped as the mlflow job. Names and labels read from the pinned sources: mlflow/server/prometheus_exporter.py sets the prefix mlflow, excludes /health and /version and groups the latency by a function named mlflow_version, so the latency has the labels method, mlflow_version and status and no route or endpoint label. The latency uses the prometheus-client default buckets. The metrics endpoint is not counted. Only the Flask routes (the tracking and registry REST calls) are counted.",
     "metrics": {
       "mlflow_http_request_total": {"type": "counter", "labels": ["method", "status"]},
       "mlflow_http_request_exceptions_total": {"type": "counter", "labels": ["method", "status"]},

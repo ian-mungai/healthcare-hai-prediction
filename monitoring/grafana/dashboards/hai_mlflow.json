@@ -1,7 +1,7 @@
 {
   "uid": "hai_mlflow",
   "title": "HAI MLflow",
-  "description": "Request rate, errors and latency of the MLflow tracking and registry server, from its own metrics. MLflow 3.17.2 labels these series by method and status only, so there is no panel by route, and run creation, logging and model alias calls cannot be told apart.",
+  "description": "Request rate, errors and latency of the MLflow tracking and registry server, from its own metrics. MLflow 3.18.0 labels these series by method and status only, so there is no panel by route, and run creation, logging and model alias calls cannot be told apart.",
   "tags": [
     "hai"
   ],

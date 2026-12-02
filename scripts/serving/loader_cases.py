@@ -91,7 +91,7 @@ def _documents(closure: str) -> dict[str, Any]:
             "git_dirty": False,
             "code_digest": "1" * 64,
             "model_code_closure_sha256": closure,
-            "resolved_versions": {**LIBRARIES, "mlflow": "3.17.2", "mlflow-skinny": "3.17.2", "sqlalchemy": "2.0.0", "psycopg2-binary": None, "libpq": None},
+            "resolved_versions": {**LIBRARIES, "mlflow": "3.18.0", "mlflow-skinny": "3.18.0", "sqlalchemy": "2.0.0", "psycopg2-binary": None, "libpq": None},
             "inputs": {"snapshot_set": {"feature_matrix_m1": 9, "hospital": 4}, "auxiliary_files": {"adjacency": {"sha256": "2" * 64, "row_count": 120}}},
         },
         SELF_CHECK: {"schema": 1, "slot": "m1_ols", "references": list(REFERENCES), "rows": copy.deepcopy(ROWS), "predictions": [score(row) for row in ROWS]},
@@ -289,7 +289,7 @@ class Server:
         return SimpleNamespace(status=status, iter_content=lambda chunk_size: self.body(path, chunk_size), close=lambda: self.closed.append(path))
 
     def download_artifacts(self, artifact_path: str, dst_path: str) -> str:
-        """``ArtifactRepository.download_artifacts`` of 3.17.2: a listing decides file or folder, a folder is downloaded with every descendant, and
+        """``ArtifactRepository.download_artifacts`` of 3.18.0: a listing decides file or folder, a folder is downloaded with every descendant, and
         ``HttpArtifactRepository._download_file`` writes every chunk with no limit (``artifact_repo.py:346``, ``http_artifact_repo.py:145``)."""
         names = self.children(artifact_path) if self.list_artifacts(artifact_path) else [artifact_path]
         for name in names:
@@ -332,7 +332,7 @@ class Registry:
         raise AssertionError("mlflow.sklearn.load_model must never be called")
 
     def download_artifacts(self, run_id: str, artifact_path: str, dst_path: str | None = None) -> str:
-        """The MLflow 3.17.2 call over an S3 artifact store: with no proxy setting the client reads S3 directly, which the task cannot."""
+        """The MLflow 3.18.0 call over an S3 artifact store: with no proxy setting the client reads S3 directly, which the task cannot."""
         if os.environ.get(PROXY_SWITCH, "").lower() != "false":
             self.direct_reads += 1
             raise RuntimeError(f"MlflowException: Failed to download artifacts from path {artifact_path!r}, please ensure that the path is correct.")

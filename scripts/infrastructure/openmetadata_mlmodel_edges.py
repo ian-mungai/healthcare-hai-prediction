@@ -168,7 +168,7 @@ def reader_problem(permissions: Any) -> str | None:
 
 def server_problem(client: Client, registry: str, headers: Mapping[str, str]) -> str | None:
     """Why the registry itself does not keep the login read-only, or None. Grants are not the whole story: the server's ``default_permission`` floors every
-    grant, and with workspaces off (the default of MLflow 3.17.2) every login may create experiments and registered models, which no grant can refuse."""
+    grant, and with workspaces off (the default of MLflow 3.18.0) every login may create experiments and registered models, which no grant can refuse."""
     for kind in EFFECTIVE_KINDS:
         query = urllib.parse.urlencode({"username": READER, "resource_type": kind, "resource_id": "*"})
         status, answer = client.call("GET", f"{registry}/api/3.0/mlflow/users/permissions/get?{query}", headers)
@@ -188,7 +188,7 @@ def server_problem(client: Client, registry: str, headers: Mapping[str, str]) ->
     status, _ = client.call("GET", f"{registry}/api/3.0/mlflow/workspaces", headers)
     if status == 503:
         return (
-            "the registry runs without workspaces, so any login can create experiments and registered models whatever its grants (MLflow 3.17.2). "
+            "the registry runs without workspaces, so any login can create experiments and registered models whatever its grants (MLflow 3.18.0). "
             "Start the MLflow server with MLFLOW_ENABLE_WORKSPACES=true (the environment of the mlflow task in infra/services/mlflow.tf) and rerun"
         )
     if status != 200:

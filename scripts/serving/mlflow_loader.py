@@ -188,7 +188,7 @@ class MlflowLoader:
         self._contract = json.loads((root / CONTRACT).read_text())
 
     def load(self, hai_type: str, version: str) -> LoadedModel:
-        # The task reaches the tracking server only. With no setting, the 3.17.2 client asks the server's /server-info, which advertises presigned downloads
+        # The task reaches the tracking server only. With no setting, the 3.18.0 client asks the server's /server-info, which advertises presigned downloads
         # for an S3 artifact destination, and reads each file straight from S3. Setting ``false`` before any client exists keeps any later MLflow download on
         # the tracking server; the default fetch already sends its own streamed GET there.
         os.environ[PROXY_DOWNLOADS] = "false"

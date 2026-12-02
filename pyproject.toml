@@ -236,7 +236,7 @@ spark = [
 
 # MLflow tracking server image with the auth extra (Flask-WTF, which the basic-auth app needs to import), the PostgreSQL driver and boto3 for S3 artifacts.
 mlflow = [
-  "mlflow[auth]==3.17.2; sys_platform == 'linux'",
+  "mlflow[auth]==3.18.0; sys_platform == 'linux'",
   "psycopg2-binary==2.9.13; sys_platform == 'linux'",
   "boto3==1.43.123; sys_platform == 'linux'",
   # MLflow's own request metrics (--expose-prometheus), read through the host state exporter's relay (owner decision of Nov 17 2026). mlflow exits without them.
@@ -265,7 +265,7 @@ model_api = [
   "fastapi; sys_platform == 'linux'",
   "uvicorn==0.54.0; sys_platform == 'linux'",
   "pydantic==2.14.2; sys_platform == 'linux'",
-  "mlflow-skinny==3.17.2; sys_platform == 'linux'",
+  "mlflow-skinny==3.18.0; sys_platform == 'linux'",
   "feast[aws,duckdb,iceberg,redis]==0.67.0; sys_platform == 'linux'",
   "pyiceberg[pyarrow]==0.12.0; sys_platform == 'linux'",
   "redis==7.4.1; sys_platform == 'linux'",
@@ -1066,7 +1066,7 @@ streamlit = [
 
 # Training image: the model libraries of scripts/training and the MLflow client of the server version. The first four model libraries equal the model API group's.
 training = [
-  "mlflow==3.17.2; sys_platform == 'linux'",
+  "mlflow==3.18.0; sys_platform == 'linux'",
   "boto3==1.43.123; sys_platform == 'linux'",
   "jsonschema==4.26.0; sys_platform == 'linux'",
   "numpy==2.5.3; sys_platform == 'linux'",

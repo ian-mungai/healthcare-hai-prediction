@@ -972,7 +972,7 @@ def mlflow_fetch(run_id: str, artifact_path: str, local_path: str, limit: int, s
     ``MODEL_FETCH_SECONDS`` for the model file and ``JSON_FETCH_SECONDS`` for any other). The caller chooses ``local_path``, the cap and the time: the artifact
     never does. Any other reader of a run's single file can call it with its own path, cap and time.
 
-    It does not call ``download_artifacts``, which lists the path and downloads every file below a folder with no limit (MLflow 3.17.2
+    It does not call ``download_artifacts``, which lists the path and downloads every file below a folder with no limit (MLflow 3.18.0
     ``artifact_repo.py:346``, ``http_artifact_repo.py:145``). It looks up the run, lists the path once, refuses a folder, then sends the one streamed GET of
     ``_download_file`` and counts each chunk, all inside the one deadline. At the deadline it closes the response, removes the file it wrote and raises
     ``DataRuleError`` (``deadline``); on any other failure it removes the file too. Other errors: ``not_served``, ``not_a_file`` and ``too_large``; a missing

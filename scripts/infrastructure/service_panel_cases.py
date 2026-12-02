@@ -1,7 +1,7 @@
 """Cases for the Polaris, MLflow and Grafana panels and alert rules: the committed files carry the requested panels, and each planted defect is reported.
 
 A metric name in these dashboards must be one that the pinned version really exposes. The names come from the pinned sources and are recorded in
-``monitoring/known_metrics.json``: Polaris 1.8.0 (Quarkus 3.39.3, Micrometer 1.17.1), MLflow 3.17.2 (prometheus-flask-exporter 0.23.2, prometheus-client 0.26.0)
+``monitoring/known_metrics.json``: Polaris 1.8.0 (Quarkus 3.39.3, Micrometer 1.17.1), MLflow 3.18.0 (prometheus-flask-exporter 0.23.2, prometheus-client 0.26.0)
 and Grafana 13.2.5. Every case copies the tracked monitoring folder into a scratch tree, plants one defect and runs the real check.
 No Docker, AWS or network is used.
 """
@@ -24,7 +24,7 @@ RULES = "monitoring/grafana/provisioning/alerting/rules_service_metrics.yml"
 POLARIS_TERRAFORM = "infra/services/polaris.tf"
 HISTOGRAM_SETTING = "POLARIS_METRICS_HTTP_SERVER_REQUESTS_HISTOGRAM_SLOS"
 BUCKET = "http_server_requests_seconds_bucket"
-PINNED = {"polaris": "1.8.0", "mlflow": "3.17.2", "grafana": "13.2.5"}
+PINNED = {"polaris": "1.8.0", "mlflow": "3.18.0", "grafana": "13.2.5"}
 NOTIFICATION_COUNTERS = ("grafana_alerting_notifications_total", "grafana_alerting_notifications_failed_total")
 WANTED_RULES = (
     "PolarisServerErrors",

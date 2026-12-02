@@ -1,4 +1,4 @@
-"""The MLflow 3.17.2 client over an artifact server that stores artifacts in S3, as a stand-in shared by the cases of every run artifact download."""
+"""The MLflow 3.18.0 client over an artifact server that stores artifacts in S3, as a stand-in shared by the cases of every run artifact download."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ PROXY_SWITCH = "MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD"
 
 
 class ProbingClient:
-    """The MLflow 3.17.2 client over an artifact server that stores artifacts in S3.
+    """The MLflow 3.18.0 client over an artifact server that stores artifacts in S3.
 
     A client with no ``MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD`` setting asks ``/server-info``, which advertises presigned downloads for an S3 destination, and
     fetches each file straight from S3 with the presigned URL. The ECS task reaches the tracking server only. When that second request fails, MLflow hides the

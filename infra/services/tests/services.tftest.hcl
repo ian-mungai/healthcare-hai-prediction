@@ -1587,7 +1587,7 @@ run "mlflow_service_shape" {
       && length([for item in jsondecode(aws_ecs_task_definition.service["mlflow"].container_definitions)[0].environment : item if item.name == "MLFLOW_ENABLE_WORKSPACES"]) == 1
       && !strcontains(jsondecode(aws_ecs_task_definition.service["mlflow"].container_definitions)[0].command[0], "workspaces")
     )
-    error_message = "MLflow runs with workspaces on, set once in the task environment: with them off MLflow 3.17.2 lets any login create experiments and registered models whatever its grants, so no login could be read-only (the metadata reader, the model API user)."
+    error_message = "MLflow runs with workspaces on, set once in the task environment: with them off MLflow 3.18.0 lets any login create experiments and registered models whatever its grants, so no login could be read-only (the metadata reader, the model API user)."
   }
 
   assert {

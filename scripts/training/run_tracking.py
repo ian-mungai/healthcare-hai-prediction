@@ -105,7 +105,7 @@ class TypePlan:
 def keep_downloads_on_tracking_server() -> None:
     """Make every run artifact download of this process go through the tracking server; call it before the MLflow client exists.
 
-    A job reaches the tracking server only. The 3.17.2 client, with no setting, asks the server's ``/server-info``; the server advertises presigned downloads
+    A job reaches the tracking server only. The 3.18.0 client, with no setting, asks the server's ``/server-info``; the server advertises presigned downloads
     for an S3 artifact destination, and the client then reads each file straight from S3 and hides a failure of that read behind "Failed to download
     artifacts from path". Setting ``false`` before the client exists keeps every download on the tracking server. Every job that opens an MLflow client calls
     this one function (``open_store`` here and the drift task's and command's clients in ``monitoring``).
