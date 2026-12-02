@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -94,10 +95,10 @@ def relation_types(database: Path) -> dict[str, str]:
         connection.close()
 
 
-def table_problems(types: dict[str, str], built: set[str]) -> dict[str, list[str]]:
+def table_problems(types: dict[str, str], built: set[str], listed: Iterable[str] = TABLES) -> dict[str, list[str]]:
     """The built models whose kind in ``types`` (``relation_types``) differs from ``TABLES``: ``missing_tables`` are listed models that are not a table,
     ``extra_tables`` are other models that are one and ``not_views`` are other models that are neither (absent from the file or of another kind)."""
-    expected = set(TABLES) & built
+    expected = set(listed) & built
     others = built - expected
     return {
         "missing_tables": sorted(name for name in expected if types.get(name) != "BASE TABLE"),

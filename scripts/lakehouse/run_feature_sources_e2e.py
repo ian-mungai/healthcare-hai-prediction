@@ -1180,13 +1180,17 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
             views = sum(types.get(name) == "VIEW" for name in names)
             # The exact set must refuse this catalog with one listed table demoted to a view and one view promoted to a table (a count of tables would take
             # it), and with the demotion alone.
+            # A listed table that the build did not make (a stale or misspelled entry) is refused too: table_problems compares only built names.
+
+            def tables_hold(listed: tuple[str, ...], catalog: dict[str, str]) -> bool:
+                return not any(materialize_cases.table_problems(catalog, names, listed).values()) and not set(listed) - names
+
             demoted = min(set(materialize_cases.TABLES) & names, default="")
             promoted = min(names - set(materialize_cases.TABLES), default="")
             planted = {"swapped": types | {demoted: "VIEW", promoted: "BASE TABLE"}, "demoted": types | {demoted: "VIEW"}}
-            refused = sorted(label for label, catalog in planted.items() if any(materialize_cases.table_problems(catalog, names).values()))
-            # A listed table that the build did not make (a stale or misspelled entry) is refused: the exact set compares only built names.
+            refused = sorted(label for label, catalog in planted.items() if not tables_hold(materialize_cases.TABLES, catalog))
             unbuilt = sorted(set(materialize_cases.TABLES) - names)
-            stale_refused = sorted(set(materialize_cases.TABLES) - (names - {demoted})) == [demoted]
+            stale_refused = not tables_hold((*materialize_cases.TABLES, "int_planted_stale_model"), types)
             results.append(
                 {
                     "case": wanted,
@@ -1203,8 +1207,7 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
                     "planted_stale_entry_refused": stale_refused,
                     "with_rows_and_an_md5": with_rows,
                     "ok": set(built) == models
-                    and not any(kinds.values())
-                    and not unbuilt
+                    and tables_hold(materialize_cases.TABLES, types)
                     and stale_refused
                     and bool(demoted and promoted)
                     and refused == ["demoted", "swapped"]
