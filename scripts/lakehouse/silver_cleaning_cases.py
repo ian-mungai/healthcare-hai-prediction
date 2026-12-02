@@ -6,8 +6,10 @@ Cases (Phase 6, silver slice 3; owner decision "PLACES same-edition disagreement
 
 * ``assert_county_health_grain``: two PLACES rows of one release, county, measure, value type and data year that give different values are allowed (the
   spine holds them as ``held_in_staging``); two that give the same published value still fail the test.
-* ``assert_suppressed_values_stay_missing``: a value a publisher suppressed or withheld (HHS ``-999999``, a Geographic Variation ``*`` or ``NA``, an HSA ``*``)
-  is never filled: the test passes on the models as built and fails on a model that gives a suppressed value a number.
+* ``assert_suppressed_values_stay_missing``: a value a publisher suppressed or withheld is never filled. The real silver models (compiled with the offline
+  ``lint`` target) are built from staged rows that carry each publisher's suppression: PLACES footnoted blanks, WONDER tokens, Medicare inpatient provider
+  blanks, HSA ``*`` cells and whole rows, Geographic Variation ``*`` and ``NA`` and HHS ``-999999``. The test passes on them and reports each regression
+  (a fill with its marker cleared, a null suppression list, a missing silver row).
 * ``features_build.held_in_staging_counts``: the build receipt counts the rows of each ``int_spine_*`` table that end ``held_in_staging``, per source.
 """
 
@@ -18,21 +20,24 @@ import importlib
 import json
 import re
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.lakehouse import feature_columns
+from scripts.process import run_command
+
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / "dbt/tests"
 REF = re.compile(r"\{\{\s*ref\('([a-z0-9_]+)'\)\s*\}\}")
-HHS_COLUMNS = ("total_beds_7_day_avg", "icu_beds_used_7_day_avg")
 
 
 def render(name: str) -> str:
-    """The text of a dbt test with each ``ref`` replaced by the relation name and the HHS column macro by two columns."""
+    """The text of a dbt test with each ``ref`` replaced by the relation name."""
     jinja2: Any = importlib.import_module("jinja2")
     text = REF.sub(lambda match: match.group(1), (TESTS / name).read_text())
-    return str(jinja2.Template(text).render(hhs_numeric_columns=lambda: list(HHS_COLUMNS)))
+    return str(jinja2.Template(text).render())
 
 
 def run(connection: Any, sql: str) -> list[tuple[Any, ...]]:
@@ -68,42 +73,219 @@ def grain_cases(duckdb: Any, record: Callable[..., bool]) -> None:
         record("S1", name, len(found) == wanted, wanted=wanted, found=len(found))
 
 
-def never_fill_tables(connection: Any, fill: str | None) -> None:
-    """Silver tables and their staged sources with one suppressed value in each of HHS, Geographic Variation and HSA; ``fill`` plants a fill in one of them."""
-    hhs_columns = ", ".join(f"{column} varchar" for column in HHS_COLUMNS)
-    connection.execute(f"create table stg_hhs_capacity_csv (_member_sha256 varchar, _row_number integer, hospital_pk varchar, {hhs_columns})")
-    connection.execute("insert into stg_hhs_capacity_csv values ('f1', 1, 'h1', '-999999', '5')")
-    number = ", ".join(f"{column} double" for column in HHS_COLUMNS)
-    connection.execute(f"create table int_hhs_capacity_weeks (member_sha256 varchar, source_row_number integer, suppressed_fields varchar[], {number})")
-    planted = fill == "hhs"
-    connection.execute(
-        "insert into int_hhs_capacity_weeks values ('f1', 1, ?, ?, 5)",
-        [[] if planted else [HHS_COLUMNS[0]], 2.0 if planted else None],
+DBT_CODE = "import sys; from dbt.cli.main import dbtRunner; sys.exit(0 if dbtRunner().invoke(sys.argv[1:]).success else 1)"
+TOOL_PYTHON = ROOT / ".tools/sqlfluff/bin/python"
+SILVER_MODELS = (
+    "int_places_county_values",
+    "int_wonder_county_deaths",
+    "int_mup_providers",
+    "int_hsa_zip_cases",
+    "int_gv_county_values",
+    "int_hhs_capacity_weeks",
+)
+NEVER_FILL_TEST = "assert_suppressed_values_stay_missing"
+CREATE_SQL = "create table {table} ({columns})"
+INSERT_SQL = "insert into {table} values ({marks})"
+START, END = "2022-01-01", "2022-12-31"
+
+
+def macro_list(file: str, name: str) -> list[str]:
+    """The quoted names a macro returns, read from its file."""
+    text = (ROOT / "dbt/macros" / file).read_text()
+    body = text[text.index(f"macro {name}()") :]
+    return re.findall(r"'([a-z0-9_]+)'", body[body.index("return([") : body.index("]) }}")])
+
+
+def compile_real(folder: Path) -> Path:
+    """Compile the real silver models and the never-fill test with the offline ``lint`` target; returns the compiled folder."""
+    environment = {**feature_columns.tool_environment(ROOT), "JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB"}
+    arguments = ["-c", DBT_CODE, "compile", "--project-dir", "dbt", "--profiles-dir", "dbt", "--target", "lint", "--target-path", str(folder / "target")]
+    done = run_command(str(TOOL_PYTHON), [*arguments, "--select", *SILVER_MODELS, NEVER_FILL_TEST], cwd=ROOT, env=environment, timeout=600)
+    if done.returncode != 0:
+        raise RuntimeError(f"dbt compile exited {done.returncode}: {(done.stdout + done.stderr)[-400:]}")
+    return folder / "target/compiled/hai"
+
+
+def create(connection: Any, table: str, columns: Sequence[str], rows: list[tuple[Any, ...]]) -> None:
+    connection.execute(CREATE_SQL.format(table=table, columns=", ".join(f"{column} varchar" for column in columns)))
+    if rows:
+        connection.executemany(INSERT_SQL.format(table=table, marks=", ".join("?" for _ in columns)), rows)
+
+
+def staged_tables(connection: Any) -> None:
+    """The staged publisher rows, each source with the suppression state its publisher uses (blank with a footnote, a token, a mark, -999999)."""
+    connection.execute("create table geography_file_periods (member_sha256 varchar, bronze_table varchar, vintage varchar, period_start date, period_end date)")
+    connection.executemany(
+        "insert into geography_file_periods values (?, ?, ?, ?, ?)",
+        [("f_places", "places", "2022", START, END), ("f_wonder", "wonder_county_mortality", "2020", START, END), ("f_hsa", "cms_hsa_csv", "2019", START, END)],
     )
-    connection.execute("create table int_gv_county_values (value_published varchar, value_number double, missing_token varchar, gv_value_key varchar)")
-    connection.execute(
-        "insert into int_gv_county_values values ('*', ?, '*', 'k1'), ('NA', null, 'NA', 'k2'), ('7', 7, null, 'k3')", [3.0 if fill == "gv" else None]
+    create(connection, "hhs_reviewed_ccn_matches", ("hospital_pk", "ccn", "evidence"), [])
+    places: tuple[str, ...] = (
+        "_member_sha256",
+        "_row_number",
+        "locationid",
+        "stateabbr",
+        "locationname",
+        "measureid",
+        "datavaluetypeid",
+        "data_value",
+        "data_value_footnote_symbol",
     )
-    connection.execute(
-        "create table int_hsa_zip_cases (hsa_row_key varchar, total_cases double, total_days_of_care double, total_charges double, "
-        "is_cases_suppressed boolean, is_days_suppressed boolean, is_charges_suppressed boolean)"
+    places += ("year", "low_confidence_limit", "high_confidence_limit", "totalpopulation")
+    create(
+        connection,
+        "stg_places",
+        places,
+        [
+            ("f_places", "1", "13001", "GA", "Baker", "DIABETES", "AgeAdjPrv", "10.5", None, "2022", "9", "12", "1000"),
+            ("f_places", "2", "13003", "GA", "Atkinson", "DIABETES", "AgeAdjPrv", "", "x", "2022", "", "", "500"),
+        ],
     )
-    connection.execute(
-        "insert into int_hsa_zip_cases values ('r1', ?, null, 5, true, true, false)",
-        [1.0 if fill == "hsa" else None],
+    wonder: tuple[str, ...] = ("_member_sha256", "_row_number", "county_code", "year_code", "deaths", "population", "crude_rate")
+    wonder += ("crude_rate_lower_95_confidence_interval", "crude_rate_upper_95_confidence_interval", "crude_rate_standard_error")
+    create(
+        connection,
+        "stg_wonder_county_mortality",
+        wonder,
+        [
+            ("f_wonder", "1", "13001", "2020", "25", "1000", "2.5", "1", "3", "0.1"),
+            ("f_wonder", "2", "13003", "2020", "Suppressed", "500", "Unreliable", "", "", ""),
+        ],
     )
+    mup_numeric = macro_list("mup_columns.sql", "mup_provider_numeric_columns")
+    mup = (
+        "_member_sha256",
+        "_member_path",
+        "rndrng_prvdr_ccn",
+        "rndrng_prvdr_org_name",
+        "rndrng_prvdr_state_abrvtn",
+        "rndrng_prvdr_state_fips",
+        "rndrng_prvdr_zip5",
+        "rndrng_prvdr_ruca",
+    )
+    create(
+        connection,
+        "stg_cms_medicare_inpatient_by_provider",
+        (*mup, *mup_numeric),
+        [
+            ("f_mup", "mup_dy22_ry24.csv", "010001", "A", "AL", "01", "35000", "1", *("5" for _ in mup_numeric)),
+            ("f_mup", "mup_dy22_ry24.csv", "010002", "B", "AL", "01", "35001", "1", *("" for _ in mup_numeric)),
+        ],
+    )
+    create(
+        connection,
+        "stg_cms_hsa_csv",
+        ("_member_sha256", "_row_number", "medicare_prov_num", "zip_cd_of_residence", "total_cases", "total_days_of_care", "total_charges"),
+        [("f_hsa", "1", "010001", "35000", "20", "100", "5000"), ("f_hsa", "2", "010001", "35001", "*", "*", "*"), ("f_hsa", "3", "010001", "*", "", "", "")],
+    )
+    create(
+        connection,
+        "stg_cms_geographic_variation_csv",
+        ("_member_sha256", "_row_number", "bene_geo_lvl", "bene_geo_desc", "bene_geo_cd", "bene_age_lvl", "year", "benes_total", "benes_ffs"),
+        [("f_gv", "1", "County", "A", "13001", "All", "2020", "100", "90"), ("f_gv", "2", "County", "B", "13003", "All", "2020", "*", "NA")],
+    )
+    hhs_numeric = macro_list("hhs_columns.sql", "hhs_numeric_columns")
+    hhs: tuple[str, ...] = (
+        "_member_sha256",
+        "_row_number",
+        "hospital_pk",
+        "collection_week",
+        "state",
+        "ccn",
+        "hospital_name",
+        "address",
+        "city",
+        "zip",
+        "hospital_subtype",
+    )
+    hhs += ("fips_code", "is_metro_micro", "is_corrected", "hhs_ids")
+    create(
+        connection,
+        "stg_hhs_capacity_csv",
+        (*hhs, *hhs_numeric),
+        [
+            ("f_hhs", "1", "h1", "2022/01/07", "GA", "110001", "H", "a", "c", "30000", "S", "13001", "true", "false", "x", *("5" for _ in hhs_numeric)),
+            (
+                "f_hhs",
+                "2",
+                "h2",
+                "2022/01/07",
+                "GA",
+                "110002",
+                "H",
+                "a",
+                "c",
+                "30000",
+                "S",
+                "13001",
+                "true",
+                "false",
+                "x",
+                "-999999",
+                *("5" for _ in hhs_numeric[1:]),
+            ),
+        ],
+    )
+
+
+# The change a regression makes after the real models built: each fills or drops a suppressed value, most also clearing the marker that the old test read.
+NEVER_FILL_REGRESSIONS = {
+    "gv_fill_with_marker_cleared": (
+        "geographic_variation",
+        "update int_gv_county_values set value_number = 5, missing_token = null where value_published = '*'",
+    ),
+    "hsa_cell_fill_with_marker_cleared": (
+        "hsa_zip_cases",
+        "update int_hsa_zip_cases set total_cases = 1, is_cases_suppressed = false where hsa_row_key = 'f_hsa:2'",
+    ),
+    "hsa_whole_row_fill": ("hsa_zip_cases", "update int_hsa_zip_cases set zip_code = '35002', is_zip_suppressed = false where hsa_row_key = 'f_hsa:3'"),
+    "hhs_suppression_list_null": ("hhs_capacity", "update int_hhs_capacity_weeks set suppressed_fields = null where hospital_pk = 'h2'"),
+    "hhs_silver_row_missing": ("hhs_capacity", "delete from int_hhs_capacity_weeks where hospital_pk = 'h2'"),
+    "hhs_value_filled": (
+        "hhs_capacity",
+        "update int_hhs_capacity_weeks set total_beds_7_day_avg = 2, suppressed_fields = [] where hospital_pk = 'h2'",
+    ),
+    "places_footnoted_blank_filled": ("places", "update int_places_county_values set data_value = 0 where county_fips = '13003'"),
+    "places_silver_row_missing": ("places", "delete from int_places_county_values where county_fips = '13003'"),
+    "wonder_suppressed_filled": ("wonder", "update int_wonder_county_deaths set deaths = 10, deaths_token = null where county_fips = '13003'"),
+    "mup_blank_filled": ("medicare_inpatient_provider", "update int_mup_providers set tot_benes = 7 where ccn = '010002'"),
+}
+
+
+def built(duckdb: Any, compiled: Path) -> Any:
+    """A database with the staged rows and the real silver models built from them."""
+    connection = duckdb.connect()
+    staged_tables(connection)
+    for model in SILVER_MODELS:
+        sql = (compiled / f"models/silver/intermediate/{model}.sql").read_text()
+        connection.execute(f"create table {model} as {sql}")
+    return connection
 
 
 def never_fill_cases(duckdb: Any, record: Callable[..., bool]) -> None:
-    for fill in (None, "hhs", "gv", "hsa"):
-        connection = duckdb.connect()
+    with tempfile.TemporaryDirectory(prefix="silver_cleaning_compile_") as folder:
+        compiled = compile_real(Path(folder))
+        test = (compiled / f"tests/{NEVER_FILL_TEST}.sql").read_text()
+        connection = built(duckdb, compiled)
         try:
-            never_fill_tables(connection, fill)
-            found = run(connection, render("assert_suppressed_values_stay_missing.sql"))
+            found = run(connection, test)
         finally:
             connection.close()
-        name = "the models as built keep every suppressed value missing" if fill is None else f"a fill of a suppressed {fill} value is reported"
-        record("S2", name, len(found) == (0 if fill is None else 1), planted=fill, rows=len(found), source=[row[0] for row in found])
+        record("S2", "the real silver models built from staged suppression keep every suppressed value missing", not found, rows=len(found), found=found[:3])
+        for name, (source, change) in NEVER_FILL_REGRESSIONS.items():
+            connection = built(duckdb, compiled)
+            try:
+                connection.execute(change)
+                found = run(connection, test)
+            finally:
+                connection.close()
+            record(
+                "S2",
+                f"{name}: the test reports a {source} row",
+                any(row[0] == source for row in found),
+                rows=len(found),
+                sources=sorted({row[0] for row in found}),
+            )
 
 
 def held_count_cases(duckdb: Any, record: Callable[..., bool]) -> None:
