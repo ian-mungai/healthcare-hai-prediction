@@ -720,7 +720,7 @@ class MemorySampler:
                 self.sample()
             self.sample()
         except (OSError, ValueError) as error:
-            self.problem = f"a read of memory.stat failed: {type(error).__name__}"
+            self.problem = f"a cgroup memory read failed: {type(error).__name__}"
 
     def __enter__(self) -> MemorySampler:
         try:
