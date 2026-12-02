@@ -50,6 +50,7 @@ LEFT = {
     "monitoring/drift_check.py": "reads Parquet files with duckdb.read_parquet on the default in-memory connection",
     "scripts/lakehouse/bronze_consumer_lineage.py": "parses compiled dbt SQL with json_serialize_sql on the default in-memory connection, in a CI check only",
     "scripts/features/feature_fixture.py": "builds the fixture databases of the feature checks in CI, never in a task",
+    "scripts/features/materialize_compare.py": "compares the tables of measured local features builds, a benchmark only, never in a task",
 }
 
 

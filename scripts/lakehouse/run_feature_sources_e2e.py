@@ -1164,7 +1164,7 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
                     "model_file_not_built": sorted(models - set(built)),
                     "unreadable": sorted(set(built) - real),
                     "with_rows_and_an_md5": with_rows,
-                    "ok": set(built) == models and tables == 4 and real == set(built) and bool(with_rows),
+                    "ok": set(built) == models and tables == 19 and real == set(built) and bool(with_rows),
                 }
             )
             results[-1]["seconds"] = round(time.monotonic() - started, 3)
