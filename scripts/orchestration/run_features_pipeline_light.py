@@ -190,7 +190,7 @@ SILVER_GOLD_JOBS: tuple[tuple[str, dict[str, Any]], ...] = (
 
 
 def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
-    """R1: every silver and gold job renders exactly as the base revision's renderer renders it, with the same class and value names."""
+    """R1: every silver and gold job renders as the base revision's renderer renders it (same class and value names), but for gold's suites."""
     base = base_module("pipeline_render_base", "orchestration/pipeline_render.py", scratch)
     checks: Checks = {}
     for mode in ("publish_fixture", "real"):
@@ -198,6 +198,14 @@ def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
             label = f"{mode}_{template}_{'_'.join(str(value) for value in params.values())}"
             old = spec_dict(fixture.render(base, template, params, mode))
             new = spec_dict(fixture.render(pipeline_render, template, params, mode))
+            if (template, params) == ("pipeline_dbt", {"layer": "gold"}):
+                # The gold build checks its silver inputs against the quality suites: one more mount and the --suites argument, nothing else.
+                suites = "/workspace/data_contracts/great_expectations"
+                old = {
+                    **old,
+                    "arguments": [*old["arguments"], "--suites", suites],
+                    "mounts": [*old["mounts"], (str(ROOT / "data_contracts/great_expectations"), suites, True)],
+                }
             checks[f"same_spec_{label}"] = old == new
             checks[f"same_class_{label}"] = base.job_class(template, dict(params), mode) == pipeline_render.job_class(template, dict(params), mode)
             checks[f"same_values_{label}"] = base.needed_values(template, dict(params), mode) == pipeline_render.needed_values(template, dict(params), mode)

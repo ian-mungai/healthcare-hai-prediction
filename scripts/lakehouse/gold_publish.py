@@ -511,9 +511,10 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
     """Write every table to the run's branch and record the candidate snapshot IDs. Nothing becomes visible on ``main``.
 
     A rerun republishes into the same branches: a table whose branch already holds the export's rows and fingerprint is left as it is, so a
-    retry creates no second snapshot. A run that is already committed refuses. Each table's entry records the export's fingerprint and, when the branch
-    head it fingerprinted is the candidate snapshot (no MERGE wrote), that snapshot's ID and fingerprint, so the reconcile step scans only the snapshots
-    that a MERGE wrote. A record of another fingerprint version keeps its base snapshots and none of its table entries.
+    retry creates no second snapshot. A run that is already committed refuses. The scan reads the branch head by the snapshot ID that it read first, so a
+    fingerprint always belongs to its ID. Each table's entry records the export's fingerprint and, when that snapshot is still the candidate (no MERGE wrote
+    and the branch did not move), its ID and fingerprint, so the reconcile step scans only the snapshots that a MERGE wrote or another writer left. A record
+    of another fingerprint version keeps its base snapshots and none of its table entries.
     """
     manifest, manifest_sha, export_dir = verified_export(ctx)
     ensure_namespace(ctx)
@@ -558,8 +559,8 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         ctx.faults.hit(f"candidates:after_branch:{name}")
         columns = item["columns"]
         export_rows, export_hash = fingerprint(ctx, columns, view)
-        before = table_refs(ctx, name).get(ctx.branch)
-        branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq}.branch_{ctx.branch}")
+        before = table_refs(ctx, name)[ctx.branch]
+        branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
         merged = (branch_rows, branch_hash) != (export_rows, export_hash)
         if merged:
             ctx.spark.sql(merge_statement(ctx, name, view, columns, item["merge_key"]))

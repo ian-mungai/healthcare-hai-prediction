@@ -144,6 +144,9 @@ def dbt_spec(context: BuildContext) -> JobSpec:
     if layer == "features":
         # features_build hashes the schema file into feature_build_inputs (design 1.4); only the features build reads it.
         mounts.append((str(context.checkout / "data_contracts/features"), "/workspace/data_contracts/features", True))
+    if layer == "gold":
+        # The gold build checks the silver tables that the quality suites and the gold contract (in the lakehouse contract folder, mounted for every job) read.
+        mounts.append((str(context.checkout / "data_contracts/great_expectations"), "/workspace/data_contracts/great_expectations", True))
     environment.update(
         {
             "DBT_PACKAGES_INSTALL_PATH": "/workspace/packages",
@@ -161,6 +164,8 @@ def dbt_spec(context: BuildContext) -> JobSpec:
         if extracted.get("pins_sha256") != input_sha:
             raise PipelineError(f"the accepted Iceberg extract does not match the {pin_key.removesuffix('_pin')} pin")
         arguments += ["--extract-sha256", str(extracted["sha256"])]
+    if layer == "gold":
+        arguments += ["--suites", "/workspace/data_contracts/great_expectations"]
     # The module assignments stay literal: scripts/quality/container_mounts.py reads them to check the imports of every entry point.
     module = "scripts.lakehouse.pipeline_build"
     if layer == "features":

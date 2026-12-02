@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -133,6 +133,14 @@ def storage_measurements(folder: Path, settings: dict[str, str]) -> Iterator[dic
             raise PipelineError("temporary_storage_sampling_failed") from None
 
 
+def extracted_tables(manifest: Mapping[str, Any]) -> Any:
+    """The tables that an extract manifest holds: its ``extracted`` list, or every pinned table for an extract accepted before that list existed."""
+    if "extracted" in manifest:
+        return manifest["extracted"]
+    pinned = manifest.get("snapshot_set")
+    return sorted(pinned) if isinstance(pinned, dict) else None
+
+
 def import_silver(folder: Path, expected: str, pin_sha: str, run_id: str, connection: Any) -> dict[str, int | float]:
     """Materialize exact exported snapshot bytes into the consuming run's database."""
     started = time.monotonic()
@@ -144,7 +152,7 @@ def import_silver(folder: Path, expected: str, pin_sha: str, run_id: str, connec
         raise PipelineError("the silver extract manifest differs from its accepted input")
     pinned = manifest.get("snapshot_set")
     files = manifest.get("files")
-    tables = manifest.get("extracted")
+    tables = extracted_tables(manifest)
     if not isinstance(pinned, dict) or not isinstance(files, dict) or not files or not isinstance(tables, list) or not tables or not set(tables) <= set(pinned):
         raise PipelineError("the silver extract manifest is incomplete")
     with tempfile.TemporaryDirectory(prefix="silver_import_", dir=folder) as temporary:
@@ -196,7 +204,7 @@ def check_gold_inputs(folder: Path, suites: Path | None, build_passed: bool) -> 
     """Fail the gold build when gold reads a silver table that the extract does not hold. The manifest of the build gives the dbt parents; ``suites`` (the
     folder of the quality suites, whose parent holds the gold contract folder of the code) adds the tables the suites and the reconcile name. A build that
     failed without a manifest is left to report its own failure."""
-    extracted = read_record(folder / "silver_input", "manifest.json")[0].get("extracted")
+    extracted = extracted_tables(read_record(folder / "silver_input", "manifest.json")[0])
     manifest_path = folder / "target" / "manifest.json"
     if not manifest_path.is_file():
         if build_passed:

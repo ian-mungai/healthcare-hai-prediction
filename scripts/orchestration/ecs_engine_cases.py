@@ -142,6 +142,7 @@ def build(
     transient: bool = False,
     during_build: Callable[[], None] | None = None,
     dbt_manifest: dict[str, Any] | None = None,
+    rendered_from: Path | None = None,
 ) -> dict[str, Any]:
     output = folder / "out"
     output.mkdir(parents=True)
@@ -232,6 +233,8 @@ def build(
         raw = json.dumps(manifest).encode()
         (extract / "manifest.json").write_bytes(raw)
         arguments += ["--extract-sha256", hashlib.sha256(raw).hexdigest()]
+        if rendered_from is not None:
+            arguments = ["pipeline_build", *rendered_arguments(rendered_from, output, project, mode, hashlib.sha256(raw).hexdigest())]
     stdout, stderr = io.StringIO(), io.StringIO()
     with (
         patch.dict(os.environ, values, clear=True),
@@ -524,6 +527,41 @@ def gold_import(folder: Path) -> None:
     require(imported.get("imported_tables") == 1, "gold_import_table_count")
 
 
+def rendered_arguments(checkout: Path, output: Path, project: Path, mode: str, extract_sha: str) -> list[str]:
+    """The arguments of the gold build that the launcher's ``pipeline_dbt`` render gives, each container path mapped to a host path by the render's mounts."""
+    from orchestration import pipeline_render
+
+    sha = {"source_sha256": "1" * 64, "silver_pin": {"sha256": "2" * 64}, "silver_input": {"sha256": extract_sha, "pins_sha256": "2" * 64}}
+    inp = types.SimpleNamespace(snapshot=output.parent / "snapshot", run_mode=mode, provenance={})
+    mounts = [(str(checkout / "data_contracts/lakehouse"), "/workspace/data_contracts/lakehouse", True)]
+    context = pipeline_render.BuildContext(inp, checkout, output, {"layer": "gold"}, sha, "offline", {}, mounts, ["--run", "silver_a1b2c3d4", "--mode", mode])
+    spec = pipeline_render.dbt_spec(context)
+    mapping = {container: host for host, container, _ in spec.mounts}
+
+    def host(argument: str) -> str:
+        for container, path in mapping.items():
+            if argument == container or argument.startswith(container + "/"):
+                return path + argument.removeprefix(container)
+        return argument
+
+    return [*(host(argument) for argument in spec.arguments), "--folder", str(output), "--project", str(project)]
+
+
+def legacy_checkout(folder: Path, silver_suite: str, reconcile: str) -> Path:
+    """A code folder with the suite files of the cross pass (the silver suite names ``silver_suite``) and a gold contract that reconciles ``reconcile``."""
+    from scripts.lakehouse import gold_inputs
+
+    root = folder / "checkout"
+    for suite_folder, names in gold_inputs.SUITE_FILES.items():
+        (root / "data_contracts/great_expectations" / suite_folder).mkdir(parents=True)
+        for index, name in enumerate(names):
+            expectations = [{"table": silver_suite if suite_folder == "suites" else "fct_one"}] if index == 0 else []
+            (root / "data_contracts/great_expectations" / suite_folder / name).write_text(json.dumps({"expectations": expectations}))
+    (root / "data_contracts/lakehouse").mkdir(parents=True)
+    (root / "data_contracts/lakehouse/gold_contract.json").write_text(json.dumps({"facts": {"fct_one": {"silver_model": reconcile}}}))
+    return root
+
+
 def gold_manifest(read: str) -> dict[str, Any]:
     """A dbt manifest with one silver model (``dim_one``, extracted) and one (``dim_two``, not extracted) and a gold model that reads ``read``."""
     silver: dict[str, Any] = {
@@ -542,6 +580,26 @@ def gold_reads_unextracted_table(folder: Path) -> None:
     values = environment(folder / "unextracted")
     refused = build(folder / "unextracted", values, layer="gold", dbt_manifest=gold_manifest("dim_two"))
     require(refused["exit_code"] == 1 and "dim_two" in refused["stderr"] and "were not extracted" in refused["stderr"], "gold_unextracted_table_accepted")
+
+
+def rendered_gold_build_checks_suites(folder: Path) -> None:
+    """The gold build that the launcher's render starts fails, naming the table, when only a quality suite or the gold reconcile reads a silver table that the
+    extract does not hold; the control, where both read the extracted table, passes."""
+    for label, silver_suite, reconcile, table in (
+        ("control", "dim_one", "dim_one", ""),
+        ("suite", "dim_two", "dim_one", "dim_two"),
+        ("reconcile", "dim_one", "dim_two", "dim_two"),
+    ):
+        case = folder / label
+        checkout = legacy_checkout(case, silver_suite, reconcile)
+        captured = build(case, environment(case), layer="gold", dbt_manifest=gold_manifest("dim_one"), rendered_from=checkout)
+        if not table:
+            require(captured["exit_code"] == 0, "rendered_gold_control_failed")
+            continue
+        require(
+            captured["exit_code"] == 1 and table in captured["stderr"] and "were not extracted" in captured["stderr"],
+            f"rendered_gold_{label}_only_table_accepted",
+        )
 
 
 def during_build_spill(folder: Path) -> None:
@@ -872,6 +930,7 @@ def main() -> int:
         "storage_refusals": storage_refusals,
         "gold_import": gold_import,
         "gold_reads_unextracted_table": gold_reads_unextracted_table,
+        "rendered_gold_build_checks_suites": rendered_gold_build_checks_suites,
         "during_build_spill": during_build_spill,
         "quality_connections": quality_connections,
         "sampler_failure": sampler_failure,

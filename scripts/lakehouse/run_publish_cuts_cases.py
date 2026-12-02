@@ -63,6 +63,10 @@ def content_fingerprint(rows: Rows) -> tuple[int, str]:
     return len(rows), str(total)
 
 
+class ReachedFastForward(Exception):
+    """The stand-in session was asked to fast-forward ``main``: the commit passed every check before it."""
+
+
 class Field:
     def __init__(self, name: str, kind: str) -> None:
         self.name = name
@@ -121,6 +125,8 @@ class FakeSpark:
         self.tables: dict[str, FakeTable] = {}
         self.scans: list[str] = []
         self.merges: list[str] = []
+        self.fast_forwards: list[str] = []
+        self.on_scan: Callable[[str], Callable[[], None] | None] | None = None
         self.next_snapshot = 1000
         self.catalog = Catalog(self)
         self.read = self
@@ -161,8 +167,14 @@ class FakeSpark:
                 raise AssertionError(f"no scan source in {text[:80]!r}")
             source = found["source"]
             self.scans.append(source)
+            restore = self.on_scan(source) if self.on_scan is not None else None
             count, value = content_fingerprint(self.rows_of(source))
+            if restore is not None:
+                restore()
             return Result([(count, value)])
+        if text.startswith("CALL ") and ".system.fast_forward(" in text:
+            self.fast_forwards.append(text)
+            raise ReachedFastForward(text)
         if text.startswith("DESCRIBE NAMESPACE"):
             return Result([])
         if text.startswith("CREATE TABLE IF NOT EXISTS"):
@@ -275,10 +287,10 @@ def scans_of_unchanged_tables(work: Path) -> Check:
     with with_export(run.folder):
         candidate_scans = run.scans_during(run.candidates)
         reconcile_scans = run.scans_during(run.reconcile)
-    checks["candidates scans each table twice (the export and the branch) when nothing changed"] = scan_kinds(candidate_scans) == {
+    checks["candidates scans each table twice (the export and the branch head by its snapshot ID) when nothing changed"] = scan_kinds(candidate_scans) == {
         "export": 3,
-        "branch": 3,
-        "snapshot": 0,
+        "branch": 0,
+        "snapshot": 3,
     }
     checks["no table changed: the candidate snapshot is the base snapshot"] = not run.spark.merges
     checks["reconcile runs no fingerprint scan for a table candidates already fingerprinted"] = reconcile_scans == []
@@ -364,7 +376,7 @@ def old_fingerprint_version_is_not_reused(work: Path) -> Check:
         document["fingerprint_version"] = 1
         publish.write_record(run.folder / "candidates.json", document)
         again = run.scans_during(run.candidates)
-        checks["a candidates rerun over version 1 fingerprints every table again"] = scan_kinds(again) == {"export": 3, "branch": 3, "snapshot": 0}
+        checks["a candidates rerun over version 1 fingerprints every table again"] = scan_kinds(again) == {"export": 3, "branch": 0, "snapshot": 3}
         checks["the rewritten record is version 2"] = run.record().get("fingerprint_version") == 2
         checks["reconcile passes on the rewritten record without a scan"] = run.scans_during(run.reconcile) == []
         retry = run.scans_during(run.candidates)
@@ -651,6 +663,162 @@ def import_takes_the_extracted_tables(work: Path) -> Check:
     return checks
 
 
+def branch_moves_during_the_scan(work: Path) -> Check:
+    """Another writer moves the run's branch from snapshot A to B during the candidates scan and back to A before the second head lookup: the fingerprint that
+    candidates records belongs to the snapshot it names."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "moving", main=unchanged)
+    table = run.spark.tables["fct_visit"]
+    table.refs[BRANCH] = run.spark.snapshot(table, export_rows("fct_visit", 9))
+    original = table.refs[BRANCH]
+    moved = run.spark.snapshot(table, export_rows("fct_visit"))
+
+    def hook(source: str) -> Callable[[], None] | None:
+        if "fct_visit" not in source or source.startswith("export_"):
+            return None
+        table.refs[BRANCH] = moved
+
+        def restore() -> None:
+            table.refs[BRANCH] = original
+
+        return restore
+
+    run.spark.on_scan = hook
+    with with_export(run.folder):
+        run.candidates()
+        run.spark.on_scan = None
+        checks["the branch started at snapshot A, whose rows differ from the export, so candidates merged it"] = run.spark.merges == ["fct_visit"]
+        entries = run.record()["tables"]
+        snapshots = {name: run.spark.tables[name].snapshots for name in PLAN.tables}
+        checks["every recorded snapshot fingerprint is the fingerprint of the snapshot it names"] = all(
+            entry["fingerprinted_snapshot_id"] is None
+            or (entry["snapshot_rows"], entry["snapshot_fingerprint"]) == content_fingerprint(snapshots[name][entry["fingerprinted_snapshot_id"]])
+            for name, entry in entries.items()
+        )
+        checks["the candidate snapshot of the moved table holds the export's rows"] = snapshots["fct_visit"][
+            entries["fct_visit"]["candidate_snapshot_id"]
+        ] == export_rows("fct_visit")
+        checks["the candidate snapshot is not the snapshot A that the scan did not show"] = entries["fct_visit"]["candidate_snapshot_id"] != original
+        reconciled = run.reconcile()
+    checks["reconcile passes on the merged candidate"] = reconciled["step"] == "reconcile"
+    checks["no table's candidate snapshot differs from the export"] = all(
+        snapshots[name][entry["candidate_snapshot_id"]] == export_rows(name) for name, entry in entries.items()
+    )
+    later = rig(work / "moved_after_scan", main=unchanged)
+    after = later.spark.tables["fct_visit"]
+    other = later.spark.snapshot(after, export_rows("fct_visit", 9))
+
+    def move_after(source: str) -> Callable[[], None] | None:
+        if "fct_visit" not in source or source.startswith("export_"):
+            return None
+
+        def move() -> None:
+            after.refs[BRANCH] = other
+
+        return move
+
+    later.spark.on_scan = move_after
+    with with_export(later.folder):
+        later.candidates()
+        later.spark.on_scan = None
+        entry = later.record()["tables"]["fct_visit"]
+        checks["a branch that another writer moved after the scan: the record names the new head and holds no fingerprint of it"] = (
+            entry["candidate_snapshot_id"] == other and entry["fingerprinted_snapshot_id"] is None
+        )
+        try:
+            later.reconcile()
+            failed = ""
+        except PublishError as error:
+            failed = str(error)
+    checks["the new head's rows differ from the export, so reconcile fails and names the table"] = "fct_visit" in failed and "differs from the export" in failed
+    return checks
+
+
+def commit_refuses_a_moved_branch(work: Path) -> Check:
+    """Only the branch moves after candidates (the record is intact): commit refuses before it fast-forwards any table. A branch at the candidate goes on."""
+    checks: Check = {}
+    run = rig(work / "branch_moved")
+    with with_export(run.folder):
+        run.candidates()
+        run.reconcile()
+        reconcile_sha = publish.sha256_file(run.folder / "reconcile.json")
+        publish.write_record(
+            run.folder / "backup.json", {"read_back": True, "reconcile_sha256": reconcile_sha, "run_id": RUN, "name": "backup", "backup_sha256": "e" * 64}
+        )
+        candidate = run.spark.tables["fct_visit"].refs[BRANCH]
+        run.spark.tamper("fct_visit", export_rows("fct_visit", 9))
+        record_before = publish.sha256_file(run.folder / "candidates.json")
+        try:
+            publish.commit_publish(run.ctx)
+            refused = ""
+        except PublishError as error:
+            refused = str(error)
+        checks["commit refuses and names the table and the branch head"] = "fct_visit" in refused and "branch head is not the reconciled candidate" in refused
+        checks["the candidates record is intact"] = publish.sha256_file(run.folder / "candidates.json") == record_before
+        checks["no table was fast-forwarded before the refusal"] = run.spark.fast_forwards == []
+        checks["no table's main moved"] = all("main" not in run.spark.tables[name].refs for name in PLAN.tables)
+        run.spark.tables["fct_visit"].refs[BRANCH] = candidate
+        try:
+            publish.commit_publish(run.ctx)
+            reached = False
+        except ReachedFastForward:
+            reached = True
+    checks["control: a branch at the reconciled candidate passes the checks and reaches the first fast-forward"] = reached
+    return checks
+
+
+def legacy_manifest_resumes_at_build(work: Path) -> Check:
+    """A gold extract accepted before this change (a manifest without ``extracted``, with every pinned table) resumes at build.
+
+    The importer reads the tables the manifest names, under the same digest and pin checks, and the input check counts those tables as extracted."""
+    from orchestration.pipeline_protocol import PipelineError
+    from scripts.lakehouse import pipeline_build
+
+    checks: Check = {}
+    manifest, folder, _, pin_sha, _ = extraction(work, list(SILVER))
+    legacy = {key: value for key, value in manifest.items() if key != "extracted"}
+    path = folder / "silver_input/manifest.json"
+    path.chmod(0o644)
+    publish.write_record(path, legacy)
+    expected = publish.sha256_file(path)
+    connection = FakeConnection()
+    pipeline_build.import_silver(folder, expected, pin_sha, PIN_RUN, connection)
+    checks["the legacy manifest imports every table that it names"] = sorted(connection.imported) == sorted(SILVER)
+
+    def refusal(action: Callable[[], Any]) -> str:
+        try:
+            action()
+        except PipelineError as error:
+            return str(error)
+        return ""
+
+    checks["a manifest digest other than the accepted one is refused"] = "differs from its accepted input" in refusal(
+        lambda: pipeline_build.import_silver(folder, "0" * 64, pin_sha, PIN_RUN, FakeConnection())
+    )
+    checks["a pin digest other than the manifest's is refused"] = "differs from its accepted input" in refusal(
+        lambda: pipeline_build.import_silver(folder, expected, "0" * 64, PIN_RUN, FakeConnection())
+    )
+    gap = {**legacy, "files": {name: sha for name, sha in legacy["files"].items() if not name.startswith("int_d/")}}
+    path.chmod(0o644)
+    publish.write_record(path, gap)
+    checks["a legacy manifest that lacks the files of a pinned table is refused by table"] = "int_d" in refusal(
+        lambda: pipeline_build.import_silver(folder, publish.sha256_file(path), pin_sha, PIN_RUN, FakeConnection())
+    )
+    path.chmod(0o644)
+    publish.write_record(path, legacy)
+    target = folder / "target"
+    target.mkdir()
+    (target / "manifest.json").write_text(json.dumps(small_manifest()))
+    checks["the input check counts every table of a legacy manifest as extracted"] = refusal(lambda: pipeline_build.check_gold_inputs(folder, None, True)) == ""
+    path.chmod(0o644)
+    publish.write_record(path, {**legacy, "extracted": [name for name in SILVER if name != "stg_a"]})
+    checks["control: a current manifest that lacks a table gold reads still fails the input check"] = "stg_a" in refusal(
+        lambda: pipeline_build.check_gold_inputs(folder, None, True)
+    )
+    return checks
+
+
 def shutil_copytree(source: Path, destination: Path) -> None:
     import shutil
 
@@ -705,6 +873,9 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "extract_refuses_a_table_outside_the_pin": extract_refuses_a_table_outside_the_pin,
     "import_takes_the_extracted_tables": import_takes_the_extracted_tables,
     "committed_list_matches_the_project": committed_list_matches_the_project,
+    "branch_moves_during_the_scan": branch_moves_during_the_scan,
+    "commit_refuses_a_moved_branch": commit_refuses_a_moved_branch,
+    "legacy_manifest_resumes_at_build": legacy_manifest_resumes_at_build,
 }
 
 
