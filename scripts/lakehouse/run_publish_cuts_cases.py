@@ -23,7 +23,7 @@ import tempfile
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1113,6 +1113,84 @@ def maintenance_names_the_step_that_failed(work: Path) -> Check:
 
 MEASURED: dict[str, Any] = {}
 
+EQUALITY_FACTS = ("fct_hcahps_window", "fct_hsa_zip_cases", "fct_timely_effective_care_window", "fct_hai_hospital_window", "fct_hhs_capacity_week")
+VALUE_SQL = {
+    "VARCHAR": "'v' || i",
+    "BIGINT": "i",
+    "DOUBLE": "i * 1.5",
+    "DATE": "DATE '2026-01-01' + i::INTEGER",
+    "BOOLEAN": "i % 2 = 0",
+    "VARCHAR[]": "['a' || i, 'b']",
+}
+
+
+def reconcile_module() -> Any:
+    """``gold_reconcile`` with a stand-in for ``silver_quality``, whose Great Expectations import only the quality image carries. ``reconcile`` itself, the
+    function under test, never calls it."""
+    import importlib
+
+    with mock.patch.dict(sys.modules, {"scripts.lakehouse.silver_quality": SimpleNamespace()}):
+        sys.modules.pop("scripts.lakehouse.gold_reconcile", None)
+        module = importlib.import_module("scripts.lakehouse.gold_reconcile")
+    sys.modules.pop("scripts.lakehouse.gold_reconcile", None)
+    return module
+
+
+def equality_build(path: Path, plant: Callable[[Any], None] | None = None) -> dict[str, Any]:
+    """A build file with the five facts whose dbt equality tests were removed and their silver models, three equal rows each, then ``plant`` changes it.
+    Returns the result of the real ``gold_reconcile.reconcile`` over those five facts."""
+    import duckdb
+
+    from scripts.lakehouse import gold_checks
+
+    contract = gold_checks.load_contract()
+    facts = tuple(fact for fact in contract.facts if fact.name in EQUALITY_FACTS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = duckdb.connect(str(path))
+    for fact in facts:
+        silver = ", ".join(f"{gold_checks.ident(column.silver_column)} {column.type}" for column in fact.columns)
+        gold = ", ".join(
+            [*(f"{gold_checks.ident(column.name)} {column.type}" for column in fact.columns), *(f"{gold_checks.ident(key.name)} VARCHAR" for key in fact.keys)]
+        )
+        values = ", ".join(VALUE_SQL[column.type] for column in fact.columns)
+        keys = "".join(", md5('k' || i)" for _ in fact.keys)
+        for table, columns, row in ((fact.silver_model, silver, values), (fact.name, gold, values + keys)):
+            connection.execute(gold_checks.build("CREATE TABLE $table ($columns)", table=gold_checks.ident(table), columns=columns))
+            connection.execute(gold_checks.build("INSERT INTO $table SELECT $row FROM range(3) AS r(i)", table=gold_checks.ident(table), row=row))
+    if plant is not None:
+        plant(connection)
+    connection.close()
+    with mock.patch.object(gold_checks, "load_contract", lambda: replace(contract, facts=facts)):
+        return dict(reconcile_module().reconcile(path))
+
+
+def reconcile_catches_what_the_dbt_equality_tests_caught(work: Path) -> Check:
+    """The five dbt equality tests of gold against silver were removed because gold reconcile compares the same rows over the same columns, as a multiset.
+    A planted content difference, a duplicated row and a missing row in one fact each still fail the reconcile; equal content passes."""
+    equal = equality_build(work / "equal.duckdb")
+    changed = equality_build(
+        work / "changed.duckdb", lambda c: c.execute("UPDATE fct_hcahps_window SET hcahps_answer_percent = 'changed' WHERE window_start = DATE '2026-01-02'")
+    )
+    duplicated = equality_build(work / "duplicated.duckdb", lambda c: c.execute("INSERT INTO fct_hsa_zip_cases SELECT * FROM fct_hsa_zip_cases LIMIT 1"))
+    missing = equality_build(work / "missing.duckdb", lambda c: c.execute("DELETE FROM fct_hhs_capacity_week WHERE source_row_number = 2"))
+    MEASURED["reconcile_planted"] = {"equal": equal, "changed": changed, "duplicated": duplicated, "missing": missing}
+
+    def problems(result: dict[str, Any]) -> list[str]:
+        return [item for items in result["problems"].values() for item in items]
+
+    return {
+        "equal content of the five facts reconciles with no problem": equal["facts"] == 5 and problems(equal) == [],
+        "a changed value in one fact is a content problem of that fact only": [item.split(":")[0] for item in problems(changed)] == ["fct_hcahps_window"]
+        and bool(changed["problems"]["reconcile_content"]),
+        "a duplicated row (set-equal, so dbt_utils.equality passed it) fails the rows and the content": any(
+            item.startswith("fct_hsa_zip_cases") for item in duplicated["problems"]["reconcile_rows"]
+        )
+        and any(item.startswith("fct_hsa_zip_cases") for item in duplicated["problems"]["reconcile_content"]),
+        "a missing row fails the rows and the content": any(item.startswith("fct_hhs_capacity_week") for item in missing["problems"]["reconcile_rows"])
+        and any(item.startswith("fct_hhs_capacity_week") for item in missing["problems"]["reconcile_content"]),
+    }
+
+
 CASES: dict[str, Callable[[Path], Check | None]] = {
     "scans_of_unchanged_tables": scans_of_unchanged_tables,
     "planted_mismatch_is_caught": planted_mismatch_is_caught,
@@ -1133,6 +1211,7 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "maintenance_leaves_timing_lines": maintenance_leaves_timing_lines,
     "maintenance_still_rechecks_before_each_expiry": maintenance_still_rechecks_before_each_expiry,
     "maintenance_names_the_step_that_failed": maintenance_names_the_step_that_failed,
+    "reconcile_catches_what_the_dbt_equality_tests_caught": reconcile_catches_what_the_dbt_equality_tests_caught,
 }
 
 

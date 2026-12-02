@@ -1399,15 +1399,6 @@ models:
         meta:
           additivity: additive
     data_tests:
-      - dbt_utils.equality:
-          name: fct_hhs_capacity_week_values_equal_silver
-          arguments:
-            compare_model: ref('int_hhs_capacity_weeks')
-            exclude_columns:
-              - hospital_sk
-              - release_sk
-              - state_sk
-              - zip_sk
       - dbt_utils.expression_is_true:
           name: fct_hhs_capacity_week_keys_follow_natural_keys
           arguments:

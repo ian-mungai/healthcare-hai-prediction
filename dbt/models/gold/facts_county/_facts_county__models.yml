@@ -387,29 +387,6 @@ models:
         meta:
           additivity: additive
     data_tests:
-      - dbt_utils.equality:
-          name: equal_content_fct_hsa_zip_cases
-          arguments:
-            compare_model: ref('int_hsa_zip_cases')
-            compare_columns:
-              - member_sha256
-              - source_row_number
-              - data_year
-              - period_start
-              - period_end
-              - ccn_published
-              - zip_published
-              - zip_code
-              - total_cases
-              - total_days_of_care
-              - total_charges
-              - hsa_row_key
-              - is_ccn_shape_valid
-              - is_zip_suppressed
-              - is_zip_missing
-              - is_cases_suppressed
-              - is_days_suppressed
-              - is_charges_suppressed
       - dbt_utils.expression_is_true:
           name: keys_follow_natural_keys_fct_hsa_zip_cases
           arguments:

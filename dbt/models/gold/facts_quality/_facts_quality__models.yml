@@ -280,24 +280,6 @@ models:
               release_sk not in (select release_sk from {{ ref('dim_release') }}) or release_sk = case when md5(cast(member_sha256 as
               varchar)) in (select release_sk from {{ ref('dim_release') }}) then md5(cast(member_sha256 as varchar)) else
               md5('<unknown>') end
-      - dbt_utils.equality:
-          name: fct_hai_hospital_window_equals_silver
-          arguments:
-            compare_model: ref('int_hai_hospital_windows')
-            compare_columns:
-              - entity_id
-              - measure_id
-              - window_start
-              - window_end
-              - measure_name
-              - score
-              - footnote
-              - compared_to_national
-              - member_sha256
-              - object_key
-              - release_date
-              - release_file_count
-              - window_key
       - dbt_utils.expression_is_true:
           name: fct_hai_hospital_window_source_dates_typed
           arguments:
@@ -543,34 +525,6 @@ models:
               release_sk not in (select release_sk from {{ ref('dim_release') }}) or release_sk = case when md5(cast(member_sha256 as
               varchar)) in (select release_sk from {{ ref('dim_release') }}) then md5(cast(member_sha256 as varchar)) else
               md5('<unknown>') end
-      - dbt_utils.equality:
-          name: fct_hcahps_window_equals_silver
-          arguments:
-            compare_model: ref('int_cc_hcahps_windows')
-            compare_columns:
-              - entity_id
-              - measure_id
-              - window_start
-              - window_end
-              - measure_name
-              - hcahps_answer_description
-              - hcahps_answer_percent
-              - hcahps_answer_percent_footnote
-              - hcahps_linear_mean_value
-              - patient_survey_star_rating
-              - patient_survey_star_rating_footnote
-              - number_of_completed_surveys
-              - number_of_completed_surveys_footnote
-              - survey_response_rate_percent
-              - survey_response_rate_percent_footnote
-              - member_sha256
-              - object_key
-              - release_date
-              - release_file_count
-              - window_key
-              - hcahps_answer_percent_number
-              - number_of_completed_surveys_number
-              - survey_response_rate_percent_number
       - dbt_utils.expression_is_true:
           name: fct_hcahps_window_source_dates_typed
           arguments:
@@ -794,26 +748,6 @@ models:
               release_sk not in (select release_sk from {{ ref('dim_release') }}) or release_sk = case when md5(cast(member_sha256 as
               varchar)) in (select release_sk from {{ ref('dim_release') }}) then md5(cast(member_sha256 as varchar)) else
               md5('<unknown>') end
-      - dbt_utils.equality:
-          name: fct_timely_effective_care_window_equals_silver
-          arguments:
-            compare_model: ref('int_cc_timely_effective_windows')
-            compare_columns:
-              - entity_id
-              - measure_id
-              - window_start
-              - window_end
-              - measure_name
-              - condition
-              - score
-              - sample
-              - footnote
-              - member_sha256
-              - object_key
-              - release_date
-              - release_file_count
-              - window_key
-              - score_number
       - dbt_utils.expression_is_true:
           name: fct_timely_effective_care_window_source_dates_typed
           arguments:
