@@ -975,9 +975,109 @@ def test_a_429_reply_on_the_direct_path_writes_the_timed_hold_when_the_reply_arr
 
 def test_the_byte_point_check_is_installed_for_a_run_and_removed_after_it(tmp_path: Path) -> None:
     connection = transport.PublicHTTPSConnection
-    before = {name: connection.__dict__.get(name) for name in ("putrequest", "send")}
-    inherited = {name: getattr(connection, name) for name in before}
+    names = ("putrequest", "send", "response_class")
+    before = {name: connection.__dict__.get(name) for name in names}
+    inherited = {name: getattr(connection, name) for name in names}
     with capture_mode.observing(capture_mode.Observer(1000)):
-        check(connection.send is not inherited["send"] and connection.putrequest is not inherited["putrequest"], "the check is in place during the run")
-    check({name: connection.__dict__.get(name) for name in before} == before, "the connection class has its own functions back after the run")
-    check(all(getattr(connection, name) is inherited[name] for name in before), "and it sends as before")
+        check(all(getattr(connection, name) is not inherited[name] for name in names), "the checks are in place during the run")
+    check({name: connection.__dict__.get(name) for name in names} == before, "the connection class has its own attributes back after the run")
+    check(all(getattr(connection, name) is inherited[name] for name in names), "and it sends and reads replies as before")
+
+
+def limit_noticing_run(tmp_path: Path) -> tuple[capture_mode.Observer, lane_shared.Holds]:
+    holds = lane_shared.Holds(tmp_path / "holds", "mmd_1")
+    run = capture_mode.CaptureRun(Path("q"), Path("s"), "raw/", "ingestion_0a1b2c3d", None, tmp_path / "scratch", "c" * 64, "b" * 64, holds=holds)
+    observer = capture_mode.Observer(1000, None, holds)
+    observer.source = "MMD"
+    observer.on_429 = lambda response: capture_mode.rate_limit_of(run, capture_mode.rate_limit.from_response(response), "MMD")
+    return observer, holds
+
+
+def connection_whose_close_lets_a_peer_ask(tmp_path: Path, answers: list[str]) -> Any:
+    """A real connection whose reply is HTTP 429 that closes the connection (``Connection: close``). While it closes, a peer sub-lane makes its final check."""
+    peer = capture_mode.Observer(1000, None, lane_shared.Holds(tmp_path / "holds", "mmd_2"))
+    peer.source = "MMD"
+
+    class Closing(FakeSocket):
+        def makefile(self, *_arguments: Any, **_options: Any) -> io.BytesIO:
+            return io.BytesIO(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+
+    class Connection(transport.PublicHTTPSConnection):
+        def connect(self) -> None:
+            self.sock = cast(Any, Closing())
+
+        def close(self) -> None:
+            try:
+                peer.admit()
+            except capture_mode.SourceHeld:
+                answers.append("refused")
+            else:
+                answers.append("admitted")
+            super().close()
+
+    return Connection
+
+
+def test_a_peer_that_checks_while_the_429_connection_closes_is_refused_on_the_direct_path(tmp_path: Path) -> None:
+    answers: list[str] = []
+    observer, _holds = limit_noticing_run(tmp_path)
+    connection_class = connection_whose_close_lets_a_peer_ask(tmp_path, answers)
+    with capture_mode.observing(observer):
+        connection = capture_mode.observed_connection(observer, lambda netloc, timeout: connection_class(netloc, timeout=timeout))(CMS_HOST, 5)
+        connection.request("GET", "/x")
+        connection.getresponse()
+        connection.close()
+    check(answers and answers[0] == "refused", f"the peer's check while the connection closed: {answers}")
+
+
+def test_a_peer_that_checks_while_the_429_connection_closes_is_refused_on_the_urllib_path(tmp_path: Path) -> None:
+    answers: list[str] = []
+    observer, _holds = limit_noticing_run(tmp_path)
+    connection_class = connection_whose_close_lets_a_peer_ask(tmp_path, answers)
+
+    class Publisher(urllib.request.HTTPSHandler):
+        def https_open(self, request: Any) -> Any:
+            return self.do_open(connection_class, request)
+
+    opener = urllib.request.build_opener(*capture_mode.CountingTransport(transport.ReviewedTransport(Publisher()), observer).handlers)
+    with capture_mode.observing(observer), pytest.raises(urllib.error.HTTPError):
+        opener.open(urllib.request.Request(f"https://{CMS_HOST}/unit.csv"), timeout=5)
+    check(answers and answers[0] == "refused", f"the peer's check while the connection closed: {answers}")
+
+
+HOLD_WRITE_FAILS = """
+from scripts.acquisition import lane_shared
+from scripts.acquisition.tests import lane_stand_ins as rig
+
+original_make = lane_shared.Holds.make
+failures = []
+
+def failing_make(self, *arguments, **options):
+    if rig.lane_name() == "mmd_1" and len(failures) < FAILURES:
+        failures.append(1)
+        raise OSError("synthetic hold write failure")
+    return original_make(self, *arguments, **options)
+
+lane_shared.Holds.make = failing_make
+"""
+
+
+@pytest.mark.parametrize("failures", [99, 1], ids=["every_write_fails", "first_write_fails"])
+def test_a_429_ends_its_unit_by_itself_when_the_hold_cannot_be_written_and_the_retry_would_succeed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    """Retry-After 1, then the file. The hold write fails, so no file stops the retry: the lane's own note of the 429 must. The unit ends limited, the cooldown
+    record is stored and the failed write surfaces as the lane's failure."""
+    lanes = LaneHost(tmp_path, monkeypatch, [(f"mmd_{number}.csv", "MMD") for number in range(1, 7)])
+    lanes.settings(host_slots={})
+    lanes.plant(rate_limit_once_url=lanes.url("mmd_1.csv"))
+    add_to_the_lane_site(HOLD_WRITE_FAILS.replace("FAILURES", str(failures)))
+    with pytest.raises(publisher_lanes.LanesEnded, match="mmd_1"):
+        lanes.job()
+    asked = [item["url"].rsplit("/", 1)[-1] for item in lanes.asked() if item["lane"] == "mmd_1"]
+    check(asked == ["mmd_1.csv"], f"the limited unit was not asked again and mmd_1 went no further: {asked}")
+    check(len(lanes.keys("raw/ingestion_cooldowns/MMD/")) == 1, "the cooldown record is stored")
+    failed = lanes.run_record()
+    check([item["lane"] for item in failed["failed_lanes"]] == ["mmd_1"], f"the failed write surfaces as the lane's failure: {failed['failed_lanes']}")
+    check(lanes.snapshots("mmd_1.csv")[0] not in snapshots_of(failed["units"]["completed"]), "the limited unit did not complete")
+    EVIDENCE["cases"][f"429_when_the_hold_write_fails_{failures}"] = {"mmd_1_asked": asked}

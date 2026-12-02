@@ -119,12 +119,21 @@ class RateLimit(ContractFailure):
     """The publisher rate-limited a unit. The reason is the fixed code ``http_429``, which pauses the source. The delay is the publisher's Retry-After in
     whole seconds (``form`` says how it was named, or ``default``), and the run stores it as the source's cooldown."""
 
-    def __init__(self, retry_after_seconds: int, form: str = "seconds", observed: datetime | None = None, until: datetime | None = None) -> None:
+    def __init__(
+        self,
+        retry_after_seconds: int,
+        form: str = "seconds",
+        observed: datetime | None = None,
+        until: datetime | None = None,
+        hold_error: OSError | None = None,
+    ) -> None:
         super().__init__("http_429")
         self.retry_after_seconds = retry_after_seconds
         self.form = form
         # When the 429 was classified and the resume time that follows from it. The hold of a split source and the stored cooldown record both use this time.
         self.observed, self.until = observed, until
+        # The failure of the write of the shared hold at the moment of the 429, which the capture loop raises after it saved the cooldown.
+        self.hold_error = hold_error
 
 
 class SourceHeld(ContractFailure):
@@ -177,9 +186,9 @@ class Observer:
         self.requests += 1
 
     def admit(self, counted: bool = False) -> None:
-        """Refuse the request that is about to be sent when a hold of this unit's source exists, a peer's or the one this process made for its own 429. The
-        request is not counted (COUNTED says that it already was) and keeps no slot."""
-        if self.holds is not None and self.source is not None and self.holds.find(self.source) is not None:
+        """Refuse the request that is about to be sent when this unit's own reply was a 429 (which needs no file: the write of the hold can fail) or a hold of
+        its source exists, a peer's or the one this process made. The request is not counted (COUNTED says that it already was) and keeps no slot."""
+        if self.source is not None and (self.limited is not None or (self.holds is not None and self.holds.find(self.source) is not None)):
             self.refused = True
             if counted and self.requests:
                 self.requests -= 1
@@ -324,16 +333,6 @@ def observed_connection(observer: Observer, original: Callable[..., Any]) -> Cal
             observer.sent()
             return send(*arguments, **options)
 
-        answer = getattr(connection, "getresponse", None)
-        if answer is not None:
-
-            def getresponse(*arguments: Any, **options: Any) -> Any:
-                response = answer(*arguments, **options)
-                observer.note(response)
-                return response
-
-            connection.getresponse = getresponse
-
         def closing() -> None:
             try:
                 if close is not None:
@@ -369,8 +368,16 @@ def admitting_requests(observer: Observer) -> Callable[[], None]:
     request has sent nothing, and the observer takes its count and its slot back. Returns the function that restores the class. Only this class is touched, so
     the storage client's own connections are never held by a source's hold."""
     connection = transport.PublicHTTPSConnection
-    saved = {name: connection.__dict__.get(name) for name in ("putrequest", "send")}
-    putrequest, send = connection.putrequest, connection.send
+    saved = {name: connection.__dict__.get(name) for name in ("putrequest", "send", "response_class")}
+    putrequest, send, response_class = connection.putrequest, connection.send, connection.response_class
+
+    def begin(self: Any) -> None:
+        response_class.begin(self)
+        # The status and headers are parsed and the connection is not yet closed (``getresponse`` closes it after this when the reply says so), so a 429
+        # holds the source before any cleanup that a peer's last check could run in.
+        observer.note(self)
+
+    Noticing = type("Noticing", (response_class,), {"begin": begin})
 
     def new_request(self: Any, *arguments: Any, **options: Any) -> Any:
         self.hai_first_bytes_pending = True
@@ -388,7 +395,7 @@ def admitting_requests(observer: Observer) -> Callable[[], None]:
                 raise
         return send(self, data)
 
-    for name, function in {"putrequest": new_request, "send": first_bytes}.items():
+    for name, function in {"putrequest": new_request, "send": first_bytes, "response_class": Noticing}.items():
         setattr(connection, name, function)
 
     def restore() -> None:
@@ -598,15 +605,18 @@ def rate_limit_of(run: CaptureRun, limited: rate_limit.RateLimited, source: str)
     """The pausing failure of a typed 429: the publisher's Retry-After header normalized to whole seconds against the run's clock, or the stated default.
 
     This is where a 429 is classified, before the unit's cleanup and before any cooldown record is written, so the other sub-lanes of a split source are held
-    here, with the resume time that the cooldown record will carry. A hold that cannot be written is left to the cooldown save, which writes it again and
-    raises."""
+    here, with the resume time that the cooldown record will carry. A hold that cannot be written is not hidden: the failure travels with the limit, the
+    capture loop saves the cooldown and then raises it, and the observer stops the unit's own requests without the file."""
     observed = run.clock()
     seconds, form = source_cooldown.retry_after_seconds(limited.retry_after, observed)
     until = source_cooldown.resume_time(observed, seconds)
+    failure: OSError | None = None
     if run.holds is not None:
-        with suppress(OSError):
+        try:
             run.holds.make(source, source_cooldown.REASON, until.isoformat())
-    return RateLimit(seconds, form, observed, until)
+        except OSError as error:
+            failure = error
+    return RateLimit(seconds, form, observed, until, failure)
 
 
 def adapt_bls(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: Any) -> Path:
@@ -1522,9 +1532,16 @@ def save_cooldown(run: CaptureRun, source: str, seconds: int, form: str, observe
     save is pending or after it failed. A 429 that was classified by ``rate_limit_of`` brings its own time, which the hold and the record share."""
     observed = observed or run.clock()
     until = until or source_cooldown.resume_time(observed, seconds)
+    held: OSError | None = None
     if run.holds is not None:
-        run.holds.make(source, source_cooldown.REASON, until.isoformat())
+        try:
+            run.holds.make(source, source_cooldown.REASON, until.isoformat())
+        except OSError as error:
+            held = error
+    # The record is stored even when the hold cannot be written, so a later run still waits; the failed write is raised after it.
     put_once(run, source_cooldown.key(run.root, source, until, run.run_id), source_cooldown.body(source, run.run_id, observed, seconds, form, until))
+    if held is not None:
+        raise held
     return until
 
 
@@ -1916,6 +1933,9 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 cooling[source] = save_cooldown(
                     run, source, seconds, form, limited.observed if limited else None, limited.until if limited else None
                 ).isoformat()
+                if limited is not None and limited.hold_error is not None:
+                    # The peers were not held when the 429 arrived: the lane fails here, named, and goes no further.
+                    raise limited.hold_error
             if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and (first or result.reason in PAUSING):
                 pause(source, str(result.reason))
             if journal.faults != started_with:
