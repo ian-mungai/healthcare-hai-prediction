@@ -4,6 +4,7 @@
 -- enter under them (failure modes 508 to 510). The gold window facts already carry the reviewed measure ID: a reviewed renamed ID
 -- enters under the exact ID only where the hospital and window have no exact-ID row, and the published ID stays in
 -- published_measure_id (failure modes 629 and 630, applied in silver by validation_aliased_windows).
+{{ config(materialized='table') }}
 
 with
 

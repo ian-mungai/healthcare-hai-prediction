@@ -3,6 +3,7 @@
 -- flags. A part from a release after the last 2015-baseline review is held and counted, never used; a part held in staging
 -- is counted too, and the alignment status says which. Each part keeps its footnote. No value is derived (alignment step
 -- AL1, failure modes 549 to 563, plans/alignment_20261008/failure_modes_al1.md and gap_review_al1.md).
+{{ config(materialized='table') }}
 
 with
 

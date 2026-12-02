@@ -2,6 +2,7 @@
 -- the recipe's rule (value, code, ratio, per_day or ratio_per_day_denominator); a zero or missing denominator gives null,
 -- never infinity (failure modes 339 and 340). The value is also null when the control's denominator is not above the recipe's floor or the value
 -- lies outside the recipe's domain, and domain_status says which. Staging a measure does not make it a predictor.
+{{ config(materialized='table') }}
 
 with
 

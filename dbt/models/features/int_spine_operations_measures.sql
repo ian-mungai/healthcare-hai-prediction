@@ -3,6 +3,7 @@
 -- release and the change-of-ownership events before the window start, each as the registry's exact field defines it,
 -- with its age in months and an alignment status (alignment step AL3b, failure modes 587 to 596,
 -- plans/alignment_20261008/failure_modes_al3b.md).
+{{ config(materialized='table') }}
 
 with
 

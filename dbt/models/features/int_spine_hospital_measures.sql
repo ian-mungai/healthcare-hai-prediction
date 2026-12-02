@@ -2,6 +2,7 @@
 -- Medicare inpatient summaries and the occupational-mix survey), by measure_source and field: the latest period that ends before
 -- the HAI window starts, its age in months and an alignment status. Several values for one period are held, never chosen
 -- (alignment step AL3a, failure modes 576 to 586, plans/alignment_20261008/failure_modes_al3a.md).
+{{ config(materialized='table') }}
 
 with
 

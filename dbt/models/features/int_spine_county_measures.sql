@@ -4,6 +4,7 @@
 -- release; only all-state PLACES measure-years count; WONDER 2018 to 2020 come from the single-race database. Connecticut
 -- hospitals match a source on their old county or their planning region (alignment step AL4a, failure modes 604 to 611 and
 -- 631 to 633, plans/alignment_20261008/failure_modes_al4.md and failure_modes_fill.md).
+{{ config(materialized='table') }}
 
 with
 

@@ -3,6 +3,7 @@
 -- Information release dated before the start, with its age in months and an alignment status. Values stay as published;
 -- C141's spellings and C167's texts map to one category each. No limit on age and no eligibility choice (alignment step AL2, failure modes
 -- 564 to 575, plans/alignment_20261008/failure_modes_al2.md).
+{{ config(materialized='table') }}
 
 with
 

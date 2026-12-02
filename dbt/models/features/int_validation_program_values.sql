@@ -1,6 +1,7 @@
 -- One row per HAC Reduction or VBP registry control, field, hospital and program fiscal year: the published value of
 -- exactly the field validation_measures names, and a number only when it is a plain number; tokens and the reviewed odd
 -- value stay text. C288.payment_adjustment has no field and no rows (failure modes 518 to 520).
+{{ config(materialized='table') }}
 
 with
 

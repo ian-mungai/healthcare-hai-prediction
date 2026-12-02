@@ -1,6 +1,7 @@
 -- One row per registry measure control of families S14 to S16, hospital and measurement window: the published value of
 -- exactly the measure ID and column the registry names, its footnote, and a number only when the value is a plain number
 -- (failure modes 323 to 327).
+{{ config(materialized='table') }}
 
 with
 

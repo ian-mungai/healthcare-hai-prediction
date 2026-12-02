@@ -2,6 +2,7 @@
 -- or planning region (HUD, the latest quarter that ends before the start) and the hospital's service-area ZIPs and cases
 -- (the latest data year before the window, suppressed rows left out). Linkage only, never a predictor (alignment step
 -- AL4b, failure mode 638, plans/alignment_20261008/failure_modes_al4.md).
+{{ config(materialized='table') }}
 
 with
 

@@ -60,6 +60,7 @@ DEFAULT_PHASE_SECONDS = 4 * 3600  # the time to the deadline when no driver sets
 DEADLINE_VARIABLE = "HAI_PHASE_DEADLINE_EPOCH"  # set by scripts.lakehouse.layer_run: the time (epoch seconds) by which this phase must end
 DBT_CODE = "import sys; from dbt.cli.main import dbtRunner; sys.exit(0 if dbtRunner().invoke(sys.argv[1:]).success else 1)"
 INPUTS_TABLE = "feature_build_inputs"
+SLOWEST_NODES = 25  # the nodes the build logs after its dbt run, slowest first
 DOMAIN_COUNT_KEYS = ("measure_control", "fiscal_year", "rows_evaluated", "rows_out_of_domain", "rows_bad_denominator")
 DOMAIN_COUNTS_SQL = (
     "select measure_control, fiscal_year, rows_evaluated, rows_out_of_domain, rows_bad_denominator from int_cost_report_domain_checks "
@@ -244,6 +245,20 @@ def check_results(work: Path, root: Path, left_out: frozenset[str] = frozenset()
     return str(results["metadata"]["invocation_id"]), rows
 
 
+def log_slowest_nodes(work: Path) -> None:
+    """Print the slowest nodes of the dbt build in ``work`` as one stdout line, ``event=slowest_nodes {json}``, for the task log: the node count, the total
+    execution seconds and the ``SLOWEST_NODES`` slowest nodes (name and seconds, slowest first). Node names only, never a row value."""
+    results, _ = read_record(work, "target/run_results.json")
+    timed = sorted(((str(item["unique_id"]).split(".")[2], round(float(item["execution_time"]), 3)) for item in results["results"]), key=lambda item: -item[1])
+    record = {
+        "nodes": len(timed),
+        "seconds": round(sum(seconds for _, seconds in timed), 1),
+        "slowest": [{"node": n, "seconds": t} for n, t in timed[:SLOWEST_NODES]],
+    }
+    sys.stdout.write("event=slowest_nodes " + json.dumps(record, sort_keys=True) + "\n")
+    sys.stdout.flush()
+
+
 def materialize(
     source: Path,
     destination: Path,
@@ -354,6 +369,7 @@ def build_set(args: argparse.Namespace) -> dict[str, Any]:
     profile = write_profile(work / "profiles", full, locked=True)
     run_dbt(["build", "--select", table, *columns.dbt_arguments(project, profile, work / "build")], root, f"build {table}", budget.seconds("build"))
     invocation, rows = check_set_results(work / "build", table)
+    log_slowest_nodes(work / "build")
     set_hash = feature_schema.set_schema_sha256(args.feature_set, root, schema)
     snapshot_set = json.dumps(pin["snapshot_set"], sort_keys=True)
     inputs = [args.run, args.feature_set, pin["source_run_id"], snapshot_set, hashlib.sha256(snapshot_set.encode()).hexdigest(), args.source_sha256, set_hash]
@@ -437,6 +453,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         budget.seconds("build"),
     )
     invocation, rows = check_results(work / "build", root, left_out)
+    log_slowest_nodes(work / "build")
     schema_sha = feature_schema.schema_sha256(root)
     controls_sha = hashlib.sha256((project / "seeds/features/frozen_hai_outcome_controls.csv").read_bytes()).hexdigest()
     materialize(stage, folder / "staging.partial.duckdb", published_tables(root), gold_pin, args.run, args.source_sha256, schema_sha, controls_sha, rows)

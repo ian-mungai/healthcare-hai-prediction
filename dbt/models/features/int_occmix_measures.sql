@@ -1,4 +1,5 @@
 -- Every occupational-mix control of the recipe stays visible. C043 has no occupational-mix value because paid hours are not bedside worked hours.
+{{ config(materialized='table') }}
 
 with
 

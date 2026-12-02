@@ -1,6 +1,7 @@
 -- One row per impact-file release, hospital and registry measure field of source CMS_IPPS whose value is published, by
 -- the impact recipe: value, code or ratio (field / denominator field; a zero or missing denominator gives null)
 -- (failure mode 353). Staging a measure does not make it a predictor.
+{{ config(materialized='table') }}
 
 with
 

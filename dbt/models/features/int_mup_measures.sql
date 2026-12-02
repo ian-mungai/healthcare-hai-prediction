@@ -2,6 +2,7 @@
 -- CMS_MEDICARE_PROVIDER whose value or numerator is published, by the Medicare inpatient recipe: value, ratio (a null or zero
 -- denominator gives null) or drg_share (published DRG discharges over the provider total; cells under 11 discharges are
 -- not published). Held and closed controls give no rows (failure modes 357 and 360 to 363).
+{{ config(materialized='table') }}
 
 with
 

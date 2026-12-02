@@ -50,7 +50,7 @@ from typing import Any
 from unittest import mock
 
 from scripts.features import feature_schema as schema_module
-from scripts.features import features_input, features_publish, features_publish_cases, rebuild_cases
+from scripts.features import features_input, features_publish, features_publish_cases, materialize_cases, rebuild_cases
 from scripts.lakehouse import feature_columns as columns
 from scripts.lakehouse import gold_publish, publish_case_report
 from scripts.lakehouse.gold_publish_record import PublishError
@@ -2251,6 +2251,7 @@ class LocalBuild:
             manifest.update({"run_id": run, "pins_sha256": hashlib.sha256(text.encode()).hexdigest()})
             (folder / "gold_input/manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         result = self.build(folder, run)
+        (folder / "build_stdout.txt").write_text(result.stdout)
         if result.returncode != 0:
             raise RuntimeError(f"features build exited {result.returncode}: {(result.stdout + result.stderr)[-600:]}")
         return folder
@@ -2560,6 +2561,7 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     if not staging.is_file():
         report.case("E01", "H5", "the build wrote staging.duckdb", False)
         return
+    materialize_cases.run(report, first)
     task_environment_case(report, build, base, first)
     base_selection_case(report, build, base, first)
     from scripts.features.cost_report_domain_cases import built_domains

@@ -3,6 +3,7 @@
 -- (rebuilt from the designation and withdrawal dates) and RUCA codes for the hospital ZIP; the HUD and service-area
 -- linkage is in int_spine_linkage. Counties come from the filled spine; Connecticut matches on its old county or its
 -- planning region (alignment step AL4b, failure modes 604 to 611 and 634 to 637, plans/alignment_20261008/failure_modes_al4.md).
+{{ config(materialized='table') }}
 
 with
 

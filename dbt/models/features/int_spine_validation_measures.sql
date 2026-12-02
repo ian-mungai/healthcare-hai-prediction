@@ -3,6 +3,7 @@
 -- compared with it, never used to predict it. Kept apart from every predictor table (alignment step AL5, failure modes
 -- 597 to 603, plans/alignment_20261008/failure_modes_al5.md).
 -- PSI-90 and PSI-13 instead use the latest period ending strictly before the window start.
+{{ config(materialized='table') }}
 
 with
 
