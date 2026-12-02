@@ -16,6 +16,9 @@ The check covers the databases that the environment names. The server options mu
 Only PostgreSQL addresses (``postgresql`` and ``postgresql+<driver>``) are checked, the ones every launch path uses. Any other scheme, SQLite included,
 is refused by name before any connection, so the check never opens or creates a file database. PostgreSQL is read through SQLAlchemy.
 
+An address can carry the database password, so no message repeats it: a scheme is named only when the address starts with one, a malformed address gets
+a message that repeats nothing of it, and a read error is reported by its type, because a driver error can repeat the address.
+
 An empty database has no tables and no version row. The server creates the head schema there, which migrates no data, so the check lets that start pass.
 A database with tables and no version row is refused.
 """
@@ -34,6 +37,7 @@ TRACKING = ("tracking", "MLFLOW_BACKEND_STORE_URI", "alembic_version")
 AUTH = ("auth", "MLFLOW_AUTH_DATABASE_URI", "alembic_version_auth")
 REGISTRY = "MLFLOW_REGISTRY_STORE_URI"
 OWN_OPTIONS = ("--backend-store-uri", "--registry-store-uri")
+SCHEME = re.compile(r"^([a-z][a-z0-9+.-]*)://")
 POSTGRESQL = re.compile(r"postgresql(\+[a-z0-9_]+)?")
 UPGRADE_STEP = (
     "Upgrade it first with the planned step: back the database up, run mlflow db upgrade on a staging clone, then on the database, with the server stopped."
@@ -52,10 +56,13 @@ class SchemaRefused(Exception):
 
 
 def refuse_scheme(name: str, url: str) -> None:
-    """Raise ``SchemaRefused`` unless the address is PostgreSQL. Nothing is opened: an address of another database is refused by its scheme."""
-    scheme, separator, _ = url.partition("://")
-    if not separator:
-        raise SchemaRefused(f"the {name} database address has no scheme. The check reads only postgresql and postgresql+<driver> addresses")
+    """Raise ``SchemaRefused`` unless the address is PostgreSQL. Nothing is opened, and only a scheme at the start of the address is ever repeated."""
+    found = SCHEME.match(url)
+    if found is None:
+        raise SchemaRefused(
+            f"the {name} database address has no scheme at its start and is not repeated. The check reads only postgresql and postgresql+<driver> addresses"
+        )
+    scheme = found.group(1)
     if not POSTGRESQL.fullmatch(scheme):
         raise SchemaRefused(f"the {name} database address has the scheme {scheme}. The check reads only postgresql and postgresql+<driver> addresses")
 
@@ -113,7 +120,13 @@ def check(environ: Mapping[str, str], read: Reader = read_database, head: Head =
         url = environ.get(variable, "")
         if not url:
             continue
-        revision, tables = read(url, table)
+        try:
+            revision, tables = read(url, table)
+        except SchemaRefused:
+            raise
+        except Exception as error:
+            # The error text is left out: a driver or URL error can repeat the address and its password.
+            raise SchemaRefused(f"the {name} database could not be read ({type(error).__name__}). The address and the error text are not repeated") from None
         if not tables:
             continue
         expected = head(name)

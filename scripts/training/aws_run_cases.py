@@ -993,11 +993,18 @@ ADDRESSES = {
 }
 
 
-def address_run(work: Path, variable: str, url: str, wrapper: bool, folder: Path | None = None) -> dict[str, Any]:
+def address_run(
+    work: Path,
+    variable: str,
+    url: str,
+    wrapper: bool,
+    folder: Path | None = None,
+    reader: Callable[[str, str], tuple[str | None, frozenset[str]]] | None = None,
+) -> dict[str, Any]:
     """Start through the production reader (no injected reader) with one database address replaced, from inside ``work``.
 
     ``wrapper`` starts through ``schema_check.main`` (compose), otherwise through ``start_server.main`` (ECS). The result lists every file under
-    ``work`` before and after, so a database file that the check creates shows.
+    ``work`` before and after, so a database file that the check creates shows. ``reader`` replaces the production reader; ``error`` holds stdout and stderr.
     """
     work.mkdir(parents=True)
     scripts = folder or START.parent
@@ -1019,18 +1026,48 @@ def address_run(work: Path, variable: str, url: str, wrapper: bool, folder: Path
         return sorted(str(entry.relative_to(work)) for entry in work.rglob("*"))
 
     before = listing()
-    with contextlib.chdir(work), contextlib.redirect_stderr(error):
+    seams: dict[str, Any] = {"head": head} if reader is None else {"head": head, "read": reader}
+    with contextlib.chdir(work), contextlib.redirect_stderr(error), contextlib.redirect_stdout(error):
         try:
             if wrapper:
                 schema = load_module("schema_check", scripts / "schema_check.py")
-                code = int(schema.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), head=head))
+                code = int(schema.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), **seams))
             else:
                 start = load_module("start_server", scripts / "start_server.py")
-                checked = functools.partial(start.schema_check, head=head)
+                checked = functools.partial(start.schema_check, **seams)
                 code = int(start.main(["--port", "5100"], environ, lambda arguments: launched.append(list(arguments)), work, checked))
         except Exception as raised:
             error.write(f"raised {type(raised).__name__}: {raised}")
     return {"code": code, "error": error.getvalue(), "launched": launched, "before": before, "after": listing()}
+
+
+LEAK_MARK = "Zq7"
+LEAKS = {
+    "reviewer_shape": "postgresql+psycopg2:/user:Zq7one@h/db?x=mysql://u:Zq7two@h",
+    "password_with_a_scheme_mark": "mysql://user:Zq7a://b@h/db",
+    "no_scheme_password_with_a_scheme_mark": "user:Zq7c://d@h/db",
+    "no_scheme_with_a_password": "user:Zq7e@h/db",
+    "space_before_the_scheme": " postgresql+psycopg2://user:Zq7f@h/db",
+}
+
+
+def failing_reader(url: str, version_table: str) -> tuple[str | None, frozenset[str]]:
+    """A reader whose connection error repeats the address, as a driver error can."""
+    raise RuntimeError(f"could not connect to {url}")
+
+
+def leak_problems(result: dict[str, Any], wanted: str) -> list[str]:
+    """What is wrong with a refused start over an address that carries a password: it must be refused and nothing of the password may be printed."""
+    problems = []
+    if result["code"] != 1 or result["launched"]:
+        problems.append(f"the start was not refused: code {result['code']}, launches {result['launched']}")
+    if LEAK_MARK in result["error"]:
+        problems.append("the password was printed")
+    if wanted not in result["error"]:
+        problems.append(f"the message does not say {wanted!r}")
+    if result["before"] != result["after"]:
+        problems.append("the check created a file")
+    return problems
 
 
 def address_problems(result: dict[str, Any], wanted: str) -> list[str]:
@@ -1071,14 +1108,19 @@ def current_problems(result: dict[str, Any]) -> list[str]:
     return problems
 
 
+class PlantNotApplicable(ValueError):
+    """The planted edit's target is not in this source, so the plant tests nothing here: it is reported as not applicable, never as a detection."""
+
+
 def schema_copy(work: Path, edits: Sequence[tuple[str, str, str]]) -> Path:
-    """A copy of the two scripts with each ``(file, old, new)`` text edit applied; an edit that matches nothing is an error."""
+    """A copy of the two scripts with each ``(file, old, new)`` text edit applied; an edit that matches nothing raises ``PlantNotApplicable``."""
     work.mkdir(parents=True)
     for source in (START, SCHEMA):
         shutil.copy2(source, work / source.name)
     for name, old, new in edits:
         text = (work / name).read_text()
-        require(old in text, f"the planted edit has nothing to change in {name}: {old!r}")
+        if old not in text:
+            raise PlantNotApplicable(f"not applicable: the planted edit target is absent in {name}: {old!r}")
         (work / name).write_text(text.replace(old, new, 1))
     return work
 
@@ -1240,6 +1282,36 @@ def schema_cases(cases: Any, folder: Path) -> None:
         address_case(name, "MLFLOW_AUTH_DATABASE_URI", True)
     cases.check("mlflow_schema_same_registry_address_in_the_environment_starts", same_registry_address)
 
+    def leak_case(name: str, variable: str, wrapper_path: bool) -> None:
+        path_name = "compose" if wrapper_path else "ecs"
+        label = "tracking" if variable == "MLFLOW_BACKEND_STORE_URI" else "auth"
+
+        def case() -> None:
+            result = address_run(folder / f"leak_{label}_{name}_{path_name}", variable, LEAKS[name], wrapper_path)
+            require(not leak_problems(result, "only postgresql"), "; ".join(leak_problems(result, "only postgresql")))
+
+        cases.check(f"mlflow_schema_prints_no_password_of_a_{name}_{label}_address_{path_name}", case)
+
+    for name in LEAKS:
+        for wrapper_path in (False, True):
+            leak_case(name, "MLFLOW_BACKEND_STORE_URI", wrapper_path)
+        leak_case(name, "MLFLOW_AUTH_DATABASE_URI", True)
+
+    def read_error_case(variable: str, wrapper_path: bool) -> None:
+        path_name = "compose" if wrapper_path else "ecs"
+        label = "tracking" if variable == "MLFLOW_BACKEND_STORE_URI" else "auth"
+        url = f"postgresql+psycopg2://mlflow:{LEAK_MARK}g://h@127.0.0.1:5432/mlflow"
+
+        def case() -> None:
+            result = address_run(folder / f"read_error_{label}_{path_name}", variable, url, wrapper_path, reader=failing_reader)
+            require(not leak_problems(result, "could not be read"), "; ".join(leak_problems(result, "could not be read")))
+
+        cases.check(f"mlflow_schema_prints_no_password_when_the_{label}_database_cannot_be_read_{path_name}", case)
+
+    for wrapper_path in (False, True):
+        read_error_case("MLFLOW_BACKEND_STORE_URI", wrapper_path)
+    read_error_case("MLFLOW_AUTH_DATABASE_URI", True)
+
     def planted_options(name: str, edits: Sequence[tuple[str, str, str]], wrapper_path: bool) -> None:
         def case() -> None:
             scripts = schema_copy(folder / f"plant_{name}_scripts", edits)
@@ -1277,11 +1349,26 @@ def schema_cases(cases: Any, folder: Path) -> None:
 
         cases.check(f"mlflow_schema_plant_{name}_is_reported", case)
 
+    def planted_leak(name: str, edits: Sequence[tuple[str, str, str]], url: str, reader: Any = None) -> None:
+        def case() -> None:
+            scripts = schema_copy(folder / f"plant_{name}_scripts", edits)
+            result = address_run(folder / f"plant_{name}", "MLFLOW_BACKEND_STORE_URI", url, True, scripts, reader)
+            require(LEAK_MARK in result["error"], f"the planted defect {name} was not reported: no password was printed")
+
+        cases.check(f"mlflow_schema_plant_{name}_prints_the_password", case)
+
     planted_options("option_check_removed_from_start_server", [("start_server.py", "for option in OWN_OPTIONS:", "for option in ():")], False)
     planted_options("option_check_removed_from_schema_check", [("schema_check.py", "for option in OWN_OPTIONS:", "for option in ():")], True)
     planted_registry("registry_address_check_removed", [("schema_check.py", "MLFLOW_REGISTRY_STORE_URI", "MLFLOW_REGISTRY_STORE_URI_UNUSED")])
     planted_scheme("scheme_check_removed", [("schema_check.py", "if not POSTGRESQL.fullmatch(scheme):", "if False:")])
     planted_scheme("sqlite_scheme_accepted", [("schema_check.py", 'POSTGRESQL = re.compile(r"postgresql', 'POSTGRESQL = re.compile(r"(?:sqlite|postgresql)')])
+    planted_leak("scheme_split_anywhere", [("schema_check.py", "found = SCHEME.match(url)", 'found = re.match(r"(.*?)://", url)')], LEAKS["reviewer_shape"])
+    planted_leak(
+        "read_error_text_repeated",
+        [("schema_check.py", "except Exception as error:", "except ArithmeticError as error:")],
+        f"postgresql+psycopg2://mlflow:{LEAK_MARK}h@127.0.0.1:5432/mlflow",
+        failing_reader,
+    )
 
 
 def scenarios(cases: Any, folder: Path) -> None:
