@@ -339,6 +339,63 @@ def places_edition_probe() -> Probe:
     )
 
 
+def places_two_keys_probe() -> Probe:
+    """Two keys of one latest PLACES edition (a Connecticut county 12.0 and planning region 9.0) disagree: the period is held."""
+    geos = "spine_key varchar, window_start date, geo_fips varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean, edition varchar"
+    )
+    held: list[Row] = [
+        ("09001", "12.0", 12.0, date(2022, 12, 31), "C900", "places", "rate", False, "2024"),
+        ("09120", "9.0", 9.0, date(2022, 12, 31), "C900", "places", "rate", False, "2024"),
+    ]
+
+    def wanted() -> list[Row]:
+        return [("T1:2023", True)]
+
+    return Probe(
+        "places_two_keys",
+        "int_spine_county_measures.sql",
+        ("joined", "candidates"),
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        "control_periods",
+        "select spine_key, is_conflict from candidates order by spine_key",
+        wanted,
+        ("or measure_source = 'places' and (min(value_number) <> max(value_number) or count(value_number) not in (0, count(*)))", ""),
+    )
+
+
+def places_equal_keys_probe() -> Probe:
+    """Two keys of one latest PLACES edition with one typed value (10.0 and 10.00) align."""
+    geos = "spine_key varchar, window_start date, geo_fips varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean, edition varchar"
+    )
+    held: list[Row] = [
+        ("09001", "10.0", 10.0, date(2022, 12, 31), "C900", "places", "rate", False, "2024"),
+        ("09120", "10.00", 10.0, date(2022, 12, 31), "C900", "places", "rate", False, "2024"),
+    ]
+
+    def wanted() -> list[Row]:
+        return [("T1:2023", False, 10.0)]
+
+    return Probe(
+        "places_equal_keys",
+        "int_spine_county_measures.sql",
+        ("joined", "candidates"),
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        "control_periods",
+        "select spine_key, is_conflict, value_number from candidates order by spine_key",
+        wanted,
+        (
+            "or measure_source = 'places' and (min(value_number) <> max(value_number) or count(value_number) not in (0, count(*)))",
+            "or measure_source = 'places' and count(distinct value_text) > 1",
+        ),
+    )
+
+
 def source_probe() -> Probe:
     geos = "spine_key varchar, window_start date, geo_fips varchar"
     periods = (
@@ -405,7 +462,18 @@ def reason_probe() -> Probe:
 
 
 def probes() -> list[Probe]:
-    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), places_text_probe(), places_edition_probe(), source_probe(), reason_probe()]
+    return [
+        onc_probe(),
+        care_probe(),
+        places_probe(),
+        places_hold_probe(),
+        places_text_probe(),
+        places_edition_probe(),
+        places_two_keys_probe(),
+        places_equal_keys_probe(),
+        source_probe(),
+        reason_probe(),
+    ]
 
 
 class CaseRecorder(Protocol):

@@ -265,6 +265,9 @@ candidates as (
         field,
         period_end,
         bool_or(is_held)
+        -- PLACES keys (a county and a planning region) of the one latest edition that differ in typed value: 10.0 and 10.00 are equal,
+        -- a number and a missing value differ
+        or measure_source = 'places' and (min(value_number) <> max(value_number) or count(value_number) not in (0, count(*)))
         or count(distinct case when measure_source <> 'places' then coalesce(
             value_text, value_number::varchar
         ) end) > 1 as is_conflict,
