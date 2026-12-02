@@ -1184,6 +1184,9 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
             promoted = min(names - set(materialize_cases.TABLES), default="")
             planted = {"swapped": types | {demoted: "VIEW", promoted: "BASE TABLE"}, "demoted": types | {demoted: "VIEW"}}
             refused = sorted(label for label, catalog in planted.items() if any(materialize_cases.table_problems(catalog, names).values()))
+            # A listed table that the build did not make (a stale or misspelled entry) is refused: the exact set compares only built names.
+            unbuilt = sorted(set(materialize_cases.TABLES) - names)
+            stale_refused = sorted(set(materialize_cases.TABLES) - (names - {demoted})) == [demoted]
             results.append(
                 {
                     "case": wanted,
@@ -1195,10 +1198,14 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
                     "model_file_not_built": sorted(models - set(built)),
                     "unreadable": sorted(set(built) - real),
                     **kinds,
+                    "listed_tables_not_built": unbuilt,
                     "planted_catalogs_refused": refused,
+                    "planted_stale_entry_refused": stale_refused,
                     "with_rows_and_an_md5": with_rows,
                     "ok": set(built) == models
                     and not any(kinds.values())
+                    and not unbuilt
+                    and stale_refused
                     and bool(demoted and promoted)
                     and refused == ["demoted", "swapped"]
                     and real == set(built)
