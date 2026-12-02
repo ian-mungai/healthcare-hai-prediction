@@ -1,16 +1,29 @@
 -- Fails for each value a publisher suppressed, withheld or left blank that silver gives a number, or whose silver row is missing. Each check starts from the
 -- staged publisher cell, never from a silver marker, so a fill that also clears its marker is still found. Silver fills only what an authoritative source or a
--- reviewed rule gives and never imputes an estimate. Sources: PLACES blanks and footnoted blanks, WONDER marks, Medicare inpatient provider blanks, HSA '*'
--- cells and whole rows, Geographic Variation '*' and 'NA', and HHS -999999 (which must also be listed in suppressed_fields).
+-- reviewed rule gives and never imputes an estimate. Sources: PLACES blanks and footnoted blanks (rows with a locationid and rows whose county silver
+-- takes from the name crosswalk), WONDER marks, Medicare inpatient provider blanks, HSA '*' cells and whole rows, Geographic Variation '*' and 'NA',
+-- and HHS -999999 (which must also be listed in suppressed_fields).
+-- The county codes by state and county name that silver uses for rows without a locationid (a pair with two codes is dropped).
+with crosswalk as (
+    select
+        trim(stateabbr) as state_abbr,
+        trim(locationname) as location_name
+    from {{ ref('stg_places') }}
+    where regexp_full_match(trim(locationid), '[0-9]{5}')
+    group by trim(stateabbr), trim(locationname)
+    having count(distinct trim(locationid)) = 1
+)
 {%- for column in ['data_value', 'low_confidence_limit', 'high_confidence_limit'] %}
 select
     'places' as checked_source,
     staged._member_sha256 || ':' || staged._row_number || ':{{ column }}' as suppressed_value
 from {{ ref('stg_places') }} as staged
+left join crosswalk
+    on nullif(trim(staged.locationid), '') is null and trim(staged.stateabbr) = crosswalk.state_abbr and trim(staged.locationname) = crosswalk.location_name
 left join {{ ref('int_places_county_values') }} as silver
     on staged._member_sha256 = silver.member_sha256 and staged._row_number = silver.source_row_number
 where
-    regexp_full_match(trim(staged.locationid), '[0-9]{5}')
+    (regexp_full_match(trim(staged.locationid), '[0-9]{5}') or crosswalk.state_abbr is not null)
     and ({{ strict_number('staged.' ~ column) }}) is null
     and (silver.member_sha256 is null or silver.{{ column }} is not null)
 union all

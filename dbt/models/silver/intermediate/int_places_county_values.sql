@@ -5,7 +5,8 @@
 -- type and year cover all 50 states and DC. Releases and value types are never mixed (failure modes 449 to 452 and 623
 -- to 625).
 -- Same-edition disagreement (owner decision of Nov 9 2026; project standard rule 13): rows of one edition, county, data year, measure and value type
--- are compared as typed values with explicit states (10.0 and 10.00 are equal; NULL and a blank are both missing; '*' is a suppression mark). When
+-- are compared as typed numbers (10.0 and 10.00 are equal, -0.0 and 0.0 are equal; no text cast) and by explicit states
+-- (a number; missing for NULL, a blank or a footnoted blank; suppressed for the literal '*'). When
 -- they differ, every such row keeps its published text, footnote and population, takes a missing typed value and typed limits, and
 -- value_hold_reason is held_in_staging. No row key picks between them. Rows that differ only in confidence limits are not a conflict.
 {{ config(materialized='table') }}
@@ -77,9 +78,12 @@ scoped as (
 compared as (
     select
         *,
-        count(distinct coalesce(data_value::varchar, value_state)) over (
-            partition by edition, county_fips, data_year, measureid, datavaluetypeid
-        ) > 1 as is_value_conflict
+        coalesce(
+            count(distinct value_state) over (partition by edition, county_fips, data_year, measureid, datavaluetypeid) > 1
+            or min(data_value) over (partition by edition, county_fips, data_year, measureid, datavaluetypeid)
+            <> max(data_value) over (partition by edition, county_fips, data_year, measureid, datavaluetypeid),
+            false
+        ) as is_value_conflict
     from scoped
 )
 

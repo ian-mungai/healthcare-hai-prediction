@@ -282,6 +282,36 @@ def places_hold_probe() -> Probe:
     )
 
 
+def places_text_probe() -> Probe:
+    """Two rows of one PLACES edition whose published text differs (10.0 and 10.00) but whose typed value is one: silver holds none, so the spine holds none."""
+    geos = "spine_key varchar, window_start date, geo_fips varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean"
+    )
+    held: list[Row] = [
+        ("13001", "10.0", 10.0, date(2022, 12, 31), "C900", "places", "rate", False),
+        ("13001", "10.00", 10.0, date(2022, 12, 31), "C900", "places", "rate", False),
+    ]
+
+    def wanted() -> list[Row]:
+        return [("T1:2023", False, 10.0)]
+
+    return Probe(
+        "places_text",
+        "int_spine_county_measures.sql",
+        ("candidates",),
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "control_periods": (periods, held)},
+        "control_periods",
+        "select spine_key, is_conflict, value_number from candidates order by spine_key",
+        wanted,
+        (
+            "count(distinct case when control_periods.measure_source <> 'places' then coalesce(",
+            "count(distinct case when true then coalesce(",
+        ),
+    )
+
+
 def source_probe() -> Probe:
     geos = "spine_key varchar, window_start date, geo_fips varchar"
     periods = (
@@ -348,7 +378,7 @@ def reason_probe() -> Probe:
 
 
 def probes() -> list[Probe]:
-    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), source_probe(), reason_probe()]
+    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), places_text_probe(), source_probe(), reason_probe()]
 
 
 class CaseRecorder(Protocol):

@@ -234,7 +234,10 @@ candidates as (
         control_periods.measure_source,
         control_periods.field,
         control_periods.period_end,
-        bool_or(control_periods.is_held) or count(distinct coalesce(control_periods.value_text, control_periods.value_number::varchar)) > 1 as is_conflict,
+        bool_or(control_periods.is_held)
+        or count(distinct case when control_periods.measure_source <> 'places' then coalesce(
+            control_periods.value_text, control_periods.value_number::varchar
+        ) end) > 1 as is_conflict,
         max(control_periods.value_text) as value_text,
         max(control_periods.value_number) as value_number,
         row_number() over (

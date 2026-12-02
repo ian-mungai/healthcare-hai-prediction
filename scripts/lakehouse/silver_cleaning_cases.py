@@ -48,6 +48,7 @@ SILVER_MODELS = (
 )
 NEVER_FILL_TEST = "assert_suppressed_values_stay_missing"
 GRAIN_TEST = "assert_county_health_grain"
+CAST_TEST = "assert_county_health_values_cast"
 CREATE_SQL = "create table {table} ({columns})"
 INSERT_SQL = "insert into {table} values ({marks})"
 START, END = "2022-01-01", "2022-12-31"
@@ -64,7 +65,9 @@ def compile_real(folder: Path) -> Path:
     """Compile the real silver models and the never-fill test with the offline ``lint`` target; returns the compiled folder."""
     environment = {**feature_columns.tool_environment(ROOT), "JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB"}
     arguments = ["-c", DBT_CODE, "compile", "--project-dir", "dbt", "--profiles-dir", "dbt", "--target", "lint", "--target-path", str(folder / "target")]
-    done = run_command(str(TOOL_PYTHON), [*arguments, "--select", *SILVER_MODELS, NEVER_FILL_TEST, GRAIN_TEST], cwd=ROOT, env=environment, timeout=600)
+    done = run_command(
+        str(TOOL_PYTHON), [*arguments, "--select", *SILVER_MODELS, NEVER_FILL_TEST, GRAIN_TEST, CAST_TEST], cwd=ROOT, env=environment, timeout=600
+    )
     if done.returncode != 0:
         raise RuntimeError(f"dbt compile exited {done.returncode}: {(done.stdout + done.stderr)[-400:]}")
     return folder / "target/compiled/hai"
@@ -105,6 +108,8 @@ def staged_tables(connection: Any, places_rows: list[tuple[Any, ...]] | None = N
         else [
             ("f_places", "1", "13001", "GA", "Baker", "DIABETES", "AgeAdjPrv", "10.5", None, "2022", "9", "12", "1000"),
             ("f_places", "2", "13003", "GA", "Atkinson", "DIABETES", "AgeAdjPrv", "", "x", "2022", "", "", "500"),
+            # a footnoted blank of the 2020 release form: no locationid, the county comes from its state and name
+            ("f_places", "3", "", "GA", "Baker", "OBESITY", "AgeAdjPrv", "", "x", "2022", "", "", "500"),
         ],
     )
     wonder: tuple[str, ...] = ("_member_sha256", "_row_number", "county_code", "year_code", "deaths", "population", "crude_rate")
@@ -212,6 +217,7 @@ NEVER_FILL_REGRESSIONS = {
         "update int_hhs_capacity_weeks set total_beds_7_day_avg = 2, suppressed_fields = [] where hospital_pk = 'h2'",
     ),
     "places_footnoted_blank_filled": ("places", "update int_places_county_values set data_value = 0 where county_fips = '13003'"),
+    "places_crosswalk_blank_filled": ("places", "update int_places_county_values set data_value = 99 where places_row_key = 'f_places:3'"),
     "places_silver_row_missing": ("places", "delete from int_places_county_values where county_fips = '13003'"),
     "wonder_suppressed_filled": ("wonder", "update int_wonder_county_deaths set deaths = 10, deaths_token = null where county_fips = '13003'"),
     "mup_blank_filled": ("medicare_inpatient_provider", "update int_mup_providers set tot_benes = 7 where ccn = '010002'"),
@@ -252,14 +258,18 @@ HELD = "held_in_staging"
 # Two staged PLACES rows of one release, county, measure, value type and data year: (data_value, low limit, high limit) each, and the case's wanted result:
 # whether both rows are held, and how many exact duplicates the grain test reports.
 PLACES_PAIRS = {
-    "different values": (("10.0", "9", "11"), ("12.0", "11", "13"), True, 0),
-    "10.0 and 10.00 are one value": (("10.0", "9", "11"), ("10.00", "9", "11"), False, 1),
-    "a value and a NULL": (("12.0", "11", "13"), (None, None, None), True, 0),
-    "a NULL and a blank are both missing": ((None, None, None), ("", "", ""), False, 1),
-    "a value and a suppression mark": (("12.0", "11", "13"), ("*", "", ""), True, 0),
-    "a suppression mark and a blank differ": (("*", "", ""), ("", "", ""), True, 0),
-    "limit-only difference": (("10.0", "9", "11"), ("10.0", "8", "12"), False, 0),
-    "exact duplicate": (("10.0", "9", "11"), ("10.0", "9", "11"), False, 1),
+    "different values": ((("10.0", "9", "11"), ("12.0", "11", "13")), True, 0),
+    "10.0 and 10.00 are one value": ((("10.0", "9", "11"), ("10.00", "9", "11")), False, 1),
+    "10.0 and 10.00 with different limits are one value": ((("10.0", "9", "11"), ("10.00", "8", "12")), False, 0),
+    "-0.0 and 0.0 are one value": ((("-0.0", "9", "11"), ("0.0", "8", "12")), False, 0),
+    "a value and a NULL": ((("12.0", "11", "13"), (None, None, None)), True, 0),
+    "a NULL and a blank are both missing": (((None, None, None), ("", "", "")), False, 1),
+    "a value and a suppression mark": ((("12.0", "11", "13"), ("*", "", "")), True, 0),
+    "a suppression mark and a blank differ": ((("*", "", ""), ("", "", "")), True, 0),
+    "limit-only difference": ((("10.0", "9", "11"), ("10.0", "8", "12")), False, 0),
+    "exact duplicate": ((("10.0", "9", "11"), ("10.0", "9", "11")), False, 1),
+    "one value at two limits and a different value": ((("10.0", "9", "11"), ("10.0", "8", "12"), ("11.0", "9", "11")), True, 0),
+    "two exact duplicates and a different value": ((("10.0", "9", "11"), ("10.0", "9", "11"), ("11.0", "9", "11")), True, 1),
 }
 
 
@@ -269,10 +279,10 @@ def places_row(number: int, value: tuple[str | None, str | None, str | None]) ->
 
 def places_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None:
     grain = (compiled / f"tests/{GRAIN_TEST}.sql").read_text()
-    for name, (first, second, held, duplicates) in PLACES_PAIRS.items():
+    for name, (values, held, duplicates) in PLACES_PAIRS.items():
         title = f"{name}: held is {held}, the published observations are kept and the grain test reports {duplicates}"
         try:
-            connection = built(duckdb, compiled, [places_row(1, first), places_row(2, second)])
+            connection = built(duckdb, compiled, [places_row(number, value) for number, value in enumerate(values, 1)])
             try:
                 rows = run(
                     connection,
@@ -285,9 +295,37 @@ def places_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> No
         except Exception as error:  # a case that cannot run is a failure with its cause
             record("S1", title, False, error=f"{type(error).__name__}: {str(error)[:200]}")
             continue
-        published = [row[0] for row in rows] == [first[0], second[0]]
+        published = [row[0] for row in rows] == [value[0] for value in values]
         flagged = all(row[4] == HELD and row[1:4] == (None, None, None) for row in rows) if held else all(row[4] is None for row in rows)
         record("S1", title, published and flagged and len(found) == duplicates, rows=rows, grain=len(found))
+
+
+# Staged PLACES cells in each suppression form (value, footnote symbol): the cast test must report none of them.
+CAST_FORMS = {
+    "a literal * value": ("*", None),
+    "a footnoted blank": ("", "x"),
+    "a plain blank": ("", None),
+    "a NULL value": (None, "x"),
+}
+
+
+def cast_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None:
+    cast = (compiled / f"tests/{CAST_TEST}.sql").read_text()
+    for name, (value, footnote) in CAST_FORMS.items():
+        row = ("f_places", "1", "13001", "GA", "Baker", "DIABETES", "AgeAdjPrv", value, footnote, "2022", "", "", "1000")
+        connection = built(duckdb, compiled, [row])
+        try:
+            found = [found for found in run(connection, cast) if found[0] == "places"]
+        finally:
+            connection.close()
+        record("S3", f"{name}: the cast test reports no places row", not found, found=found[:3])
+    row = ("f_places", "1", "13001", "GA", "Baker", "DIABETES", "AgeAdjPrv", "12abc", None, "2022", "", "", "1000")
+    connection = built(duckdb, compiled, [row])
+    try:
+        found = [found for found in run(connection, cast) if found[0] == "places"]
+    finally:
+        connection.close()
+    record("S3", "a value that is neither a number nor a mark: the cast test reports a places row", bool(found), found=found[:3])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -303,7 +341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="silver_cleaning_compile_") as folder:
         compiled = compile_real(Path(folder))
-        for group in (places_cases, never_fill_cases):
+        for group in (places_cases, cast_cases, never_fill_cases):
             try:
                 group(duckdb, compiled, record)
             except Exception as error:  # a case that cannot run is a failure with its cause

@@ -736,6 +736,7 @@ models:
               - places_row_key
               - is_connecticut
               - is_all_states
+              - value_hold_reason
       - dbt_utils.expression_is_true:
           name: keys_follow_natural_keys_fct_places_county_value
           arguments:

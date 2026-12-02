@@ -1,15 +1,18 @@
 -- Fails for a repeated grain: a PLACES release with two identical observations for one county, measure, value type and data year (the
--- same typed value, limits, footnote and population, or the same suppression state; two rows that differ in value are held in silver as
+-- same published value, limits, footnote and population, compared before silver masks a held pair's values; two rows that differ in value are held in silver as
 -- value_hold_reason = held_in_staging, owner decision "PLACES same-edition disagreements"); the geographic variation file with two values for
 -- one county, year, age level and field; a WONDER export with two rows for one county and year [451] [454] [457].
 select
     'places' as checked_source,
-    member_sha256 || ':' || county_fips || ':' || measureid || ':' || datavaluetypeid || ':' || data_year as grain
-from {{ ref('int_places_county_values') }}
+    silver.member_sha256 || ':' || silver.county_fips || ':' || silver.measureid || ':' || silver.datavaluetypeid || ':' || silver.data_year as grain
+from {{ ref('int_places_county_values') }} as silver
+inner join {{ ref('stg_places') }} as staged
+    on silver.member_sha256 = staged._member_sha256 and silver.source_row_number = staged._row_number
 group by
-    member_sha256, county_fips, measureid, datavaluetypeid, data_year, data_value, low_confidence_limit, high_confidence_limit, footnote_symbol,
-    total_population, value_hold_reason,
-    case when value_hold_reason is not null then data_value_published when trim(data_value_published) = '*' then '*' end
+    silver.member_sha256, silver.county_fips, silver.measureid, silver.datavaluetypeid, silver.data_year,
+    {{ strict_number('staged.data_value') }}, coalesce(trim(staged.data_value) = '*', false),
+    {{ strict_number('staged.low_confidence_limit') }}, {{ strict_number('staged.high_confidence_limit') }},
+    silver.footnote_symbol, silver.total_population
 having count(*) > 1
 union all
 select
