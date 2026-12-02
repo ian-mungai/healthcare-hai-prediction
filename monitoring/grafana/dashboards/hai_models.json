@@ -32,7 +32,8 @@
         "x": 0,
         "y": 0
       },
-      "panels": []
+      "panels": [],
+      "description": ""
     },
     {
       "id": 2,
@@ -144,7 +145,8 @@
         "x": 0,
         "y": 9
       },
-      "panels": []
+      "panels": [],
+      "description": ""
     },
     {
       "id": 6,
@@ -256,13 +258,14 @@
         "x": 0,
         "y": 18
       },
-      "panels": []
+      "panels": [],
+      "description": ""
     },
     {
       "id": 10,
       "type": "timeseries",
       "title": "Canary decision, by HAI type",
-      "description": "Promote or hold. The lines read the latest attempt. A line that starts with last reported is the decision of an earlier attempt, because the latest attempt reported none. The latest attempt line gives its outcome.",
+      "description": "Promote or hold. The lines read the latest finished attempt. A line that starts with last reported is the decision of an earlier attempt, because the latest finished attempt reported none. The latest finished attempt line gives its outcome.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -290,7 +293,7 @@
             "uid": "hai_prometheus"
           },
           "expr": "max by (job_type, outcome) (((push_time_seconds{job=\"promote\",phase=\"canary\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"canary\",outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"canary\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"canary\",outcome!=\"running\"})) == 1)) * 0 + 1)",
-          "legendFormat": "latest attempt {{job_type}} {{outcome}}"
+          "legendFormat": "latest finished attempt {{job_type}} {{outcome}}"
         },
         {
           "refId": "D",
@@ -298,7 +301,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, decision) ((hai_canary_result and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1)))",
+          "expr": "max by (hai_type, decision) (((hai_canary_result and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))",
           "legendFormat": "last reported {{hai_type}} {{decision}}"
         }
       ],
@@ -313,7 +316,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Executed promotions and rollbacks, by HAI type",
-      "description": "Latest action and the version it made Production. The lines read the latest attempt. A line that starts with last reported is the action or version of an earlier attempt, because the latest attempt reported none. The latest attempt line gives its outcome.",
+      "description": "Latest action and the version it made Production. The lines read the latest finished attempt. A line that starts with last reported is the action or version of an earlier attempt, because the latest finished attempt reported none. The latest finished attempt line gives its outcome.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -350,7 +353,7 @@
             "uid": "hai_prometheus"
           },
           "expr": "max by (job_type, outcome) (((push_time_seconds{job=\"promote\",phase=\"promote\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"promote\",outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"promote\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"promote\",outcome!=\"running\"})) == 1)) * 0 + 1)",
-          "legendFormat": "latest attempt {{job_type}} {{outcome}}"
+          "legendFormat": "latest finished attempt {{job_type}} {{outcome}}"
         },
         {
           "refId": "D",
@@ -358,7 +361,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, action) ((hai_promotion_executed and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1)))",
+          "expr": "max by (hai_type, action) (((hai_promotion_executed and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))",
           "legendFormat": "last reported {{hai_type}} {{action}}"
         },
         {
@@ -367,7 +370,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) ((hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1)))",
+          "expr": "max by (hai_type) (((hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))",
           "legendFormat": "last reported {{hai_type}} version"
         }
       ],
@@ -382,7 +385,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Owner notice verdict, by HAI type",
-      "description": "What the owner was told about the challenger. The lines read the latest attempt. A line that starts with last reported is the verdict of an earlier attempt, because the latest attempt reported none. The latest attempt line gives its outcome.",
+      "description": "What the owner was told about the challenger. The lines read the latest finished attempt. A line that starts with last reported is the verdict of an earlier attempt, because the latest finished attempt reported none. The latest finished attempt line gives its outcome.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -410,7 +413,7 @@
             "uid": "hai_prometheus"
           },
           "expr": "max by (job_type, outcome) (((push_time_seconds{job=\"promote\",phase=\"notify\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"notify\",outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"notify\",outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job=\"promote\",phase=\"notify\",outcome!=\"running\"})) == 1)) * 0 + 1)",
-          "legendFormat": "latest attempt {{job_type}} {{outcome}}"
+          "legendFormat": "latest finished attempt {{job_type}} {{outcome}}"
         },
         {
           "refId": "D",
@@ -418,7 +421,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, verdict) ((hai_promotion_notice and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1)))",
+          "expr": "max by (hai_type, verdict) (((hai_promotion_notice and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))",
           "legendFormat": "last reported {{hai_type}} {{verdict}}"
         }
       ],

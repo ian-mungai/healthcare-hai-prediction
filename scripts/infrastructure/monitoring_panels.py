@@ -5,8 +5,10 @@ Run from the repository root after a chain run, with the Prometheus of the host 
 ``monitoring/panel_data_allowed_empty.json`` and sends one instant query per panel target to ``/api/v1/query``. It writes nothing to Prometheus or AWS.
 
 - A target has data when the query returns at least one sample that is not NaN. A NaN sample (a division of zero by zero) counts as no data.
-- A panel may be empty only when the allowance file names it with a reason. An allowance for a panel that has data or for a panel that does not exist is a
-  problem, so the list stays honest.
+- A target may be empty only when the allowance file names its panel with a reason. An entry covers every target of its panel, or only the ``targets`` it lists.
+  An entry with ``when_panel_empty`` covers its targets only while every target of the panel is empty, which is the state of a host that has run nothing yet.
+  Two entries with the same panel and scope are a problem, so one never overwrites the reason of the other. An allowance for a panel that has data, for a
+  target the panel lacks or for a panel that does not exist is a problem, so the list stays honest.
 - Exit codes: 0 every panel has data, 1 at least one problem, 2 Prometheus cannot be reached.
 - Every wait has a deadline: each request has its own timeout and the whole check has one deadline.
 """
@@ -82,8 +84,20 @@ def panels(root: Path) -> list[Target]:
     return targets(root, [])
 
 
-def allowance(root: Path, problems: list[str]) -> dict[tuple[str, str], str]:
-    """The reviewed empty panels as {(dashboard file, panel title): reason}; a missing file allows nothing."""
+@dataclass(frozen=True)
+class Allowance:
+    """One reviewed exception: the targets it covers (None for all), whether it holds only while the whole panel is empty, and why."""
+
+    refs: frozenset[str] | None
+    wholly: bool
+    reason: str
+
+    def covers(self, ref: str, panel_empty: bool) -> bool:
+        return (self.refs is None or ref in self.refs) and (panel_empty or not self.wholly)
+
+
+def allowance(root: Path, problems: list[str]) -> dict[tuple[str, str], list[Allowance]]:
+    """The reviewed empty panels as {(dashboard file, panel title): entries}; a missing file allows nothing."""
     path = root / ALLOWED
     if not path.is_file():
         return {}
@@ -96,14 +110,23 @@ def allowance(root: Path, problems: list[str]) -> dict[tuple[str, str], str]:
     if not isinstance(entries, list):
         problems.append(f'{ALLOWED} must be an object with an "allowed" list')
         return {}
-    allowed: dict[tuple[str, str], str] = {}
+    allowed: dict[tuple[str, str], list[Allowance]] = {}
     for entry in entries:
         reason = str(entry.get("reason", "")).strip() if isinstance(entry, dict) else ""
         key = (str(entry.get("dashboard", "")), str(entry.get("panel", ""))) if isinstance(entry, dict) else ("", "")
         if not reason:
             problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} needs a reason")
             continue
-        allowed[key] = reason
+        listed = entry.get("targets")
+        item = Allowance(
+            frozenset(str(ref) for ref in listed) if isinstance(listed, list) else None,
+            entry.get("when_panel_empty") is True,
+            reason,
+        )
+        if any((other.refs, other.wholly) == (item.refs, item.wholly) for other in allowed.get(key, [])):
+            problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} is listed twice with the same scope")
+            continue
+        allowed.setdefault(key, []).append(item)
     return allowed
 
 
@@ -191,14 +214,20 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
         if (dashboard, title) not in seen:
             problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} matches no panel; remove it")
     for (dashboard, title), results in outcome.items():
-        permitted = (dashboard, title) in allowed
+        entries = allowed.get((dashboard, title), [])
+        panel_empty = all(state != "data" for _, state, _ in results)
+        refs = {target.ref for target, _, _ in results}
         for target, state, detail in results:
             if state == "error":
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} was refused by Prometheus ({detail}): {target.expression}")
-            elif state == "empty" and not permitted:
+            elif state == "empty" and not any(item.covers(target.ref, panel_empty) for item in entries):
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} has no data: {target.expression}")
-        if permitted and all(state == "data" for _, state, _ in results):
-            problems.append(f"{ALLOWED}: panel '{title}' in {dashboard} has data now; remove its allowance")
+        for item in entries:
+            if item.refs is not None and not item.refs <= refs:
+                problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} names a target that the panel lacks: {sorted(item.refs - refs)}")
+            # A scoped entry is never stale: the types of one panel are in different states, so a covered target can have data beside another that is empty.
+            if item.refs is None and all(state == "data" for _, state, _ in results):
+                problems.append(f"{ALLOWED}: panel '{title}' in {dashboard} has data now; remove its allowance")
     report = {
         "url": url,
         "targets": [

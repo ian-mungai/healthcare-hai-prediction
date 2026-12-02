@@ -1,7 +1,8 @@
 # promtool fixtures of the dashboard panels that read the result of a finished host job from the Pushgateway, which keeps a group per outcome. A failed or
 # interrupted run keeps its group until a later run of the same job replaces it, so the groups of one job identity can belong to different runs. The rules
 # of the query form are in scripts/infrastructure/newest_group.py: a panel set reads one group, the one with the newest push time, and a result that the group
-# lacks is blank; equal newest push times read nothing; the promote phases also show the outcome of the latest attempt and, as "last reported", a retained result.
+# lacks is blank; equal newest push times read nothing, a retained result included; the promote phases also show the outcome of the latest finished
+# attempt and, as "last reported", a retained result.
 # Native promtool is the authority for what each query returns; run it as a heavy run:
 #   promtool test rules monitoring/promtool/dashboard_newest_run_test.yml
 # in the pinned prom/prometheus image (infra/services/images.json) with this folder mounted read only. The expr of each evaluation is the expression of a
@@ -166,6 +167,14 @@ tests:
     values: 200+0x10
   - series: hai_canary_result{job="promote",phase="canary",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2",decision="hold"}
     values: 1+0x10
+  - series: push_time_seconds{job="promote",phase="canary",job_type="HAI_3",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_canary_result{job="promote",phase="canary",job_type="HAI_3",outcome="succeeded",hai_type="HAI_3",decision="promote"}
+    values: 1+0x10
+  - series: push_time_seconds{job="promote",phase="canary",job_type="HAI_3",outcome="failed"}
+    values: 200+0x10
+  - series: push_time_seconds{job="promote",phase="canary",job_type="HAI_3",outcome="interrupted"}
+    values: 200+0x10
   promql_expr_test:
   - expr: max by (hai_type, decision) (hai_canary_result and on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
     eval_time: 2m
@@ -179,7 +188,7 @@ tests:
       value: 1
     - labels: '{job_type="HAI_2", outcome="succeeded"}'
       value: 1
-  - expr: max by (hai_type, decision) ((hai_canary_result and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
+  - expr: max by (hai_type, decision) (((hai_canary_result and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_canary_result))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))
     eval_time: 2m
     exp_samples:
     - labels: '{hai_type="HAI_1", decision="promote"}'
@@ -195,6 +204,16 @@ tests:
     values: 5+0x10
   - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="failed"}
     values: 200+0x10
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2",action="rollback"}
+    values: 1+0x10
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2"}
+    values: 6+0x10
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="failed"}
+    values: 200+0x10
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="interrupted"}
+    values: 200+0x10
   promql_expr_test:
   - expr: max by (hai_type, action) (hai_promotion_executed and on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
     eval_time: 2m
@@ -205,12 +224,12 @@ tests:
     exp_samples:
     - labels: '{job_type="HAI_1", outcome="failed"}'
       value: 1
-  - expr: max by (hai_type, action) ((hai_promotion_executed and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
+  - expr: max by (hai_type, action) (((hai_promotion_executed and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_executed))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))
     eval_time: 2m
     exp_samples:
     - labels: '{hai_type="HAI_1", action="promote"}'
       value: 1
-  - expr: max by (hai_type) ((hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
+  - expr: max by (hai_type) (((hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))
     eval_time: 2m
     exp_samples:
     - labels: '{hai_type="HAI_1"}'
@@ -226,6 +245,14 @@ tests:
     values: 200+0x10
   - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted",hai_type="HAI_1",verdict="rolled_back"}
     values: 1+0x10
+  - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_2",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2",verdict="held"}
+    values: 1+0x10
+  - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_2",outcome="failed"}
+    values: 200+0x10
+  - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_2",outcome="interrupted"}
+    values: 200+0x10
   promql_expr_test:
   - expr: max by (hai_type, verdict) (hai_promotion_notice and on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
     eval_time: 2m
@@ -237,7 +264,7 @@ tests:
     exp_samples:
     - labels: '{job_type="HAI_1", outcome="interrupted"}'
       value: 1
-  - expr: max by (hai_type, verdict) ((hai_promotion_notice and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
+  - expr: max by (hai_type, verdict) (((hai_promotion_notice and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_notice))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1))
     eval_time: 2m
 - name: feature_store_host_start_reload_keeps_each_set_when_another_set_fails
   interval: 30s

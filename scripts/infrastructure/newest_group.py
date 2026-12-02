@@ -7,7 +7,8 @@ groups of one job identity (``job``, ``phase``, ``model_set``, ``job_type``) can
   time of its identity, never the running group. A result that the group does not carry is blank. It is never read from an older group.
 - Two groups with the same newest push time cannot be ordered, so the identity reads nothing until the next push. A guess would show an older run as current.
 - The promote phases keep a retained result visible on purpose, as a second line that starts with ``last reported``: the result of the newest group that
-  carries it, when that group is not the latest attempt. A third line names the outcome of the latest attempt, so a failed attempt shows as failed.
+  carries it, when that group is not the latest finished attempt and the latest finished attempt is unique. A third line names the outcome of the latest
+  finished attempt, so a failed attempt shows as failed. A run that is still running is not an attempt yet.
 - The feast launches of every feature set share one identity without a set, so the two feast panels order only the groups that carry their metric.
 
 ``scripts/infrastructure/job_identity_cases.py`` compares every target with the expression that this module builds, and the promtool fixture evaluates them.
@@ -26,8 +27,17 @@ def phase_pushes(phase: str) -> str:
 
 def newest(pushes: str) -> str:
     """The one group of each identity with the newest push time among ``pushes``; nothing for an identity whose newest push time is shared."""
-    top = f"{pushes} == on ({KEYS}) group_left () max by ({KEYS}) ({pushes})"
-    return f"(({top}) and on ({KEYS}) (count by ({KEYS}) ({top}) == 1))"
+    return f"(({top(pushes)}) and on ({KEYS}) {unique(pushes)})"
+
+
+def top(pushes: str) -> str:
+    """The groups of each identity that share its newest push time."""
+    return f"{pushes} == on ({KEYS}) group_left () max by ({KEYS}) ({pushes})"
+
+
+def unique(pushes: str) -> str:
+    """The identities whose newest push time belongs to one group."""
+    return f"(count by ({KEYS}) ({top(pushes)}) == 1)"
 
 
 def carrying(metric: str) -> str:
@@ -41,12 +51,14 @@ def current(by: str, metric: str, *, carriers: bool = False) -> str:
 
 
 def last_reported(by: str, metric: str) -> str:
-    """The metric read from the newest group that carries it, unless that group is the latest attempt."""
-    return f"max by ({by}) (({metric} and on ({KEYS}, outcome) {newest(carrying(metric))}) unless on ({KEYS}, outcome) {newest(FINISHED)})"
+    """The metric read from the newest group that carries it, unless that group is the latest finished attempt. Nothing is retained while the latest finished
+    attempt cannot be named, because two groups share its push time."""
+    older = f"({metric} and on ({KEYS}, outcome) {newest(carrying(metric))}) unless on ({KEYS}, outcome) {newest(FINISHED)}"
+    return f"max by ({by}) (({older}) and on ({KEYS}) {unique(FINISHED)})"
 
 
 def attempt(phase: str) -> str:
-    """The outcome of the latest attempt of a promote phase, as the outcome label of a series of 1."""
+    """The outcome of the latest finished attempt of a promote phase, as the outcome label of a series of 1."""
     return f"max by (job_type, outcome) ({newest(phase_pushes(phase))} * 0 + 1)"
 
 
@@ -88,7 +100,7 @@ def targets() -> dict[tuple[str, str, str], tuple[str, str]]:
     for title, (phase, lines) in promote.items():
         for ref, by, metric, legend in lines:
             found[(MODELS, title, ref)] = (current(by, metric), legend)
-        found[(MODELS, title, "C")] = (attempt(phase), "latest attempt {{job_type}} {{outcome}}")
+        found[(MODELS, title, "C")] = (attempt(phase), "latest finished attempt {{job_type}} {{outcome}}")
         for position, (_, by, metric, legend) in enumerate(lines):
             found[(MODELS, title, "DE"[position])] = (last_reported(by, metric), f"last reported {legend}")
     return found

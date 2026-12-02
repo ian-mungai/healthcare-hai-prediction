@@ -43,17 +43,20 @@
     {
       "dashboard": "hai_models.json",
       "panel": "Executed promotions and rollbacks, by HAI type",
-      "reason": "Empty until a promotion or rollback is executed."
+      "reason": "Empty until a promotion or rollback is executed.",
+      "when_panel_empty": true
     },
     {
       "dashboard": "hai_models.json",
       "panel": "Owner notice verdict, by HAI type",
-      "reason": "Empty until a research chain sends its first owner notice."
+      "reason": "Empty until a research chain sends its first owner notice.",
+      "when_panel_empty": true
     },
     {
       "dashboard": "hai_models.json",
       "panel": "Canary decision, by HAI type",
-      "reason": "Empty until a research chain runs its canary phase."
+      "reason": "Empty until a research chain runs its canary phase.",
+      "when_panel_empty": true
     },
     {
       "dashboard": "hai_models.json",
@@ -183,17 +186,31 @@
     {
       "dashboard": "hai_models.json",
       "panel": "Canary decision, by HAI type",
-      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
+      "targets": [
+        "A",
+        "D"
+      ],
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
     },
     {
       "dashboard": "hai_models.json",
       "panel": "Executed promotions and rollbacks, by HAI type",
-      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
+      "targets": [
+        "A",
+        "B",
+        "D",
+        "E"
+      ],
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
     },
     {
       "dashboard": "hai_models.json",
       "panel": "Owner notice verdict, by HAI type",
-      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
+      "targets": [
+        "A",
+        "D"
+      ],
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
     }
   ]
 }

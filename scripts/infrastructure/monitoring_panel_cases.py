@@ -229,6 +229,72 @@ def command_exit_codes(root: Path) -> dict[str, bool]:
     return {"an empty panel exits 1": empty == 1, "a full set exits 0": full == 0, "an unreachable server exits 2": dead == 2}
 
 
+def scoped_entries(scope: list[str]) -> dict[str, Any]:
+    """The allowance of a promote panel: all targets empty on a host that has run nothing, and the named targets empty beside a populated one."""
+    base = {"dashboard": "demo.json", "panel": "Promote"}
+    return {
+        "allowed": [
+            {**base, "reason": "Empty until the first run.", "when_panel_empty": True},
+            {**base, "reason": "These lines stay empty beside a populated latest result.", "targets": scope},
+        ]
+    }
+
+
+PROMOTE = [panel("Promote", "result_metric", "attempt_metric", "last_metric")]
+
+
+def scoped_allowance_rejects_an_empty_latest_attempt(root: Path) -> dict[str, bool]:
+    """The result is populated and the last reported line is empty: fine. The latest attempt line is empty beside a populated result: rejected."""
+    allowed = scoped_entries(["A", "C"])
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn({"last_metric": "empty"}) as stand_in:
+        beside = run(tree(Path(scratch), PROMOTE, allowed), stand_in)
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn({"attempt_metric": "empty", "last_metric": "empty"}) as stand_in:
+        missing = run(tree(Path(scratch), PROMOTE, allowed), stand_in)
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn({"result_metric": "empty"}) as stand_in:
+        refused = run(tree(Path(scratch), PROMOTE, allowed), stand_in)
+    return {
+        "an empty last reported line beside a populated result passes": beside == [],
+        "an empty latest attempt line beside a populated result is rejected": len(missing) == 1 and "target B has no data" in missing[0],
+        "an empty result beside a populated latest attempt passes": refused == [],
+    }
+
+
+def scoped_allowance_lets_a_host_without_runs_pass(root: Path) -> dict[str, bool]:
+    allowed = scoped_entries(["A", "C"])
+    modes = {"result_metric": "empty", "attempt_metric": "empty", "last_metric": "empty"}
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn(modes) as stand_in:
+        problems = run(tree(Path(scratch), PROMOTE, allowed), stand_in)
+    return {"every target empty passes on the whole-panel entry": problems == []}
+
+
+def duplicate_allowance_is_reported(root: Path) -> dict[str, bool]:
+    entry = {"dashboard": "demo.json", "panel": "Up", "reason": "no traffic"}
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn({"up": "empty"}) as stand_in:
+        problems = run(tree(Path(scratch), PANELS, {"allowed": [entry, {**entry, "reason": "another reason"}]}), stand_in)
+    return {"a second allowance with the same scope is reported, not allowed to overwrite the first": any("twice" in p and "'Up'" in p for p in problems)}
+
+
+def committed_allowance_has_no_duplicate_scope(root: Path) -> dict[str, bool]:
+    entries = json.loads((root / monitoring_panels.ALLOWED).read_text(encoding="utf-8"))["allowed"]
+    keys = [(e["dashboard"], e["panel"], tuple(e.get("targets", [])), bool(e.get("when_panel_empty"))) for e in entries]
+    return {"no two entries share a panel and a scope": len(keys) == len(set(keys))}
+
+
+def committed_promote_panels_reject_an_empty_latest_attempt(root: Path) -> dict[str, bool]:
+    """On the committed canary panel, an empty last reported line passes and an empty latest finished attempt line is rejected."""
+    found = [t for t in monitoring_panels.panels(root) if t.dashboard == "hai_models.json" and t.title == "Canary decision, by HAI type"]
+    by_ref = {t.ref: monitoring_panels.resolved(t.expression) for t in found}
+    with StandIn({by_ref["D"]: "empty"}) as stand_in:
+        beside = [p for p in monitoring_panels.check(root, stand_in.url) if "Canary" in p]
+    with StandIn({by_ref["C"]: "empty"}) as stand_in:
+        missing = [p for p in monitoring_panels.check(root, stand_in.url) if "Canary" in p]
+    return {
+        "the canary panel has the result, the attempt and the last reported targets": sorted(by_ref) == ["A", "C", "D"],
+        "an empty last reported line passes": beside == [],
+        "an empty latest finished attempt line is rejected": len(missing) == 1 and "target C has no data" in missing[0],
+    }
+
+
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "panel_committed_dashboards_pass_except_the_allowed_empty_ones": committed_dashboards_pass_except_the_allowed_empty_ones,
     "panel_every_panel_has_data": every_panel_has_data,
@@ -244,6 +310,11 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "panel_allowance_for_a_missing_panel_is_reported": allowance_for_a_missing_panel_is_reported,
     "panel_allowance_for_a_panel_with_data_is_reported": allowance_for_a_panel_with_data_is_reported,
     "panel_allowance_without_a_reason_is_reported": allowance_without_a_reason_is_reported,
+    "panel_scoped_allowance_rejects_an_empty_latest_attempt": scoped_allowance_rejects_an_empty_latest_attempt,
+    "panel_scoped_allowance_lets_a_host_without_runs_pass": scoped_allowance_lets_a_host_without_runs_pass,
+    "panel_duplicate_allowance_is_reported": duplicate_allowance_is_reported,
+    "panel_committed_allowance_has_no_duplicate_scope": committed_allowance_has_no_duplicate_scope,
+    "panel_committed_promote_panels_reject_an_empty_latest_attempt": committed_promote_panels_reject_an_empty_latest_attempt,
     "panel_allowance_file_is_not_valid_is_reported": allowance_file_is_not_valid_is_reported,
     "panel_dashboards_without_targets_are_reported": dashboards_without_targets_are_reported,
     "panel_command_exit_codes": command_exit_codes,
