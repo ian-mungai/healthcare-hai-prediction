@@ -57,9 +57,10 @@ BACKUP_NAME = re.compile(rf"catalog_backup_{RUN_ID_PATTERN}\.json")
 COMMITTED_NAME = re.compile(rf"catalog_committed_{RUN_ID_PATTERN}\.json")
 SCHEMA = 1
 COMMITTED_SCHEMA = 2
-# The fingerprint formula of ``fingerprint_sql`` and the scan that binds a fingerprint to its snapshot ID. The candidates and reconcile records name it, and a
-# record of another version is not reused: version 2 scanned the branch by name, so its fingerprint may belong to another snapshot than its ID.
-FINGERPRINT_VERSION = 3
+# The fingerprint formula of ``fingerprint_sql``, the scan that binds a fingerprint to its snapshot ID and the schema check of that snapshot. The candidates and
+# reconcile records name it, and a record of another version is not reused: version 2 scanned the branch by name, so its fingerprint may belong to another
+# snapshot than its ID, and version 3 matched columns by name, so its snapshot may hold a renamed, replaced or missing field.
+FINGERPRINT_VERSION = 4
 
 DEFAULT_PUBLISH_DIR = "/workspace/out/publish"
 
@@ -75,8 +76,6 @@ ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
 DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
 FAST_FORWARD = "CALL {catalog}.system.fast_forward('{namespace}.{name}', 'main', '{branch}')"
-SNAPSHOT_COLUMNS = "SELECT * FROM {source} LIMIT 0"
-PROJECTED_SOURCE = "(SELECT {selected} FROM {source})"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
@@ -405,17 +404,55 @@ def fingerprint(ctx: Context, columns: Sequence[Sequence[str]], source: str) -> 
     return int(row[0]), str(row[1])
 
 
-def snapshot_source(ctx: Context, fq: str, snapshot: int, columns: Sequence[Sequence[str]]) -> str:
-    """The scan source for one snapshot ID, with every column of ``columns``. A snapshot reads with the schema it had, so a column added later
-    does not resolve against it; the source selects such a column as a typed null, which is what Iceberg returns for a column that older rows lack."""
-    source = f"{fq} VERSION AS OF {snapshot}"
-    present = set(ctx.spark.sql(SNAPSHOT_COLUMNS.format(source=source)).columns)
-    missing = [str(column[0]) for column in columns if column[0] not in present]
-    if not missing:
-        return source
-    types = {field.name: field.dataType.simpleString() for field in ctx.spark.table(fq).schema.fields}
-    selected = ", ".join(f"CAST(NULL AS {types[name]}) AS {quote(name)}" if name in missing else quote(name) for name in (str(column[0]) for column in columns))
-    return PROJECTED_SOURCE.format(selected=selected, source=source)
+def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
+    """The Iceberg fields (ID, name and type) of the table's current schema, or of the schema that ``snapshot`` was written with. A snapshot read by ID uses
+    its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot."""
+    table = ctx.spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(ctx.spark._jsparkSession, ctx.fq(name))
+    if snapshot is None:
+        schema = table.schema()
+    else:
+        schema_id = table.snapshot(snapshot).schemaId()
+        if schema_id is None:
+            raise PublishError(f"{name}: snapshot {snapshot} records no schema ID")
+        schema = table.schemas().get(schema_id)
+    return {int(field.fieldId()): (str(field.name()), str(field.type())) for field in schema.columns()}
+
+
+def schema_gap(ctx: Context, name: str, snapshot: int, columns: Sequence[Sequence[str]]) -> list[str]:
+    """The export's columns that the schema of ``snapshot`` predates, or a refusal for a column that the snapshot holds as another field.
+
+    A column is the same field when the snapshot holds its Iceberg field ID under its name and type. The same ID under another name is a rename, the name
+    under another ID is a field that replaced a dropped one, and another type is a type change: none of these is a supported addition, and none can be compared
+    with the export by fingerprint."""
+    live = table_fields(ctx, name)
+    then = table_fields(ctx, name, snapshot)
+    by_name = {field[0]: (field_id, field[1]) for field_id, field in live.items()}
+    then_names = {field[0]: field_id for field_id, field in then.items()}
+    missing: list[str] = []
+    for column in (str(item[0]) for item in columns):
+        field_id, kind = by_name[column]
+        if field_id in then:
+            old_name, old_kind = then[field_id]
+            if old_name != column:
+                raise PublishError(f"{name}: snapshot {snapshot} holds column `{column}` as the field that was renamed from `{old_name}`")
+            if old_kind != kind:
+                raise PublishError(f"{name}: snapshot {snapshot} holds column `{column}` with type {old_kind}, not {kind}; a type change is not published")
+        elif column in then_names:
+            raise PublishError(f"{name}: snapshot {snapshot} holds a column `{column}` that was replaced by another field of the same name")
+        else:
+            missing.append(column)
+    return missing
+
+
+def require_current_schema(ctx: Context, name: str, snapshot: int, columns: Sequence[Sequence[str]]) -> None:
+    """Refuse a candidate snapshot that was written before a column of the export, so the pinned reader of the committed ID never meets a missing column."""
+    missing = schema_gap(ctx, name, snapshot, columns)
+    if missing:
+        listed = ", ".join(f"`{column}`" for column in missing)
+        raise PublishError(
+            f"{name}: candidate snapshot {snapshot} was written before column {listed}, and no snapshot of the branch holds it: "
+            "a MERGE wrote none because the export's rows equal the branch's; add the column with a change of rows or publish it later"
+        )
 
 
 def parquet_view(ctx: Context, export_dir: Path, name: str, item: Mapping[str, Any]) -> str:
@@ -528,9 +565,10 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
 
     A rerun republishes into the same branches: a table whose branch already holds the export's rows and fingerprint is left as it is, so a
     retry creates no second snapshot. A run that is already committed refuses. The scan reads the branch head by the snapshot ID that it read first, so a
-    fingerprint always belongs to its ID (a column that the snapshot predates reads as null). A rerun over the branch that the last run left writes that run's
-    table entries again. Each table's entry records the export's fingerprint and, when that snapshot is still the candidate (no MERGE wrote
-    and the branch did not move), its ID and fingerprint, so the reconcile step scans only the snapshots that a MERGE wrote or another writer left. A record
+    fingerprint always belongs to its ID. A snapshot that predates a column of the export is merged, never scanned, and a head that still lacks the column is
+    refused. A rerun over the branch that the last run left writes that run's table entries again. Each table's entry records the export's fingerprint and,
+    when that snapshot is still the candidate (no MERGE wrote and the branch did not move), its ID and fingerprint, so the reconcile step scans only the
+    snapshots that a MERGE wrote or another writer left. A record
     of another fingerprint version keeps its base snapshots and none of its table entries.
     """
     manifest, manifest_sha, export_dir = verified_export(ctx)
@@ -577,12 +615,20 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         columns = item["columns"]
         export_rows, export_hash = fingerprint(ctx, columns, view)
         before = table_refs(ctx, name)[ctx.branch]
-        branch_rows, branch_hash = fingerprint(ctx, columns, snapshot_source(ctx, fq, before, columns))
-        merged = (branch_rows, branch_hash) != (export_rows, export_hash)
+        predates = bool(schema_gap(ctx, name, before, columns))
+        branch_rows: int | None = None
+        branch_hash: str | None = None
+        if predates:
+            merged = True
+        else:
+            branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
+            merged = (branch_rows, branch_hash) != (export_rows, export_hash)
         if merged:
             ctx.spark.sql(merge_statement(ctx, name, view, columns, item["merge_key"]))
         ctx.faults.hit(f"candidates:after_merge:{name}")
         head = table_refs(ctx, name)[ctx.branch]
+        if predates or head != before:
+            require_current_schema(ctx, name, head, columns)
         entry = {
             "candidate_snapshot_id": head,
             "rows": int(item["rows"]),
@@ -646,6 +692,7 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
                 name, {"export_rows": candidate.get("snapshot_rows"), "export_fingerprint": candidate.get("snapshot_fingerprint")}
             )
         else:
+            require_current_schema(ctx, name, snapshot, columns)
             rows, found = fingerprint(ctx, columns, f"{ctx.fq(name)} VERSION AS OF {snapshot}")
         head = main_head(ctx, name)
         entry = {

@@ -735,6 +735,7 @@ GOLD_DEFAULT = (
     "reader_discovery",
     "contract_plan",
     "schema_evolution",
+    "added_column_all_null",
     "base_pin_and_extract",
     "fingerprint_null_position",
 )

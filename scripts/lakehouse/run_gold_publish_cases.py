@@ -66,6 +66,7 @@ SNAP_IDS_Q = "SELECT snapshot_id FROM {table}.snapshots"
 HISTORY_Q = "SELECT snapshot_id FROM {table}.history"
 COUNT_Q = "SELECT count(*) FROM {table}"
 SNAP_COUNT_Q = "SELECT count(*) FROM {table}.snapshots"
+NULL_ORDINAL_AT_Q = "SELECT count(*) FROM {table} VERSION AS OF {snapshot} WHERE visit_ordinal IS NULL"
 COUNT_AT_Q = "SELECT count(*) FROM {table} VERSION AS OF {snapshot}"
 UPDATE_AMOUNT_Q = "UPDATE {table}.branch_{branch} SET amount = amount + 1 WHERE visit_key = 'v1'"
 UPDATE_SITE_Q = "UPDATE {table}.branch_{branch} SET site_name = 'x' WHERE site_sk = 's1'"
@@ -85,12 +86,17 @@ def run_id(index: int) -> str:
     return f"gold_{index + 1:08x}"
 
 
-VARIANTS = {9: "add", 10: "drop", 11: "retype"}
+VARIANTS = {9: "add", 10: "drop", 11: "retype", 12: "add_null"}
 
 
 def reshaped(table: str, variant: str) -> tuple[list[str], list[tuple[Any, ...]], str]:
     """The rows of data version 2 with another column list: ``add`` appends one column to fct_visit and dim_site, ``drop`` removes fct_visit.note and
     ``retype`` turns fct_visit.flag into a string."""
+    if variant == "add_null":
+        names, rows, ddl = rows_for(table, 1)
+        if table == "fct_visit":
+            return [*names, "visit_ordinal"], [(*row, None) for row in rows], ddl + ", visit_ordinal bigint"
+        return names, rows, ddl
     names, rows, ddl = rows_for(table, 2)
     if table == "fct_visit" and variant == "add":
         return [*names, "visit_ordinal"], [(*row, int(row[0][1:])) for row in rows], ddl + ", visit_ordinal bigint"
@@ -106,7 +112,8 @@ def reshaped(table: str, variant: str) -> tuple[list[str], list[tuple[Any, ...]]
 def rows_for(table: str, version: int) -> tuple[list[str], list[tuple[Any, ...]], str]:
     """Rows of a test table in a data version: version 2 changes, adds and removes rows against version 1, and so on.
 
-    Versions 9 to 11 hold the rows of version 2 with a changed column list (``VARIANTS``)."""
+    Versions 9 to 11 hold the rows of version 2 with a changed column list and version 12 the rows of version 1 with one more column that is null in every
+    row (``VARIANTS``)."""
     if version in VARIANTS:
         return reshaped(table, VARIANTS[version])
     rows: list[tuple[Any, ...]]
@@ -646,6 +653,7 @@ def retry_no_double_commit(h: Harness) -> Check:
     ctx = h.context(2, 2)
     step(ctx, "candidates")
     first = publish.read_record(ctx.path("candidates.json"))
+    snapshots_first = {n: q(spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0] for n in TEST_PLAN.tables}
     again = step(ctx, "candidates")
     second = publish.read_record(ctx.path("candidates.json"))
     snapshots_after = {n: q(spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0] for n in TEST_PLAN.tables}
@@ -653,7 +661,7 @@ def retry_no_double_commit(h: Harness) -> Check:
     snapshots_third = {n: q(spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0] for n in TEST_PLAN.tables}
     checks: Check = {
         "a candidates rerun keeps the same snapshot IDs": first[0]["tables"] == second[0]["tables"] and again["step"] == "candidates",
-        "a candidates rerun creates no new snapshot": snapshots_after == snapshots_third,
+        "a candidates rerun creates no new snapshot": snapshots_first == snapshots_after == snapshots_third,
     }
     run_steps(ctx, ("reconcile", "backup", "commit"))
     heads = mains(ctx)
@@ -1435,6 +1443,34 @@ def schema_evolution(h: Harness) -> Check:
     return checks
 
 
+def added_column_all_null(h: Harness) -> Check:
+    """An export that adds a column which is null in every row, over rows equal to the committed ones, never publishes a snapshot without the column: candidates
+    refuses by table and column, or the committed ID reads the column; a rerun gives the same outcome and creates no snapshot."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(12, 12, work="added_null")
+    first_set = {n: int(m) for n, m in mains(ctx).items() if m is not None}
+    message = refusal_of(partial(step, ctx, "candidates"))
+    snapshots = {n: q(spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0] for n in ctx.plan.tables}
+    again = refusal_of(partial(step, ctx, "candidates"))
+    checks["a rerun gives the same outcome and creates no snapshot"] = (bool(again) == bool(message)) and snapshots == {
+        n: q(spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0] for n in ctx.plan.tables
+    }
+    checks["main of every table is still at the first set after the candidates"] = {n: int(m) for n, m in mains(ctx).items() if m is not None} == first_set
+    if message:
+        checks["candidates refuse and the message names the table and the column"] = (
+            "fct_visit" in message and "visit_ordinal" in message and "no snapshot" in message
+        )
+        checks["the refused run is not complete"] = publish.read_record(ctx.path("candidates.json"))[0]["complete"] is False
+        return checks
+    run_steps(ctx, ("reconcile", "backup", "commit"))
+    committed = int((publish.published_head(ctx) or {})["snapshot_set"]["fct_visit"])
+    nulls = q(spark, NULL_ORDINAL_AT_Q, table=ctx.fq("fct_visit"), snapshot=committed).collect()
+    checks["the committed ID reads the new column, null in every row"] = nulls[0][0] > 0
+    return checks
+
+
 def base_pin_and_extract(h: Harness) -> Check:
     """A model set pins the domain matrices of the newest committed base run in the features namespace and exports exactly those snapshots."""
     from scripts.features import features_input, features_publish
@@ -1530,6 +1566,7 @@ CASES: dict[str, Case] = {
     "reader_discovery": reader_discovery,
     "contract_plan": contract_plan,
     "schema_evolution": schema_evolution,
+    "added_column_all_null": added_column_all_null,
     "base_pin_and_extract": base_pin_and_extract,
     "fingerprint_null_position": fingerprint_null_position,
     "readback": readback,

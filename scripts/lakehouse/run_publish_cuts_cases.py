@@ -54,14 +54,13 @@ PLAN = Plan(
     orphan_after_days=7,
 )
 COLUMNS = [["k", "bigint"], ["v", "string"]]
+CURRENT_FIELDS: dict[int, tuple[str, str]] = {1: ("k", "bigint"), 2: ("v", "string")}
 Check = dict[str, bool]
 Rows = tuple[tuple[Any, ...], ...]
 FP_SOURCE = re.compile(r" FROM (?P<source>.+)$")
 BRANCH_SOURCE = re.compile(r"^(?P<fq>[\w.]+)\.branch_(?P<branch>\w+)$")
 VALUES = "SELECT * FROM VALUES {tuples} AS v(a, b, c)"
 VERSION_SOURCE = re.compile(r"^(?P<fq>[\w.]+) VERSION AS OF (?P<snapshot>\d+)$")
-PROJECTED_SOURCE = re.compile(r"^\(SELECT .+ FROM (?P<inner>[\w.]+ VERSION AS OF \d+)\)$")
-SNAPSHOT_COLUMNS = re.compile(r"^SELECT \* FROM (?P<source>[\w.]+ VERSION AS OF \d+) LIMIT 0$")
 
 
 def content_fingerprint(rows: Rows) -> tuple[int, str]:
@@ -122,7 +121,7 @@ class Catalog:
 class FakeTable:
     snapshots: dict[int, Rows] = field(default_factory=dict)
     refs: dict[str, int] = field(default_factory=dict)
-    lacking: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    schemas: dict[int, dict[int, tuple[str, str]]] = field(default_factory=dict)
 
 
 class FakeSpark:
@@ -135,6 +134,7 @@ class FakeSpark:
         self.scans: list[str] = []
         self.merges: list[str] = []
         self.fast_forwards: list[str] = []
+        self.field_reads: list[int | None] | None = None
         self.on_scan: Callable[[str], Callable[[], None] | None] | None = None
         self.next_snapshot = 1000
         self.catalog = Catalog(self)
@@ -167,17 +167,9 @@ class FakeSpark:
         match = VERSION_SOURCE.fullmatch(source)
         if match:
             table = self.tables[match["fq"].rsplit(".", 1)[-1]]
-            if table.lacking.get(int(match["snapshot"])):
+            if set(table.schemas.get(int(match["snapshot"]), CURRENT_FIELDS)) != set(CURRENT_FIELDS):
                 raise AssertionError(f"UNRESOLVED_COLUMN: {source} read with the current schema")
             return table.snapshots[int(match["snapshot"])]
-        match = PROJECTED_SOURCE.fullmatch(source)
-        if match:
-            inner = VERSION_SOURCE.fullmatch(match["inner"])
-            if inner is None:
-                raise AssertionError(f"unknown projected source {source!r}")
-            table = self.tables[inner["fq"].rsplit(".", 1)[-1]]
-            gone = [index for index, (name, kind) in enumerate(COLUMNS) if f"CAST(NULL AS {kind}) AS `{name}`" in source]
-            return tuple(tuple(None if index in gone else value for index, value in enumerate(row)) for row in table.snapshots[int(inner["snapshot"])])
         raise AssertionError(f"unknown scan source {source!r}")
 
     def sql(self, text: str) -> Result:
@@ -192,14 +184,6 @@ class FakeSpark:
             if restore is not None:
                 restore()
             return Result([(count, value)])
-        found_columns = SNAPSHOT_COLUMNS.fullmatch(text)
-        if found_columns:
-            match = VERSION_SOURCE.fullmatch(found_columns["source"])
-            if match is None:
-                raise AssertionError(f"unknown snapshot read {text!r}")
-            table = self.tables[match["fq"].rsplit(".", 1)[-1]]
-            lacking = table.lacking.get(int(match["snapshot"]), ())
-            return Result([], [name for name, _ in COLUMNS if name not in lacking])
         if text.startswith("CALL ") and ".system.fast_forward(" in text:
             self.fast_forwards.append(text)
             raise ReachedFastForward(text)
@@ -221,10 +205,18 @@ class FakeSpark:
             fq, branch = parts[2].rsplit(".branch_", 1)
             table = self.tables[fq.rsplit(".", 1)[-1]]
             view = parts[6]
-            table.refs[branch] = self.snapshot(table, self.rows_of(view))
+            rows = self.rows_of(view)
+            if table.snapshots[table.refs[branch]] != rows:
+                table.refs[branch] = self.snapshot(table, rows)
             self.merges.append(fq.rsplit(".", 1)[-1])
             return Result([])
         raise AssertionError(f"unexpected statement {text[:80]!r}")
+
+    def fields(self, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
+        """The Iceberg fields (ID, name and type) of the table's schema now, or of the schema that a snapshot was written with."""
+        if self.field_reads is not None:
+            self.field_reads.append(snapshot)
+        return dict(CURRENT_FIELDS if snapshot is None else self.tables[name].schemas.get(snapshot, CURRENT_FIELDS))
 
     def tamper(self, name: str, rows: Rows) -> int:
         """Another snapshot with other rows on the run's branch, as a writer outside the run would leave it."""
@@ -240,14 +232,17 @@ def export_rows(name: str, version: int = 1) -> Rows:
 @contextmanager
 def patched(**replacements: Any) -> Iterator[None]:
     """Replace names of ``gold_publish`` for the length of a case."""
-    saved = {name: getattr(publish, name) for name in replacements}
+    saved = {name: getattr(publish, name, None) for name in replacements}
     for name, value in replacements.items():
         setattr(publish, name, value)
     try:
         yield
     finally:
         for name, value in saved.items():
-            setattr(publish, name, value)
+            if value is None:
+                delattr(publish, name)
+            else:
+                setattr(publish, name, value)
 
 
 @dataclass
@@ -294,7 +289,9 @@ def rig(folder: Path, main: dict[str, Rows] | None = None) -> Rig:
 @contextmanager
 def with_export(folder: Path) -> Iterator[None]:
     manifest = manifest_for()
-    with patched(verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export")):
+    with patched(
+        verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export"), table_fields=lambda ctx, name, snapshot=None: ctx.spark.fields(name, snapshot)
+    ):
         yield
 
 
@@ -382,7 +379,7 @@ def old_fingerprint_version_is_not_reused(work: Path) -> Check:
     with with_export(run.folder):
         run.candidates()
         checks["candidates.json records the fingerprint version"] = (
-            run.record().get("fingerprint_version") == getattr(publish, "FINGERPRINT_VERSION", None) == 3
+            run.record().get("fingerprint_version") == getattr(publish, "FINGERPRINT_VERSION", None) == 4
         )
         document = run.record()
         document["fingerprint_version"] = 1
@@ -398,17 +395,17 @@ def old_fingerprint_version_is_not_reused(work: Path) -> Check:
             run.candidates()
         run.ctx.faults = publish.Faults()
         checks["a rerun stopped after its plan holds none of the version 1 table entries"] = (
-            run.record()["tables"] == {} and run.record()["fingerprint_version"] == 3
+            run.record()["tables"] == {} and run.record()["fingerprint_version"] == 4
         )
         document = run.record()
         document["fingerprint_version"] = 1
         publish.write_record(run.folder / "candidates.json", document)
         again = run.scans_during(run.candidates)
         checks["a candidates rerun over version 1 fingerprints every table again"] = scan_kinds(again) == {"export": 3, "branch": 0, "snapshot": 3}
-        checks["the rewritten record is version 3"] = run.record().get("fingerprint_version") == 3
+        checks["the rewritten record is version 4"] = run.record().get("fingerprint_version") == 4
         checks["reconcile passes on the rewritten record without a scan"] = run.scans_during(run.reconcile) == []
         retry = run.scans_during(run.candidates)
-        checks["a candidates retry on version 3 creates no merge and no second snapshot"] = not run.spark.merges and scan_kinds(retry)["export"] == 3
+        checks["a candidates retry on version 4 creates no merge and no second snapshot"] = not run.spark.merges and scan_kinds(retry)["export"] == 3
     return checks
 
 
@@ -432,7 +429,7 @@ def formula_text() -> Check:
     """Case 3, part 1: the fingerprint names one boolean null flag per column inside the same hash call and keeps no string mask."""
     sql = publish.fingerprint_sql([["a", "string"], ["b", "string"], ["c", "string"]], "t")
     return {
-        "the fingerprint version constant is 3": getattr(publish, "FINGERPRINT_VERSION", None) == 3,
+        "the fingerprint version constant is 4": getattr(publish, "FINGERPRINT_VERSION", None) == 4,
         "the formula builds no string mask": "concat_ws" not in sql,
         "the formula carries one isnull flag per column": sql.count("isnull(") == 3,
         "the flags sit in the same xxhash64 call as the columns": re.search(r"xxhash64\(`a`, `b`, `c`, isnull\(`a`\), isnull\(`b`\), isnull\(`c`\)\)", sql)
@@ -772,6 +769,7 @@ def candidates_rerun_keeps_the_entries(work: Path) -> Check:
         run.candidates()
         first = run.record()["tables"]
         merges = list(run.spark.merges)
+        ids_first = {name: sorted(table.snapshots) for name, table in run.spark.tables.items()}
         run.candidates()
         second = run.record()["tables"]
         checks["the first run merged the changed table and fingerprinted the others by ID"] = (
@@ -780,36 +778,146 @@ def candidates_rerun_keeps_the_entries(work: Path) -> Check:
             and first["dim_site"]["fingerprinted_snapshot_id"] == first["dim_site"]["candidate_snapshot_id"]
         )
         checks["a rerun writes the same entries for every table"] = second == first
-        checks["a rerun merges nothing and creates no snapshot"] = run.spark.merges == merges and all(
-            len(table.snapshots) == len(set(table.snapshots)) for table in run.spark.tables.values()
+        checks["a rerun merges nothing and creates no snapshot"] = (
+            run.spark.merges == merges and {name: sorted(table.snapshots) for name, table in run.spark.tables.items()} == ids_first
         )
         scans = run.scans_during(run.reconcile)
     checks["reconcile scans only the snapshot that the MERGE wrote"] = len(scans) == 1 and "fct_visit" in scans[0] and "VERSION AS OF" in scans[0]
     return checks
 
 
-def snapshot_scan_reads_columns_added_later(work: Path) -> Check:
-    """The branch snapshot predates a column that the export adds: the scan names the snapshot ID and reads the new column as null, as Iceberg returns it."""
+def old_schema(table: FakeTable, rows: Rows, fields: dict[int, tuple[str, str]]) -> int:
+    """A snapshot that was written with another schema than the table's current one."""
+    snapshot = max(table.snapshots, default=2000) + 1
+    table.snapshots[snapshot] = rows
+    table.schemas[snapshot] = fields
+    return snapshot
+
+
+NO_V = {1: ("k", "bigint")}
+
+
+def column_added_after_the_snapshot(work: Path) -> Check:
+    """The branch snapshot predates a column that the export adds: a non-null column is merged into a snapshot that holds it; a column that is null in every row
+    leaves no snapshot that holds it, so candidates refuses the table by name; a rerun and reconcile see the same."""
     checks: Check = {}
     unchanged = {name: export_rows(name) for name in PLAN.tables}
-    run = rig(work / "older_schema", main=unchanged)
+    run = rig(work / "added", main=unchanged)
     table = run.spark.tables["dim_site"]
-    old = table.refs["main"]
-    table.snapshots[old] = tuple((index, None) for index in range(3))
-    table.lacking[old] = ("v",)
+    old = table.refs["main"] = old_schema(table, tuple((index, None) for index in range(3)), NO_V)
     with with_export(run.folder):
         scans = run.scans_during(run.candidates)
         entry = run.record()["tables"]["dim_site"]
-        checks["candidates reads the older snapshot by its ID with the added column as null"] = any(
-            source.startswith("(SELECT ") and f"VERSION AS OF {old})" in source and "CAST(NULL AS string) AS `v`" in source for source in scans
+        checks["the old snapshot is merged, not scanned: no scan names it"] = not any(f"dim_site VERSION AS OF {old}" in source for source in scans)
+        checks["a non-null added column: the merge wrote a snapshot with the current schema and no fingerprint is recorded for it"] = (
+            run.spark.merges == ["dim_site"]
+            and entry["candidate_snapshot_id"] != table.refs["main"]
+            and entry["candidate_snapshot_id"] not in table.schemas
+            and entry["fingerprinted_snapshot_id"] is None
         )
-        checks["the old snapshot's rows differ from the export, so candidates merged the table and recorded no fingerprint by ID"] = (
-            run.spark.merges == ["dim_site"] and entry["fingerprinted_snapshot_id"] is None
+        ids = {name: sorted(t.snapshots) for name, t in run.spark.tables.items()}
+        run.candidates()
+        checks["a rerun creates no snapshot and writes the same entry"] = {name: sorted(t.snapshots) for name, t in run.spark.tables.items()} == ids and (
+            run.record()["tables"]["dim_site"] == entry
         )
-        checks["a table whose snapshot has every column is scanned as before"] = not any(
-            source.startswith("(SELECT ") and "fct_visit" in source for source in scans
+        scans = run.scans_during(run.reconcile)
+        checks["reconcile reads the merged snapshot by its ID, once"] = len(scans) == 1 and f"VERSION AS OF {entry['candidate_snapshot_id']}" in scans[0]
+    nulls = rig(work / "all_null", main=unchanged)
+    nulls.spark.exports["dim_site"] = tuple((index, None) for index in range(3))
+    table = nulls.spark.tables["dim_site"]
+    table.refs["main"] = old_schema(table, tuple((index, None) for index in range(3)), NO_V)
+    with with_export(nulls.folder):
+        try:
+            nulls.candidates()
+            refused = ""
+        except PublishError as error:
+            refused = str(error)
+        checks["a column that is null in every row: candidates refuses, names the table and the column and says that no snapshot holds it"] = (
+            "dim_site" in refused and "`v`" in refused and "no snapshot" in refused
         )
-        run.reconcile()
+        checks["the refused run's record is not complete and main did not move"] = (
+            nulls.record()["complete"] is False and nulls.spark.tables["dim_site"].refs["main"] == table.refs["main"]
+        )
+    return checks
+
+
+def reconcile_refuses_an_older_schema(work: Path) -> Check:
+    """A candidate snapshot that was written before a column of the export: candidates refuses a branch that another writer moved there after the scan, and
+    reconcile refuses a record that names one, each by table, instead of an unresolved column. A cache hit runs no schema read."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    later = rig(work / "moved_older", main=unchanged)
+    table = later.spark.tables["dim_site"]
+    older = old_schema(table, export_rows("dim_site", 5), NO_V)
+
+    def move_after(source: str) -> Callable[[], None] | None:
+        if "dim_site" not in source or source.startswith("export_"):
+            return None
+
+        def move() -> None:
+            table.refs[BRANCH] = older
+
+        return move
+
+    later.spark.on_scan = move_after
+    with with_export(later.folder):
+        try:
+            later.candidates()
+            refused = ""
+        except PublishError as error:
+            refused = str(error)
+        later.spark.on_scan = None
+    checks["a branch moved to an older-schema snapshot after the scan: candidates refuses and names the table and the snapshot"] = (
+        "dim_site" in refused and str(older) in refused and "before" in refused
+    )
+    fresh = rig(work / "record_older")
+    with with_export(fresh.folder):
+        fresh.candidates()
+        document = fresh.record()
+        table = fresh.spark.tables["dim_site"]
+        document["tables"]["dim_site"]["candidate_snapshot_id"] = old_schema(table, export_rows("dim_site"), NO_V)
+        publish.write_record(fresh.folder / "candidates.json", document)
+        try:
+            fresh.reconcile()
+            failed = ""
+        except (PublishError, AssertionError) as error:
+            failed = f"{type(error).__name__}: {error}"
+    checks["reconcile of a record that names an older-schema snapshot refuses by table"] = (
+        failed.startswith("PublishError") and "dim_site" in failed and "before" in failed
+    )
+    cached = rig(work / "cached", main=unchanged)
+    with with_export(cached.folder):
+        cached.candidates()
+        calls: list[int | None] = []
+
+        cached.spark.field_reads = calls
+        scans = cached.scans_during(cached.reconcile)
+    checks["reconcile of cached fingerprints runs no scan and no schema read"] = scans == [] and calls == []
+    return checks
+
+
+def column_identity_is_checked_by_field_id(work: Path) -> Check:
+    """The snapshot holds a name that is not the export's column: a renamed field, a field that replaced a dropped one under the same name and a retyped field
+    are each refused by table and column, whatever the rows hold."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    variants = {
+        "a renamed field": ({1: ("k", "bigint"), 2: ("old_v", "string")}, "renamed"),
+        "a field that replaced a dropped one under the same name": ({1: ("k", "bigint"), 5: ("v", "string")}, "replaced"),
+        "a retyped field": ({1: ("k", "bigint"), 2: ("v", "int")}, "type"),
+    }
+    for index, (label, (fields, word)) in enumerate(variants.items()):
+        run = rig(work / f"identity_{index}", main=unchanged)
+        table = run.spark.tables["dim_site"]
+        table.refs["main"] = old_schema(table, export_rows("dim_site"), fields)
+        with with_export(run.folder):
+            try:
+                run.candidates()
+                refused = ""
+            except PublishError as error:
+                refused = str(error)
+        checks[f"{label}: candidates refuses and names the table, the column and the cause"] = "dim_site" in refused and "`v`" in refused and word in refused
+        checks[f"{label}: no merge ran"] = run.spark.merges == []
     return checks
 
 
@@ -897,20 +1005,30 @@ def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
         checks["a version 2 candidates.json is refused at reconcile and the message says to run candidates again"] = (
             "fingerprint version 2" in refused and "run the candidates step again" in refused
         )
+        rewrite_records(run, 3, None)
+        try:
+            run.reconcile()
+            refused_three = ""
+        except PublishError as error:
+            refused_three = str(error)
+        checks["a version 3 candidates.json (columns matched by name) is refused at reconcile and the message says to run candidates again"] = (
+            "fingerprint version 3" in refused_three and "run the candidates step again" in refused_three
+        )
+        rewrite_records(run, 2, None)
         run.ctx.faults = publish.Faults(points=frozenset({"candidates:planned"}))
         with contextlib.suppress(publish.InjectedFault):
             run.candidates()
         run.ctx.faults = publish.Faults()
         checks["a version 2 rerun stopped after its plan holds none of the version 2 table entries"] = (
-            run.record()["tables"] == {} and run.record()["fingerprint_version"] == 3
+            run.record()["tables"] == {} and run.record()["fingerprint_version"] == 4
         )
         rewrite_records(run, 2, None)
         again = run.scans_during(run.candidates)
         checks["a candidates rerun over version 2 fingerprints every table again"] = scan_kinds(again) == {"export": 3, "branch": 0, "snapshot": 3}
-        checks["the rewritten candidates.json is version 3"] = run.record().get("fingerprint_version") == 3
+        checks["the rewritten candidates.json is version 4"] = run.record().get("fingerprint_version") == 4
         run.reconcile()
         record = json.loads((run.folder / "reconcile.json").read_text())
-        checks["reconcile passes on the regenerated record and writes its version"] = record["pass"] is True and record.get("fingerprint_version") == 3
+        checks["reconcile passes on the regenerated record and writes its version"] = record["pass"] is True and record.get("fingerprint_version") == 4
 
     def commit_refusal(label: str, candidates_version: int | None, reconcile_version: int | None) -> tuple[str, Rig]:
         ready = reconciled_run(work / label)
@@ -923,10 +1041,12 @@ def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
                 return str(error), ready
 
     for label, candidates_version, reconcile_version in (
-        ("reconcile_v2", 3, 2),
-        ("reconcile_unversioned", 3, None),
-        ("candidates_v2", 2, 3),
-        ("both_v2", 2, 2),
+        ("reconcile_v3", 4, 3),
+        ("reconcile_v2", 4, 2),
+        ("reconcile_unversioned", 4, None),
+        ("candidates_v3", 3, 4),
+        ("candidates_v2", 2, 4),
+        ("both_v3", 3, 3),
     ):
         message, ready = commit_refusal(label, candidates_version, reconcile_version)
         checks[f"an uncommitted run with {label}: commit refuses and says to rerun candidates and reconcile"] = (
@@ -1380,7 +1500,9 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "committed_list_matches_the_project": committed_list_matches_the_project,
     "branch_moves_during_the_scan": branch_moves_during_the_scan,
     "candidates_rerun_keeps_the_entries": candidates_rerun_keeps_the_entries,
-    "snapshot_scan_reads_columns_added_later": snapshot_scan_reads_columns_added_later,
+    "column_added_after_the_snapshot": column_added_after_the_snapshot,
+    "reconcile_refuses_an_older_schema": reconcile_refuses_an_older_schema,
+    "column_identity_is_checked_by_field_id": column_identity_is_checked_by_field_id,
     "commit_refuses_a_moved_branch": commit_refuses_a_moved_branch,
     "old_fingerprint_versions_are_regenerated": old_fingerprint_versions_are_regenerated,
     "legacy_manifest_resumes_at_build": legacy_manifest_resumes_at_build,
