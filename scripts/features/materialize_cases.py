@@ -127,10 +127,13 @@ def run(report: Any, folder: Path, database: str = "features.duckdb", label: str
     if shown:
         renamed["slowest"][0]["node"] = "no_such_node"
     swapped = json.loads(event[len(EVENT) :])
-    if len(swapped["slowest"]) > 1:
-        swapped["slowest"][0]["node"], swapped["slowest"][1]["node"] = swapped["slowest"][1]["node"], swapped["slowest"][0]["node"]
+    pair = next(
+        (index for index in range(len(swapped["slowest"]) - 1) if swapped["slowest"][index]["seconds"] != swapped["slowest"][index + 1]["seconds"]), None
+    )
+    if pair is not None:
+        one, two = swapped["slowest"][pair], swapped["slowest"][pair + 1]
+        one["node"], two["node"] = two["node"], one["node"]
     broken = {
-        "two displayed nodes with their times swapped": with_event(swapped),
         "a receipt of another layer": "\n".join([event, json.dumps(json.loads(receipt) | {"layer": "silver"})]),
         "the receipt line first": "\n".join([receipt, event]),
         "no event": receipt,
@@ -140,6 +143,8 @@ def run(report: Any, folder: Path, database: str = "features.duckdb", label: str
         "a receipt digest that is not the file's": "\n".join([event, json.dumps(wrong_digest)]),
         "an empty receipt digest": "\n".join([event, json.dumps(json.loads(receipt) | {"receipt_sha256": ""})]),
     }
+    if pair is not None:
+        broken["two displayed nodes with different times swapped"] = with_event(swapped)
     if len(ranked) > TOP:
         broken["the slowest 25 of more nodes replaced by the fastest"] = with_event(bottom)
     refused = sorted(name for name, text in broken.items() if not check_stdout(text, seconds, len(results), digest))
@@ -150,3 +155,20 @@ def run(report: Any, folder: Path, database: str = "features.duckdb", label: str
         len(refused) == len(broken),
         refused=refused,
     )
+    if label == "base":
+        report.case("P04", "FS1", "the stdout check takes a synthetic event and refuses two nodes swapped that are 1 ms apart", synthetic_swap_refused())
+
+
+def synthetic_swap_refused() -> bool:
+    """A correct synthetic stdout passes, and the same stdout with two nodes 0.001 second apart swapped is refused (a tolerance of 0.001 would take it)."""
+    seconds = {"slow": 2.002, "next": 2.001, "last": 2.0}
+    digest = "a" * 64
+    receipt = json.dumps({"layer": "features", "nodes": 3, "receipt_sha256": digest})
+
+    def text(order: list[tuple[str, float]]) -> str:
+        payload = {"nodes": 3, "seconds": round(sum(seconds.values()), 1), "slowest": [{"node": name, "seconds": value} for name, value in order]}
+        return EVENT + json.dumps(payload, sort_keys=True) + "\n" + receipt
+
+    right = [("slow", 2.002), ("next", 2.001), ("last", 2.0)]
+    wrong = [("next", 2.002), ("slow", 2.001), ("last", 2.0)]
+    return check_stdout(text(right), seconds, 3, digest) and not check_stdout(text(wrong), seconds, 3, digest)

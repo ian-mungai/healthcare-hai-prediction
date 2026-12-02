@@ -32,7 +32,7 @@ from scripts.features import feature_sets, features_build, materialize_cases
 from scripts.features.model_set_cases import base_input, build_set
 from scripts.features.run_feature_store_e2e import ROOT, LocalBuild, Report
 from scripts.lakehouse import feature_columns as columns
-from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, run_command
+from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, TimeoutExpired, run_command
 
 OUT = ROOT / "data" / "e2e" / "features_materialize"
 BASE_RUN = "features_0000b001"
@@ -180,6 +180,32 @@ def build_record(folder: Path, seconds: float, peak: int, published: set[str], d
     }
 
 
+def unconfirmed_stop(error: BaseException) -> bool:
+    """Whether ``error`` or a cause or context of it is an unconfirmed stop (the shell setup wraps the stop's error in ``BuildError``, keeping it as cause)."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (ProcessGroupSurvived, LaunchesNotStopped)):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def unconfirmed_stop_check() -> bool:
+    """Whether ``unconfirmed_stop`` sees a stop error that ``BuildError`` wraps, one raised directly and one in the context, and not a plain timeout."""
+    survived = ProcessGroupSurvived(["dbt"], 1.0, 1, detail="planted")
+    try:
+        raise columns.BuildError("shell step ran too long") from survived
+    except columns.BuildError as wrapped:
+        wrapped_seen = unconfirmed_stop(wrapped)
+    try:
+        raise columns.BuildError("shell step ran too long") from TimeoutExpired(["dbt"], 1.0)
+    except columns.BuildError as plain:
+        plain_seen = unconfirmed_stop(plain)
+    return wrapped_seen and unconfirmed_stop(survived) and unconfirmed_stop(LaunchesNotStopped("planted", set())) and not plain_seen
+
+
 def measure(label: str) -> Path:
     """Build the fixture base and every model set, each in a session of its own, and write the measurement and a copy of each ``staging.duckdb``."""
     published = set(features_build.published_tables(ROOT))
@@ -212,7 +238,9 @@ def measure(label: str) -> Path:
             shutil.copy2(directory / "staging.duckdb", folder / f"{name}.duckdb")
         record["cases"] = report.steps
         shutil.copy2(first / "features_work" / "build" / "target" / "run_results.json", folder / "base_run_results.json")
-    except (ProcessGroupSurvived, LaunchesNotStopped) as error:
+    except Exception as error:
+        if not unconfirmed_stop(error):
+            raise
         kept = True
         raise RuntimeError(
             f"the stop of a measured build is not confirmed: its scratch folder {scratch} is kept, inspect it and stop what runs there"
@@ -299,6 +327,8 @@ def compare(before: str, after: str) -> bool:
     one_folder, two_folder = label_folder(before, new=False), label_folder(after, new=False)
     one, two = (json.loads((folder / "measure.json").read_text()) for folder in (one_folder, two_folder))
     differences: list[str] = [] if planted_check() else ["the comparison missed a planted difference"]
+    if not unconfirmed_stop_check():
+        differences.append("the check of an unconfirmed stop missed a wrapped stop error")
     checked = 0
     for measurement, name in ((one, before), (two, after)):
         if tuple(sorted(measurement["builds"])) != tuple(sorted(EXPECTED_BUILDS)):
