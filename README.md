@@ -42,6 +42,11 @@ Run one end-to-end (E2E) check on its own. A runner that takes an output directo
 bash scripts/run_checks_e2e.sh
 ```
 
+## Gold identity limits
+
+- Each diagnosis-related group (DRG) code has one identity in `dim_drg` with the label of its latest release. A calendar-year Medicare Inpatient public use file (PUF) release can mix two fiscal-year grouper versions. Earlier stays are not regrouped (CMS methodology, May 2024). One code and one label can therefore cover different definitions across data years. The gold contract states the same limit. No per-(DRG, year) mixed-definition flag is built.
+- PSI_09 and OP_18b are renames: one `dim_measure` identity each, with the latest label. CMS PSI software v12 and later versions of PSI_09 are a separate check under the per-vintage rule.
+
 ## Retraining and research
 
 Each model set's drift check (`drift_monitoring_dag`) runs after its features DAG. Its gate trains a HAI type when the model drifted, its feature schema changed or it has no Production model. m3 (Mixed effects), m5 (Spatial) and m6 (Fixed effects) train from their own gate as soon as it decides. The promotion models, m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boosting), retrain together, because research compares them on one base run:

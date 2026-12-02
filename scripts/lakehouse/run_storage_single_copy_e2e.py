@@ -710,6 +710,17 @@ def release_copy_contract() -> dict[str, bool]:
         ("empty_version_fails", "values " + row.replace("'version_one'", "''"), 1),
         ("checksum_disagreement_fails", "values " + row.replace(", 1, 2,", ", 2, 2,"), 1),
         ("retired_version_fails", "values " + row.replace("true, false", "true, true"), 1),
+        ("retired_copy_beside_live_copy_passes", "values " + row + ", " + row.replace("key_one", "key_two").replace("true, false", "false, true"), 0),
+        (
+            "two_live_copies_and_a_retired_copy_fail",
+            "values "
+            + row
+            + ", "
+            + row.replace("key_one", "key_two").replace("true", "false")
+            + ", "
+            + row.replace("key_one", "key_three").replace("true, false", "false, true"),
+            1,
+        ),
     )
     results = {}
     for name, rows, failures in samples:

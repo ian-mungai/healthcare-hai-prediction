@@ -698,10 +698,11 @@ from (
 
 
 {% test release_copy_consistency(model) %}
+-- Only live copies count: a retired copy adds to neither count. A checksum fails with other than one live physical copy or other than one canonical copy.
 with physical as (
     select
         member_sha256,
-        count(*) as physical_count,
+        count(*) filter (where not is_retired) as physical_count,
         count(*) filter (where is_canonical and s3_version_id is not null and s3_version_id not in ('', 'null')
             and checksum_count = 1 and row_count > 0 and not is_retired) as canonical_count
     from {{ ref('stg_bronze__file_copies') }}

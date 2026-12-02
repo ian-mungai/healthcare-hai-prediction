@@ -689,7 +689,7 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
       "line": 109,
       "lines": [
         109
@@ -719,7 +719,7 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
       "line": 110,
       "lines": [
         110
@@ -749,7 +749,7 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
       "line": 114,
       "lines": [
         114
@@ -779,8 +779,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 718,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 729,
       "lines": [
         718,
         1061
@@ -810,8 +810,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 721,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 732,
       "lines": [
         721
       ],
@@ -840,8 +840,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 772,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 783,
       "lines": [
         772
       ],
@@ -870,8 +870,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 774,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 785,
       "lines": [
         774
       ],
@@ -900,8 +900,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 777,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 788,
       "lines": [
         777
       ],
@@ -930,8 +930,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 788,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 799,
       "lines": [
         786
       ],
@@ -960,8 +960,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 790,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 801,
       "lines": [
         788
       ],
@@ -990,8 +990,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 935,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 946,
       "lines": [
         834
       ],
@@ -1020,8 +1020,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1019,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1030,
       "lines": [
         918
       ],
@@ -1050,8 +1050,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1045,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1056,
       "lines": [
         944
       ],
@@ -1080,8 +1080,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1048,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1059,
       "lines": [
         947
       ],
@@ -1110,8 +1110,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1077,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1088,
       "lines": [
         976
       ],
@@ -1140,8 +1140,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1112,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1123,
       "lines": [
         1011,
         1193,
@@ -1172,8 +1172,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1193,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1204,
       "lines": [
         1092
       ],
@@ -1202,8 +1202,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1202,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1213,
       "lines": [
         1101
       ],
@@ -1232,8 +1232,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1303,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1314,
       "lines": [
         1202
       ],
@@ -1262,8 +1262,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1393,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1404,
       "lines": [
         1292
       ],
@@ -1292,8 +1292,8 @@
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
-      "file_sha256": "977c8f871b1de0cb9796438688184f73fc7c375f9933ec0f24819ee7e43f161a",
-      "line": 1394,
+      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "line": 1405,
       "lines": [
         1293
       ],
