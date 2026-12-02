@@ -57,8 +57,9 @@ BACKUP_NAME = re.compile(rf"catalog_backup_{RUN_ID_PATTERN}\.json")
 COMMITTED_NAME = re.compile(rf"catalog_committed_{RUN_ID_PATTERN}\.json")
 SCHEMA = 1
 COMMITTED_SCHEMA = 2
-# The fingerprint formula of ``fingerprint_sql``. The candidates record names it, and a record of another version is not reused.
-FINGERPRINT_VERSION = 2
+# The fingerprint formula of ``fingerprint_sql`` and the scan that binds a fingerprint to its snapshot ID. The candidates and reconcile records name it, and a
+# record of another version is not reused: version 2 scanned the branch by name, so its fingerprint may belong to another snapshot than its ID.
+FINGERPRINT_VERSION = 3
 
 DEFAULT_PUBLISH_DIR = "/workspace/out/publish"
 
@@ -645,7 +646,14 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
             problems.append(f"{name}: main moved since the run started")
         tables[name] = entry
         ctx.faults.hit(f"reconcile:after_table:{name}")
-    document = {"schema": SCHEMA, "run_id": ctx.run_id, "candidates_sha256": candidates_sha, "tables": tables, "pass": not problems}
+    document = {
+        "schema": SCHEMA,
+        "run_id": ctx.run_id,
+        "candidates_sha256": candidates_sha,
+        "fingerprint_version": FINGERPRINT_VERSION,
+        "tables": tables,
+        "pass": not problems,
+    }
     sha = write_record(ctx.path("reconcile.json"), document)
     if problems:
         raise PublishError("; ".join(problems[:5]))
@@ -842,6 +850,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     A rerun after a success changes nothing. A rerun after an interruption fast-forwards the tables still behind. A table whose ``main`` is
     neither the recorded base nor the candidate stops the commit before any table moves. A rerun that finds the run's row checks the row's mode,
     sealed digest, export manifest digest, backup name and digest and snapshot set against the run's records, then restores a missing ``commit.json``.
+    A run that is not yet committed stops before any table moves when its candidates or reconcile record has another fingerprint version than this code.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -875,6 +884,12 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
             "recovery_snapshot": recovery,
             "mirror": mirror_after_commit(ctx),
         }
+    for label, record in (("candidates", candidates), ("reconcile", reconcile)):
+        if record.get("fingerprint_version") != FINGERPRINT_VERSION:
+            raise PublishError(
+                f"the {label} record has fingerprint version {record.get('fingerprint_version')}, not {FINGERPRINT_VERSION}; "
+                "rerun the candidates, reconcile and backup steps before the commit"
+            )
     heads = {name: main_head(ctx, name) for name in snapshot_set}
     for name, candidate in snapshot_set.items():
         base = candidates["tables"][name]["base_snapshot_id"]
