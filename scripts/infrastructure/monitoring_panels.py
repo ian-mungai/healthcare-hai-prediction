@@ -84,20 +84,59 @@ def panels(root: Path) -> list[Target]:
     return targets(root, [])
 
 
+ENTRY_KEYS = {"dashboard", "panel", "reason", "targets", "when_panel_empty", "attempt", "needs"}
+# The label of an attempt line that names the HAI type, and the label of a result line that does.
+ATTEMPT_LABEL, RESULT_LABEL = "job_type", "hai_type"
+
+
 @dataclass(frozen=True)
 class Allowance:
-    """One reviewed exception: the targets it covers (None for all), whether it holds only while the whole panel is empty, and why."""
+    """One reviewed exception: the targets it covers (None for all), whether it holds only while the whole panel is empty and why. ``attempt`` names the
+    target of the latest finished attempt, which needs a result line of ``needs`` for each HAI type whose attempt succeeded."""
 
     refs: frozenset[str] | None
     wholly: bool
     reason: str
+    attempt: str | None = None
+    needs: tuple[str, ...] = ()
 
     def covers(self, ref: str, panel_empty: bool) -> bool:
         return (self.refs is None or ref in self.refs) and (panel_empty or not self.wholly)
 
+    def includes(self, other: Allowance) -> bool:
+        """True when this entry allows everything that ``other`` allows."""
+        return (self.refs is None or (other.refs is not None and other.refs <= self.refs)) and (other.wholly or not self.wholly)
+
+
+def permitted(entries: list[Allowance], ref: str, panel_empty: bool) -> bool:
+    """Whether the allowance file lets the target be empty. The check and the report both ask this."""
+    return any(item.covers(ref, panel_empty) for item in entries)
+
+
+def entry_problem(entry: object) -> str | None:
+    """What is wrong with the shape of one allowance entry, or None."""
+    if not isinstance(entry, dict):
+        return "is not an object"
+    unknown = sorted(set(entry) - ENTRY_KEYS)
+    if unknown:
+        return f"has keys that are not known: {unknown}"
+    if not all(isinstance(entry.get(name), str) and entry[name].strip() for name in ("dashboard", "panel", "reason")):
+        return "needs a dashboard, a panel and a reason, each as text"
+    for name in ("targets", "needs"):
+        listed = entry.get(name)
+        if name in entry and not (
+            isinstance(listed, list) and listed and all(isinstance(ref, str) and ref.strip() for ref in listed) and len(set(listed)) == len(listed)
+        ):
+            return f"{name} must be a list of different target IDs and not empty"
+    if "when_panel_empty" in entry and not isinstance(entry["when_panel_empty"], bool):
+        return "when_panel_empty must be true or false"
+    if ("attempt" in entry) != ("needs" in entry) or ("attempt" in entry and not isinstance(entry["attempt"], str)):
+        return "attempt and needs go together, and attempt is one target ID"
+    return None
+
 
 def allowance(root: Path, problems: list[str]) -> dict[tuple[str, str], list[Allowance]]:
-    """The reviewed empty panels as {(dashboard file, panel title): entries}; a missing file allows nothing."""
+    """The reviewed empty panels as {(dashboard file, panel title): entries}; a missing file allows nothing, and an entry with a wrong shape allows nothing."""
     path = root / ALLOWED
     if not path.is_file():
         return {}
@@ -112,21 +151,28 @@ def allowance(root: Path, problems: list[str]) -> dict[tuple[str, str], list[All
         return {}
     allowed: dict[tuple[str, str], list[Allowance]] = {}
     for entry in entries:
-        reason = str(entry.get("reason", "")).strip() if isinstance(entry, dict) else ""
         key = (str(entry.get("dashboard", "")), str(entry.get("panel", ""))) if isinstance(entry, dict) else ("", "")
-        if not reason:
+        reason = str(entry.get("reason", "")).strip() if isinstance(entry, dict) else ""
+        if isinstance(entry, dict) and not reason:
             problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} needs a reason")
             continue
-        listed = entry.get("targets")
+        if (wrong := entry_problem(entry)) is not None:
+            problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} {wrong}")
+            continue
         item = Allowance(
-            frozenset(str(ref) for ref in listed) if isinstance(listed, list) else None,
+            frozenset(entry["targets"]) if "targets" in entry else None,
             entry.get("when_panel_empty") is True,
             reason,
+            entry.get("attempt"),
+            tuple(entry.get("needs", ())),
         )
-        if any((other.refs, other.wholly) == (item.refs, item.wholly) for other in allowed.get(key, [])):
+        kept = allowed.setdefault(key, [])
+        if any((other.refs, other.wholly) == (item.refs, item.wholly) for other in kept):
             problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} is listed twice with the same scope")
-            continue
-        allowed.setdefault(key, []).append(item)
+        elif any(other.includes(item) for other in kept) or any(item.includes(other) for other in kept):
+            problems.append(f"{ALLOWED}: the allowance for '{key[1]}' in {key[0]} is redundant: another entry allows everything that it allows")
+        else:
+            kept.append(item)
     return allowed
 
 
@@ -149,8 +195,21 @@ def has_sample(data: dict[str, Any]) -> bool:
     return False
 
 
-def ask(base: tuple[str, int], expression: str, timeout: float) -> tuple[str, str]:
-    """One instant query: ("data", "") or ("empty", "") or ("error", "<type>: <message>")."""
+def labels_of(data: dict[str, Any]) -> list[dict[str, str]]:
+    """The label sets of the samples of a vector that are numbers."""
+    found = []
+    result = data.get("result")
+    for item in result if isinstance(result, list) else []:
+        try:
+            if not math.isnan(float(item["value"][1])) and isinstance(item.get("metric"), dict):
+                found.append({str(name): str(value) for name, value in item["metric"].items()})
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return found
+
+
+def ask(base: tuple[str, int], expression: str, timeout: float) -> tuple[str, str, list[dict[str, str]]]:
+    """One instant query: ("data", "", labels of the samples) or ("empty", "", []) or ("error", "<type>: <message>", [])."""
     connection = http.client.HTTPConnection(base[0], base[1], timeout=timeout)
     try:
         connection.request("GET", f"/api/v1/query?query={quote(expression, safe='')}")
@@ -165,12 +224,14 @@ def ask(base: tuple[str, int], expression: str, timeout: float) -> tuple[str, st
     try:
         body = json.loads(raw)
     except ValueError:
-        return "error", f"HTTP {response.status} with a body that is not JSON"
+        return "error", f"HTTP {response.status} with a body that is not JSON", []
     if not isinstance(body, dict) or body.get("status") != "success":
         detail = body if isinstance(body, dict) else {}
-        return "error", f"{detail.get('errorType', 'HTTP ' + str(response.status))}: {detail.get('error', '')}".strip()
+        return "error", f"{detail.get('errorType', 'HTTP ' + str(response.status))}: {detail.get('error', '')}".strip(), []
     data = body.get("data")
-    return ("data" if isinstance(data, dict) and has_sample(data) else "empty"), ""
+    if isinstance(data, dict) and has_sample(data):
+        return "data", "", labels_of(data)
+    return "empty", "", []
 
 
 def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> tuple[list[str], bool, dict[str, Any]]:
@@ -186,6 +247,7 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
         problems.append(f"{DASHBOARDS} holds no panel with an expression, so there is no panel to check")
     ends = time.monotonic() + deadline
     outcome: dict[tuple[str, str], list[tuple[Target, str, str]]] = {}
+    series: dict[tuple[str, str, str], list[dict[str, str]]] = {}
     answered = 0
     unreachable = False
     for target in found:
@@ -199,7 +261,7 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
         try:
             if left <= 0:
                 raise DeadlinePassed
-            state, detail = ask(base, text, min(request_timeout, left))
+            state, detail, labels = ask(base, text, min(request_timeout, left))
         except DeadlinePassed:
             problems.append(f"the deadline of {deadline:g} seconds passed with {answered} of {len(found)} targets answered")
             break
@@ -209,6 +271,7 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
             break
         answered += 1
         outcome.setdefault((target.dashboard, target.title), []).append((target, state, detail))
+        series[(target.dashboard, target.title, target.ref)] = labels
     seen = {(target.dashboard, target.title) for target in found}
     for dashboard, title in allowed:
         if (dashboard, title) not in seen:
@@ -220,18 +283,35 @@ def run_check(root: Path, url: str, request_timeout: float, deadline: float) -> 
         for target, state, detail in results:
             if state == "error":
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} was refused by Prometheus ({detail}): {target.expression}")
-            elif state == "empty" and not any(item.covers(target.ref, panel_empty) for item in entries):
+            elif state == "empty" and not permitted(entries, target.ref, panel_empty):
                 problems.append(f"{dashboard}: panel '{title}' target {target.ref} has no data: {target.expression}")
         for item in entries:
-            if item.refs is not None and not item.refs <= refs:
-                problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} names a target that the panel lacks: {sorted(item.refs - refs)}")
-            # A scoped entry is never stale: the types of one panel are in different states, so a covered target can have data beside another that is empty.
-            if item.refs is None and all(state == "data" for _, state, _ in results):
+            named = set(item.refs or ()) | set(item.needs) | ({item.attempt} if item.attempt else set())
+            if not named <= refs:
+                problems.append(f"{ALLOWED}: the allowance for '{title}' in {dashboard} names a target that the panel lacks: {sorted(named - refs)}")
+            # Only a plain whole-panel entry is judged from one snapshot. The entries that hold while the panel is empty or beside a populated target
+            # recur, and the types of one panel are in different states, so a snapshot with data in every target does not make them stale.
+            if item.refs is None and not item.wholly and all(state == "data" for _, state, _ in results):
                 problems.append(f"{ALLOWED}: panel '{title}' in {dashboard} has data now; remove its allowance")
+            if item.attempt:
+                for attempted in series.get((dashboard, title, item.attempt), []):
+                    kind = attempted.get(ATTEMPT_LABEL, "")
+                    for ref in item.needs if attempted.get("outcome") == "succeeded" else ():
+                        if not any(shown.get(RESULT_LABEL) == kind for shown in series.get((dashboard, title, ref), [])):
+                            problems.append(
+                                f"{dashboard}: panel '{title}' target {item.attempt} shows a succeeded attempt of {kind} but target {ref} has no result of it"
+                            )
     report = {
         "url": url,
         "targets": [
-            {"dashboard": d, "panel": t, "ref": target.ref, "expression": target.expression, "state": state, "allowed": (d, t) in allowed}
+            {
+                "dashboard": d,
+                "panel": t,
+                "ref": target.ref,
+                "expression": target.expression,
+                "state": state,
+                "allowed": permitted(allowed.get((d, t), []), target.ref, all(s != "data" for _, s, _ in results)),
+            }
             for (d, t), results in outcome.items()
             for target, state, _ in results
         ],

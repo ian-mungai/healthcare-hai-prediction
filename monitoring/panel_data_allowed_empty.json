@@ -190,7 +190,11 @@
         "A",
         "D"
       ],
-      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them.",
+      "attempt": "C",
+      "needs": [
+        "A"
+      ]
     },
     {
       "dashboard": "hai_models.json",
@@ -201,7 +205,12 @@
         "D",
         "E"
       ],
-      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them.",
+      "attempt": "C",
+      "needs": [
+        "A",
+        "B"
+      ]
     },
     {
       "dashboard": "hai_models.json",
@@ -210,7 +219,11 @@
         "A",
         "D"
       ],
-      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them."
+      "reason": "The result lines stay empty when the latest finished attempt reported none, and the last reported lines stay empty when it reported its own result. The latest finished attempt line is never allowed empty beside them.",
+      "attempt": "C",
+      "needs": [
+        "A"
+      ]
     }
   ]
 }

@@ -23,9 +23,10 @@ SAMPLE = "1"
 
 
 class StandIn:
-    """A loopback Prometheus. ``modes`` maps an exact expression to ``empty``, ``nan``, ``error`` or ``slow``; any other expression returns one sample."""
+    """A loopback Prometheus. ``modes`` maps an exact expression to ``empty``, ``nan``, ``error`` or ``slow``, or to a list of the label sets that it answers.
+    Any other expression returns one sample."""
 
-    def __init__(self, modes: Mapping[str, str] | None = None, delay: float = 0.0) -> None:
+    def __init__(self, modes: Mapping[str, Any] | None = None, delay: float = 0.0) -> None:
         self.modes = dict(modes or {})
         self.delay = delay
         self.queries: list[str] = []
@@ -42,6 +43,9 @@ class StandIn:
                     time.sleep(stand_in.delay)
                 if parsed.path != "/api/v1/query" or mode == "error":
                     body = {"status": "error", "errorType": "bad_data", "error": "parse error"}
+                elif isinstance(mode, list):
+                    result = [{"metric": labels, "value": [0, SAMPLE]} for labels in mode]
+                    body = {"status": "success", "data": {"resultType": "vector", "result": result}}
                 elif mode == "empty":
                     body = {"status": "success", "data": {"resultType": "vector", "result": []}}
                 else:
@@ -295,6 +299,91 @@ def committed_promote_panels_reject_an_empty_latest_attempt(root: Path) -> dict[
     }
 
 
+ATTEMPT: dict[str, Any] = {
+    "dashboard": "demo.json",
+    "panel": "Promote",
+    "targets": ["A", "C"],
+    "reason": "These lines stay empty beside a populated attempt line.",
+}
+WHOLE: dict[str, Any] = {"dashboard": "demo.json", "panel": "Promote", "when_panel_empty": True, "reason": "Empty until the first run."}
+
+
+def attempt_rules(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The allowance of a promote panel whose B line is the latest finished attempt, which needs the A line for every succeeded type."""
+    return {"allowed": [WHOLE, {**ATTEMPT, "attempt": "B", "needs": ["A"], **(extra or {})}]}
+
+
+def answers(a: list[dict[str, str]] | str, b: list[dict[str, str]] | str, c: list[dict[str, str]] | str = "empty") -> dict[str, Any]:
+    return {"result_metric": a, "attempt_metric": b, "last_metric": c}
+
+
+def problems_of(allowed: object, modes: dict[str, Any]) -> list[str]:
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn(modes) as stand_in:
+        return run(tree(Path(scratch), PROMOTE, allowed), stand_in)
+
+
+def a_succeeded_attempt_needs_its_result(root: Path) -> dict[str, bool]:
+    """Each HAI type with a succeeded attempt must show its result; a refused attempt may show none."""
+    won = {"job_type": "HAI_2", "outcome": "succeeded"}
+    refused = {"job_type": "HAI_2", "outcome": "failed"}
+    both = [{"job_type": "HAI_1", "outcome": "succeeded"}, won]
+    gap = problems_of(attempt_rules(), answers("empty", [won]))
+    other_type = problems_of(attempt_rules(), answers([{"hai_type": "HAI_1"}], [won]))
+    return {
+        "a succeeded attempt with no result is rejected": len(gap) == 1 and "HAI_2" in gap[0],
+        "a result of another HAI type does not satisfy it": len(other_type) == 1 and "HAI_2" in other_type[0],
+        "a result of the same type satisfies it": problems_of(attempt_rules(), answers([{"hai_type": "HAI_2"}], [won])) == [],
+        "a refused attempt may show no result": problems_of(attempt_rules(), answers("empty", [refused])) == [],
+        "every succeeded type is judged": len(problems_of(attempt_rules(), answers([{"hai_type": "HAI_1"}], both))) == 1,
+    }
+
+
+def recurring_allowances_are_not_stale_in_a_mixed_state(root: Path) -> dict[str, bool]:
+    """One snapshot with a result for one type and a retained line for another has data in every target and keeps both recurring entries."""
+    modes = answers(
+        [{"hai_type": "HAI_2"}], [{"job_type": "HAI_1", "outcome": "failed"}, {"job_type": "HAI_2", "outcome": "succeeded"}], [{"hai_type": "HAI_1"}]
+    )
+    return {"a whole-panel entry that holds only while the panel is empty is not stale": problems_of(attempt_rules(), modes) == []}
+
+
+def a_malformed_allowance_is_rejected_and_widens_nothing(root: Path) -> dict[str, bool]:
+    modes = answers("empty", [{"job_type": "HAI_1", "outcome": "failed"}], "empty")
+    found = {}
+    broken: dict[str, dict[str, Any]] = {
+        "a text where the targets belong": {"targets": "A,C"},
+        "an empty target list": {"targets": []},
+        "a target that is no text": {"targets": ["A", 3]},
+        "a text where the flag belongs": {"when_panel_empty": "yes"},
+        "an unknown key": {"scope": "A"},
+        "a target the panel lacks": {"targets": ["A", "Z"]},
+    }
+    for name, extra in broken.items():
+        problems = problems_of({"allowed": [WHOLE, {**ATTEMPT, **extra}]}, modes)
+        found[f"{name} is reported"] = any("allowed_empty" in p or "ALLOWED" in p or "allowance" in p for p in problems)
+        if "lacks" not in name:
+            found[f"{name} widens nothing"] = any("target A has no data" in p for p in problems)
+    return found
+
+
+def a_redundant_scope_is_reported(root: Path) -> dict[str, bool]:
+    modes = answers([{"hai_type": "HAI_1"}], [{"job_type": "HAI_1", "outcome": "succeeded"}], "empty")
+    redundant = problems_of({"allowed": [WHOLE, ATTEMPT, {**ATTEMPT, "targets": ["A"]}]}, modes)
+    distinct = problems_of({"allowed": [WHOLE, ATTEMPT, {**ATTEMPT, "targets": ["B"]}]}, modes)
+    return {
+        "a scope inside another scope is reported": any("redundant" in p for p in redundant),
+        "a scope with another target is not": not any("redundant" in p for p in distinct),
+    }
+
+
+def the_report_allows_only_what_the_check_allows(root: Path) -> dict[str, bool]:
+    modes = answers([{"hai_type": "HAI_1"}], "empty", "empty")
+    with tempfile.TemporaryDirectory(prefix="panel_case_") as scratch, StandIn(modes) as stand_in:
+        folder = tree(Path(scratch), PROMOTE, {"allowed": [WHOLE, ATTEMPT]})
+        _, _, report = monitoring_panels.run_check(folder, stand_in.url, 5.0, 30.0)
+    allowed = {item["ref"]: item["allowed"] for item in report["targets"]}
+    return {"the target that the check rejects is not marked allowed": allowed == {"A": True, "B": False, "C": True}}
+
+
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "panel_committed_dashboards_pass_except_the_allowed_empty_ones": committed_dashboards_pass_except_the_allowed_empty_ones,
     "panel_every_panel_has_data": every_panel_has_data,
@@ -310,6 +399,11 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "panel_allowance_for_a_missing_panel_is_reported": allowance_for_a_missing_panel_is_reported,
     "panel_allowance_for_a_panel_with_data_is_reported": allowance_for_a_panel_with_data_is_reported,
     "panel_allowance_without_a_reason_is_reported": allowance_without_a_reason_is_reported,
+    "panel_a_succeeded_attempt_needs_its_result": a_succeeded_attempt_needs_its_result,
+    "panel_recurring_allowances_are_not_stale_in_a_mixed_state": recurring_allowances_are_not_stale_in_a_mixed_state,
+    "panel_a_malformed_allowance_is_rejected_and_widens_nothing": a_malformed_allowance_is_rejected_and_widens_nothing,
+    "panel_a_redundant_scope_is_reported": a_redundant_scope_is_reported,
+    "panel_the_report_allows_only_what_the_check_allows": the_report_allows_only_what_the_check_allows,
     "panel_scoped_allowance_rejects_an_empty_latest_attempt": scoped_allowance_rejects_an_empty_latest_attempt,
     "panel_scoped_allowance_lets_a_host_without_runs_pass": scoped_allowance_lets_a_host_without_runs_pass,
     "panel_duplicate_allowance_is_reported": duplicate_allowance_is_reported,
