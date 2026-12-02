@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure import monitoring_files
+from scripts.infrastructure import monitoring_files, newest_group
 
 ALERTS = "monitoring/grafana/provisioning/alerting"
 DASHBOARDS = "monitoring/grafana/dashboards"
@@ -121,8 +121,7 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
 
 
 FIXTURE = "monitoring/promtool/dashboard_newest_run_test.yml"
-# The dashboard panels that read a result of a finished run keep the newest group that reports the metric, ordered by the Pushgateway push time. The alert
-# rules that read some of these metrics are not in this list: they have their own cards.
+# The metrics that the dashboards read from the newest group of a job. The alert rules that read some of them are not checked here: they have their own cards.
 PUSHED_RESULTS = (
     "hai_feature_set_online_mode",
     "hai_feature_release_result",
@@ -137,82 +136,103 @@ PUSHED_RESULTS = (
     "hai_promotion_version",
     "hai_promotion_notice",
 )
-# Each fixture test names the dashboard target whose expression it evaluates: the file, the panel title and the target.
+# Each fixture test names the dashboard targets whose expressions it evaluates, in order: the file, the panel title and the target.
+FEATURE, MODELS = newest_group.FEATURE, newest_group.MODELS
+HOLDOUT, SELECTED, REGISTERED = (
+    "Holdout RMSE, by HAI type, model and slot",
+    "Selected slot, by HAI type and model",
+    "Challenger registered by the fit",
+)
+VERSION, CANARY, EXECUTED, NOTICE = (
+    "Production version at research, by HAI type",
+    "Canary decision, by HAI type",
+    "Executed promotions and rollbacks, by HAI type",
+    "Owner notice verdict, by HAI type",
+)
 FIXTURE_TARGETS = {
-    "feature_store_online_mode_reads_the_newest_group_that_reports_it": ("hai_feature_store.json", "Online mode of the latest publish, by feature set", "A"),
-    "models_holdout_rmse_reads_the_newest_group_and_breaks_a_tie_by_push_time": ("hai_models.json", "Holdout RMSE, by HAI type, model and slot", "A"),
-    "models_owner_notice_reads_the_newest_group": ("hai_models.json", "Owner notice verdict, by HAI type", "A"),
-    "feature_store_host_start_reload_keeps_each_set_when_another_set_fails": (
-        "hai_feature_store.json",
-        "Result of the reload at host start, by feature set",
-        "A",
-    ),
+    "feature_store_online_mode_reads_the_newest_group_that_reports_it": [(FEATURE, "Online mode of the latest publish, by feature set", "A")],
+    "models_holdout_rmse_reads_one_group_and_breaks_no_tie_by_guessing": [(MODELS, HOLDOUT, "A")],
+    "models_selected_slot_is_blank_when_the_newest_group_has_none": [(MODELS, SELECTED, "A")],
+    "models_challenger_registered_reads_the_newest_group_only": [(MODELS, REGISTERED, "A")],
+    "models_production_version_is_blank_when_the_newest_group_has_none": [(MODELS, VERSION, "A")],
+    "models_refused_canary_shows_the_attempt_and_labels_the_older_decision": [(MODELS, CANARY, ref) for ref in "ACD"],
+    "models_failed_promotion_attempt_labels_the_older_action_and_version": [(MODELS, EXECUTED, ref) for ref in "ABCDE"],
+    "models_owner_notice_reads_the_newest_group": [(MODELS, NOTICE, ref) for ref in "ACD"],
+    "feature_store_host_start_reload_keeps_each_set_when_another_set_fails": [(FEATURE, "Result of the reload at host start, by feature set", "A")],
 }
 
 
-def dashboard_targets(root: Path) -> list[tuple[str, str, str, str]]:
-    """Every dashboard target as (file, panel title, ref ID, expression)."""
-    found = []
+def dashboard_targets(root: Path) -> dict[tuple[str, str, str], tuple[str, str]]:
+    """Every dashboard target as (file, panel title, ref ID) to (expression, legend)."""
+    found = {}
     for path in sorted((root / DASHBOARDS).glob("*.json")):
         for panel in json.loads(path.read_text(encoding="utf-8")).get("panels", []):
             for target in panel.get("targets", []):
-                found.append((path.name, str(panel.get("title")), str(target.get("refId")), str(target.get("expr"))))
+                found[(path.name, str(panel.get("title")), str(target.get("refId")))] = (str(target.get("expr")), str(target.get("legendFormat")))
     return found
 
 
-def keeps_the_newest_reporting_group(expr: str, metric: str) -> bool:
-    """True when the metric is read only through the group with the newest push time among the groups that carry it."""
-    return bool(re.search(rf"max by \([^)]*\) \(push_time_seconds and on \([^)]*\) {metric}\)", expr)) and bool(re.search(rf"\b{metric} and on \(", expr))
+def result_panels_read_one_newest_group(found: dict[tuple[str, str, str], tuple[str, str]]) -> list[str]:
+    """The problems of the targets that read a pushed result: each must be exactly the expression and legend that ``newest_group`` builds, and no other
+    target may read one of these metrics or the shared feast group for a reload."""
+    expected = newest_group.targets()
+    problems = [f"{key}: is not the expected target" for key, value in expected.items() if found.get(key) != value]
+    for key, (expr, _) in found.items():
+        if key not in expected and any(re.search(rf"\b{metric}\b", expr) for metric in (*PUSHED_RESULTS, "hai_feature_reload_result")):
+            problems.append(f"{key}: reads a pushed result outside the expected targets")
+    return problems
 
 
 def dashboard_result_panels_keep_the_newest_reporting_group(root: Path) -> dict[str, bool]:
-    targets = dashboard_targets(root)
-    reads = [(where, expr) for where, _, _, expr in targets for metric in PUSHED_RESULTS if re.search(rf"\b{metric}\b", expr)]
-    broken = [
-        f"{where} {title}"
-        for where, title, _, expr in targets
-        for metric in PUSHED_RESULTS
-        if re.search(rf"\b{metric}\b", expr) and not keeps_the_newest_reporting_group(expr, metric)
-    ]
+    found = dashboard_targets(root)
+    parent = dict(found)
+    parent[(MODELS, REGISTERED, "A")] = (found[(MODELS, REGISTERED, "A")][0].replace("== on", "!= on", 1), "{{hai_type}} {{model}}")
+    parent[(MODELS, NOTICE, "A")] = ("max by (hai_type, verdict) (hai_promotion_notice)", "{{hai_type}} {{verdict}}")
     return {
-        "the panels that read these results were found, the owner notice among them": len(reads) >= 12
-        and any("hai_promotion_notice" in expr for _, expr in reads),
-        "every one of them keeps the newest reporting group": broken == [],
-        "no panel reads the shared feast group for a reload, the host-start series carry the result of each set": not any(
-            "hai_feature_reload_result" in expr for _, _, _, expr in targets
-        ),
-        "the parent expression of the owner notice is found by the check": not keeps_the_newest_reporting_group(
-            "max by (hai_type, verdict) (hai_promotion_notice)", "hai_promotion_notice"
+        "the expected targets were found": len(newest_group.targets()) == 19 and all(key in found for key in newest_group.targets()),
+        "every target that reads a pushed result is the expected expression and legend": result_panels_read_one_newest_group(found) == [],
+        "an inverted comparison in one target is found": any("Challenger registered" in problem for problem in result_panels_read_one_newest_group(parent)),
+        "the parent expression of the owner notice is found": any("Owner notice" in problem for problem in result_panels_read_one_newest_group(parent)),
+        "a retained result is labelled last reported": all(
+            legend.startswith("last reported ") for key, (_, legend) in found.items() if key[0] == MODELS and key[2] in ("D", "E")
         ),
     }
 
 
-def each_promtool_test_evaluates_its_own_dashboard_target(root: Path) -> dict[str, bool]:
-    """Each test of the fixture is bound by name to one dashboard target and evaluates exactly that expression, once. Two tests never share a target or an
-    expression, and a test that is bound to nothing is found."""
+def each_promtool_test_evaluates_its_own_dashboard_targets(root: Path) -> dict[str, bool]:
+    """Each test of the fixture is bound by name to its dashboard targets and evaluates exactly their expressions, in order. No expression is evaluated twice
+    and a test that is bound to nothing is found. Every target of the owner-facing result panels is evaluated by a test."""
     document = monitoring_files.yaml.safe_load((root / FIXTURE).read_text(encoding="utf-8"))
-    targets = {(file, title, ref): expr for file, title, ref, expr in dashboard_targets(root)}
+    targets = dashboard_targets(root)
     problems = []
     seen: list[str] = []
     for test in document["tests"]:
         steps = [step["expr"] for step in test["promql_expr_test"]]
         bound = FIXTURE_TARGETS.get(test["name"])
-        if bound is None or bound not in targets:
-            problems.append(f"{test['name']}: not bound to a dashboard target")
-        elif steps != [targets[bound]]:
-            problems.append(f"{test['name']}: does not evaluate the expression of {bound}")
+        if bound is None or any(key not in targets for key in bound):
+            problems.append(f"{test['name']}: not bound to dashboard targets")
+        elif steps != [targets[key][0] for key in bound]:
+            problems.append(f"{test['name']}: does not evaluate the expressions of {bound}")
         seen.extend(steps)
+    evaluated = {key for keys in FIXTURE_TARGETS.values() for key in keys}
     return {
-        "every test is bound to a dashboard target and evaluates its expression": problems == [],
+        "every test is bound to dashboard targets and evaluates their expressions": problems == [],
         "no expression is evaluated twice": len(seen) == len(set(seen)),
         "every bound test is in the fixture": set(FIXTURE_TARGETS) == {test["name"] for test in document["tests"]},
+        "the challenger, notice, canary and executed targets are evaluated": {
+            (MODELS, REGISTERED, "A"),
+            (MODELS, NOTICE, "A"),
+            (MODELS, CANARY, "A"),
+            (MODELS, EXECUTED, "A"),
+        }
+        <= evaluated,
     }
 
 
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "jobs_failure_and_latest_run_expressions_read_only_the_newest_run": failure_and_latest_run_expressions_read_only_the_newest_run,
     "jobs_dashboard_result_panels_keep_the_newest_reporting_group": dashboard_result_panels_keep_the_newest_reporting_group,
-    "jobs_each_promtool_test_evaluates_its_own_dashboard_target": each_promtool_test_evaluates_its_own_dashboard_target,
+    "jobs_each_promtool_test_evaluates_its_own_dashboard_targets": each_promtool_test_evaluates_its_own_dashboard_targets,
     "jobs_every_job_and_phase_grouping_keeps_the_model_set": every_job_and_phase_grouping_keeps_the_model_set,
     "jobs_the_old_expressions_are_found_by_the_check": the_old_expressions_are_found_by_the_check,
 }

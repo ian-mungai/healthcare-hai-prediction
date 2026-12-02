@@ -179,6 +179,21 @@
       "dashboard": "hai_ingestion.json",
       "panel": "Tables the latest bronze stage left out",
       "reason": "Empty until the bronze stage job has run once."
+    },
+    {
+      "dashboard": "hai_models.json",
+      "panel": "Canary decision, by HAI type",
+      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
+    },
+    {
+      "dashboard": "hai_models.json",
+      "panel": "Executed promotions and rollbacks, by HAI type",
+      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
+    },
+    {
+      "dashboard": "hai_models.json",
+      "panel": "Owner notice verdict, by HAI type",
+      "reason": "The last reported lines stay empty while the latest attempt reported its own result."
     }
   ]
 }
