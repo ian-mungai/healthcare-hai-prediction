@@ -36,6 +36,11 @@ PASSWORD = re.compile(r"[A-Za-z0-9_-]{16,128}")
 USER = re.compile(r"[a-z][a-z0-9_]{2,31}")
 DATABASE = re.compile(r"postgresql\+psycopg2://[a-z_]+@127\.0\.0\.1:5432/[a-z_]+")
 AUTHORIZATION = "mlflow.server.auth:authenticate_request_basic_auth"
+OWN_OPTIONS = {
+    "--app-name": "This script starts the basic-auth app",
+    "--backend-store-uri": "The checked address is set in MLFLOW_BACKEND_STORE_URI",
+    "--registry-store-uri": "The checked address is set in MLFLOW_BACKEND_STORE_URI",
+}
 
 
 class StartRefused(Exception):
@@ -88,8 +93,9 @@ def main(
     """Check the databases, write the authentication settings and start ``mlflow server`` with them, or refuse and report the cause."""
     environ = os.environ if environ is None else environ
     try:
-        if any(argument == "--app-name" or argument.startswith("--app-name=") for argument in argv):
-            raise StartRefused("the server options must not contain --app-name. This script starts the basic-auth app")
+        for option in OWN_OPTIONS:
+            if any(argument == option or argument.startswith(f"{option}=") for argument in argv):
+                raise StartRefused(f"the server options must not contain {option}. {OWN_OPTIONS[option]}")
         password = setting(environ, "MLFLOW_ADMIN_PASSWORD", PASSWORD)
         user = setting(environ, "MLFLOW_ADMIN_USERNAME", USER, "admin")
         database = setting(environ, "MLFLOW_AUTH_DATABASE_URI", DATABASE)
