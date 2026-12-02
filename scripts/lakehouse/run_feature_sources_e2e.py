@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.features import materialize_cases
 from scripts.lakehouse import feature_columns as shell
 from scripts.lakehouse import feature_shards
 from scripts.lakehouse import feature_sources as sources
@@ -1132,6 +1133,23 @@ SPINE_ROW = (
 )
 INSERT_PROGRAM = "import duckdb,sys;c=duckdb.connect(sys.argv[1]);c.execute(sys.argv[2]);c.close()"
 CHECKSUM = re.compile(r"\d+ rows, md5 ([0-9a-f]{32})?")
+TYPES_PROGRAM = (
+    "import json,sys;from pathlib import Path;from scripts.features.materialize_cases import relation_types;"
+    "print(json.dumps(relation_types(Path(sys.argv[1]))))"
+)
+
+
+def relation_types(database: Path) -> dict[str, str]:
+    """The kind of each relation of ``database`` in schema main (``BASE TABLE`` or ``VIEW``), read by the DuckDB of the tool environment that wrote it."""
+    output = shell.step(
+        sources.REPO_ROOT / ".tools/sqlfluff/bin/python",
+        ["-c", TYPES_PROGRAM, str(database)],
+        sources.REPO_ROOT,
+        shell.tool_environment(sources.REPO_ROOT),
+        "read the relation types",
+    )
+    types: dict[str, str] = json.loads(output.strip().splitlines()[-1])
+    return types
 
 
 def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str, Any]]:
@@ -1150,21 +1168,41 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
                     "insert one synthetic hospital-window",
                 )
                 after = shell.read_relations(run.database)
+                types = relation_types(run.database)
             built = {name: digest for name, digest in after.items() if name not in run.relations}
             folder_models = sources.REPO_ROOT / "dbt/models/features"
-            tables = sum("materialized='table'" in path.read_text() for path in folder_models.glob("*.sql"))
             models = {f"main.{path.stem}" for path in folder_models.rglob("*.sql") if path.parent.name != "bridge"}
             real = {name for name, digest in built.items() if CHECKSUM.fullmatch(digest)}
             with_rows = sorted(name for name, digest in built.items() if (found := CHECKSUM.fullmatch(digest)) and found.group(1))
+            names = {name.removeprefix("main.") for name in built}
+            kinds = materialize_cases.table_problems(types, names)
+            tables = sum(types.get(name) == "BASE TABLE" for name in names)
+            views = sum(types.get(name) == "VIEW" for name in names)
+            # The exact set must refuse this catalog with one listed table demoted to a view and one view promoted to a table (a count of tables would take
+            # it), and with the demotion alone.
+            demoted = min(set(materialize_cases.TABLES) & names, default="")
+            promoted = min(names - set(materialize_cases.TABLES), default="")
+            planted = {"swapped": types | {demoted: "VIEW", promoted: "BASE TABLE"}, "demoted": types | {demoted: "VIEW"}}
+            refused = sorted(label for label, catalog in planted.items() if any(materialize_cases.table_problems(catalog, names).values()))
             results.append(
                 {
                     "case": wanted,
-                    "expected": f"{len(built)} built relations, {len(built) - tables} views and {tables} tables, each readable (the md5 is empty without rows)",
+                    "expected": (
+                        f"{len(built)} built relations, {views} views and {tables} tables by the catalog, the tables exactly the listed table models, "
+                        "each relation readable (the md5 is empty without rows)"
+                    ),
                     "built_without_a_model_file": sorted(set(built) - models),
                     "model_file_not_built": sorted(models - set(built)),
                     "unreadable": sorted(set(built) - real),
+                    **kinds,
+                    "planted_catalogs_refused": refused,
                     "with_rows_and_an_md5": with_rows,
-                    "ok": set(built) == models and tables == 19 and real == set(built) and bool(with_rows),
+                    "ok": set(built) == models
+                    and not any(kinds.values())
+                    and bool(demoted and promoted)
+                    and refused == ["demoted", "swapped"]
+                    and real == set(built)
+                    and bool(with_rows),
                 }
             )
             results[-1]["seconds"] = round(time.monotonic() - started, 3)

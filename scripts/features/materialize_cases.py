@@ -12,8 +12,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-# The models that more than ten nodes read through views in the base build (counted from the fixture manifest), and the domain matrices
-HEAVY = (
+# The feature models that the build stores as tables; every other feature model is a view. The int_ models set the table in their own file: the cmi models and
+# the spine, and the models that more than ten nodes read through views in the base build (counted from the fixture manifest). The matrices are the ones that
+# dbt/dbt_project.yml makes tables: the domain matrices and the label matrix. The model-set matrices stay views: a set build would otherwise hold each set's
+# table twice (its build file and the copy that becomes staging.duckdb). The checksum case of the feature sources runner checks the same list.
+TABLES = (
+    "int_cmi_holds",
+    "int_cmi_hospital_data_years",
+    "int_cmi_hospital_years",
+    "int_hospital_spine",
     "int_cost_report_measures",
     "int_occmix_measures",
     "int_registry_measure_windows",
@@ -29,9 +36,14 @@ HEAVY = (
     "int_spine_linkage",
     "int_spine_operations_measures",
     "int_spine_validation_measures",
+    "feature_matrix_care_compare",
+    "feature_matrix_county_context",
+    "feature_matrix_county_measures",
+    "feature_matrix_hospital",
+    "feature_matrix_hospital_window",
+    "feature_matrix_operations",
+    "label_matrix_hai_outcomes",
 )
-# The model-set matrices stay views: a set build would otherwise hold each set's table twice (its build file and the copy that becomes staging.duckdb)
-SET_VIEWS = tuple(f"feature_matrix_m{number}" for number in range(1, 7))
 EVENT = "event=slowest_nodes "
 TOP = 25
 
@@ -82,25 +94,35 @@ def relation_types(database: Path) -> dict[str, str]:
         connection.close()
 
 
+def table_problems(types: dict[str, str], built: set[str]) -> dict[str, list[str]]:
+    """The built models whose kind in ``types`` (``relation_types``) differs from ``TABLES``: ``missing_tables`` are listed models that are not a table,
+    ``extra_tables`` are other models that are one and ``not_views`` are other models that are neither (absent from the file or of another kind)."""
+    expected = set(TABLES) & built
+    others = built - expected
+    return {
+        "missing_tables": sorted(name for name in expected if types.get(name) != "BASE TABLE"),
+        "extra_tables": sorted(name for name in others if types.get(name) == "BASE TABLE"),
+        "not_views": sorted(name for name in others if types.get(name) not in ("BASE TABLE", "VIEW")),
+    }
+
+
 def run(report: Any, folder: Path, database: str = "features.duckdb", label: str = "base") -> None:
     """The cases on one fixture build folder (the base build or one set build): the relation types in its build file, and its stdout and dbt results."""
     work = folder / "features_work"
     results = json.loads((work / "build" / "target" / "run_results.json").read_text())["results"]
     built = {item["unique_id"].split(".")[2] for item in results if item["unique_id"].startswith("model.")}
     found = relation_types(work / database)
-    tables = [name for name in HEAVY if name in built] if label == "base" else []
-    if label == "base":
-        tables += sorted(name for name in built if name.startswith(("feature_matrix_", "label_matrix_")) and name not in SET_VIEWS)
-    views = [name for name in SET_VIEWS if name in built]
-    wrong = sorted([name for name in tables if found.get(name) != "BASE TABLE"] + [name for name in views if found.get(name) != "VIEW"])
+    problems = table_problems(found, built)
+    tables = set(TABLES) & built
+    views = built - tables
     report.case(
         "P01",
         "FS1",
-        f"the {label} build file holds the heavy models and the domain matrices as tables and the model-set matrices as views",
-        not wrong and (len(tables) >= len(HEAVY) if label == "base" else bool(views)),
-        wrong=wrong,
+        f"the {label} build file holds exactly the listed table models of its build as tables and every other model of its build as a view",
+        not any(problems.values()) and (set(TABLES) <= built if label == "base" else bool(views)),
         tables=len(tables),
         views=len(views),
+        **problems,
     )
     seconds = {item["unique_id"].split(".")[2]: round(float(item["execution_time"]), 3) for item in results}
     stdout = (folder / "build_stdout.txt").read_text()

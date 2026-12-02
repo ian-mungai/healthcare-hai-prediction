@@ -3044,6 +3044,8 @@ if suite == 'sources':
     source.shell.step = lambda *args: None
     models = list((source.sources.REPO_ROOT / 'dbt/models/features').rglob('*.sql'))
     source.shell.read_relations = lambda *args: {f'main.{path.stem}': '1 rows, md5 ' + 'a' * 32 for path in models if path.parent.name != 'bridge'}
+    tables = source.materialize_cases.TABLES
+    source.relation_types = lambda *args: {path.stem: 'BASE TABLE' if path.stem in tables else 'VIEW' for path in models if path.parent.name != 'bridge'}
     relation_problems = source.sources.relation_problems
     source.sources.relation_problems = lambda *args: ready(relation_problems(*args))
     result = source.main()
