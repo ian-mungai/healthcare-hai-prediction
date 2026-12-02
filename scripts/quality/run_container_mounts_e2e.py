@@ -140,6 +140,33 @@ def scenarios(source: dict[str, str]) -> list[Case]:
             messages=(TRAINING, "unsupported snapshot mount form", "'output' is not the snapshot folder"),
         ),
         Case(
+            "training_snapshot_lookalike_name",
+            {TRAINING: replaced(source[TRAINING], "code_digest.verify_snapshot(", "code_digest.fake_verify_snapshot(")},
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_other_module_function",
+            {
+                TRAINING: replaced(
+                    replaced(source[TRAINING], "code_digest.verify_snapshot(", "verify_snapshot("),
+                    "from orchestration import code_digest, training_contract",
+                    "from orchestration import code_digest, training_contract\nfrom scripts.training.step_records import verify_snapshot",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
+            "training_snapshot_other_module_alias",
+            {
+                TRAINING: replaced(
+                    source[TRAINING],
+                    "from orchestration import code_digest, training_contract",
+                    "from orchestration import training_contract\nfrom scripts.training import step_records as code_digest",
+                )
+            },
+            messages=(TRAINING, "unsupported snapshot mount form", "'folder' is not the snapshot folder the builder verifies"),
+        ),
+        Case(
             "past_quality_engine",
             {QUALITY: quality_import, engine: engine_code},
             messages=(engine, "orchestration.pipeline_protocol", "container docker-compose.yaml:quality"),

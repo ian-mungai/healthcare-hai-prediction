@@ -307,7 +307,7 @@ class Declarations:
     def snapshot_comprehension_problem(comprehension: ast.AST | None, entry: ast.Tuple, verified: set[str]) -> str | None:
         """Name the first part of the `/workspace/{path.name}` code mount comprehension that differs from the supported form.
 
-        ``verified`` holds the names bound once in the builder and passed to ``verify_snapshot``: only such a folder may supply the code mounts."""
+        ``verified`` holds the names bound once in the builder and passed to ``code_digest.verify_snapshot``: only such a folder may supply the code mounts."""
         if not isinstance(comprehension, ast.ListComp | ast.SetComp | ast.GeneratorExp) or comprehension.elt is not entry:
             return "the target must come from a comprehension over the snapshot code folder"
         if len(comprehension.generators) != 1 or comprehension.generators[0].ifs or comprehension.generators[0].is_async:
@@ -366,11 +366,27 @@ class Declarations:
         modules: set[str] = set()
         comprehensions = {id(node.elt): node for node in ast.walk(build) if isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp)}
         stores = [node.id for node in ast.walk(build) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
+        # The real caller writes `from orchestration import code_digest` and calls `code_digest.verify_snapshot`: no other import form or name counts.
+        digest_imports = [
+            alias
+            for node in ast.walk(self.trees[TRAINING])
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+            if (alias.asname or alias.name.split(".")[0]) == "code_digest"
+        ]
+        digest_imported = len(digest_imports) == 1 and any(
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module == "orchestration"
+            and any(a is digest_imports[0] and a.asname is None for a in node.names)
+            for node in ast.walk(self.trees[TRAINING])
+        )
         verified = {
             node.args[0].id
             for node in ast.walk(build)
             if isinstance(node, ast.Call)
-            and dotted(node.func).endswith("verify_snapshot")
+            and dotted(node.func) == "code_digest.verify_snapshot"
+            and digest_imported
             and node.args
             and isinstance(node.args[0], ast.Name)
             and stores.count(node.args[0].id) <= 1
