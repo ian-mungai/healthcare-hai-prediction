@@ -693,6 +693,8 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: value_hold_reason
+        description: The silver column of the same name, unchanged. held_in_staging when rows of one release disagree on the typed value.
       - name: data_value
         description: The silver column of the same name, unchanged.
         meta:

@@ -7719,6 +7719,12 @@
           "name": "is_all_states",
           "silver_column": "is_all_states",
           "type": "BOOLEAN"
+        },
+        {
+          "footnote": null,
+          "name": "value_hold_reason",
+          "silver_column": "value_hold_reason",
+          "type": "VARCHAR"
         }
       ],
       "grain": "places_row_key",

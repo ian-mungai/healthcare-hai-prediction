@@ -1634,6 +1634,7 @@
           "places_row_key",
           "is_connecticut",
           "is_all_states",
+          "value_hold_reason",
           "county_sk",
           "release_sk"
         ]
@@ -1645,7 +1646,7 @@
       "table": "fct_places_county_value",
       "type": "UnexpectedRowsExpectation",
       "kwargs": {
-        "unexpected_rows_query": "SELECT e.column_name, e.data_type AS expected, c.data_type AS found FROM (VALUES ('member_sha256', 'VARCHAR'), ('source_row_number', 'BIGINT'), ('edition', 'VARCHAR'), ('measureid', 'VARCHAR'), ('datavaluetypeid', 'VARCHAR'), ('data_value_published', 'VARCHAR'), ('footnote_symbol', 'VARCHAR'), ('data_year', 'INTEGER'), ('county_fips', 'VARCHAR'), ('county_source', 'VARCHAR'), ('data_value', 'DOUBLE'), ('low_confidence_limit', 'DOUBLE'), ('high_confidence_limit', 'DOUBLE'), ('total_population', 'DOUBLE'), ('county_scope', 'VARCHAR'), ('places_row_key', 'VARCHAR'), ('is_connecticut', 'BOOLEAN'), ('is_all_states', 'BOOLEAN'), ('county_sk', 'VARCHAR'), ('release_sk', 'VARCHAR')) AS e(column_name, data_type) LEFT JOIN information_schema.columns AS c ON c.table_schema = 'main' AND c.table_name = 'fct_places_county_value' AND c.column_name = e.column_name CROSS JOIN (SELECT count(*) AS batch_rows FROM {batch}) AS b WHERE c.data_type IS DISTINCT FROM e.data_type"
+        "unexpected_rows_query": "SELECT e.column_name, e.data_type AS expected, c.data_type AS found FROM (VALUES ('member_sha256', 'VARCHAR'), ('source_row_number', 'BIGINT'), ('edition', 'VARCHAR'), ('measureid', 'VARCHAR'), ('datavaluetypeid', 'VARCHAR'), ('data_value_published', 'VARCHAR'), ('footnote_symbol', 'VARCHAR'), ('data_year', 'INTEGER'), ('county_fips', 'VARCHAR'), ('county_source', 'VARCHAR'), ('data_value', 'DOUBLE'), ('low_confidence_limit', 'DOUBLE'), ('high_confidence_limit', 'DOUBLE'), ('total_population', 'DOUBLE'), ('county_scope', 'VARCHAR'), ('places_row_key', 'VARCHAR'), ('is_connecticut', 'BOOLEAN'), ('is_all_states', 'BOOLEAN'), ('value_hold_reason', 'VARCHAR'), ('county_sk', 'VARCHAR'), ('release_sk', 'VARCHAR')) AS e(column_name, data_type) LEFT JOIN information_schema.columns AS c ON c.table_schema = 'main' AND c.table_name = 'fct_places_county_value' AND c.column_name = e.column_name CROSS JOIN (SELECT count(*) AS batch_rows FROM {batch}) AS b WHERE c.data_type IS DISTINCT FROM e.data_type"
       },
       "severity": "structural"
     },

@@ -4,6 +4,10 @@
 -- the national rows, are not typed. is_all_states is true only where the release's county rows for that measure, value
 -- type and year cover all 50 states and DC. Releases and value types are never mixed (failure modes 449 to 452 and 623
 -- to 625).
+-- Same-edition disagreement (owner decision of Nov 9 2026; project standard rule 13): rows of one edition, county, data year, measure and value type
+-- are compared as typed values with explicit states (10.0 and 10.00 are equal; NULL and a blank are both missing; '*' is a suppression mark). When
+-- they differ, every such row keeps its published text, footnote and population, takes a missing typed value and typed limits, and
+-- value_hold_reason is held_in_staging. No row key picks between them. Rows that differ only in confidence limits are not a conflict.
 {{ config(materialized='table') }}
 
 with
@@ -61,15 +65,34 @@ typed as (
 scoped as (
     select
         *,
-        {{ county_scope('county_fips') }} as county_scope
+        {{ county_scope('county_fips') }} as county_scope,
+        case
+            when data_value is not null then 'number'
+            when trim(data_value_published) = '*' then 'suppressed'
+            else 'missing'
+        end as value_state
     from typed
+),
+
+compared as (
+    select
+        *,
+        count(distinct coalesce(data_value::varchar, value_state)) over (
+            partition by edition, county_fips, data_year, measureid, datavaluetypeid
+        ) > 1 as is_value_conflict
+    from scoped
 )
 
 select
-    *,
+    * exclude (value_state, is_value_conflict) replace (
+        case when is_value_conflict then null else data_value end as data_value,
+        case when is_value_conflict then null else low_confidence_limit end as low_confidence_limit,
+        case when is_value_conflict then null else high_confidence_limit end as high_confidence_limit
+    ),
     member_sha256 || ':' || source_row_number as places_row_key,
     left(county_fips, 2) = '09' as is_connecticut,
     count(distinct case when county_scope = 'state' then left(county_fips, 2) end) over (
         partition by member_sha256, measureid, datavaluetypeid, data_year
-    ) = 51 as is_all_states
-from scoped
+    ) = 51 as is_all_states,
+    case when is_value_conflict then 'held_in_staging' end as value_hold_reason
+from compared

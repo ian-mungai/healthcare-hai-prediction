@@ -6034,7 +6034,13 @@
       "baseline_content": "559274550357303800215:214069573586155140542246161913987336284",
       "baseline_rows": 58,
       "changes": {
-        "note": "is_all_states stays as quality metadata; no column change."
+        "add": [
+          [
+            "value_hold_reason",
+            "VARCHAR",
+            "held_in_staging when rows of one release, county, data year, measure and value type differ as typed values; the typed value and limits of those rows are missing and the published text stays"
+          ]
+        ]
       },
       "columns": [
         [
@@ -6108,10 +6114,14 @@
         [
           "is_all_states",
           "BOOLEAN"
+        ],
+        [
+          "value_hold_reason",
+          "VARCHAR"
         ]
       ],
       "package": "S1",
-      "unchanged": true
+      "unchanged": false
     },
     "int_pos_hospital_snapshots": {
       "baseline_content": "141779463332294534350:323301437508219618863183802629754886182",

@@ -3041,7 +3041,7 @@ GROUP_C4 = (
         "PLACES__e25",
         "rows.csv",
         sha("pl25"),
-        58,
+        59,
         records=(
             places_row("2023", "AL", "01001", "DIABETES", "12.1", low_confidence_limit="11.0", high_confidence_limit="13.2", locationname="Autauga"),
             places_row("2023", "AL", "01001", "DIABETES", "10.5", "AgeAdjPrv"),
@@ -3052,6 +3052,9 @@ GROUP_C4 = (
             # One name published with two codes.
             places_row("2023", "AL", "01005", "ARTHRITIS", "20.0", locationname="Twin"),
             places_row("2023", "AL", "01007", "ARTHRITIS", "21.0", locationname="Twin"),
+            # Two different values of one release for one county, measure, value type and data year: both keep their published text, take no typed value and
+            # are held in silver (value_hold_reason).
+            places_row("2023", "AL", "01005", "ARTHRITIS", "22.0", locationname="Twin"),
         ),
     ),
     # The 2020 layout without county codes: a known name is typed from the other release; an unknown name and
@@ -4401,10 +4404,17 @@ FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
         tuple(replace(item, records=(wonder_row("01001", "2024", "521", "Unreliable"),)) if item.key == "wd3" else item for item in BASE),
         frozenset(),
     ),
-    # A PLACES release with two values for one county, measure, value type and data year.
+    # A PLACES release with the same observation twice for one county, measure, value type and data year (two different values are held, not a failure).
     "places_repeated_grain": (
         "assert_county_health_grain",
-        tuple(with_record(item, places_row("2023", "AL", "01001", "DIABETES", "12.4")) if item.key == "pl25" else item for item in BASE),
+        tuple(
+            with_record(
+                item, places_row("2023", "AL", "01001", "DIABETES", "12.1", low_confidence_limit="11.0", high_confidence_limit="13.2", locationname="Autauga")
+            )
+            if item.key == "pl25"
+            else item
+            for item in BASE
+        ),
         frozenset(),
     ),
     # A PLACES value that is not a number.
@@ -5196,7 +5206,8 @@ PLACES_SQL = (
 )
 PLACES_DETAIL_SQL = (
     "SELECT county_fips, measureid, datavaluetypeid, coalesce(data_value::VARCHAR, ''), coalesce(low_confidence_limit::VARCHAR, ''), "
-    "coalesce(footnote_symbol, ''), is_connecticut::VARCHAR FROM int_places_county_values WHERE measureid <> 'OBESITY' ORDER BY ALL;"
+    "coalesce(footnote_symbol, ''), is_connecticut::VARCHAR, coalesce(value_hold_reason, '') "
+    "FROM int_places_county_values WHERE measureid <> 'OBESITY' ORDER BY ALL;"
 )
 GV_SQL = (
     "SELECT data_year::VARCHAR, county_fips, field, bene_age_lvl, coalesce(value_number::VARCHAR, ''), coalesce(missing_token, '') "
@@ -6269,20 +6280,22 @@ def county_health_checks(base: dict[str, Any]) -> dict[str, bool]:
         ("2020", "2018", "DIABETES", "CrdPrv", "1", "1", "false"),
         ("2025", "2022", "LONELINESS", "CrdPrv", "1", "1", "false"),
         ("2025", "2022", "OBESITY", "CrdPrv", "51", "51", "true"),
-        ("2025", "2023", "ARTHRITIS", "CrdPrv", "2", "2", "false"),
+        ("2025", "2023", "ARTHRITIS", "CrdPrv", "3", "1", "false"),
         ("2025", "2023", "DIABETES", "AgeAdjPrv", "1", "1", "false"),
         ("2025", "2023", "DIABETES", "CrdPrv", "2", "1", "false"),
     ]
     # One 2020-layout row typed through the name crosswalk; the unknown and two-code names stay untyped.
-    checks["places_sources_match_expected"] = base.get("places_sources") == [("places_name_crosswalk", "1"), ("published", "57")]
+    checks["places_sources_match_expected"] = base.get("places_sources") == [("places_name_crosswalk", "1"), ("published", "58")]
     checks["places_detail_matches_expected"] = base.get("places_detail") == [
-        ("01001", "DIABETES", "AgeAdjPrv", "10.5", "", "", "false"),
-        ("01001", "DIABETES", "CrdPrv", "11.0", "", "", "false"),
-        ("01001", "DIABETES", "CrdPrv", "12.1", "11.0", "", "false"),
-        ("01003", "DIABETES", "CrdPrv", "", "", "*", "false"),
-        ("01005", "ARTHRITIS", "CrdPrv", "20.0", "", "", "false"),
-        ("01007", "ARTHRITIS", "CrdPrv", "21.0", "", "", "false"),
-        ("09120", "LONELINESS", "CrdPrv", "30.2", "", "", "true"),
+        ("01001", "DIABETES", "AgeAdjPrv", "10.5", "", "", "false", ""),
+        ("01001", "DIABETES", "CrdPrv", "11.0", "", "", "false", ""),
+        ("01001", "DIABETES", "CrdPrv", "12.1", "11.0", "", "false", ""),
+        ("01003", "DIABETES", "CrdPrv", "", "", "*", "false", ""),
+        # The two different values of one release for 01005: published text kept (not shown here), typed value and limits missing, held in silver.
+        ("01005", "ARTHRITIS", "CrdPrv", "", "", "", "false", "held_in_staging"),
+        ("01005", "ARTHRITIS", "CrdPrv", "", "", "", "false", "held_in_staging"),
+        ("01007", "ARTHRITIS", "CrdPrv", "21.0", "", "", "false", ""),
+        ("09120", "LONELINESS", "CrdPrv", "30.2", "", "", "true", ""),
     ]
     # Every age level is kept without an All filter. The fixture adds one 65+ row.
     checks["gv_matches_expected"] = base.get("gv") == sorted(

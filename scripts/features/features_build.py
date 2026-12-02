@@ -15,9 +15,8 @@ The build does not call ``feature_columns.run_features``, because that runs ``db
    name could not read one), together with ``feature_build_inputs`` (what this set was built from), ``feature_build_receipt`` (the node statuses) and
    ``validation_own_snapshot`` (the own POS snapshot of each window, for the validation's independent provenance check).
 
-``build_receipt.json`` carries the immutable input identities, the rows of ``int_cost_report_domain_checks`` (how many cost-report source rows each domain
-and floor removed) and ``held_in_staging_counts`` (the spine rows held for disagreeing values, per table and source).
-Nothing in ``feature_build_inputs`` is a time or an invocation ID, so a retry rebuilds identical
+``build_receipt.json`` carries the immutable input identities and the rows of ``int_cost_report_domain_checks`` (how many cost-report source rows each domain
+and floor removed). Nothing in ``feature_build_inputs`` is a time or an invocation ID, so a retry rebuilds identical
 content.
 """
 
@@ -67,7 +66,6 @@ DOMAIN_COUNTS_SQL = (
     "select measure_control, fiscal_year, rows_evaluated, rows_out_of_domain, rows_bad_denominator from int_cost_report_domain_checks "
     "order by measure_control, fiscal_year"
 )
-HELD_COUNT_SQL = "select {source}, count(*) filter (where alignment_status = 'held_in_staging') from \"{table}\" group by 1 order by 1"
 OWN_SNAPSHOT_SQL = (
     "create table main.validation_own_snapshot as select spine.spine_key, snapshot.state_code, snapshot.county_fips, left(snapshot.zip_code, 5) as zip5, "
     "snapshot.provider_subtype_code, snapshot.control_type_code from {catalog}.main.int_hospital_spine as spine "
@@ -307,32 +305,6 @@ def domain_counts(stage: Path) -> list[dict[str, Any]]:
     return [dict(zip(DOMAIN_COUNT_KEYS, row, strict=True)) for row in rows]
 
 
-def held_in_staging_counts(connection: Any) -> list[dict[str, Any]]:
-    """For each ``int_spine_*`` table with ``alignment_status``, the rows that end ``held_in_staging`` per ``measure_source`` (the table name if none)."""
-    found: list[dict[str, Any]] = []
-    tables = connection.execute(
-        "select table_name from information_schema.columns where column_name = 'alignment_status' and table_name like 'int_spine_%' order by table_name"
-    ).fetchall()
-    for (table,) in tables:
-        has_source = connection.execute(
-            "select count(*) from information_schema.columns where table_name = ? and column_name = 'measure_source'", [table]
-        ).fetchone()[0]
-        source = "measure_source" if has_source else f"'{table}'"
-        rows = connection.execute(HELD_COUNT_SQL.format(source=source, table=table)).fetchall()
-        found += [{"table": table, "source": name, "held_in_staging": count} for name, count in rows]
-    return found
-
-
-def held_counts(stage: Path) -> list[dict[str, Any]]:
-    """``held_in_staging_counts`` of the build database, for the build receipt."""
-    duckdb: Any = importlib.import_module("duckdb")
-    connection = duckdb_bounds.connect(duckdb, stage, read_only=True)
-    try:
-        return held_in_staging_counts(connection)
-    finally:
-        connection.close()
-
-
 def check_set_results(work: Path, table: str) -> tuple[str, list[tuple[str, str, str]]]:
     """Require every node of a model set build to end ``success`` or ``pass`` and the set's model to be among them; returns the invocation ID and the rows."""
     results, _ = read_record(work, "target/run_results.json")
@@ -499,7 +471,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         "invocation_id": invocation,
         "nodes": len(rows),
         "cost_report_domain_counts": domain_counts(stage),
-        "held_in_staging_counts": held_counts(stage),
     }
     (folder / "build_receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     return receipt

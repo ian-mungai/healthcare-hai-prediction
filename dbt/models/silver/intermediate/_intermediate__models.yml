@@ -1174,6 +1174,12 @@ models:
           - accepted_values:
               arguments:
                 values: [published, places_name_crosswalk]
+      - name: value_hold_reason
+        description: held_in_staging when another row of the same release, county, data year, measure and value type has a different typed value; null otherwise.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [held_in_staging]
       - name: datavaluetypeid
         description: CrdPrv (crude) or AgeAdjPrv (age-adjusted).
         data_tests:

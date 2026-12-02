@@ -103,13 +103,14 @@ controls as (
 ),
 
 places as (
-    -- All-state measure-years only [607]; every row of the latest release of each data year (owner decision 5). Two rows of that release with different
-    -- values reach the conflict check below and are held; no row key picks between them (owner decision "PLACES same-edition disagreements").
+    -- All-state measure-years only [607]; every row of the latest release of each data year (owner decision 5). Silver holds two rows of that release whose
+    -- typed values differ (value_hold_reason, owner decision "PLACES same-edition disagreements"); the hold is carried below, no row key picks between them.
     select
         county_fips,
         data_year,
-        data_value_published as value_text,
         data_value::double as value_number,
+        case when value_hold_reason is null then data_value_published end as value_text,
+        value_hold_reason is not null as is_held,
         measureid || ':' || datavaluetypeid as field,
         dense_rank() over (
             partition by county_fips, measureid, datavaluetypeid, data_year
@@ -152,7 +153,8 @@ periods as (
         value_text,
         value_number,
         'places' as measure_source,
-        make_date(data_year, 12, 31) as period_end
+        make_date(data_year, 12, 31) as period_end,
+        is_held
     from places
     where release_rank = 1
     union all
@@ -162,7 +164,8 @@ periods as (
         value_published as value_text,
         value_number,
         'geographic_variation' as measure_source,
-        make_date(data_year, 12, 31) as period_end
+        make_date(data_year, 12, 31) as period_end,
+        false as is_held
     from {{ ref('fct_gv_county_value') }}
     union all
     select
@@ -171,7 +174,8 @@ periods as (
         value_text,
         try_cast(value_text as double) as value_number,
         'wonder' as measure_source,
-        make_date(data_year, 12, 31) as period_end
+        make_date(data_year, 12, 31) as period_end,
+        false as is_held
     from wonder_long
     union all
     select
@@ -180,7 +184,8 @@ periods as (
         prevalence.value_published as value_text,
         prevalence.value_number,
         'mmd' as measure_source,
-        make_date(prevalence.data_year, 12, 31) as period_end
+        make_date(prevalence.data_year, 12, 31) as period_end,
+        false as is_held
     from {{ ref('fct_mmd_prevalence') }} as prevalence
     inner join {{ ref('mmd_conditions_recipe') }} as conditions
         on
@@ -195,7 +200,8 @@ periods as (
         rucc_code as value_text,
         null::double as value_number,
         'rucc' as measure_source,
-        make_date(vintage::integer, 12, 31) as period_end
+        make_date(vintage::integer, 12, 31) as period_end,
+        false as is_held
     from {{ ref('fct_rucc_county') }}
 ),
 
@@ -206,6 +212,7 @@ control_periods as (
         periods.value_text,
         periods.value_number,
         periods.period_end,
+        periods.is_held,
         controls.measure_control,
         controls.measure_source,
         controls.field
@@ -227,7 +234,7 @@ candidates as (
         control_periods.measure_source,
         control_periods.field,
         control_periods.period_end,
-        count(distinct coalesce(control_periods.value_text, control_periods.value_number::varchar)) > 1 as is_conflict,
+        bool_or(control_periods.is_held) or count(distinct coalesce(control_periods.value_text, control_periods.value_number::varchar)) > 1 as is_conflict,
         max(control_periods.value_text) as value_text,
         max(control_periods.value_number) as value_number,
         row_number() over (

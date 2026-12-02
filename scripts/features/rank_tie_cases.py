@@ -10,8 +10,8 @@ equal ends, each ending in a key that comes from the source rows and never from 
 * ONC performance period (``int_spine_operations_measures``): the later start.
 * Care Compare window (``int_spine_care_compare_measures``): the later start, then the later release, then the lower measure ID, then the published texts and
   numbers.
-* PLACES value (``int_spine_county_measures``): the later edition. Rows of that edition all stay, so two with different values reach the conflict check and
-  end ``held_in_staging``; no row key picks between them (owner decision "PLACES same-edition disagreements").
+* PLACES value (``int_spine_county_measures``): the later edition. Rows of that edition all stay and carry the silver ``value_hold_reason`` (held rows have no
+  value), so two with different values end ``held_in_staging``; no row key picks between them (owner decision "PLACES same-edition disagreements").
 * County period of one control and field read from two sources (``int_spine_county_measures``): the lower source name.
 * Reason text of a cost-report control (``int_cost_report_domain_checks``): the reasons in alphabetical order.
 
@@ -226,14 +226,14 @@ def care_probe() -> Probe:
 def places_probe() -> Probe:
     places = (
         "county_fips varchar, data_year integer, data_value_published varchar, data_value double, measureid varchar, datavaluetypeid varchar, "
-        "edition varchar, is_all_states boolean, places_row_key varchar"
+        "edition varchar, is_all_states boolean, places_row_key varchar, value_hold_reason varchar"
     )
     held: list[Row] = [
-        ("13001", 2022, "10.0", 10.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-b"),
-        ("13001", 2022, "12.0", 12.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-a"),
-        ("13001", 2022, "13.0", 13.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-c"),
-        ("13001", 2022, "7.0", 7.0, "DIABETES", "AgeAdjPrv", "2021", True, "13001-2022-z"),
-        ("13001", 2020, "5.0", 5.0, "DIABETES", "AgeAdjPrv", "2021", True, "13001-2020-m"),
+        ("13001", 2022, "10.0", 10.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-b", None),
+        ("13001", 2022, "12.0", 12.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-a", None),
+        ("13001", 2022, "13.0", 13.0, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-c", None),
+        ("13001", 2022, "7.0", 7.0, "DIABETES", "AgeAdjPrv", "2021", True, "13001-2022-z", None),
+        ("13001", 2020, "5.0", 5.0, "DIABETES", "AgeAdjPrv", "2021", True, "13001-2020-m", None),
     ]
 
     def wanted() -> list[Row]:
@@ -256,14 +256,43 @@ def places_probe() -> Probe:
     )
 
 
+def places_hold_probe() -> Probe:
+    places = (
+        "county_fips varchar, data_year integer, data_value_published varchar, data_value double, measureid varchar, datavaluetypeid varchar, "
+        "edition varchar, is_all_states boolean, places_row_key varchar, value_hold_reason varchar"
+    )
+    held: list[Row] = [
+        ("13001", 2022, "10.0", None, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-a", "held_in_staging"),
+        ("13001", 2022, "12.0", None, "DIABETES", "AgeAdjPrv", "2022", True, "13001-2022-b", "held_in_staging"),
+        ("13003", 2022, "9.0", 9.0, "DIABETES", "AgeAdjPrv", "2022", True, "13003-2022-a", None),
+    ]
+
+    def wanted() -> list[Row]:
+        return [("13001", None, None, True), ("13001", None, None, True), ("13003", "9.0", 9.0, False)]
+
+    return Probe(
+        "places_hold",
+        "int_spine_county_measures.sql",
+        ("places",),
+        {"fct_places_county_value": (places, held)},
+        "fct_places_county_value",
+        "select county_fips, value_text, value_number, is_held from places where release_rank = 1 order by county_fips, is_held desc",
+        wanted,
+        ("value_hold_reason is not null as is_held", "false as is_held"),
+    )
+
+
 def source_probe() -> Probe:
     geos = "spine_key varchar, window_start date, geo_fips varchar"
-    periods = "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean"
+    )
     held: list[Row] = [
-        ("13001", None, 2.0, date(2022, 12, 31), "C900", "wonder", "rate"),
-        ("13001", None, 1.0, date(2022, 12, 31), "C900", "places", "rate"),
-        ("13001", None, 3.0, date(2022, 12, 31), "C900", "geographic_variation", "rate"),
-        ("13001", None, 9.0, date(2021, 12, 31), "C900", "mmd", "rate"),
+        ("13001", None, 2.0, date(2022, 12, 31), "C900", "wonder", "rate", False),
+        ("13001", None, 1.0, date(2022, 12, 31), "C900", "places", "rate", False),
+        ("13001", None, 3.0, date(2022, 12, 31), "C900", "geographic_variation", "rate", False),
+        ("13001", None, 9.0, date(2021, 12, 31), "C900", "mmd", "rate", False),
     ]
 
     def wanted() -> list[Row]:
@@ -319,7 +348,7 @@ def reason_probe() -> Probe:
 
 
 def probes() -> list[Probe]:
-    return [onc_probe(), care_probe(), places_probe(), source_probe(), reason_probe()]
+    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), source_probe(), reason_probe()]
 
 
 class CaseRecorder(Protocol):
@@ -382,7 +411,7 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
     places = [row for row in rows["fct_places_county_value"] if row["county_fips"] == feature_fixture.TIE_COUNTY and row["data_year"] == year]
     onc_winner = max(onc, key=lambda row: (row["end_date"], row["start_date"]))
     care_winner = max(care, key=lambda row: (row["window_end"], row["window_start"], row["release_date"]))
-    places_values = {row["data_value"] for row in places}
+    places_values = {row["data_value_published"] for row in places}
     connection = duckdb.connect(str(run_folder / "features_work/features.duckdb"), read_only=True)
     try:
         found_onc = connection.execute(
@@ -418,7 +447,7 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
     report.case(
         "E01",
         "RT3",
-        "PLACES: two different values of one edition are held as missing with the reason held_in_staging",
+        "PLACES: two different values of one edition, held in silver, end held_in_staging with no value",
         len(places_values) > 1 and found_places == [(None, "held_in_staging")],
         found=found_places,
         values_of_the_edition=len(places_values),
