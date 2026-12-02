@@ -261,6 +261,9 @@ def limited_reply(seconds: str | None) -> type:
         def getheader(self, name: str, default: str = "") -> str:
             return seconds if name == "Retry-After" and seconds is not None else super().getheader(name, default)
 
+        def close(self) -> None:
+            self.closed = True
+
     return Limited
 
 

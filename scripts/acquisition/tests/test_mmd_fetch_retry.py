@@ -1,0 +1,761 @@
+"""A stalled MMD response is retried inside the fetch, so one transient timeout neither fails a unit nor pauses a split source.
+
+Failure modes written before the code (fresh ingestion a043fc2a paused MMD after three simultaneous 25 s timeouts and left 841 units unattempted):
+
+1. A response that stalls past the socket timeout ends the unit at the first try, although the ACS, HUD and BLS transports retry the same failure.
+2. The first failed unit of a sub-lane pauses the whole split source, and its two peers pause with it, for a failure that one more try would have cleared.
+3. A retry has no end: a response that always stalls keeps the unit open. Three tries, with waits of 2 s and 4 s between them, are all there are.
+4. A retry repeats a request that must not be repeated: a 429 (the cooldown is the answer) or a rejected answer (wrong status, body no list).
+5. The socket timeout is the fixed 25 s of the old code, or a case cannot make it short.
+6. A failed try leaves its connection open, so its slot of the capped host stays held.
+7. A final protocol error (two stalls, then a cut chunked body) escapes the capture loop: no failed unit and no shared pause.
+8. A try that was cut short is not charged to the byte cap, so retries pass the cap that one read could not.
+9. The response of a failed try (a 503) stays open through the wait before the next try.
+10. A peer's hold that lands during the wait ends the unit as not attempted, although its first request was sent.
+11. A durable attempt budget of two sends makes the third wait and then replaces the transport failure with the budget failure.
+12. A read that a timeout cut off charges nothing, although its buffered bytes arrived, so the retries pass the cap. It charges a fixed reserve instead (the
+    size of the cut-off read, at least 8 KiB; owner rule 16), which counts against the cap only.
+13. The reserve enters the recorded bytes, so the publisher ledger settles more than the body bytes; or a whole chunked answer charges its framing.
+14. The cut-off read is the whole 16 MiB body read, so one timeout reserves 16 MiB instead of about 8 KiB. Bodies are read in parts of at most 8 KiB, and a
+    body of several parts is still recorded whole and still refused at the cap.
+15. A connection reset in the middle of a body read charges nothing, although it cut the read as a timeout does.
+16. A cut in the framing of a chunked answer (the separator after a whole chunk) records the framing byte as body, so a retry that fits is refused.
+17. A file read cut in a later part loses the body bytes of the earlier parts from its partial file and its byte count.
+
+The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
+"""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import socket
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from scripts.acquisition import capture_mode as mode
+from scripts.acquisition import collect_mmd_api as collector
+from scripts.acquisition import collection_layout, lane_shared, publisher_lanes, rate_limit, redownload_controls, s3_store, transport
+from scripts.acquisition.tests import mmd_world
+from scripts.acquisition.tests import test_capture_mode as capture_cases
+from scripts.acquisition.tests.mmd_world import API_MEASURE, Cms, Connection, Response, World
+from tests.support import check
+
+STALL, UNAVAILABLE, LIMITED, CUT, REAL_CUT, HOLD, REAL_STALL, IMPROPER, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT = (
+    "stall",
+    "503",
+    "429",
+    "cut",
+    "real_cut",
+    "hold",
+    "real_stall",
+    "improper",
+    "real_ok",
+    "real_reset",
+    "real_big",
+    "real_framing_cut",
+)
+# A chunked answer that stops inside its first chunk: the real parser reports the 5 bytes in the cause of an IncompleteRead whose own bytes are empty.
+CUT_ANSWER = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\na\r\n[{"a"'
+PARTIAL = b'[{"a"'
+stand_in_modes = capture_cases.stand_in_modes
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(s3_store, "load_routes", collection_layout.load_routes)
+    for name in (transport.APPROVED_HOSTS_VARIABLE, transport.APPROVED_HOSTS_APPROVAL_VARIABLE):
+        monkeypatch.setenv(name, "placeholder")
+        monkeypatch.delenv(name)
+
+
+class StallingFile(io.BytesIO):
+    """The read side of a socket that sent its bytes and then went silent: every read past them times out."""
+
+    error: type[OSError] = TimeoutError
+
+    def read(self, size: int | None = -1) -> bytes:
+        data = super().read(size)
+        if not data and size != 0:
+            raise self.error("timed out")
+        return data
+
+    def readline(self, size: int | None = -1) -> bytes:
+        data = super().readline(size)
+        if not data:
+            raise self.error("timed out")
+        return data
+
+    def readinto(self, buffer: Any) -> int:
+        count = super().readinto(buffer)
+        if not count:
+            raise self.error("timed out")
+        return count
+
+
+class ResettingFile(StallingFile):
+    """The read side of a socket that sent its bytes and then was reset by the peer."""
+
+    error = ConnectionResetError
+
+
+class FakeSocket:
+    """The socket under a real ``http.client.HTTPResponse``: the bytes that the server sent before it stopped."""
+
+    def __init__(self, data: bytes, file: type[io.BytesIO] = io.BytesIO) -> None:
+        self.data, self.file = data, file
+
+    def makefile(self, mode: str) -> io.BytesIO:
+        return self.file(self.data)
+
+
+class Scripted(Response):
+    def __init__(self, status: int, cut: bool = False) -> None:
+        super().__init__(b"[]")
+        self.status, self.cut = status, cut
+
+    def read(self, size: int = -1) -> bytes:
+        if self.cut:
+            raise http.client.IncompleteRead(PARTIAL)
+        return super().read(size)
+
+
+class ScriptedConnection(Connection):
+    def __init__(self, cms: Flaky, timeout: float) -> None:
+        super().__init__(cms)
+        self.flaky, self.timeout, self.closed = cms, timeout, False
+
+    def getresponse(self) -> Response:
+        behavior = self.flaky.next_behavior(self.target)
+        if behavior == STALL:
+            raise TimeoutError("timed out")
+        if behavior == HOLD:
+            with self.flaky.lock:
+                self.flaky.holding += 1
+                if self.flaky.holding == 2:
+                    self.flaky.two_held.set()
+            check(self.flaky.gate.wait(timeout=30), "the held request was never released")
+        if behavior == IMPROPER:
+            raise http.client.CannotSendRequest("Request-sent")
+        if behavior in {REAL_CUT, REAL_STALL, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT}:
+            raw = {
+                REAL_CUT: CUT_ANSWER,
+                REAL_STALL: STALL_ANSWER,
+                REAL_OK: OK_ANSWER,
+                REAL_RESET: STALL_ANSWER,
+                REAL_BIG: BIG_ANSWER,
+                REAL_FRAMING_CUT: FRAMING_CUT_ANSWER,
+            }[behavior]
+            file = {REAL_STALL: StallingFile, REAL_RESET: ResettingFile}.get(behavior, io.BytesIO)
+            response: Any = http.client.HTTPResponse(cast(socket.socket, FakeSocket(raw, file)))
+            response.begin()
+        else:
+            response = Scripted(int(behavior)) if behavior in {UNAVAILABLE, LIMITED} else Scripted(200, cut=True) if behavior == CUT else self.response
+        response.target = self.target
+        self.flaky.responses.append(response)
+        return response
+
+    def request(self, method: str, target: str, headers: dict | None = None) -> None:
+        self.target = target
+        with self.flaky.lock:
+            self.flaky.peak = max(self.flaky.peak, sum(not connection.closed for connection in self.flaky.connections))
+        super().request(method, target, headers)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class Flaky(Cms):
+    """The MMD API of the world, answering each target by its script: the n-th request of a target takes the n-th behavior, then the answer."""
+
+    def __init__(self, script: list[str] | None = None, per_target: bool = False, by_target: dict[str, list[str]] | None = None) -> None:
+        super().__init__()
+        self.script, self.per_target, self.by_target = script or [], per_target, by_target or {}
+        self.seen: dict[str, int] = {}
+        self.calls = 0
+        self.connections: list[ScriptedConnection] = []
+        self.responses: list[Response] = []
+        self.lock = threading.Lock()
+        self.holding = self.peak = 0
+        self.gate, self.two_held = threading.Event(), threading.Event()
+
+    def connect(self, netloc: str, timeout: float = 0) -> ScriptedConnection:
+        check(netloc == "data.cms.gov", f"one host: {netloc}")
+        connection = ScriptedConnection(self, timeout)
+        self.connections.append(connection)
+        return connection
+
+    def next_behavior(self, target: str) -> str | None:
+        with self.lock:
+            key = target if self.per_target or self.by_target else ""
+            count = self.seen.get(key, 0)
+            self.seen[key] = count + 1
+            self.calls += 1
+            script = next((items for name, items in self.by_target.items() if name in target), self.script)
+        return script[count] if count < len(script) else None
+
+
+def world_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list[str]) -> tuple[World, Flaky, list[float]]:
+    world = World(tmp_path, monkeypatch)
+    flaky = Flaky(script)
+    monkeypatch.setattr(http.client, "HTTPSConnection", flaky.connect)
+    waits: list[float] = []
+    # The waits between tries are recorded and not slept. ``raising=False``: the old code has no such name and must fail on its behavior.
+    monkeypatch.setattr(collector, "SLEEP", waits.append, raising=False)
+    return world, flaky, waits
+
+
+def test_a_stalled_first_response_is_retried_and_the_capture_completes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [STALL])
+    receipt = world.capture_api(API_MEASURE, tmp_path / "state")
+    check(receipt.is_file(), "the capture completed after one stalled try")
+    check(waits == [2], f"one wait of 2 s before the second try: {waits}")
+    # One stalled try, then the main request and its three probes.
+    check(flaky.calls == 5 and len(flaky.connections) == 5, f"{flaky.calls} {len(flaky.connections)}")
+    check(all(connection.closed for connection in flaky.connections), "every try closed its connection, the stalled one too")
+
+
+def test_two_stalls_in_a_row_are_retried_with_waits_of_two_and_four_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [STALL, STALL])
+    check(world.capture_api(API_MEASURE, tmp_path / "state").is_file(), "the third try answered")
+    check(waits == [2, 4], f"{waits}")
+
+
+def test_a_stall_on_every_try_still_fails_the_unit_after_exactly_three_tries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [STALL] * 50)
+    with pytest.raises(TimeoutError):
+        world.capture_api(API_MEASURE, tmp_path / "state")
+    check(flaky.calls == 3 and len(flaky.connections) == 3, f"three tries and no more: {flaky.calls}")
+    check(waits == [2, 4], f"no wait after the last try: {waits}")
+    check(all(connection.closed for connection in flaky.connections), "no connection stays open")
+    check(not list((tmp_path / "state").rglob("main.json")), "nothing was saved for the failed request")
+
+
+def test_an_unavailable_answer_is_retried_like_a_stall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [UNAVAILABLE])
+    check(world.capture_api(API_MEASURE, tmp_path / "state").is_file(), "the second try answered")
+    check(waits == [2], f"{waits}")
+
+
+def test_an_unavailable_answer_on_every_try_ends_with_the_status_failure_of_the_old_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [UNAVAILABLE] * 50)
+    with pytest.raises(Exception, match="MMD response status/type failed: 503"):
+        world.capture_api(API_MEASURE, tmp_path / "state")
+    check(flaky.calls == 3 and waits == [2, 4], f"{flaky.calls} {waits}")
+
+
+def test_a_rate_limit_is_never_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [LIMITED] * 50)
+    with pytest.raises(rate_limit.RateLimited):
+        world.capture_api(API_MEASURE, tmp_path / "state")
+    check(flaky.calls == 1 and waits == [], f"one request and no wait: {flaky.calls} {waits}")
+
+
+def test_a_rejected_body_is_never_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b'{"not": "a list"}')
+    with pytest.raises(Exception, match="Invalid or oversized MMD response"):
+        world.capture_api(API_MEASURE, tmp_path / "state")
+    check(flaky.calls == 1 and waits == [], f"one request and no wait: {flaky.calls} {waits}")
+
+
+def test_the_socket_timeout_is_sixty_seconds_and_a_case_can_shorten_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, _ = world_with(tmp_path, monkeypatch, [])
+    world.capture_api(API_MEASURE, tmp_path / "long")
+    check({connection.timeout for connection in flaky.connections} == {60}, f"the reviewed timeout: {[c.timeout for c in flaky.connections]}")
+    flaky.connections.clear()
+    monkeypatch.setattr(collector, "REQUEST_SECONDS", 0.25, raising=False)
+    world.capture_api(mmd_world.MOVED_MEASURE, tmp_path / "short")
+    check({connection.timeout for connection in flaky.connections} == {0.25}, f"the case's timeout: {[c.timeout for c in flaky.connections]}")
+
+
+# The capture loop: six units in three sub-lanes of one split source, the first request of each unit stalling once.
+
+URL = "https://data.cms.gov/data-api/v1/mmd-tool/?measure={year}"
+
+
+def stalling_adapter(folder_of_fetches: Path) -> Any:
+    """The collector stand-in of the capture-mode cases, with the real MMD request in front of it: the unit's own API request is made by ``fetch``."""
+
+    def adapt(unit: dict, spec: dict, folder: Path, run: mode.CaptureRun, opener: Any) -> Path:
+        year = spec["mmd"]["year"]
+        with mode.mmd_transport_errors():
+            collector.fetch(folder_of_fetches / str(year), "main", URL.format(year=year), True)
+        return capture_cases.mmd_adapter(unit, spec, folder, run, opener)
+
+    return adapt
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_a_stall_on_the_first_response_of_each_sub_lane_pauses_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", capture_cases.ROOT)
+    flaky = Flaky([STALL], per_target=True)
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    waits: list[float] = []
+    monkeypatch.setattr(collector, "SLEEP", waits.append, raising=False)
+    # A request the stand-in answers with a list, whatever the target.
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: json.dumps([{"fips": "01001"}]).encode())
+    names = [f"mmd_{number}.csv" for number in range(1, 7)]
+    world = capture_cases.World(tmp_path, names)
+    specs = json.loads((tmp_path / "capture_specs.json").read_text())["specs"]
+    for unit, spec, year in zip(world.units, specs.values(), range(2012, 2018), strict=True):
+        unit["mode"] = "mmd_api"
+        spec |= {"mode": "mmd_api", "mmd": {"measure_id": API_MEASURE, "year": year}}
+    world.write_inputs(specs)
+    holds = tmp_path / "holds"
+    adapters = {"mmd_api": stalling_adapter(tmp_path / "fetches")}
+    results = [
+        world.run(adapters=adapters, sources=frozenset({capture_cases.SOURCE}), part=(index, 3), holds=lane_shared.Holds(holds, f"mmd_{index + 1}"))
+        for index in range(3)
+    ]
+    completed = sum(len(found["units"]["completed"]) for found in results)
+    failed = [item for found in results for item in found["units"]["failed"]]
+    paused = [name for found in results for name in found["units"]["paused_not_attempted"]]
+    check(not failed and not paused, f"no unit failed and none was left paused: failed {failed} paused {len(paused)}")
+    check(completed == 6, f"all six units completed: {completed}")
+    check(all(found["units"]["paused_sources"] == [] for found in results), f"no source paused: {[f['units']['paused_sources'] for f in results]}")
+    check(not list(holds.rglob("*.json")), "no hold file was made")
+    check(waits == [2] * 6, f"each unit waited once: {waits}")
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_a_unit_that_stalls_on_all_three_tries_fails_and_pauses_the_source_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", capture_cases.ROOT)
+    flaky = Flaky([STALL] * 50, per_target=True)
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(collector, "SLEEP", lambda seconds: None, raising=False)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: json.dumps([{"fips": "01001"}]).encode())
+    world = capture_cases.World(tmp_path, ["mmd_1.csv", "mmd_2.csv"])
+    specs = json.loads((tmp_path / "capture_specs.json").read_text())["specs"]
+    for unit, spec, year in zip(world.units, specs.values(), range(2012, 2014), strict=True):
+        unit["mode"] = "mmd_api"
+        spec |= {"mode": "mmd_api", "mmd": {"measure_id": API_MEASURE, "year": year}}
+    world.write_inputs(specs)
+    found = world.run(adapters={"mmd_api": stalling_adapter(tmp_path / "fetches")})
+    check([item["reason"] for item in found["units"]["failed"]] == ["timeout"], f"the unit failed with its reason: {found['units']['failed']}")
+    check(found["units"]["paused_sources"] == [capture_cases.SOURCE] and len(found["units"]["paused_not_attempted"]) == 1, f"{found['units']}")
+    check(flaky.calls == 3, f"exactly three tries: {flaky.calls}")
+
+
+# Round 2: the capture boundary, the byte cap, the open response, the peer hold and the durable attempt budget.
+
+
+# A whole chunked answer: the 2-byte list [] in two chunks, with the framing around them.
+OK_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n1\r\n]\r\n0\r\n\r\n"
+# A chunked answer whose first chunk (5 bytes) arrived whole, then silence.
+STALL_ANSWER = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n[{"a"\r\n'
+# A whole answer of 20001 body bytes with a length header: three reads of at most 8 KiB.
+BIG_BODY = b"[" + b",".join(b"1" for _ in range(10000)) + b"]"
+BIG_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(BIG_BODY), BIG_BODY)
+
+
+def lane_world(tmp_path: Path, count: int) -> capture_cases.World:
+    """A frozen queue of COUNT MMD units of one source, one year each, for the capture loop."""
+    world = capture_cases.World(tmp_path, [f"mmd_{number}.csv" for number in range(1, count + 1)])
+    specs = json.loads((tmp_path / "capture_specs.json").read_text())["specs"]
+    for unit, spec, year in zip(world.units, specs.values(), range(2012, 2012 + count), strict=True):
+        unit["mode"] = "mmd_api"
+        spec |= {"mode": "mmd_api", "mmd": {"measure_id": API_MEASURE, "year": year}}
+    world.write_inputs(specs)
+    return world
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, flaky: Flaky, waits: Any) -> None:
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", capture_cases.ROOT)
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(collector, "SLEEP", waits, raising=False)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: json.dumps([{"fips": "01001"}]).encode())
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_two_stalls_then_a_cut_body_fail_the_unit_and_pause_the_source_for_every_sub_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, Flaky([STALL, STALL, CUT], per_target=True), lambda seconds: None)
+    world = lane_world(tmp_path, 4)
+    holds = tmp_path / "holds"
+    adapters = {"mmd_api": stalling_adapter(tmp_path / "fetches")}
+    first = world.run(adapters=adapters, sources=frozenset({capture_cases.SOURCE}), part=(0, 2), holds=lane_shared.Holds(holds, "mmd_1"))
+    check([item["reason"] for item in first["units"]["failed"]] == ["http_protocol_error"], f"the cut body is a failed unit: {first['units']}")
+    check(first["units"]["paused_sources"] == [capture_cases.SOURCE], f"the lane paused the source: {first['units']['paused_sources']}")
+    check(len(list(holds.rglob("*.json"))) == 1, "one hold file for the peer lanes")
+    second = world.run(adapters=adapters, sources=frozenset({capture_cases.SOURCE}), part=(1, 2), holds=lane_shared.Holds(holds, "mmd_2"))
+    check(len(second["units"]["completed"]) == 0 and len(second["units"]["paused_not_attempted"]) == 2, f"the peer lane sent nothing: {second['units']}")
+
+
+def test_a_cut_chunk_counts_against_the_byte_cap_through_the_reserve_and_is_not_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_CUT])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    observer = mode.Observer(6)
+    with mode.observing(observer), pytest.raises(mode.ContractFailure, match="byte_cap_exceeded"):
+        collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(observer.bytes == 0 and observer.charged == RESERVE, f"the cut chunk is charged through the reserve: {observer.bytes} {observer.charged}")
+
+
+def test_the_response_of_a_failed_try_is_closed_before_the_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, _ = world_with(tmp_path, monkeypatch, [UNAVAILABLE])
+    closed_at_wait: list[list[bool]] = []
+    monkeypatch.setattr(collector, "SLEEP", lambda seconds: closed_at_wait.append([item.closed for item in flaky.responses]), raising=False)
+    check(world.capture_api(API_MEASURE, tmp_path / "state").is_file(), "the second try answered")
+    check(closed_at_wait == [[True]], f"the 503 response was closed when the wait began: {closed_at_wait}")
+    check(all(item.closed for item in flaky.responses), "every response is closed at the end")
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_a_peer_hold_during_the_wait_leaves_the_unit_attempted_and_stops_the_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    holds = tmp_path / "holds"
+
+    def peer_holds(seconds: float) -> None:
+        lane_shared.Holds(holds, "mmd_2").make(capture_cases.SOURCE, "http_429")
+
+    flaky = Flaky([STALL], per_target=True)
+    serve(monkeypatch, flaky, peer_holds)
+    world = lane_world(tmp_path, 4)
+    found = world.run(
+        adapters={"mmd_api": stalling_adapter(tmp_path / "fetches")},
+        sources=frozenset({capture_cases.SOURCE}),
+        part=(0, 2),
+        holds=lane_shared.Holds(holds, "mmd_1"),
+    )
+    first = world.units[0]["snapshot_id"]
+    check(first not in found["units"]["paused_not_attempted"], f"the unit sent a request, so it is not a not attempted unit: {found['units']}")
+    check([item["snapshot_id"] for item in found["units"]["failed"]] == [first], f"it ends as a failed unit: {found['units']['failed']}")
+    check(found["counters"]["units_attempted"] == 1 and flaky.calls == 1, f"one attempt and no second request: {found['counters']} {flaky.calls}")
+    check(world.units[2]["snapshot_id"] in found["units"]["paused_not_attempted"], "the lane's next unit waits for the hold")
+
+
+def test_a_durable_attempt_budget_of_two_ends_with_the_transport_failure_and_no_third_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [STALL] * 50)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    boundary = redownload_controls.Boundary(tmp_path / "controls", tmp_path / "controls", "unit", 10**9)
+    token = redownload_controls.CURRENT.set(boundary)
+    try:
+        with pytest.raises(TimeoutError):
+            collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    finally:
+        redownload_controls.CURRENT.reset(token)
+    check(flaky.calls == 2 and waits == [2], f"two sends, one wait, then the last transport failure: {flaky.calls} {waits}")
+
+
+def test_three_sub_lane_fetches_at_once_share_slots_and_a_hold_and_charge_cut_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three threads stand for three sub-lane processes: each has its own observer over the shared slot folder (2 slots) and the shared hold folder. The
+    first sub-lane is cut short once, the second has a 503, the third stalls: every one retries, none leaves a hold or a slot behind."""
+    targets = {f"measure={year}": script for year, script in zip((2012, 2013, 2014), ([REAL_CUT], [UNAVAILABLE], [STALL]), strict=True)}
+    flaky = Flaky(by_target=targets)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    slots_folder, holds_folder = tmp_path / "slots", tmp_path / "holds"
+    local = threading.local()
+    real_read = mode.redownload_controls.read
+    observers: list[mode.Observer] = []
+    errors: list[BaseException] = []
+    bound = threading.Barrier(3)
+
+    def connect(netloc: str, timeout: float) -> Any:
+        return mode.observed_connection(local.observer, flaky.connect)(netloc, timeout)
+
+    def sleeper(seconds: float) -> None:
+        own = [item for item in flaky.responses if item.target.endswith(f"measure={local.year}")]
+        check(all(item.closed for item in own if item.status == 503), "the 503 response of this sub-lane is closed before the wait")
+
+    monkeypatch.setattr(collector, "https_connection", connect)
+    monkeypatch.setattr(collector, "SLEEP", sleeper, raising=False)
+    monkeypatch.setattr(mode.redownload_controls, "read", lambda response, size: local.observer.read(real_read, response, size))
+
+    def lane(number: int) -> None:
+        observer = mode.Observer(10**6, lane_shared.HostSlots(slots_folder, {"data.cms.gov": 2}, 30), lane_shared.Holds(holds_folder, f"mmd_{number}"))
+        observer.source = capture_cases.SOURCE
+        local.observer, local.year = observer, 2011 + number
+        observers.append(observer)
+        try:
+            bound.wait(timeout=30)
+            collector.fetch(tmp_path / f"fetch_{number}", "main", URL.format(year=2011 + number), True)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            observer.finished()
+
+    threads = [threading.Thread(target=lane, args=(number,)) for number in (1, 2, 3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    check(not any(thread.is_alive() for thread in threads), "no sub-lane is stuck")
+    check(not errors, f"every sub-lane completed its request: {errors}")
+    check(not list(holds_folder.rglob("*.json")) if holds_folder.exists() else True, "no hold file")
+    cut = next(item for item in observers if item.reserved)
+    check(cut.bytes == 2 and cut.charged == 2 + RESERVE, f"the cut read is charged through the reserve, the answer is recorded: {cut.bytes} {cut.charged}")
+    free = lane_shared.HostSlots(slots_folder, {"data.cms.gov": 2}, 1)
+    free.take("data.cms.gov")
+    free.release()
+
+
+def test_a_bad_status_line_of_a_file_unit_still_stops_the_lane_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MMD translation is not a catch of the capture loop: a protocol error of a file download leaves the lane as it did at c335cec."""
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", capture_cases.ROOT)
+    world = capture_cases.World(tmp_path, ["a.csv"])
+
+    class Broken(capture_cases.Site):
+        def open(self, request: Any, timeout: float) -> Any:
+            raise http.client.BadStatusLine("")
+
+    world.site = Broken(world.bodies)
+    with pytest.raises(http.client.BadStatusLine):
+        world.run()
+
+
+def test_two_slots_hold_two_requests_open_and_the_third_waits_until_one_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    flaky = Flaky(by_target={"measure=2012": [HOLD], "measure=2013": [HOLD]})
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    monkeypatch.setattr(collector, "SLEEP", lambda seconds: None, raising=False)
+    slots_folder = tmp_path / "slots"
+    local = threading.local()
+    errors: list[BaseException] = []
+    done = {number: threading.Event() for number in (1, 2, 3)}
+
+    def connect(netloc: str, timeout: float) -> Any:
+        return mode.observed_connection(local.observer, flaky.connect)(netloc, timeout)
+
+    monkeypatch.setattr(collector, "https_connection", connect)
+
+    def lane(number: int) -> None:
+        local.observer = mode.Observer(10**6, lane_shared.HostSlots(slots_folder, {"data.cms.gov": 2}, 30))
+        try:
+            collector.fetch(tmp_path / f"fetch_{number}", "main", URL.format(year=2011 + number), True)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            local.observer.finished()
+            done[number].set()
+
+    threads = [threading.Thread(target=lane, args=(number,)) for number in (1, 2)]
+    for thread in threads:
+        thread.start()
+    check(flaky.two_held.wait(timeout=30), "two requests are open")
+    third = threading.Thread(target=lane, args=(3,))
+    third.start()
+    time.sleep(0.5)
+    check(not done[3].is_set() and flaky.peak <= 2, f"the third request waits for a slot: peak {flaky.peak}")
+    flaky.gate.set()
+    for thread in (*threads, third):
+        thread.join(timeout=60)
+    check(not errors and all(item.is_set() for item in done.values()), f"all three finished: {errors}")
+    check(flaky.peak == 2, f"never more than two connections open at once: {flaky.peak}")
+    first, second, extra = (lane_shared.HostSlots(slots_folder, {"data.cms.gov": 2}, 1) for _ in range(3))
+    first.take("data.cms.gov")
+    second.take("data.cms.gov")
+    with pytest.raises(lane_shared.SlotTimeout):
+        extra.take("data.cms.gov")
+    first.release()
+    second.release()
+
+
+# Round 5 (owner rule 16): a read a timeout cut off charges a fixed reserve against the cap; the recorded bytes and the ledger stay body bytes.
+
+RESERVE = 8192
+
+
+def test_a_timeout_after_partial_bytes_charges_the_reserve_and_a_retry_past_the_cap_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_STALL])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    # A cap below the 8 KiB floor: the reserve alone passes it, so no second request is sent.
+    small = mode.Observer(6)
+    with mode.observing(small), pytest.raises(mode.ContractFailure, match="byte_cap_exceeded"):
+        collector.fetch(tmp_path / "small", "main", URL.format(year=2012), True)
+    check(flaky.calls == 1 and waits == [], f"the retry is refused before it is sent: {flaky.calls} {waits}")
+    check(small.bytes == 0 and small.charged == RESERVE, f"the reserve counts against the cap only: {small.bytes} {small.charged}")
+    # A cap one byte above the reserve: the retry is sent and its 2-byte answer is refused at the cap.
+    flaky.seen.clear()
+    middle = mode.Observer(RESERVE + 1)
+    with mode.observing(middle), pytest.raises(mode.ContractFailure, match="byte_cap_exceeded"):
+        collector.fetch(tmp_path / "middle", "main", URL.format(year=2012), True)
+    check(flaky.calls == 3, f"the retry was sent: {flaky.calls}")
+    check(not (tmp_path / "middle" / "main.json").exists(), "nothing was saved")
+    # A cap with room for the reserve and the answer: the retry completes, only its body is recorded and the reserve is 8 KiB, not the 16 MiB body read.
+    flaky.seen.clear()
+    large = mode.Observer(10**9)
+    with mode.observing(large):
+        body, meta = collector.fetch(tmp_path / "large", "main", URL.format(year=2012), True)
+    check(body == b"[]" and meta["bytes"] == 2 and large.bytes == 2, f"the recorded bytes are the body: {meta['bytes']} {large.bytes}")
+    check(large.charged == 2 + RESERVE, f"one interrupted read charges exactly 8 KiB: {large.charged}")
+
+
+def test_a_connection_reset_in_the_middle_of_a_body_read_charges_the_reserve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_RESET])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    observer = mode.Observer(10**9)
+    with mode.observing(observer):
+        body, meta = collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(body == b"[]" and waits == [2], f"the reset try was retried: {body!r} {waits}")
+    check(observer.bytes == 2 and observer.charged == 2 + RESERVE, f"the reset read charges the reserve: {observer.bytes} {observer.charged}")
+
+
+def test_a_timeout_before_the_body_charges_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [STALL])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    observer = mode.Observer(10**9)
+    with mode.observing(observer):
+        collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(waits == [2] and observer.charged == observer.bytes == 2, f"a stall waiting for the headers reserves nothing: {waits} {observer.charged}")
+
+
+def test_a_body_of_several_parts_is_recorded_whole_and_refused_at_the_cap_across_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_BIG] * 50)
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    sizes: list[int] = []
+    real_read = mode.redownload_controls.read
+
+    def recording(response: Any, size: int) -> bytes:
+        sizes.append(size)
+        return real_read(response, size)
+
+    monkeypatch.setattr(mode.redownload_controls, "read", recording)
+    whole = mode.Observer(len(BIG_BODY) + 1)
+    with mode.observing(whole):
+        body, meta = collector.fetch(tmp_path / "whole", "main", URL.format(year=2012), True)
+    check(body == BIG_BODY and meta["bytes"] == whole.bytes == whole.charged == len(BIG_BODY), f"the whole body is recorded: {meta['bytes']} {whole.bytes}")
+    check(len(sizes) >= 3 and max(sizes) <= RESERVE, f"the body was read in parts of at most 8 KiB: {sizes}")
+    for cap in (len(BIG_BODY), len(BIG_BODY) - 1, RESERVE + 1):
+        refused = mode.Observer(cap)
+        with mode.observing(refused), pytest.raises(mode.ContractFailure, match="byte_cap_exceeded"):
+            collector.fetch(tmp_path / f"cap_{cap}", "main", URL.format(year=2012), True)
+        check(refused.bytes <= cap and not (tmp_path / f"cap_{cap}" / "main.json").exists(), f"cap {cap}: refused, nothing saved: {refused.bytes}")
+
+
+def test_a_whole_chunked_answer_is_checked_against_the_cap_by_its_body_bytes_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_OK])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    # The answer is 2 body bytes inside 40 bytes of chunk framing: a cap of 3 passes it, and the cap keeps 1 byte.
+    observer = mode.Observer(3)
+    with mode.observing(observer):
+        body, meta = collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(body == b"[]" and meta["bytes"] == 2, f"the answer: {body!r} {meta['bytes']}")
+    check(observer.bytes == observer.charged == 2, f"the body bytes alone count: {observer.bytes} {observer.charged}")
+    check(observer.received(b"x") == b"x", "one more byte still fits under the cap")
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_a_timed_out_read_leaves_the_ledger_settling_the_body_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    states: list[dict] = []
+    real = mode.capture_run
+
+    def keep(run: mode.CaptureRun) -> tuple[dict, dict]:
+        record, state = real(run)
+        states.append(state)
+        return record, state
+
+    monkeypatch.setattr(mode, "capture_run", keep)
+    used: list[int | None] = []
+    for name, script in (("clean", []), ("stalled", [REAL_STALL])):
+        flaky = Flaky(script, per_target=True)
+        serve(monkeypatch, flaky, lambda seconds: None)
+        (tmp_path / name).mkdir()
+        world = lane_world(tmp_path / name, 1)
+        record = world.run(adapters={"mmd_api": stalling_adapter(tmp_path / name / "fetches")})
+        check(len(record["units"]["completed"]) == 1, f"{name}: the unit completed: {record['units']}")
+        check(flaky.calls == len(script) + 1, f"{name}: {flaky.calls}")
+        result = tmp_path / f"{name}.result.json"
+        result.write_text(json.dumps({"record": record, "state": states[-1]}), encoding="utf-8")
+        used.append(publisher_lanes.bytes_used(cast(publisher_lanes.Job, SimpleNamespace(result=result))))
+    check(used[0] is not None and used[0] > 0 and used[1] == used[0], f"the ledger settles the same body bytes with and without the reserve: {used}")
+
+
+def test_a_client_state_error_is_not_retried_and_leaves_the_fetch_as_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [IMPROPER] * 50)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    with pytest.raises(http.client.CannotSendRequest):
+        collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(flaky.calls == 1 and waits == [], f"one try and no wait: {flaky.calls} {waits}")
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+def test_a_client_state_error_of_an_mmd_unit_stops_the_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, Flaky([IMPROPER] * 50, per_target=True), lambda seconds: None)
+    world = lane_world(tmp_path, 2)
+    with pytest.raises(http.client.CannotSendRequest):
+        world.run(adapters={"mmd_api": stalling_adapter(tmp_path / "fetches")})
+
+
+def test_a_protocol_error_raised_outside_the_fetch_is_not_translated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*arguments: Any, **options: Any) -> dict:
+        raise http.client.BadStatusLine("")
+
+    monkeypatch.setattr(collector, "execute", broken)
+    run = SimpleNamespace(storage=None)
+    unit, spec = {"source_id": capture_cases.SOURCE}, {"mmd": {"measure_id": API_MEASURE, "year": 2012}}
+    with pytest.raises(http.client.BadStatusLine):
+        mode.adapt_mmd(unit, spec, tmp_path, cast(mode.CaptureRun, run), None)
+
+
+# Round 6: chunk framing is not body, and a cut read keeps the body bytes of every earlier part.
+
+# A chunked answer whose body [] arrived whole and whose connection dropped after the first byte of the separator behind it.
+FRAMING_CUT_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r"
+# A chunked file answer: one whole chunk of 10,000 bytes, then 1 byte of a 4-byte chunk.
+FILE_BODY = b"a" * 10_000
+FILE_CUT_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nTransfer-Encoding: chunked\r\n\r\n2710\r\n" + FILE_BODY + b"\r\n4\r\nb"
+
+
+def test_a_cut_in_the_chunk_framing_records_only_the_body_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_FRAMING_CUT])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[]")
+    observer = mode.Observer(4 + RESERVE + 1)
+    with mode.observing(observer):
+        body, meta = collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(body == b"[]" and waits == [2], f"the retry completed: {body!r} {waits}")
+    check(observer.bytes == 4 and observer.charged == 4 + RESERVE, f"two bodies and one reserve, no framing byte: {observer.bytes} {observer.charged}")
+
+
+class FileOpener:
+    """An opener whose one reply is a real ``http.client`` response over ``answer`` (FILE_CUT_ANSWER unless given)."""
+
+    def __init__(self, answer: bytes = FILE_CUT_ANSWER) -> None:
+        self.answer = answer
+
+    def open(self, request: Any, timeout: float) -> Any:
+        response = http.client.HTTPResponse(cast(socket.socket, FakeSocket(self.answer)))
+        response.begin()
+        response.url = "https://example.org/data.csv"
+        return response
+
+
+def test_a_file_read_cut_in_a_later_part_keeps_every_earlier_body_byte(tmp_path: Path) -> None:
+    observer = mode.Observer(10**9)
+    with mode.observing(observer):
+        found = transport.download(
+            "https://example.org/data.csv", tmp_path / "file", "data.csv", "csv", "data", transport.Limits(attempts=1), opener=FileOpener()
+        )
+    check(found.byte_count == len(FILE_BODY), f"the downloader counts the whole first chunk: {found.byte_count}")
+    check(found.path.read_bytes() == FILE_BODY, f"the partial file keeps the whole first chunk: {len(found.path.read_bytes())}")
+
+
+# A chunked file answer that declares one 20,000-byte chunk, sends 10,000 bytes of it and closes.
+LONG_CHUNK_CUT_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nTransfer-Encoding: chunked\r\n\r\n4e20\r\n" + FILE_BODY
+
+
+def test_a_file_read_cut_inside_one_long_chunk_keeps_the_body_bytes_of_its_whole_parts(tmp_path: Path) -> None:
+    """Reading in 8 KiB parts keeps the body bytes that a whole part returned before the cut (one read of the whole body kept none): the partial file and
+    its count are real body bytes, and the error stays an IncompleteRead for the retry."""
+    observer = mode.Observer(10**9)
+    with mode.observing(observer):
+        found = transport.download(
+            "https://example.org/data.csv",
+            tmp_path / "file",
+            "data.csv",
+            "csv",
+            "data",
+            transport.Limits(attempts=1),
+            opener=FileOpener(LONG_CHUNK_CUT_ANSWER),
+        )
+    check(found.byte_count == RESERVE, f"the downloader counts the one whole part: {found.byte_count}")
+    check(found.path.read_bytes() == FILE_BODY[:RESERVE], f"the partial file keeps that part's body bytes: {len(found.path.read_bytes())}")

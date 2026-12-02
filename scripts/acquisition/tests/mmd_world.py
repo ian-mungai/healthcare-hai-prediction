@@ -52,7 +52,7 @@ class Response:
     status = 200
 
     def __init__(self, body: bytes) -> None:
-        self.left = body
+        self.left, self.closed, self.target = body, False, ""
 
     def getheader(self, name: str, default: str = "") -> str:
         return "application/json" if name == "Content-Type" else default
@@ -60,6 +60,9 @@ class Response:
     def read(self, size: int = -1) -> bytes:
         part, self.left = self.left[:size], self.left[size:]
         return part
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class Connection:

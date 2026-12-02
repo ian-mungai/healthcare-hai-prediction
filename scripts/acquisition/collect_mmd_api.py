@@ -1,15 +1,19 @@
 """Acquire approved MMD condition-years and reuse immutable, verified S3 storage."""
 
 import argparse
+import http.client
 import json
 import logging
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 from scripts.acquisition import rate_limit
 from scripts.acquisition import redownload_controls as controls
+from scripts.acquisition.bls_api_transport import RetryableRequest
 from scripts.acquisition.capture import base_receipt, receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.data_paths import current
@@ -42,8 +46,24 @@ ROOT = PLAN_PATH.parent
 TEMPLATE = Path("data/datasets/historical_acquisition/mmd_browser_history/6c65677929ca2363c5b0736eb0b9ebf9a45d2f00648225dc5ad60fc2859ba94e/plan.json")
 
 
+# The socket timeout of one MMD request (the reviewed 60 s; a case sets a short one) and the waits between its tries. Three tries are all there are, as for the
+# ACS, HUD and BLS transports: a stall on every try fails the unit.
+REQUEST_SECONDS = 60
+ATTEMPTS = 3
+SLEEP = time.sleep
+
+
+class MmdTransportError(ValueError):
+    """The MMD request ended with a protocol error (a cut body, a bad status line) on its last try. The capture handler makes it a failed unit; a client
+    state error such as ``CannotSendRequest`` is no such error and leaves the fetch as it is."""
+
+
+# The protocol errors of a publisher's answer that a new try can clear. ``OSError`` (a timeout, a reset, a dropped connection) is retried as well.
+RETRIED_ANSWER_ERRORS = (http.client.IncompleteRead, http.client.BadStatusLine, http.client.LineTooLong)
+
+
 def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, dict]:
-    """Capture a bounded CMS response, preserving completed requests on retry."""
+    """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times."""
     body_path, meta_path = root / f"{name}.json", root / f"{name}_metadata.json"
     if meta_path.exists():
         meta = read_json(meta_path)
@@ -55,14 +75,54 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == "data.cms.gov" and parsed.path == "/data-api/v1/mmd-tool/", "Unapproved API endpoint")
     require_approved(url)
-    connection = https_connection("data.cms.gov", timeout=25)
+    controls.begin(name)
+    for attempt in range(ATTEMPTS):
+        try:
+            body, meta = request_once(url, parsed.path + "?" + parsed.query, attempt == ATTEMPTS - 1)
+            break
+        except (OSError, *RETRIED_ANSWER_ERRORS, RetryableRequest) as failure:
+            if attempt == ATTEMPTS - 1:
+                raise_ended(failure)
+            # The next send is reserved against the unit's durable attempt budget before the wait, so a spent budget leaves this failure as the unit's own.
+            try:
+                controls.begin(name)
+            except controls.BudgetExceeded:
+                raise_ended(failure)
+            SLEEP(2 ** (attempt + 1))
+    write_once(body_path, body)
+    write_once(meta_path, encoded_json(meta))
+    return body, meta
+
+
+def ended(failure: Exception) -> Exception:
+    """The error that the unit keeps after its last try: a protocol error of the answer becomes ``MmdTransportError``, every other error stays as it was."""
+    if isinstance(failure, RETRIED_ANSWER_ERRORS) and not isinstance(failure, OSError):
+        error = MmdTransportError(type(failure).__name__)
+        error.__cause__ = failure
+        return error
+    return failure
+
+
+def raise_ended(failure: Exception) -> NoReturn:
+    """Raise the error that the unit keeps after its last try."""
+    error = ended(failure)
+    if error is failure:
+        raise failure
+    raise error from failure
+
+
+def request_once(url: str, target: str, last: bool) -> tuple[bytes, dict]:
+    """One request. A 5xx answer raises ``RetryableRequest`` unless this is the last try, which ends with the status failure."""
+    connection = https_connection("data.cms.gov", timeout=REQUEST_SECONDS)
+    response = None
     try:
-        controls.begin(name)
-        connection.request("GET", parsed.path + "?" + parsed.query, headers={"Accept": "application/json"})
+        connection.request("GET", target, headers={"Accept": "application/json"})
         response = connection.getresponse()
         controls.response_status(response)
         if response.status == 429:
             raise rate_limit.from_response(response)
+        if response.status in {500, 502, 503, 504} and not last:
+            raise RetryableRequest("MMD transient publisher failure")
         content_type = response.getheader("Content-Type", "")
         require(response.status == 200 and "application/json" in content_type, f"MMD response status/type failed: {response.status}")
         body = controls.read(response, 16 * 1024**2 + 1)
@@ -75,10 +135,11 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
             "sha256": digest(body),
             "bytes": len(body),
         }
-        write_once(body_path, body)
-        write_once(meta_path, encoded_json(meta))
         return body, meta
     finally:
+        # ``getresponse`` hands the stream to the response, so closing the connection leaves it open: close a failed try's response before any wait.
+        if response is not None:
+            response.close()
         connection.close()
 
 

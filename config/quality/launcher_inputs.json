@@ -1758,6 +1758,7 @@
     "scripts/acquisition/tests/test_manual_host_run.py",
     "scripts/acquisition/tests/test_manual_units.py",
     "scripts/acquisition/tests/test_mapped_archives.py",
+    "scripts/acquisition/tests/test_mmd_fetch_retry.py",
     "scripts/acquisition/tests/test_mmd_retired_plans.py",
     "scripts/acquisition/tests/test_offline_e2e.py",
     "scripts/acquisition/tests/test_parallel_lanes.py",

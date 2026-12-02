@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -162,12 +163,18 @@ class RunInProgress(RuntimeError):
 RUN_OWNER = threading.Lock()
 
 
+# The largest part of a body that one transport read asks for, and so the least that a read a transport error cut off charges against the byte cap.
+TIMEOUT_RESERVE = 8192
+
+
 class Observer:
     """The run's one request and byte observer. A request counts when it is sent and a response counts when its body is read, so a failed or rejected
     response counts too. The byte cap is enforced against the same count, before each transport read. The observer holds no URL, header or credential."""
 
     def __init__(self, byte_cap: int, slots: lane_shared.HostSlots | None = None, holds: lane_shared.Holds | None = None) -> None:
         self.byte_cap, self.requests, self.bytes, self.slots, self.holds = byte_cap, 0, 0, slots, holds
+        # The reserves of reads that a transport error cut off: they count against the byte cap through ``charged`` and never enter the recorded ``bytes``.
+        self.reserved = 0
         # The source of the unit being captured, which a hold of a split source stops; whether a request was refused for it; the last reply, which a failed
         # open closes before it returns its slot.
         self.source: str | None = None
@@ -220,22 +227,61 @@ class Observer:
     def read(self, read: Callable[[Any, int], bytes], response: Any, size: int) -> bytes:
         """Read at most SIZE bytes of a response and never a byte past the cap. A read the cap cuts short is refused, so no cut response passes as a whole one;
         a response that fills the cap exactly is refused too, because only a further read could show that it ended there. This holds because each transport's
-        read returns fewer bytes than asked only at the end of its response (``http.client`` and ``TimedReply`` read until then)."""
-        left = self.byte_cap - self.bytes
+        read returns fewer bytes than asked only at the end of its response (``http.client`` and ``TimedReply`` read until then), so the body is read in parts
+        of at most ``TIMEOUT_RESERVE`` bytes and a short part ends it."""
+        left = self.byte_cap - self.charged
         if left <= 0:
             raise ContractFailure("byte_cap_exceeded")
-        body = read(response, min(size, left))
+        wanted, got = min(size, left), 0
+        parts: list[bytes] = []
+        while got < wanted:
+            asked = min(TIMEOUT_RESERVE, wanted - got)
+            try:
+                part = self.read_part(read, response, asked)
+            except http.client.IncompleteRead as cut:
+                if not parts:
+                    raise
+                # The caller gets every body byte of this read in the error, as one read of the whole size reports them.
+                raise http.client.IncompleteRead(b"".join([*parts, cut.partial]), cut.expected) from cut
+            parts.append(part)
+            got += len(part)
+            if len(part) < asked:
+                break
+        body = b"".join(parts)
         if not body:
             self.finished(self.current())
-        self.bytes += len(body)
         if size > left and len(body) >= left:
             raise ContractFailure("byte_cap_exceeded")
         return body
 
+    def read_part(self, read: Callable[[Any, int], bytes], response: Any, asked: int) -> bytes:
+        """One transport read of at most ASKED bytes, counted as it arrives. A read that a retried transport error cuts off charges a fixed reserve, and a cut
+        chunked read also records the whole chunks that the parser returns in the error (never the cut chunk or its framing, which the reserve covers); a
+        retry that would pass the cap is refused here."""
+        from scripts.acquisition.collect_mmd_api import RETRIED_ANSWER_ERRORS
+
+        try:
+            part = read(response, asked)
+        except (OSError, *RETRIED_ANSWER_ERRORS) as cut:
+            if isinstance(cut, http.client.IncompleteRead):
+                self.bytes += len(cut.partial)
+            # Accepted limit (owner rule 16): the bytes a buffered read took before the error are unknown, so the cut-off read charges a fixed reserve.
+            self.reserved += max(asked, TIMEOUT_RESERVE)
+            if self.charged > self.byte_cap:
+                raise ContractFailure("byte_cap_exceeded") from cut
+            raise
+        self.bytes += len(part)
+        return part
+
+    @property
+    def charged(self) -> int:
+        """The bytes that count against the cap: the recorded body bytes and the reserves of reads that a transport error cut off."""
+        return self.bytes + self.reserved
+
     def received(self, body: bytes) -> bytes:
         """Count a body an injected API request function returned, which no transport read."""
         self.bytes += len(body)
-        if self.bytes > self.byte_cap:
+        if self.charged > self.byte_cap:
             raise ContractFailure("byte_cap_exceeded")
         return body
 
@@ -679,12 +725,25 @@ def adapt_hud_api(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener:
     return Path(result["receipt_path"])
 
 
+@contextmanager
+def mmd_transport_errors() -> Iterator[None]:
+    """An MMD request that ended with a protocol error after its tries is a failed unit with a fixed code. Only an error that the MMD fetch itself ended with
+    counts: any other protocol error, and every client state error, leaves the handler as it is."""
+    from scripts.acquisition import collect_mmd_api as collector
+
+    try:
+        yield
+    except collector.MmdTransportError as error:
+        raise ContractFailure("http_protocol_error") from error
+
+
 def adapt_mmd(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: Any) -> Path:
     from scripts.acquisition import collect_mmd_api as collector
 
     mmd = spec["mmd"]
     try:
-        result = collector.execute(mmd["measure_id"], mmd["year"], True, False, root=folder, client=run.storage)
+        with mmd_transport_errors():
+            result = collector.execute(mmd["measure_id"], mmd["year"], True, False, root=folder, client=run.storage)
     except rate_limit.RateLimited as limited:
         raise rate_limit_of(run, limited, unit["source_id"]) from None
     return Path(result["receipt_path"])
@@ -1904,6 +1963,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             limited: RateLimit | None = None
             started_with = journal.faults
             observer.source, observer.refused, observer.limited = source, False, None
+            sent_before = observer.requests
             try:
                 result = attempt(run, unit, spec, key, opener, state, expected)
             except (CaptureError, StorageError, RegistryError, ValueError, OSError, KeyError) as error:
@@ -1917,6 +1977,12 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 limited = observer.limited
                 result = Result(key, unit, "failed", source_cooldown.REASON, source_cooldown.REASON)
                 observer.refused = False
+            held_after_send = observer.refused and observer.requests > sent_before
+            if held_after_send:
+                # A peer's hold landed after this unit sent a request (the wait before a retry): the unit was attempted and ends as the failure it is. The lane
+                # takes over the peer's hold and makes none of its own.
+                observer.refused = False
+                adopt_hold(source)
             if observer.refused:
                 # A peer held the source before this unit's request went out, whatever became of the exception: the unit was not attempted.
                 counters["units_attempted"] -= 1
@@ -1936,7 +2002,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 if limited is not None and limited.hold_error is not None:
                     # The peers were not held when the 429 arrived: the lane fails here, named, and goes no further.
                     raise limited.hold_error
-            if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and (first or result.reason in PAUSING):
+            if result.status in {"failed", "refused"} and result.reason not in INTENT_REASONS and not held_after_send and (first or result.reason in PAUSING):
                 pause(source, str(result.reason))
             if journal.faults != started_with:
                 pause(source, "storage_contract")
