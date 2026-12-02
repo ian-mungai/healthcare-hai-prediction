@@ -6620,6 +6620,10 @@ def pipeline_hostname_checks(
         )
         build_module = "scripts.features.features_build" if layer == "features" else "scripts.lakehouse.pipeline_build"
         checks[f"pipeline hostname/non-Spark/build/{layer}/module"] = f["entrypoint"] == [launcher.DEADLINE_ENTRYPOINT, "python", "-m", build_module]
+        suites_pairs = [f["cmd"][i : i + 2] for i, word in enumerate(f["cmd"]) if word == "--suites"]
+        checks[f"pipeline hostname/non-Spark/build/{layer}/suites"] = suites_pairs == (
+            [["--suites", "/workspace/data_contracts/great_expectations"]] if layer == "gold" else []
+        )
         completion = pipeline["layer_completions"][layer]
         f = observe(
             f"non-Spark/export/{layer}",
