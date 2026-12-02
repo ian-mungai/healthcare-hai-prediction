@@ -691,52 +691,72 @@ def push_quality_results(job: Job) -> None:
 class MemorySampler:
     """Read the task's ``memory.stat`` every ``interval`` seconds while a phase runs, keep the highest process memory and page cache, and write the record.
 
-    The cgroup peak counts page cache, so a record of both shows whether a high peak was process memory or cache. The record is evidence only: an unreadable
-    file, a failed write or a sampler that does not stop in time never fails the phase."""
+    The cgroup peak counts page cache, so a record of both shows whether a high peak was process memory or cache. The record is evidence only and never
+    changes the phase: every read runs in the sampler's own thread, the phase waits at most ``MEMORY_SAMPLE_JOIN_SECONDS`` for it to stop, and the phase's
+    own exception always goes on unchanged. A thread that cannot start, a read that fails (an OSError, or a ValueError such as undecodable bytes) and a
+    sampler that does not stop in time mark the telemetry unavailable in the record (``unavailable``), which keeps the last sample that completed. A missing
+    file is no failure: it gives ``readable`` false. A record that cannot be written is only reported."""
 
     def __init__(self, root: Path, interval: float, path: Path, phase: str) -> None:
         self.root, self.interval, self.path, self.phase = root, interval, path, phase
-        self.highest = {"anon_bytes": 0, "file_bytes": 0}
-        self.last: dict[str, Any] | None = None
-        self.samples = 0
+        # The last sample, the highest figures and the count, replaced together so a sampler still running past the join leaves a whole state.
+        self.state: tuple[dict[str, Any] | None, dict[str, int], int] = (None, {"anon_bytes": 0, "file_bytes": 0}, 0)
+        self.problem: str | None = None
         self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread: threading.Thread | None = None
 
     def sample(self) -> None:
         found = task_capacity.read_memory_use(self.root)
         if found is None:
             return
-        self.last, self.samples = found, self.samples + 1
-        self.highest = {name: max(value, found[name]) for name, value in self.highest.items()}
+        _, highest, samples = self.state
+        self.state = (found, {name: max(value, found[name]) for name, value in highest.items()}, samples + 1)
 
     def watch(self) -> None:
-        while not self.stop.wait(self.interval):
+        """The first read, one read per interval and a last read once the phase ends; the first failed read ends the sampling."""
+        try:
             self.sample()
+            while not self.stop.wait(self.interval):
+                self.sample()
+            self.sample()
+        except (OSError, ValueError) as error:
+            self.problem = f"a read of memory.stat failed: {type(error).__name__}"
 
     def __enter__(self) -> MemorySampler:
-        self.sample()
-        self.thread.start()
+        try:
+            thread = threading.Thread(target=self.watch, daemon=True)
+            thread.start()
+        except (RuntimeError, OSError) as error:
+            self.problem = f"the sampler thread did not start: {type(error).__name__}"
+        else:
+            self.thread = thread
         return self
 
     def __exit__(self, *_: object) -> None:
         self.stop.set()
-        self.thread.join(MEMORY_SAMPLE_JOIN_SECONDS)
-        self.sample()
-        record: dict[str, Any] = {"phase": self.phase, "readable": self.last is not None}
-        if self.last is not None:
+        if self.thread is not None:
+            self.thread.join(MEMORY_SAMPLE_JOIN_SECONDS)
+            if self.thread.is_alive():
+                self.problem = f"the sampler did not stop within {MEMORY_SAMPLE_JOIN_SECONDS} s"
+        last, highest, samples = self.state
+        record: dict[str, Any] = {"phase": self.phase, "readable": last is not None}
+        if last is not None:
             record |= {
-                "source": self.last["source"],
-                "end_anon_bytes": self.last["anon_bytes"],
-                "end_file_bytes": self.last["file_bytes"],
-                "cgroup_peak_bytes": self.last["peak_bytes"],
-                "max_anon_bytes": self.highest["anon_bytes"],
-                "max_file_bytes": self.highest["file_bytes"],
-                "samples": self.samples,
+                "source": last["source"],
+                "end_anon_bytes": last["anon_bytes"],
+                "end_file_bytes": last["file_bytes"],
+                "cgroup_peak_bytes": last["peak_bytes"],
+                "max_anon_bytes": highest["anon_bytes"],
+                "max_file_bytes": highest["file_bytes"],
+                "samples": samples,
             }
+        if self.problem is not None:
+            record["unavailable"] = self.problem
         try:
             self.path.write_text(json.dumps(record, indent=2) + "\n")
-        except OSError as error:
-            sys.stderr.write(f"layer_run: the memory record of {self.phase} was not written: {type(error).__name__}\n")
+        except (OSError, ValueError, TypeError) as error:
+            with contextlib.suppress(OSError, ValueError):
+                sys.stderr.write(f"layer_run: the memory record of {self.phase} was not written: {type(error).__name__}\n")
 
 
 def run_quality(job: Job) -> None:

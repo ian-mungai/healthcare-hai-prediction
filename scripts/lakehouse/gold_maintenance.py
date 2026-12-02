@@ -42,6 +42,7 @@ domain keeps a publish and maintenance apart, but a file of a running write is u
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -247,13 +248,20 @@ def stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def timing_line(text: str) -> None:
+    """Write one timing line to standard error. The lines are evidence only: a write that fails (a closed pipe, a closed stream) is dropped."""
+    with contextlib.suppress(OSError, ValueError):
+        sys.stderr.write(text)
+
+
 def timed(
     timing: list[dict[str, Any]], clock: Callable[[], datetime], step: str, table: str, action: Callable[[], Any], count: Callable[[Any], int] = len
 ) -> Any:
     """Run ``action``, write a start line and an end line to standard error and add the entry to ``timing``: step, table, start, end, seconds, what it did
-    (``count`` of the result) and whether it finished. The next live run shows from these which step costs the time. A failure is logged and re-raised."""
+    (``count`` of the result) and whether it finished. The next live run shows from these which step costs the time. A failure is logged and re-raised.
+    Neither line can stop the step or replace its error (see ``timing_line``)."""
     started = clock()
-    sys.stderr.write(f"gold maintenance: {step} {table} start {stamp(started)}\n")
+    timing_line(f"gold maintenance: {step} {table} start {stamp(started)}\n")
     done, found = False, 0
     try:
         outcome = action()
@@ -265,7 +273,7 @@ def timed(
         timing.append(
             {"step": step, "table": table, "started_at": stamp(started), "ended_at": stamp(ended), "seconds": seconds, "count": found, "finished": done}
         )
-        sys.stderr.write(f"gold maintenance: {step} {table} end {stamp(ended)} ({seconds:.1f} s, {found} {'done' if done else 'failed'})\n")
+        timing_line(f"gold maintenance: {step} {table} end {stamp(ended)} ({seconds:.1f} s, {found} {'done' if done else 'failed'})\n")
 
 
 def maintain(

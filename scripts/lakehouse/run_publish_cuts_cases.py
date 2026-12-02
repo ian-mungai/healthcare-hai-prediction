@@ -1011,6 +1011,19 @@ class MaintenanceSpark:
         raise AssertionError(f"unexpected statement {text[:80]!r}")
 
 
+class BrokenLog(io.StringIO):
+    """A standard error whose writes of lines holding ``breaks`` fail as a closed pipe does; every other line is kept."""
+
+    def __init__(self, breaks: str = "") -> None:
+        super().__init__()
+        self.breaks = breaks
+
+    def write(self, text: str) -> int:
+        if self.breaks and self.breaks in text:
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().write(text)
+
+
 class StepClock:
     """A clock that moves one second at every reading."""
 
@@ -1022,8 +1035,9 @@ class StepClock:
         return self.now
 
 
-def maintenance_run(work: Path, fail_on: str = "", late_tag: bool = False) -> tuple[MaintenanceSpark, dict[str, Any] | None, str, str]:
-    """Maintenance on the three tables, with the catalog reads replaced: returns the session, the result (None when it raised), the error and the log."""
+def maintenance_run(work: Path, fail_on: str = "", late_tag: bool = False, log_breaks: str = "") -> tuple[MaintenanceSpark, dict[str, Any] | None, str, str]:
+    """Maintenance on the three tables, with the catalog reads replaced: returns the session, the result (None when it raised), the error as
+    ``<type>: <message>`` and the log. ``log_breaks`` makes each log line that holds it fail as a closed pipe."""
     work.mkdir(parents=True, exist_ok=True)
     spark = MaintenanceSpark(fail_on)
     ctx = Context(spark, PLAN, "gold_00000009", "publish_fixture", work, "", needs_sealed=False)
@@ -1031,7 +1045,7 @@ def maintenance_run(work: Path, fail_on: str = "", late_tag: bool = False) -> tu
         {"run_id": f"gold_0000000{index}", "committed_at": f"2026-01-0{index}T12:00:00+00:00", "snapshot_set": {name: index for name in PLAN.tables}}
         for index in (1, 2, 3)
     ]
-    log = io.StringIO()
+    log = BrokenLog(log_breaks)
     result: dict[str, Any] | None = None
     error = ""
     refs: dict[str, int] = {"main": 3}
@@ -1051,8 +1065,8 @@ def maintenance_run(work: Path, fail_on: str = "", late_tag: bool = False) -> tu
                 orphan_now=datetime(2026, 12, 1, tzinfo=UTC),
                 clock=StepClock(),
             )
-        except RuntimeError as exc:
-            error = str(exc)
+        except (RuntimeError, OSError, ValueError) as exc:
+            error = f"{type(exc).__name__}: {exc}"
     return spark, result, error, log.getvalue()
 
 
@@ -1102,12 +1116,38 @@ def maintenance_still_rechecks_before_each_expiry(work: Path) -> Check:
 def maintenance_names_the_step_that_failed(work: Path) -> Check:
     spark, result, error, log = maintenance_run(work, fail_on="remove_orphan_files dim_site")
     return {
-        "the failure reaches the caller": result is None and error == "the catalog refused the call",
+        "the failure reaches the caller": result is None and error == "RuntimeError: the catalog refused the call",
         "the failed step has a start line and an end line that says it failed": "gold maintenance: orphans dim_site start " in log
         and "gold maintenance: orphans dim_site end " in log
         and "failed" in next((line for line in log.splitlines() if line.startswith("gold maintenance: orphans dim_site end ")), ""),
         "the steps after it did not start": "orphans bridge_pair" not in log,
         "the steps before it have both lines": "gold maintenance: orphans fct_visit end " in log and "gold maintenance: expire bridge_pair end " in log,
+    }
+
+
+def maintenance_runs_when_its_log_breaks(work: Path) -> Check:
+    """The timing lines are evidence only: a log that cannot be written never stops a step and never replaces the step's own error."""
+    tables = list(PLAN.tables) + [PLAN.runs_table]
+    every_call = [f"expire_snapshots {name}" for name in tables] + [f"remove_orphan_files {name}" for name in tables]
+    start_spark, start_result, start_error, _ = maintenance_run(work / "start", log_breaks=" start ")
+    every_spark, every_result, every_error, _ = maintenance_run(work / "every", log_breaks="gold maintenance: ")
+    end_spark, end_result, end_error, end_log = maintenance_run(work / "end", fail_on="remove_orphan_files dim_site", log_breaks=" end ")
+    failed_spark, failed_result, failed_error, _ = maintenance_run(work / "failed", fail_on="expire_snapshots dim_site", log_breaks=" start ")
+    MEASURED["maintenance_broken_log"] = {"start": start_error, "every": every_error, "end": end_error, "failed": failed_error}
+    return {
+        "a start line that cannot be written still runs every step and finishes": start_error == ""
+        and start_spark.calls == every_call
+        and len((start_result or {}).get("timing", [])) == 13,
+        "no log line written at all still runs every step and finishes": every_error == ""
+        and every_spark.calls == every_call
+        and (every_result or {}).get("orphans_removed") == {name: 2 for name in tables},
+        "an end line that cannot be written leaves the catalog error, not the pipe error": end_result is None
+        and end_error == "RuntimeError: the catalog refused the call"
+        and end_spark.calls[-1] == "remove_orphan_files dim_site"
+        and "gold maintenance: orphans dim_site start " in end_log,
+        "a failed start line still makes the call, and the call's own error reaches the caller": failed_result is None
+        and failed_error == "RuntimeError: the catalog refused the call"
+        and failed_spark.calls[-1] == "expire_snapshots dim_site",
     }
 
 
@@ -1137,8 +1177,8 @@ def reconcile_module() -> Any:
 
 
 def equality_build(path: Path, plant: Callable[[Any], None] | None = None) -> dict[str, Any]:
-    """A build file with the five facts whose dbt equality tests were removed and their silver models, three equal rows each, then ``plant`` changes it.
-    Returns the result of the real ``gold_reconcile.reconcile`` over those five facts."""
+    """A build file with the five facts that had a dbt equality test (four were removed, the HHS one stays) and their silver models, three equal rows
+    each, then ``plant`` changes it. Returns the result of the real ``gold_reconcile.reconcile`` over those five facts."""
     import duckdb
 
     from scripts.lakehouse import gold_checks
@@ -1165,8 +1205,9 @@ def equality_build(path: Path, plant: Callable[[Any], None] | None = None) -> di
 
 
 def reconcile_catches_what_the_dbt_equality_tests_caught(work: Path) -> Check:
-    """The five dbt equality tests of gold against silver were removed because gold reconcile compares the same rows over the same columns, as a multiset.
-    A planted content difference, a duplicated row and a missing row in one fact each still fail the reconcile; equal content passes."""
+    """Four dbt equality tests of gold against silver were removed because gold reconcile compares the same rows over the same columns, as a multiset.
+    A planted content difference, a duplicated row and a missing row in one fact each still fail the reconcile; equal content passes. The HHS test stays
+    for the extra columns that reconcile does not see (``an_extra_hhs_column_is_caught_only_by_the_kept_dbt_test``)."""
     equal = equality_build(work / "equal.duckdb")
     changed = equality_build(
         work / "changed.duckdb", lambda c: c.execute("UPDATE fct_hcahps_window SET hcahps_answer_percent = 'changed' WHERE window_start = DATE '2026-01-02'")
@@ -1191,6 +1232,66 @@ def reconcile_catches_what_the_dbt_equality_tests_caught(work: Path) -> Check:
     }
 
 
+HHS_TEST = "fct_hhs_capacity_week_values_equal_silver"
+HHS_MODELS = Path("dbt/models/gold/facts_hospital/_facts_hospital__models.yml")
+
+
+def hhs_equality_test() -> dict[str, Any] | None:
+    """The arguments of the dbt equality test of fct_hhs_capacity_week in the model YAML, or None when the test is not there."""
+    import yaml
+
+    document = yaml.safe_load(HHS_MODELS.read_text())
+    model: dict[str, Any] = next((item for item in document["models"] if item["name"] == "fct_hhs_capacity_week"), {})
+    for test in model.get("data_tests", []):
+        found = test.get("dbt_utils.equality") if isinstance(test, dict) else None
+        if found and found.get("name") == HHS_TEST:
+            return dict(found["arguments"])
+    return None
+
+
+def column_sets_differ(path: Path, gold: str, silver: str, exclude: list[str]) -> bool:
+    """The column-set rule of dbt_utils 1.4.1 ``equality`` with ``exclude_columns``, without dbt: the gold columns and the silver columns, each less the
+    excluded ones, must be the same set, or the test fails with a compiler error."""
+    import duckdb
+
+    connection = duckdb.connect(str(path), read_only=True)
+    try:
+        names = {
+            table: {row[0].lower() for row in connection.execute("SELECT column_name FROM information_schema.columns WHERE table_name = ?", [table]).fetchall()}
+            for table in (gold, silver)
+        }
+    finally:
+        connection.close()
+    return names[gold] - set(exclude) != names[silver] - set(exclude)
+
+
+def an_extra_hhs_column_is_caught_only_by_the_kept_dbt_test(work: Path) -> Check:
+    """Reconcile compares the contract's columns and does not see a column that gold adds. The dbt equality test of HHS stays for
+    that: it compares the column sets of gold and silver less the four surrogate keys."""
+    from scripts.lakehouse import gold_checks
+
+    keys = [key.name for fact in gold_checks.load_contract().facts if fact.name == "fct_hhs_capacity_week" for key in fact.keys]
+    equal = equality_build(work / "hhs_equal.duckdb")
+    extra = equality_build(work / "hhs_extra.duckdb", lambda c: c.execute("ALTER TABLE fct_hhs_capacity_week ADD COLUMN extra_column VARCHAR"))
+    arguments = hhs_equality_test()
+    MEASURED["hhs_extra_column"] = {"reconcile_problems": extra["problems"], "dbt_test_arguments": arguments}
+    exclude = list((arguments or {}).get("exclude_columns", []))
+    return {
+        "reconcile does not catch an extra gold column (recorded as the gap the dbt test covers)": extra["facts"] == 5 and not any(extra["problems"].values()),
+        "the dbt equality test of HHS is in the model YAML against int_hhs_capacity_weeks": arguments is not None
+        and arguments.get("compare_model") == "ref('int_hhs_capacity_weeks')",
+        "the test lists no compare_columns, so dbt_utils compares the column sets, less exactly the four surrogate keys": arguments is not None
+        and "compare_columns" not in arguments
+        and sorted(exclude) == sorted(keys)
+        and len(keys) == 4,
+        "that column-set rule passes equal facts and fails the extra column": not column_sets_differ(
+            work / "hhs_equal.duckdb", "fct_hhs_capacity_week", "int_hhs_capacity_weeks", exclude
+        )
+        and column_sets_differ(work / "hhs_extra.duckdb", "fct_hhs_capacity_week", "int_hhs_capacity_weeks", exclude),
+        "the equal build reconciles with no problem": not any(equal["problems"].values()),
+    }
+
+
 CASES: dict[str, Callable[[Path], Check | None]] = {
     "scans_of_unchanged_tables": scans_of_unchanged_tables,
     "planted_mismatch_is_caught": planted_mismatch_is_caught,
@@ -1212,6 +1313,8 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "maintenance_still_rechecks_before_each_expiry": maintenance_still_rechecks_before_each_expiry,
     "maintenance_names_the_step_that_failed": maintenance_names_the_step_that_failed,
     "reconcile_catches_what_the_dbt_equality_tests_caught": reconcile_catches_what_the_dbt_equality_tests_caught,
+    "an_extra_hhs_column_is_caught_only_by_the_kept_dbt_test": an_extra_hhs_column_is_caught_only_by_the_kept_dbt_test,
+    "maintenance_runs_when_its_log_breaks": maintenance_runs_when_its_log_breaks,
 }
 
 

@@ -14,6 +14,7 @@ import argparse
 import ast
 import contextlib
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import io
@@ -62,7 +63,10 @@ FEAST_LOAD_PUBLICATION: dict[
 ] = {}  # the fields of the publication that the stand-in single path materialize of a run names, when they differ
 FEAST_COMMITTED_AT: dict[str, str] = {}  # the commit time that the stand-in Feast apply of a run records, when it is not the usual one
 UPLOADS: list[tuple[str, str]] = []
-MEMORY_SCRIPT: list[tuple[int, int]] = []  # the (anon, file) bytes that a stand-in quality module writes into the fake memory.stat, one after another
+MEMORY_SCRIPT: list[
+    tuple[int, int] | bytes
+] = []  # the (anon, file) bytes, or raw file bytes, that a stand-in quality module writes into the fake memory.stat, one after another
+MEMORY_LAST: list[bytes] = []  # raw bytes the stand-in writes into memory.stat as its last act, with no pause after them
 QUALITY_CALLS: list[tuple[str, str, tuple[str, ...]]] = []  # each quality module a case ran: the module, the run's layer and the suite folders it was given
 
 
@@ -177,11 +181,11 @@ def argument_contract(module: str, arguments: Sequence[str | Path]) -> None:
     require(not problems, "; ".join(problems))
 
 
-def memory_stat(text: str) -> None:
+def memory_stat(text: str | bytes) -> None:
     """The fake cgroup file that the driver reads in place of /sys/fs/cgroup/memory.stat."""
     path = CATALOG[0] / "cgroup/sys/fs/cgroup/memory.stat"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
 
 
 def suite_folders(arguments: Sequence[str | Path]) -> tuple[str, ...]:
@@ -232,9 +236,11 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
             validation_files(job, arguments)
         database = Path(option(arguments, "--database"))
         QUALITY_CALLS.append((name, job.layer, suite_folders(arguments)))
-        for anon, file in MEMORY_SCRIPT:
-            memory_stat(f"anon {anon}\nfile {file}\n")
+        for entry in MEMORY_SCRIPT:
+            memory_stat(entry if isinstance(entry, bytes) else f"anon {entry[0]}\nfile {entry[1]}\n")
             time.sleep(0.15)
+        for raw in MEMORY_LAST:
+            memory_stat(raw)
         if "quality_crash" in DEFECTS:
             fail(module)
         counts = {"pass": 3, "warn": 1 if "quality_warn" in DEFECTS else 0, "fail": 0}
@@ -719,6 +725,7 @@ class Case:
         UPLOADS.clear()
         QUALITY_CALLS.clear()
         MEMORY_SCRIPT.clear()
+        MEMORY_LAST.clear()
         DEFECTS.clear()
         FEAST_PUBLICATION.clear()
         FEAST_LOAD_PUBLICATION.clear()
@@ -1350,6 +1357,69 @@ def case_validate_without_a_readable_cgroup_records_that_and_passes(case: Case) 
     require(memory_record(case) == {"phase": "validate", "readable": False}, memory_record(case))
 
 
+UNDECODABLE_STAT = b"anon \xff\xfe\nfile 2\n"  # not UTF-8: the read of memory.stat raises UnicodeDecodeError
+MEMORY_FAULTS = {
+    "start": "memory.stat is undecodable when validate starts",
+    "during": "memory.stat turns undecodable while the quality check runs",
+    "cleanup": "memory.stat turns undecodable as the quality check ends",
+    "thread": "the sampler thread cannot start",
+    "missing": "memory.stat is missing",
+    "hung": "a memory.stat read hangs past the join bound",
+}
+
+
+def validate_with_memory_fault(case: Case, fault: str, crash: bool) -> None:
+    """Memory telemetry never changes validate: the quality check always runs, a quality failure reaches the phase unchanged, and the
+    record says what the sampler could not do, keeping the last sample it completed."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    # The faults apply to gold validate only: silver's quality run reads the same fake file.
+    if fault != "missing":
+        memory_stat(UNDECODABLE_STAT if fault == "start" else "anon 1\nfile 2\n")
+    scripts: dict[str, list[tuple[int, int] | bytes]] = {
+        "start": [(5000, 7000)],
+        "during": [(5000, 7000), UNDECODABLE_STAT, (1000, 200)],
+        "cleanup": [(5000, 7000)],
+    }
+    MEMORY_SCRIPT.extend(scripts.get(fault, []))
+    if fault == "cleanup":
+        MEMORY_LAST.append(UNDECODABLE_STAT)
+    if crash:
+        DEFECTS.add("quality_crash")
+    with contextlib.ExitStack() as stack:
+        if fault == "thread":
+            stack.enter_context(mock.patch.object(layer_run.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")))
+        if fault == "hung":
+            stack.enter_context(mock.patch.object(layer_run.task_capacity, "read_memory_use", lambda _root: time.sleep(3)))
+            stack.enter_context(mock.patch.object(layer_run, "MEMORY_SAMPLE_JOIN_SECONDS", 0.3))
+        began = time.monotonic()
+        code = case.phase("gold", "validate")
+        seconds = time.monotonic() - began
+    require([call[0] for call in QUALITY_CALLS if call[1] == "gold"] == ["gold_reconcile"], f"the quality check did not run once: {QUALITY_CALLS}")
+    failures = [line for line in case.err.splitlines() if " failed: " in line]
+    if crash:
+        require(code == 1 and failures == [f"layer_run: step validate (gold, run {GOLD_RUN}) failed: scripts.lakehouse.gold_reconcile exited 1"], case.err)
+    else:
+        require(code == 0 and not failures, case.err)
+    found = memory_record(case)
+    require(found["phase"] == "validate", found)
+    problem = str(found.get("unavailable", ""))
+    if fault == "missing":
+        require(found == {"phase": "validate", "readable": False}, found)
+    elif fault in ("start", "thread", "hung"):
+        require(found["readable"] is False, found)
+        reason = {"start": "UnicodeDecodeError", "thread": "did not start", "hung": "did not stop"}[fault]
+        require(reason in problem, f"the record does not say the telemetry is unavailable ({reason}): {found}")
+    else:
+        require(
+            found["readable"] is True and found["max_anon_bytes"] == 5000 and found["max_file_bytes"] == 7000, f"the last completed sample is lost: {found}"
+        )
+        require("UnicodeDecodeError" in problem, f"the record does not say the telemetry is unavailable: {found}")
+    if fault == "hung":
+        require(seconds < 2.5, f"validate waited {seconds:.1f} s for a hung sampler")
+
+
 def case_snapshot_tamper(case: Case) -> None:
     require(case.phase("silver", "pin") == 0, case.err)
     (case.root / "w_silver/code/data/analytics/dbt/runs" / SILVER_RUN / "snapshot/project/marker.txt").write_text("tampered")
@@ -1906,6 +1976,13 @@ CASES: dict[str, Callable[[Case], None]] = {
     "gold validate records the memory the task held and the highest it reached": case_gold_validate_records_the_memory_the_task_held,
     "a failed validate still records the memory the task held": case_a_failed_validate_still_records_the_memory,
     "a crashed quality module still leaves the memory record": case_a_crashed_quality_module_still_records_the_memory,
+    **{
+        f"memory telemetry: {label}{' (with a failing quality check)' if crash else ''}": functools.partial(
+            validate_with_memory_fault, fault=fault, crash=crash
+        )
+        for fault, label in MEMORY_FAULTS.items()
+        for crash in (False, True)
+    },
     "validate with no readable cgroup records that and passes": case_validate_without_a_readable_cgroup_records_that_and_passes,
     "a changed code snapshot stops build": case_snapshot_tamper,
     "a fingerprint mismatch stops before any table or run row is written": case_reconcile_mismatch_stops_before_commit,
