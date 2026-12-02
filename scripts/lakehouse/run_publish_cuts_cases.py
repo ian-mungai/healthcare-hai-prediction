@@ -1,4 +1,5 @@
-"""Cases of the silver and gold publish cuts: fewer fingerprint scans (changes 1 and 2) and a smaller gold input (change 3).
+"""Cases of the silver and gold publish cuts: fewer fingerprint scans (changes 1 and 2) and a smaller gold input (change 3), and the timing lines of gold
+maintenance (change 8), which run against a stand-in catalog.
 
 Run from the repository root: ``.venv/bin/python -m scripts.lakehouse.run_publish_cuts_cases [--case NAME ...] [--stamp STAMP]``. The report is
 data/e2e/publish_cuts/<stamp>/cases.json and holds counts, names and booleans only.
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import re
 import sys
@@ -22,10 +24,13 @@ import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
+from scripts.lakehouse import gold_maintenance as maintenance
 from scripts.lakehouse import gold_publish as publish
 from scripts.lakehouse.gold_publish import Context, Plan
 from scripts.lakehouse.gold_publish_record import PublishError
@@ -985,6 +990,127 @@ def committed_list_matches_the_project(work: Path) -> Check | None:
     }
 
 
+class MaintenanceSpark:
+    """The calls of gold maintenance on three tables: their snapshots, the expiry call and the orphan call, with the order they came in."""
+
+    def __init__(self, fail_on: str = "") -> None:
+        self.calls: list[str] = []
+        self.fail_on = fail_on
+        self.catalog = SimpleNamespace(tableExists=lambda fq: True)
+
+    def sql(self, text: str) -> Result:
+        if text.startswith("SELECT snapshot_id, committed_at FROM"):
+            return Result([(index, datetime(2026, 1, index, tzinfo=UTC)) for index in (1, 2, 3)])
+        for kind in ("expire_snapshots", "remove_orphan_files"):
+            if f".system.{kind}(" in text:
+                table = re.search(r"table => '[\w.]+\.(\w+)'", text)
+                self.calls.append(f"{kind} {table[1] if table else '?'}")
+                if self.fail_on and self.fail_on in self.calls[-1]:
+                    raise RuntimeError("the catalog refused the call")
+                return Result([("orphan_1",), ("orphan_2",)] if kind == "remove_orphan_files" else [])
+        raise AssertionError(f"unexpected statement {text[:80]!r}")
+
+
+class StepClock:
+    """A clock that moves one second at every reading."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 2, 1, 0, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(seconds=1)
+        return self.now
+
+
+def maintenance_run(work: Path, fail_on: str = "", late_tag: bool = False) -> tuple[MaintenanceSpark, dict[str, Any] | None, str, str]:
+    """Maintenance on the three tables, with the catalog reads replaced: returns the session, the result (None when it raised), the error and the log."""
+    work.mkdir(parents=True, exist_ok=True)
+    spark = MaintenanceSpark(fail_on)
+    ctx = Context(spark, PLAN, "gold_00000009", "publish_fixture", work, "", needs_sealed=False)
+    runs = [
+        {"run_id": f"gold_0000000{index}", "committed_at": f"2026-01-0{index}T12:00:00+00:00", "snapshot_set": {name: index for name in PLAN.tables}}
+        for index in (1, 2, 3)
+    ]
+    log = io.StringIO()
+    result: dict[str, Any] | None = None
+    error = ""
+    refs: dict[str, int] = {"main": 3}
+    hooks = maintenance.Hooks(after_plan=lambda: refs.update({"late_tag": 1}) if late_tag else None)
+    with (
+        mock.patch.object(maintenance, "published_runs", lambda _ctx: runs),
+        mock.patch.object(maintenance, "table_exists", lambda _ctx, _name: True),
+        mock.patch.object(maintenance, "table_refs", lambda _ctx, _name: dict(refs)),
+        contextlib.redirect_stderr(log),
+    ):
+        try:
+            result = maintenance.maintain(
+                ctx,
+                maintenance.chain_protection("gold_00000009"),
+                hooks=hooks,
+                now=datetime(2026, 12, 1, tzinfo=UTC),
+                orphan_now=datetime(2026, 12, 1, tzinfo=UTC),
+                clock=StepClock(),
+            )
+        except RuntimeError as exc:
+            error = str(exc)
+    return spark, result, error, log.getvalue()
+
+
+def maintenance_leaves_timing_lines(work: Path) -> Check:
+    spark, result, _, log = maintenance_run(work)
+    timing = (result or {}).get("timing", [])
+    tables = list(PLAN.tables) + [PLAN.runs_table]
+    expected_steps = [("plan", "all")] + [(step, table) for table in tables for step in ("recheck", "expire")] + [("orphans", table) for table in tables]
+    lines = [line for line in log.splitlines() if line.startswith("gold maintenance: ")]
+    return {
+        "the record lists the plan, each table's recheck and expiry, then each table's orphan removal, in order": [(e["step"], e["table"]) for e in timing]
+        == expected_steps,
+        "each entry has a start, an end after it and the seconds between them": bool(timing)
+        and all(
+            e["started_at"] < e["ended_at"]
+            and e["seconds"] == (datetime.fromisoformat(e["ended_at"]) - datetime.fromisoformat(e["started_at"])).total_seconds()
+            for e in timing
+        ),
+        "every entry has a start line before its end line in the log": bool(timing)
+        and all(
+            any(line.startswith(f"gold maintenance: {e['step']} {e['table']} start {e['started_at']}") for line in lines)
+            and any(line.startswith(f"gold maintenance: {e['step']} {e['table']} end {e['ended_at']}") for line in lines)
+            and lines.index(next(x for x in lines if x.startswith(f"gold maintenance: {e['step']} {e['table']} start")))
+            < lines.index(next(x for x in lines if x.startswith(f"gold maintenance: {e['step']} {e['table']} end")))
+            for e in timing
+        ),
+        "the expiry and orphan entries count what they did": [e["count"] for e in timing if e["step"] == "expire"] == [1, 1, 1, 2]
+        and [e["count"] for e in timing if e["step"] == "orphans"] == [2, 2, 2, 2],
+        "the seconds of each step are summed in the result": (result or {}).get("timing_seconds", {}).get("expire") == 4.0
+        and (result or {}).get("timing_seconds", {}).get("orphans") == 4.0,
+        "what is expired and removed is unchanged": (result or {}).get("expired") == {"fct_visit": 1, "dim_site": 1, "bridge_pair": 1, "publish_runs": 2}
+        and (result or {}).get("orphans_removed") == {name: 2 for name in tables}
+        and spark.calls == [f"expire_snapshots {name}" for name in tables] + [f"remove_orphan_files {name}" for name in tables],
+    }
+
+
+def maintenance_still_rechecks_before_each_expiry(work: Path) -> Check:
+    spark, result, _, _ = maintenance_run(work, late_tag=True)
+    return {
+        "a tag made after the plan keeps its snapshot: nothing of snapshot 1 is expired": (result or {}).get("expired")
+        == {"fct_visit": 0, "dim_site": 0, "bridge_pair": 0, "publish_runs": 1}
+        and not any(call.startswith("expire_snapshots") and not call.endswith("publish_runs") for call in spark.calls),
+        "the recheck of each table is timed": [e["step"] for e in (result or {}).get("timing", [])].count("recheck") == 4,
+    }
+
+
+def maintenance_names_the_step_that_failed(work: Path) -> Check:
+    spark, result, error, log = maintenance_run(work, fail_on="remove_orphan_files dim_site")
+    return {
+        "the failure reaches the caller": result is None and error == "the catalog refused the call",
+        "the failed step has a start line and an end line that says it failed": "gold maintenance: orphans dim_site start " in log
+        and "gold maintenance: orphans dim_site end " in log
+        and "failed" in next((line for line in log.splitlines() if line.startswith("gold maintenance: orphans dim_site end ")), ""),
+        "the steps after it did not start": "orphans bridge_pair" not in log,
+        "the steps before it have both lines": "gold maintenance: orphans fct_visit end " in log and "gold maintenance: expire bridge_pair end " in log,
+    }
+
+
 MEASURED: dict[str, Any] = {}
 
 CASES: dict[str, Callable[[Path], Check | None]] = {
@@ -1004,6 +1130,9 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "commit_refuses_a_moved_branch": commit_refuses_a_moved_branch,
     "old_fingerprint_versions_are_regenerated": old_fingerprint_versions_are_regenerated,
     "legacy_manifest_resumes_at_build": legacy_manifest_resumes_at_build,
+    "maintenance_leaves_timing_lines": maintenance_leaves_timing_lines,
+    "maintenance_still_rechecks_before_each_expiry": maintenance_still_rechecks_before_each_expiry,
+    "maintenance_names_the_step_that_failed": maintenance_names_the_step_that_failed,
 }
 
 

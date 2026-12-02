@@ -239,19 +239,50 @@ def candidates_to_expire(ctx: Context, name: str, cutoff: datetime, keep: set[in
     return [int(row[0]) for row in rows if row[1].astimezone(UTC) < cutoff and int(row[0]) not in keep]
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def timed(
+    timing: list[dict[str, Any]], clock: Callable[[], datetime], step: str, table: str, action: Callable[[], Any], count: Callable[[Any], int] = len
+) -> Any:
+    """Run ``action``, write a start line and an end line to standard error and add the entry to ``timing``: step, table, start, end, seconds, what it did
+    (``count`` of the result) and whether it finished. The next live run shows from these which step costs the time. A failure is logged and re-raised."""
+    started = clock()
+    sys.stderr.write(f"gold maintenance: {step} {table} start {stamp(started)}\n")
+    done, found = False, 0
+    try:
+        outcome = action()
+        found, done = count(outcome), True
+        return outcome
+    finally:
+        ended = clock()
+        seconds = (ended - started).total_seconds()
+        timing.append(
+            {"step": step, "table": table, "started_at": stamp(started), "ended_at": stamp(ended), "seconds": seconds, "count": found, "finished": done}
+        )
+        sys.stderr.write(f"gold maintenance: {step} {table} end {stamp(ended)} ({seconds:.1f} s, {found} {'done' if done else 'failed'})\n")
+
+
 def maintain(
     ctx: Context,
     source: Callable[[], Protected],
     now: datetime | None = None,
     hooks: Hooks | None = None,
     orphan_now: datetime | None = None,
+    clock: Callable[[], datetime] = utc_now,
 ) -> dict[str, Any]:
     """Expire unprotected snapshots older than the plan's cutoff, then remove orphan files older than the orphan cutoff.
 
     ``source`` returns the registry's protected file; it must be bound to this maintenance run. The file is read before the plan and again before each table's
     expiry: the fence promises it does not change, so a difference stops the run before that table's expiry. Returns counts per table. ``now`` and
     ``orphan_now`` are the clocks of the two cutoffs; only the end-to-end cases set them apart (a case moves the expiry clock forward to make fresh snapshots
-    old, and the orphan clock stays real because Iceberg refuses a cutoff newer than 24 hours).
+    old, and the orphan clock stays real because Iceberg refuses a cutoff newer than 24 hours). ``clock`` times the steps (see ``timed``): the plan, each
+    table's recheck and expiry, and each table's orphan removal. They change nothing that is expired or removed.
     """
     moment = now or datetime.now(UTC)
     hooks = hooks or Hooks()
@@ -262,12 +293,17 @@ def maintain(
     protected = source()
     if protected.fence_run != ctx.run_id:
         raise PublishError("the protected file is not bound to this maintenance run: maintenance stops")
-    runs = published_runs(ctx)
+    timing: list[dict[str, Any]] = []
     planned: dict[str, list[int]] = {}
-    refs = gather_refs(ctx)
-    first = protected_snapshots(ctx.plan, runs, protected, refs)
-    for name in refs:
-        planned[name] = candidates_to_expire(ctx, name, cutoff, first.get(name, set()))
+
+    def plan() -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
+        found_runs, found_refs = published_runs(ctx), gather_refs(ctx)
+        first = protected_snapshots(ctx.plan, found_runs, protected, found_refs)
+        for name in found_refs:
+            planned[name] = candidates_to_expire(ctx, name, cutoff, first.get(name, set()))
+        return found_runs, found_refs
+
+    runs, refs = timed(timing, clock, "plan", "all", plan, count=lambda found: len(found[1]))
     if hooks.after_plan is not None:
         hooks.log.append("after_plan")
         hooks.after_plan()
@@ -276,17 +312,31 @@ def maintain(
         sys.stderr.write(f"gold maintenance: the snapshots of model runs {lost} were expired before they were listed\n")
     expired: dict[str, int] = {}
     for name in refs:
-        if source() != protected:
-            raise PublishError("the protected file changed while maintenance runs: the fence was not held, maintenance stops before this expiry")
-        keep = protected_snapshots(ctx.plan, published_runs(ctx), protected, gather_refs(ctx)).get(name, set())
+
+        def recheck(name: str = name) -> set[int]:
+            if source() != protected:
+                raise PublishError("the protected file changed while maintenance runs: the fence was not held, maintenance stops before this expiry")
+            return protected_snapshots(ctx.plan, published_runs(ctx), protected, gather_refs(ctx)).get(name, set())
+
+        keep = timed(timing, clock, "recheck", name, recheck, count=len)
         doomed = sorted(set(planned[name]) - keep)
-        if doomed:
-            ctx.sql(EXPIRE, name=ident(name), ids=", ".join(str(int(snapshot)) for snapshot in doomed))
-        expired[name] = len(doomed)
+
+        def expire(doomed: list[int] = doomed, name: str = name) -> list[int]:
+            if doomed:
+                ctx.sql(EXPIRE, name=ident(name), ids=", ".join(str(int(snapshot)) for snapshot in doomed))
+            return doomed
+
+        expired[name] = len(timed(timing, clock, "expire", name, expire))
     orphans: dict[str, int] = {}
     for name in refs:
-        removed = ctx.sql(ORPHANS, name=ident(name), older_than=orphan_cutoff.strftime("%Y-%m-%d %H:%M:%S")).collect()
-        orphans[name] = len(removed)
+
+        def remove(name: str = name) -> list[Any]:
+            return list(ctx.sql(ORPHANS, name=ident(name), older_than=orphan_cutoff.strftime("%Y-%m-%d %H:%M:%S")).collect())
+
+        orphans[name] = len(timed(timing, clock, "orphans", name, remove))
+    seconds: dict[str, float] = {}
+    for entry in timing:
+        seconds[entry["step"]] = seconds.get(entry["step"], 0.0) + entry["seconds"]
     return {
         "step": "maintenance",
         "run_id": ctx.run_id,
@@ -296,6 +346,8 @@ def maintain(
         "model_runs_expired": lost,
         "orphans_removed": orphans,
         "kept_runs": sorted(kept_runs(published_runs(ctx), protected, ctx.plan.retain_sets)),
+        "timing": timing,
+        "timing_seconds": seconds,
     }
 
 
