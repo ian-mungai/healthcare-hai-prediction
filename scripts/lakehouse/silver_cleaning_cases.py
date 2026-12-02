@@ -210,6 +210,8 @@ NEVER_FILL_REGRESSIONS = {
         "update int_hsa_zip_cases set total_cases = 1, is_cases_suppressed = false where hsa_row_key = 'f_hsa:2'",
     ),
     "hsa_whole_row_fill": ("hsa_zip_cases", "update int_hsa_zip_cases set zip_code = '35002', is_zip_suppressed = false where hsa_row_key = 'f_hsa:3'"),
+    "hsa_cell_flag_null": ("hsa_zip_cases", "update int_hsa_zip_cases set is_cases_suppressed = null where hsa_row_key = 'f_hsa:2'"),
+    "hsa_whole_row_flag_null": ("hsa_zip_cases", "update int_hsa_zip_cases set is_zip_suppressed = null where hsa_row_key = 'f_hsa:3'"),
     "hhs_suppression_list_null": ("hhs_capacity", "update int_hhs_capacity_weeks set suppressed_fields = null where hospital_pk = 'h2'"),
     "hhs_silver_row_missing": ("hhs_capacity", "delete from int_hhs_capacity_weeks where hospital_pk = 'h2'"),
     "hhs_value_filled": (

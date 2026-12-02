@@ -108,6 +108,7 @@ places as (
     select
         county_fips,
         data_year,
+        edition,
         data_value::double as value_number,
         case when value_hold_reason is null then data_value_published end as value_text,
         value_hold_reason is not null as is_held,
@@ -154,7 +155,8 @@ periods as (
         value_number,
         'places' as measure_source,
         make_date(data_year, 12, 31) as period_end,
-        is_held
+        is_held,
+        edition
     from places
     where release_rank = 1
     union all
@@ -165,7 +167,8 @@ periods as (
         value_number,
         'geographic_variation' as measure_source,
         make_date(data_year, 12, 31) as period_end,
-        false as is_held
+        false as is_held,
+        null::varchar as edition
     from {{ ref('fct_gv_county_value') }}
     union all
     select
@@ -175,7 +178,8 @@ periods as (
         try_cast(value_text as double) as value_number,
         'wonder' as measure_source,
         make_date(data_year, 12, 31) as period_end,
-        false as is_held
+        false as is_held,
+        null::varchar as edition
     from wonder_long
     union all
     select
@@ -185,7 +189,8 @@ periods as (
         prevalence.value_number,
         'mmd' as measure_source,
         make_date(prevalence.data_year, 12, 31) as period_end,
-        false as is_held
+        false as is_held,
+        null::varchar as edition
     from {{ ref('fct_mmd_prevalence') }} as prevalence
     inner join {{ ref('mmd_conditions_recipe') }} as conditions
         on
@@ -201,7 +206,8 @@ periods as (
         null::double as value_number,
         'rucc' as measure_source,
         make_date(vintage::integer, 12, 31) as period_end,
-        false as is_held
+        false as is_held,
+        null::varchar as edition
     from {{ ref('fct_rucc_county') }}
 ),
 
@@ -213,6 +219,7 @@ control_periods as (
         periods.value_number,
         periods.period_end,
         periods.is_held,
+        periods.edition,
         controls.measure_control,
         controls.measure_source,
         controls.field
@@ -226,35 +233,55 @@ control_periods as (
             )
 ),
 
-candidates as (
-    -- The latest period that ends before the HAI window starts [604]; disagreeing values for one period are held.
+joined as (
+    -- Each window with the periods of its county and region. Of the PLACES rows for one period (a Connecticut hospital matches a county and a
+    -- planning region) only the latest edition is kept [owner decision 5], so an older edition never outvotes a newer one.
     select
         spine.spine_key,
         control_periods.measure_control,
         control_periods.measure_source,
         control_periods.field,
         control_periods.period_end,
-        bool_or(control_periods.is_held)
-        or count(distinct case when control_periods.measure_source <> 'places' then coalesce(
-            control_periods.value_text, control_periods.value_number::varchar
-        ) end) > 1 as is_conflict,
-        max(control_periods.value_text) as value_text,
-        max(control_periods.value_number) as value_number,
-        row_number() over (
-            partition by spine.spine_key, control_periods.measure_control, control_periods.field
-            order by control_periods.period_end desc, control_periods.measure_source asc
-        ) as recency
+        control_periods.is_held,
+        control_periods.value_text,
+        control_periods.value_number,
+        control_periods.edition,
+        max(control_periods.edition) over (
+            partition by spine.spine_key, control_periods.measure_control, control_periods.measure_source, control_periods.field, control_periods.period_end
+        ) as latest_edition
     from spine_geos as spine
     inner join control_periods
         on
             spine.geo_fips = control_periods.county_fips
             and spine.window_start > control_periods.period_end
+),
+
+candidates as (
+    -- The latest period that ends before the HAI window starts [604]; disagreeing values for one period are held.
+    select
+        spine_key,
+        measure_control,
+        measure_source,
+        field,
+        period_end,
+        bool_or(is_held)
+        or count(distinct case when measure_source <> 'places' then coalesce(
+            value_text, value_number::varchar
+        ) end) > 1 as is_conflict,
+        max(value_text) as value_text,
+        max(value_number) as value_number,
+        row_number() over (
+            partition by spine_key, measure_control, field
+            order by period_end desc, measure_source asc
+        ) as recency
+    from joined
+    where edition is not distinct from latest_edition
     group by
-        spine.spine_key,
-        control_periods.measure_control,
-        control_periods.measure_source,
-        control_periods.field,
-        control_periods.period_end
+        spine_key,
+        measure_control,
+        measure_source,
+        field,
+        period_end
 ),
 
 chosen as (

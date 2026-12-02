@@ -69,7 +69,7 @@ left join {{ ref('int_hsa_zip_cases') }} as silver
     on staged._member_sha256 = silver.member_sha256 and staged._row_number = silver.source_row_number
 where
     ({{ strict_number('staged.' ~ column) }}) is null
-    and (silver.member_sha256 is null or silver.{{ column }} is not null or trim(staged.{{ column }}) = '*' and not silver.{{ flag }})
+    and (silver.member_sha256 is null or silver.{{ column }} is not null or trim(staged.{{ column }}) = '*' and silver.{{ flag }} is distinct from true)
 union all
 {%- endfor %}
 select
@@ -78,7 +78,7 @@ select
 from {{ ref('stg_cms_hsa_csv') }} as staged
 left join {{ ref('int_hsa_zip_cases') }} as silver
     on staged._member_sha256 = silver.member_sha256 and staged._row_number = silver.source_row_number
-where trim(staged.zip_cd_of_residence) = '*' and (silver.member_sha256 is null or silver.zip_code is not null or not silver.is_zip_suppressed)
+where trim(staged.zip_cd_of_residence) = '*' and (silver.member_sha256 is null or silver.zip_code is not null or silver.is_zip_suppressed is distinct from true)
 union all
 select
     'geographic_variation' as checked_source,

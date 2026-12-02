@@ -287,11 +287,11 @@ def places_text_probe() -> Probe:
     geos = "spine_key varchar, window_start date, geo_fips varchar"
     periods = (
         "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
-        "is_held boolean"
+        "is_held boolean, edition varchar"
     )
     held: list[Row] = [
-        ("13001", "10.0", 10.0, date(2022, 12, 31), "C900", "places", "rate", False),
-        ("13001", "10.00", 10.0, date(2022, 12, 31), "C900", "places", "rate", False),
+        ("13001", "10.0", 10.0, date(2022, 12, 31), "C900", "places", "rate", False, None),
+        ("13001", "10.00", 10.0, date(2022, 12, 31), "C900", "places", "rate", False, None),
     ]
 
     def wanted() -> list[Row]:
@@ -300,15 +300,42 @@ def places_text_probe() -> Probe:
     return Probe(
         "places_text",
         "int_spine_county_measures.sql",
-        ("candidates",),
+        ("joined", "candidates"),
         {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "control_periods": (periods, held)},
         "control_periods",
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
         (
-            "count(distinct case when control_periods.measure_source <> 'places' then coalesce(",
+            "count(distinct case when measure_source <> 'places' then coalesce(",
             "count(distinct case when true then coalesce(",
         ),
+    )
+
+
+def places_edition_probe() -> Probe:
+    """A Connecticut hospital matched to its county (the 2023 edition, 12.0) and its planning region (the 2024 edition, 10.0): the later edition wins."""
+    geos = "spine_key varchar, window_start date, geo_fips varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean, edition varchar"
+    )
+    held: list[Row] = [
+        ("09001", "12.0", 12.0, date(2022, 12, 31), "C900", "places", "rate", False, "2023"),
+        ("09120", "10.0", 10.0, date(2022, 12, 31), "C900", "places", "rate", False, "2024"),
+    ]
+
+    def wanted() -> list[Row]:
+        return [("T1:2023", False, 10.0)]
+
+    return Probe(
+        "places_edition",
+        "int_spine_county_measures.sql",
+        ("joined", "candidates"),
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        "control_periods",
+        "select spine_key, is_conflict, value_number from candidates order by spine_key",
+        wanted,
+        ("edition is not distinct from latest_edition", "true"),
     )
 
 
@@ -316,13 +343,13 @@ def source_probe() -> Probe:
     geos = "spine_key varchar, window_start date, geo_fips varchar"
     periods = (
         "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
-        "is_held boolean"
+        "is_held boolean, edition varchar"
     )
     held: list[Row] = [
-        ("13001", None, 2.0, date(2022, 12, 31), "C900", "wonder", "rate", False),
-        ("13001", None, 1.0, date(2022, 12, 31), "C900", "places", "rate", False),
-        ("13001", None, 3.0, date(2022, 12, 31), "C900", "geographic_variation", "rate", False),
-        ("13001", None, 9.0, date(2021, 12, 31), "C900", "mmd", "rate", False),
+        ("13001", None, 2.0, date(2022, 12, 31), "C900", "wonder", "rate", False, None),
+        ("13001", None, 1.0, date(2022, 12, 31), "C900", "places", "rate", False, None),
+        ("13001", None, 3.0, date(2022, 12, 31), "C900", "geographic_variation", "rate", False, None),
+        ("13001", None, 9.0, date(2021, 12, 31), "C900", "mmd", "rate", False, None),
     ]
 
     def wanted() -> list[Row]:
@@ -333,12 +360,12 @@ def source_probe() -> Probe:
     return Probe(
         "county_source",
         "int_spine_county_measures.sql",
-        ("candidates", "chosen"),
+        ("joined", "candidates", "chosen"),
         {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "control_periods": (periods, held)},
         "control_periods",
         "select spine_key, measure_source, period_end, value_number from chosen order by spine_key",
         wanted,
-        (", control_periods.measure_source asc", ""),
+        (", measure_source asc", ""),
     )
 
 
@@ -378,7 +405,7 @@ def reason_probe() -> Probe:
 
 
 def probes() -> list[Probe]:
-    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), places_text_probe(), source_probe(), reason_probe()]
+    return [onc_probe(), care_probe(), places_probe(), places_hold_probe(), places_text_probe(), places_edition_probe(), source_probe(), reason_probe()]
 
 
 class CaseRecorder(Protocol):

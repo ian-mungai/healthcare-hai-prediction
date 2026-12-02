@@ -917,6 +917,7 @@ fct_places_county_value,county_scope,,false
 fct_places_county_value,places_row_key,,false
 fct_places_county_value,is_connecticut,,false
 fct_places_county_value,is_all_states,,false
+fct_places_county_value,value_hold_reason,,false
 fct_pos_snapshot,member_sha256,,false
 fct_pos_snapshot,object_key,,false
 fct_pos_snapshot,source_row_number,,false
