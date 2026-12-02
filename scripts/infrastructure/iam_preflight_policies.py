@@ -408,6 +408,7 @@ RUN_FILES = {
     "layer_run.json": "layer_run.json",
     "pins.json": "pins.json",
     "build_receipt.json": "build_receipt.json",
+    "validate_memory.json": "validate_memory.json",
     "silver_snapshot.json": "silver_snapshot.json",
     "state/pinned.json": "state/pinned.json",
     "target/run_results.json": "target/run_results.json",

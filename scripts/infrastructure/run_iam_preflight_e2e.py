@@ -232,6 +232,7 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         "layer_run.json",
         "pins.json",
         "build_receipt.json",
+        "validate_memory.json",
         "silver_snapshot.json",
         "state/pinned.json",
         "target/run_results.json",

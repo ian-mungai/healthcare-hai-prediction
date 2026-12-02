@@ -216,6 +216,10 @@
       "runtime": "analytics",
       "reason": "Library stubs not installed for \"yaml\""
     },
+    "scripts/lakehouse/run_publish_cuts_cases.py": {
+      "runtime": "analytics",
+      "reason": "Library stubs not installed for \"yaml\""
+    },
     "scripts/quality/run_model_metadata_e2e.py": {
       "runtime": "analytics",
       "reason": "Library stubs not installed for \"yaml\""
