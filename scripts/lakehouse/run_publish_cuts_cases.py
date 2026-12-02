@@ -60,6 +60,8 @@ FP_SOURCE = re.compile(r" FROM (?P<source>.+)$")
 BRANCH_SOURCE = re.compile(r"^(?P<fq>[\w.]+)\.branch_(?P<branch>\w+)$")
 VALUES = "SELECT * FROM VALUES {tuples} AS v(a, b, c)"
 VERSION_SOURCE = re.compile(r"^(?P<fq>[\w.]+) VERSION AS OF (?P<snapshot>\d+)$")
+PROJECTED_SOURCE = re.compile(r"^\(SELECT .+ FROM (?P<inner>[\w.]+ VERSION AS OF \d+)\)$")
+SNAPSHOT_COLUMNS = re.compile(r"^SELECT \* FROM (?P<source>[\w.]+ VERSION AS OF \d+) LIMIT 0$")
 
 
 def content_fingerprint(rows: Rows) -> tuple[int, str]:
@@ -100,8 +102,9 @@ class Frame:
 
 
 class Result:
-    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+    def __init__(self, rows: list[tuple[Any, ...]], columns: list[str] | None = None) -> None:
         self.rows = rows
+        self.columns = columns or []
 
     def collect(self) -> list[tuple[Any, ...]]:
         return self.rows
@@ -119,6 +122,7 @@ class Catalog:
 class FakeTable:
     snapshots: dict[int, Rows] = field(default_factory=dict)
     refs: dict[str, int] = field(default_factory=dict)
+    lacking: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 class FakeSpark:
@@ -162,7 +166,18 @@ class FakeSpark:
             return table.snapshots[table.refs[match["branch"]]]
         match = VERSION_SOURCE.fullmatch(source)
         if match:
-            return self.tables[match["fq"].rsplit(".", 1)[-1]].snapshots[int(match["snapshot"])]
+            table = self.tables[match["fq"].rsplit(".", 1)[-1]]
+            if table.lacking.get(int(match["snapshot"])):
+                raise AssertionError(f"UNRESOLVED_COLUMN: {source} read with the current schema")
+            return table.snapshots[int(match["snapshot"])]
+        match = PROJECTED_SOURCE.fullmatch(source)
+        if match:
+            inner = VERSION_SOURCE.fullmatch(match["inner"])
+            if inner is None:
+                raise AssertionError(f"unknown projected source {source!r}")
+            table = self.tables[inner["fq"].rsplit(".", 1)[-1]]
+            gone = [index for index, (name, kind) in enumerate(COLUMNS) if f"CAST(NULL AS {kind}) AS `{name}`" in source]
+            return tuple(tuple(None if index in gone else value for index, value in enumerate(row)) for row in table.snapshots[int(inner["snapshot"])])
         raise AssertionError(f"unknown scan source {source!r}")
 
     def sql(self, text: str) -> Result:
@@ -177,6 +192,14 @@ class FakeSpark:
             if restore is not None:
                 restore()
             return Result([(count, value)])
+        found_columns = SNAPSHOT_COLUMNS.fullmatch(text)
+        if found_columns:
+            match = VERSION_SOURCE.fullmatch(found_columns["source"])
+            if match is None:
+                raise AssertionError(f"unknown snapshot read {text!r}")
+            table = self.tables[match["fq"].rsplit(".", 1)[-1]]
+            lacking = table.lacking.get(int(match["snapshot"]), ())
+            return Result([], [name for name, _ in COLUMNS if name not in lacking])
         if text.startswith("CALL ") and ".system.fast_forward(" in text:
             self.fast_forwards.append(text)
             raise ReachedFastForward(text)
@@ -737,6 +760,56 @@ def branch_moves_during_the_scan(work: Path) -> Check:
         except PublishError as error:
             failed = str(error)
     checks["the new head's rows differ from the export, so reconcile fails and names the table"] = "fct_visit" in failed and "differs from the export" in failed
+    return checks
+
+
+def candidates_rerun_keeps_the_entries(work: Path) -> Check:
+    """A candidates rerun over a branch that no one moved writes the table entries of the run before it: a table that the first run merged keeps its entry."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "rerun_entries", main={**unchanged, "fct_visit": export_rows("fct_visit", 0)})
+    with with_export(run.folder):
+        run.candidates()
+        first = run.record()["tables"]
+        merges = list(run.spark.merges)
+        run.candidates()
+        second = run.record()["tables"]
+        checks["the first run merged the changed table and fingerprinted the others by ID"] = (
+            merges == ["fct_visit"]
+            and first["fct_visit"]["fingerprinted_snapshot_id"] is None
+            and first["dim_site"]["fingerprinted_snapshot_id"] == first["dim_site"]["candidate_snapshot_id"]
+        )
+        checks["a rerun writes the same entries for every table"] = second == first
+        checks["a rerun merges nothing and creates no snapshot"] = run.spark.merges == merges and all(
+            len(table.snapshots) == len(set(table.snapshots)) for table in run.spark.tables.values()
+        )
+        scans = run.scans_during(run.reconcile)
+    checks["reconcile scans only the snapshot that the MERGE wrote"] = len(scans) == 1 and "fct_visit" in scans[0] and "VERSION AS OF" in scans[0]
+    return checks
+
+
+def snapshot_scan_reads_columns_added_later(work: Path) -> Check:
+    """The branch snapshot predates a column that the export adds: the scan names the snapshot ID and reads the new column as null, as Iceberg returns it."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "older_schema", main=unchanged)
+    table = run.spark.tables["dim_site"]
+    old = table.refs["main"]
+    table.snapshots[old] = tuple((index, None) for index in range(3))
+    table.lacking[old] = ("v",)
+    with with_export(run.folder):
+        scans = run.scans_during(run.candidates)
+        entry = run.record()["tables"]["dim_site"]
+        checks["candidates reads the older snapshot by its ID with the added column as null"] = any(
+            source.startswith("(SELECT ") and f"VERSION AS OF {old})" in source and "CAST(NULL AS string) AS `v`" in source for source in scans
+        )
+        checks["the old snapshot's rows differ from the export, so candidates merged the table and recorded no fingerprint by ID"] = (
+            run.spark.merges == ["dim_site"] and entry["fingerprinted_snapshot_id"] is None
+        )
+        checks["a table whose snapshot has every column is scanned as before"] = not any(
+            source.startswith("(SELECT ") and "fct_visit" in source for source in scans
+        )
+        run.reconcile()
     return checks
 
 
@@ -1306,6 +1379,8 @@ CASES: dict[str, Callable[[Path], Check | None]] = {
     "import_takes_the_extracted_tables": import_takes_the_extracted_tables,
     "committed_list_matches_the_project": committed_list_matches_the_project,
     "branch_moves_during_the_scan": branch_moves_during_the_scan,
+    "candidates_rerun_keeps_the_entries": candidates_rerun_keeps_the_entries,
+    "snapshot_scan_reads_columns_added_later": snapshot_scan_reads_columns_added_later,
     "commit_refuses_a_moved_branch": commit_refuses_a_moved_branch,
     "old_fingerprint_versions_are_regenerated": old_fingerprint_versions_are_regenerated,
     "legacy_manifest_resumes_at_build": legacy_manifest_resumes_at_build,

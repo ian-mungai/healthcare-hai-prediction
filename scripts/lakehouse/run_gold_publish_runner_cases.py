@@ -736,6 +736,7 @@ GOLD_DEFAULT = (
     "contract_plan",
     "schema_evolution",
     "base_pin_and_extract",
+    "fingerprint_null_position",
 )
 FEATURE_DEFAULT = (
     "happy_and_types",

@@ -75,6 +75,8 @@ ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
 DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
 FAST_FORWARD = "CALL {catalog}.system.fast_forward('{namespace}.{name}', 'main', '{branch}')"
+SNAPSHOT_COLUMNS = "SELECT * FROM {source} LIMIT 0"
+PROJECTED_SOURCE = "(SELECT {selected} FROM {source})"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
@@ -403,6 +405,19 @@ def fingerprint(ctx: Context, columns: Sequence[Sequence[str]], source: str) -> 
     return int(row[0]), str(row[1])
 
 
+def snapshot_source(ctx: Context, fq: str, snapshot: int, columns: Sequence[Sequence[str]]) -> str:
+    """The scan source for one snapshot ID, with every column of ``columns``. A snapshot reads with the schema it had, so a column added later
+    does not resolve against it; the source selects such a column as a typed null, which is what Iceberg returns for a column that older rows lack."""
+    source = f"{fq} VERSION AS OF {snapshot}"
+    present = set(ctx.spark.sql(SNAPSHOT_COLUMNS.format(source=source)).columns)
+    missing = [str(column[0]) for column in columns if column[0] not in present]
+    if not missing:
+        return source
+    types = {field.name: field.dataType.simpleString() for field in ctx.spark.table(fq).schema.fields}
+    selected = ", ".join(f"CAST(NULL AS {types[name]}) AS {quote(name)}" if name in missing else quote(name) for name in (str(column[0]) for column in columns))
+    return PROJECTED_SOURCE.format(selected=selected, source=source)
+
+
 def parquet_view(ctx: Context, export_dir: Path, name: str, item: Mapping[str, Any]) -> str:
     """Register the exported file as a temporary view and return its name."""
     view = "export_" + ident(name)
@@ -513,7 +528,8 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
 
     A rerun republishes into the same branches: a table whose branch already holds the export's rows and fingerprint is left as it is, so a
     retry creates no second snapshot. A run that is already committed refuses. The scan reads the branch head by the snapshot ID that it read first, so a
-    fingerprint always belongs to its ID. Each table's entry records the export's fingerprint and, when that snapshot is still the candidate (no MERGE wrote
+    fingerprint always belongs to its ID (a column that the snapshot predates reads as null). A rerun over the branch that the last run left writes that run's
+    table entries again. Each table's entry records the export's fingerprint and, when that snapshot is still the candidate (no MERGE wrote
     and the branch did not move), its ID and fingerprint, so the reconcile step scans only the snapshots that a MERGE wrote or another writer left. A record
     of another fingerprint version keeps its base snapshots and none of its table entries.
     """
@@ -561,7 +577,7 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         columns = item["columns"]
         export_rows, export_hash = fingerprint(ctx, columns, view)
         before = table_refs(ctx, name)[ctx.branch]
-        branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
+        branch_rows, branch_hash = fingerprint(ctx, columns, snapshot_source(ctx, fq, before, columns))
         merged = (branch_rows, branch_hash) != (export_rows, export_hash)
         if merged:
             ctx.spark.sql(merge_statement(ctx, name, view, columns, item["merge_key"]))
@@ -575,7 +591,10 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
             "export_fingerprint": export_hash,
             "fingerprinted_snapshot_id": None,
         }
-        if not merged and head == before:
+        kept = candidates.get(name)
+        if kept is not None and not merged and kept.get("candidate_snapshot_id") == head:
+            entry = kept  # a rerun over the branch that the last run left writes that run's entry again
+        elif not merged and head == before:
             entry |= {"fingerprinted_snapshot_id": head, "snapshot_rows": branch_rows, "snapshot_fingerprint": branch_hash}
         candidates[name] = entry
         write_record(record_path, document)
