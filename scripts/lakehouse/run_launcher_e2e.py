@@ -6606,6 +6606,7 @@ def pipeline_hostname_checks(
         "scripts.lakehouse.gold_maintenance",
     ] and f["cmd"] == [*common_args, "--protected", "/workspace/out/publish/protected.json", *local_args]
     schema_mount = (str(renderer.checkout / "data_contracts/features"), "/workspace/data_contracts/features", True)
+    suites_mount = (str(renderer.checkout / "data_contracts/great_expectations"), "/workspace/data_contracts/great_expectations", True)
     for layer in ("silver", "gold", "features"):
         f = observe(
             f"non-Spark/build/{layer}",
@@ -6613,7 +6614,8 @@ def pipeline_hostname_checks(
             "none",
             common_mounts
             | {(str(snapshot / "project"), "/workspace/dbt", True), (str(snapshot / "packages"), "/workspace/packages", True)}
-            | ({schema_mount} if layer == "features" else set()),
+            | ({schema_mount} if layer == "features" else set())
+            | ({suites_mount} if layer == "gold" else set()),
             False,
         )
         build_module = "scripts.features.features_build" if layer == "features" else "scripts.lakehouse.pipeline_build"

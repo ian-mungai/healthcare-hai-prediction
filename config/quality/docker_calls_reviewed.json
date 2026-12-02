@@ -401,7 +401,7 @@
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "fc8f8ead332c343262c1e219d8e554b49881dec2c647b06b55083df7b3ba646e",
+      "file_sha256": "b7c185fd39397374ac3a42d70e5cc873d55c9c59bd65450b8898bf8417435841",
       "dependencies": {
         "orchestration/code_digest.py": "sha256:82ff99594992447fcf22996d8fbd5ae59fa709a0761bb08bff87dcd881f0c417",
         "orchestration/launcher.py": "sha256:076ec7f86ad6321217f971e7e350cbb007c8f79b16a8bb150848e1ed2fb687de",
@@ -444,7 +444,7 @@
       "file_sha256": "ac3d1e8fb11a07f2486e8883ddf64cf2e73c031b5a2dcaca0b4fa0f30d33ee97",
       "dependencies": {
         "orchestration/launcher.py": "sha256:076ec7f86ad6321217f971e7e350cbb007c8f79b16a8bb150848e1ed2fb687de",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:fc8f8ead332c343262c1e219d8e554b49881dec2c647b06b55083df7b3ba646e",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:b7c185fd39397374ac3a42d70e5cc873d55c9c59bd65450b8898bf8417435841",
         "scripts/lakehouse/run_lock.py": "sha256:3c2171aeaaec1881b51d482978be4996989bd19c57e0b192ecc903e4540253d6",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -1321,11 +1321,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 3717,
+      "line": 3719,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "e214a74eda15e7b2732bfc34ce1c6579d61bf2656bc5e59d6f36d4c84b775d8a",
+      "file_sha256": "adb92b6521cebf4bd6a4defaebdbbbf527df16e19bc2e3046c61d5296ed0bc71",
       "dependencies": {
         "scripts/lakehouse/feature_shards.py": "sha256:1d12a5016dd5c183c487c31758725af1c39dda78af91ca695cc663e3da639b8c",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7",
@@ -1346,11 +1346,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 3769,
+      "line": 3771,
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "e214a74eda15e7b2732bfc34ce1c6579d61bf2656bc5e59d6f36d4c84b775d8a",
+      "file_sha256": "adb92b6521cebf4bd6a4defaebdbbbf527df16e19bc2e3046c61d5296ed0bc71",
       "dependencies": {
         "scripts/lakehouse/feature_shards.py": "sha256:1d12a5016dd5c183c487c31758725af1c39dda78af91ca695cc663e3da639b8c",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7",
