@@ -362,7 +362,7 @@ def places_two_keys_probe() -> Probe:
         "control_periods",
         "select spine_key, is_conflict from candidates order by spine_key",
         wanted,
-        ("or measure_source = 'places' and (min(value_number) <> max(value_number) or count(value_number) not in (0, count(*)))", ""),
+        ("or measure_source = 'places' and (min(value_number) is distinct from max(value_number) or count(value_number) not in (0, count(*)))", ""),
     )
 
 
@@ -390,9 +390,33 @@ def places_equal_keys_probe() -> Probe:
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
         (
-            "or measure_source = 'places' and (min(value_number) <> max(value_number) or count(value_number) not in (0, count(*)))",
+            "or measure_source = 'places' and (min(value_number) is distinct from max(value_number) or count(value_number) not in (0, count(*)))",
             "or measure_source = 'places' and count(distinct value_text) > 1",
         ),
+    )
+
+
+def places_suppressed_probe() -> Probe:
+    """One unheld latest-edition PLACES key with only a suppression marker ('*', no number) is not a conflict and keeps its text."""
+    geos = "spine_key varchar, window_start date, geo_fips varchar"
+    periods = (
+        "county_fips varchar, value_text varchar, value_number double, period_end date, measure_control varchar, measure_source varchar, field varchar, "
+        "is_held boolean, edition varchar"
+    )
+    held: list[Row] = [("09001", "*", None, date(2022, 12, 31), "C900", "places", "rate", False, "2024")]
+
+    def wanted() -> list[Row]:
+        return [("T1:2023", False, "*")]
+
+    return Probe(
+        "places_suppressed",
+        "int_spine_county_measures.sql",
+        ("joined", "candidates"),
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001")]), "control_periods": (periods, held)},
+        "control_periods",
+        "select spine_key, is_conflict, value_text from candidates order by spine_key",
+        wanted,
+        ("min(value_number) is distinct from max(value_number)", "min(value_number) <> max(value_number)"),
     )
 
 
@@ -471,6 +495,7 @@ def probes() -> list[Probe]:
         places_edition_probe(),
         places_two_keys_probe(),
         places_equal_keys_probe(),
+        places_suppressed_probe(),
         source_probe(),
         reason_probe(),
     ]
