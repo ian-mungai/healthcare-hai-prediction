@@ -32,7 +32,7 @@ from scripts.features import feature_sets, features_build, materialize_cases
 from scripts.features.model_set_cases import base_input, build_set
 from scripts.features.run_feature_store_e2e import ROOT, LocalBuild, Report
 from scripts.lakehouse import feature_columns as columns
-from scripts.process import run_command
+from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, run_command
 
 OUT = ROOT / "data" / "e2e" / "features_materialize"
 BASE_RUN = "features_0000b001"
@@ -51,7 +51,7 @@ LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 EXPECTED_BUILDS = ("base", *feature_sets.MODEL_SETS)
 BUILD_SECONDS = 1800  # the most a measured build may run before its owned session is stopped
-VIEWS_SQL = "select view_name from duckdb_views() where database_name = '{catalog}' and schema_name = 'main' and not internal"
+VIEWS_SQL = "select schema_name || '.' || view_name from duckdb_views() where database_name = '{catalog}' and not internal order by 1"
 
 
 def label_folder(label: str, new: bool) -> Path:
@@ -93,7 +93,7 @@ def child(kind: str, scratch: Path, name: str) -> dict[str, Any]:
     local = LocalBuild(base)
     local.environment = {feature_sets.VARIABLE: feature_sets.BASE}
     if kind == "base":
-        local.make_shell()
+        local.shell = Path((base / "shell.txt").read_text().strip())
         local.run_folder("base", BASE_RUN, 1)
         return {"peak": peak_bytes()}
     directory = base / f"set_{name}"
@@ -186,8 +186,11 @@ def measure(label: str) -> Path:
     folder = label_folder(label, new=True)
     folder.mkdir(parents=True)
     record: dict[str, Any] = {"label": label, "builds": {}, "cases": []}
-    with tempfile.TemporaryDirectory(prefix="features_materialize_") as scratch:
+    scratch = tempfile.mkdtemp(prefix="features_materialize_")
+    kept = False
+    try:
         base = Path(scratch)
+        (base / "shell.txt").write_text(f"{LocalBuild(base).make_shell()}\n")
         started = time.monotonic()
         peak = isolated(["base", scratch, "base"])["peak"]
         first = base / "base"
@@ -209,6 +212,14 @@ def measure(label: str) -> Path:
             shutil.copy2(directory / "staging.duckdb", folder / f"{name}.duckdb")
         record["cases"] = report.steps
         shutil.copy2(first / "features_work" / "build" / "target" / "run_results.json", folder / "base_run_results.json")
+    except (ProcessGroupSurvived, LaunchesNotStopped) as error:
+        kept = True
+        raise RuntimeError(
+            f"the stop of a measured build is not confirmed: its scratch folder {scratch} is kept, inspect it and stop what runs there"
+        ) from error
+    finally:
+        if not kept:
+            shutil.rmtree(scratch, ignore_errors=True)
     path = folder / "measure.json"
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     return path
@@ -223,7 +234,7 @@ def columns_of(connection: Any, catalog: str) -> dict[str, list[tuple[str, str]]
     return found
 
 
-def exact_difference(build: str, left: Path, right: Path) -> tuple[int, list[str]]:
+def exact_difference(build: str, left: Path, right: Path, reject_views: bool = True) -> tuple[int, list[str]]:
     """Compare two copies of one build's ``staging.duckdb``: the same tables, the same ordered columns and types, and no row in either that the other lacks.
     Returns the tables checked and the differences (names and counts only)."""
     duckdb: Any = importlib.import_module("duckdb")
@@ -236,7 +247,7 @@ def exact_difference(build: str, left: Path, right: Path) -> tuple[int, list[str
         if not first and not second:
             differences.append(f"{build}: both inventories are empty")
         for catalog, side in (("one", "before"), ("two", "after")):
-            for (view,) in connection.execute(VIEWS_SQL.format(catalog=catalog)).fetchall():
+            for (view,) in connection.execute(VIEWS_SQL.format(catalog=catalog)).fetchall() if reject_views else []:
                 differences.append(f"{build}.{view}: a view in the {side} staging file")
         for table in sorted(set(first) ^ set(second)):
             differences.append(f"{build}.{table}: only in {'before' if table in first else 'after'}")
@@ -266,7 +277,10 @@ def planted_check() -> bool:
             "type": "create table t as select * from (values (1), (null)) v(x)",
             "repeat": "create table t as select * from (values (1.5::double), (null::double), (null::double)) v(x)",
             "missing": "create table u as select 1 as x",
-            "view": "create table kept as select * from (values (1.5::double), (null::double)) v(x); create view t as select * from kept",
+            "view": "create view t as select * from (values (1.5::double), (null::double)) v(x)",
+            "other_schema": (
+                "create table t as select * from (values (1.5::double), (null::double)) v(x); create schema extra; create view extra.w as select 1 as x"
+            ),
             "empty": "select 1",
         }
         for name, sql in variants.items():
@@ -275,8 +289,9 @@ def planted_check() -> bool:
             connection.close()
         verdicts = {name: bool(exact_difference(name, folder / "same.duckdb", folder / f"{name}.duckdb")[1]) for name in variants}
         empty = bool(exact_difference("empty", folder / "empty.duckdb", folder / "empty.duckdb")[1])
-    expected = {"same": False, "null_to_number": True, "type": True, "repeat": True, "missing": True, "view": True, "empty": True}
-    return verdicts == expected and empty
+        unguarded = exact_difference("view", folder / "same.duckdb", folder / "view.duckdb", reject_views=False)[1]
+    expected = {"same": False, "null_to_number": True, "type": True, "repeat": True, "missing": True, "view": True, "other_schema": True, "empty": True}
+    return verdicts == expected and empty and not unguarded
 
 
 def compare(before: str, after: str) -> bool:

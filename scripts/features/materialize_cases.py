@@ -53,7 +53,7 @@ def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int, rec
         return False
     if not isinstance(payload, dict) or set(payload) != {"nodes", "seconds", "slowest"} or not isinstance(receipt, dict):
         return False
-    if set(receipt) != {"layer", "nodes", "receipt_sha256"} or receipt["nodes"] != nodes or payload["nodes"] != nodes:
+    if set(receipt) != {"layer", "nodes", "receipt_sha256"} or receipt["layer"] != "features" or receipt["nodes"] != nodes or payload["nodes"] != nodes:
         return False
     if not receipt_sha256 or receipt["receipt_sha256"] != receipt_sha256:
         return False
@@ -62,7 +62,7 @@ def check_stdout(stdout: str, seconds_by_node: dict[str, float], nodes: int, rec
         return False
     if any(not isinstance(item, dict) or set(item) != {"node", "seconds"} for item in shown):
         return False
-    if any(abs(seconds_by_node.get(item["node"], -1) - item["seconds"]) > 0.001 for item in shown):
+    if any(seconds_by_node.get(item["node"]) != item["seconds"] for item in shown):
         return False
     if (
         len({item["node"] for item in shown}) != len(shown)
@@ -126,7 +126,12 @@ def run(report: Any, folder: Path, database: str = "features.duckdb", label: str
     renamed = json.loads(event[len(EVENT) :])
     if shown:
         renamed["slowest"][0]["node"] = "no_such_node"
+    swapped = json.loads(event[len(EVENT) :])
+    if len(swapped["slowest"]) > 1:
+        swapped["slowest"][0]["node"], swapped["slowest"][1]["node"] = swapped["slowest"][1]["node"], swapped["slowest"][0]["node"]
     broken = {
+        "two displayed nodes with their times swapped": with_event(swapped),
+        "a receipt of another layer": "\n".join([event, json.dumps(json.loads(receipt) | {"layer": "silver"})]),
         "the receipt line first": "\n".join([receipt, event]),
         "no event": receipt,
         "a displayed node renamed": with_event(renamed),
