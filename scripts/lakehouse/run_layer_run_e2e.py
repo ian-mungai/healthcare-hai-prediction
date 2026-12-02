@@ -62,6 +62,7 @@ FEAST_LOAD_PUBLICATION: dict[
 ] = {}  # the fields of the publication that the stand-in single path materialize of a run names, when they differ
 FEAST_COMMITTED_AT: dict[str, str] = {}  # the commit time that the stand-in Feast apply of a run records, when it is not the usual one
 UPLOADS: list[tuple[str, str]] = []
+MEMORY_SCRIPT: list[tuple[int, int]] = []  # the (anon, file) bytes that a stand-in quality module writes into the fake memory.stat, one after another
 QUALITY_CALLS: list[tuple[str, str, tuple[str, ...]]] = []  # each quality module a case ran: the module, the run's layer and the suite folders it was given
 
 
@@ -176,6 +177,13 @@ def argument_contract(module: str, arguments: Sequence[str | Path]) -> None:
     require(not problems, "; ".join(problems))
 
 
+def memory_stat(text: str) -> None:
+    """The fake cgroup file that the driver reads in place of /sys/fs/cgroup/memory.stat."""
+    path = CATALOG[0] / "cgroup/sys/fs/cgroup/memory.stat"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
 def suite_folders(arguments: Sequence[str | Path]) -> tuple[str, ...]:
     """The folders after ``--suites``, up to the next option."""
     values = [str(item) for item in arguments]
@@ -224,6 +232,11 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
             validation_files(job, arguments)
         database = Path(option(arguments, "--database"))
         QUALITY_CALLS.append((name, job.layer, suite_folders(arguments)))
+        for anon, file in MEMORY_SCRIPT:
+            memory_stat(f"anon {anon}\nfile {file}\n")
+            time.sleep(0.15)
+        if "quality_crash" in DEFECTS:
+            fail(module)
         counts = {"pass": 3, "warn": 1 if "quality_warn" in DEFECTS else 0, "fail": 0}
         result: dict[str, Any] = {"counts": counts, "build_file_sha256": sha_of(database)}
         if name == "gold_reconcile":
@@ -705,6 +718,7 @@ class Case:
         CATALOG[0].mkdir()
         UPLOADS.clear()
         QUALITY_CALLS.clear()
+        MEMORY_SCRIPT.clear()
         DEFECTS.clear()
         FEAST_PUBLICATION.clear()
         FEAST_LOAD_PUBLICATION.clear()
@@ -786,6 +800,8 @@ def patched(root: Path) -> Iterator[Case]:
     FakeS3.exceptions.ClientError = FakeS3.ClientError
     with (
         mock.patch.object(layer_run, "run_module", standin),
+        mock.patch.object(layer_run, "CGROUP_ROOT", root / "catalog/cgroup", create=True),
+        mock.patch.object(layer_run, "MEMORY_SAMPLE_SECONDS", 0.03, create=True),
         mock.patch.object(layer_run, "BUCKET_FILE", root / "deployment.auto.tfvars.json"),
         mock.patch.object(layer_run, "s3_client", lambda: FakeS3()),
         mock.patch.dict(os.environ, {"LAYER_DRY_RUN": "", "INPUT_RUN_ID": ""}),
@@ -1283,6 +1299,55 @@ def case_gold_without_its_cross_result_cannot_export(case: Case) -> None:
     gold_validate_up_to(case)
     (case.root / "w_gold/code/data/analytics/dbt/runs" / GOLD_RUN / "quality_cross/result.json").unlink()
     require(case.phase("gold", "export") != 0, "export must refuse a gold build without its cross-layer result")
+
+
+def memory_record(case: Case) -> dict[str, Any]:
+    return read_json(case.root / "w_gold/code/data/analytics/dbt/runs" / GOLD_RUN / "validate_memory.json")
+
+
+def case_gold_validate_records_the_memory_the_task_held(case: Case) -> None:
+    MEMORY_SCRIPT.extend([(5000, 7000), (1000, 200)])
+    memory_stat("anon 1\nfile 2\n")
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build", "validate"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    found = memory_record(case)
+    require(found["phase"] == "validate" and found["readable"] is True, found)
+    require((found["end_anon_bytes"], found["end_file_bytes"]) == (1000, 200), found)
+    require((found["max_anon_bytes"], found["max_file_bytes"]) == (5000, 7000), f"the sampler missed the high of the run: {found}")
+    require(found["samples"] >= 3, found)
+    for phase in ("export", "publish", "upload"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    require(any(key.endswith(f"layer_runs/gold/{GOLD_RUN}/validate_memory.json") for _, key in UPLOADS), "the record is not uploaded with the run folder")
+
+
+def case_a_failed_validate_still_records_the_memory(case: Case) -> None:
+    MEMORY_SCRIPT.append((4000, 6000))
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    DEFECTS.add("quality_warn")
+    require(case.phase("gold", "validate") != 0, "a warning must fail validate")
+    found = memory_record(case)
+    require(found["readable"] is True and found["max_anon_bytes"] == 4000 and found["end_file_bytes"] == 6000, found)
+
+
+def case_a_crashed_quality_module_still_records_the_memory(case: Case) -> None:
+    MEMORY_SCRIPT.append((8000, 9000))
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    DEFECTS.add("quality_crash")
+    require(case.phase("gold", "validate") != 0 and "exited 1" in case.err, case.err)
+    found = memory_record(case)
+    require(found["readable"] is True and found["max_anon_bytes"] == 8000 and found["max_file_bytes"] == 9000, found)
+
+
+def case_validate_without_a_readable_cgroup_records_that_and_passes(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    for phase in ("pin", "build", "validate"):
+        require(case.phase("gold", phase) == 0, (phase, case.err))
+    require(memory_record(case) == {"phase": "validate", "readable": False}, memory_record(case))
 
 
 def case_snapshot_tamper(case: Case) -> None:
@@ -1838,6 +1903,10 @@ CASES: dict[str, Callable[[Case], None]] = {
     "gold validate runs every quality check once, in the cross pass": case_gold_validate_runs_every_quality_check_once,
     "a failing gold quality check fails gold validate": case_a_failing_gold_quality_check_fails_gold_validate,
     "a gold build without its cross-layer result cannot export": case_gold_without_its_cross_result_cannot_export,
+    "gold validate records the memory the task held and the highest it reached": case_gold_validate_records_the_memory_the_task_held,
+    "a failed validate still records the memory the task held": case_a_failed_validate_still_records_the_memory,
+    "a crashed quality module still leaves the memory record": case_a_crashed_quality_module_still_records_the_memory,
+    "validate with no readable cgroup records that and passes": case_validate_without_a_readable_cgroup_records_that_and_passes,
     "a changed code snapshot stops build": case_snapshot_tamper,
     "a fingerprint mismatch stops before any table or run row is written": case_reconcile_mismatch_stops_before_commit,
     "a row count mismatch stops before the run row": case_reconcile_rows_mismatch,

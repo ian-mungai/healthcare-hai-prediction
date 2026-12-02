@@ -154,6 +154,33 @@ def read_memory(root: Path, metadata: dict[str, Any] | None) -> tuple[int, str]:
     return min(found)
 
 
+def stat_bytes(text: str, *names: str) -> int | None:
+    """The whole-number figure of the first of ``names`` that a ``memory.stat`` text holds, or None."""
+    lines = dict(line.split(maxsplit=1) for line in text.splitlines() if len(line.split(maxsplit=1)) == 2)
+    for name in names:
+        if name in lines and re.fullmatch(r"[0-9]+", lines[name].strip()):
+            return int(lines[name])
+    return None
+
+
+def read_memory_use(root: Path) -> dict[str, Any] | None:
+    """The memory the container holds now: process memory (``anon``, v1 ``rss``), page cache (``file``, v1 ``cache``) and the cgroup's own high-water mark
+    (``memory.peak``, v1 ``memory.max_usage_in_bytes``; None when the file is missing). A record of use only: an unreadable or garbled file gives None."""
+    stat = cgroup_file(root, "memory.stat", "memory/memory.stat")
+    if stat is None:
+        return None
+    anon, file = stat_bytes(stat[1], "anon", "rss"), stat_bytes(stat[1], "file", "cache")
+    if anon is None or file is None:
+        return None
+    peak = cgroup_file(root, "memory.peak", "memory/memory.max_usage_in_bytes")
+    return {
+        "anon_bytes": anon,
+        "file_bytes": file,
+        "peak_bytes": int(peak[1]) if peak and re.fullmatch(r"[0-9]+", peak[1]) else None,
+        "source": "cgroup memory.stat",
+    }
+
+
 def cpu_list(path: Path, text: str) -> int:
     count = 0
     for part in text.split(","):

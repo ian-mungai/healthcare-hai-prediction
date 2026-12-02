@@ -408,6 +408,34 @@ def case_features_build_names_the_derivation_when_a_step_runs_long(root: Path) -
     expect(not any(name in source for name in ("COPY_SECONDS", "SEED_SECONDS", "BUILD_SECONDS", "WORKER_SECONDS")), "a fixed limit is left")
 
 
+def case_memory_use_reads_anon_file_and_peak_of_cgroup_v2(root: Path) -> None:
+    write(root, "sys/fs/cgroup/memory.stat", "anon 1000\nfile 2500\nkernel 40\nfile_mapped 7\nanon_thp 0\n")
+    write(root, "sys/fs/cgroup/memory.peak", "9000\n")
+    found = task_capacity.read_memory_use(root)
+    expect(found == {"anon_bytes": 1000, "file_bytes": 2500, "peak_bytes": 9000, "source": "cgroup memory.stat"}, found)
+
+
+def case_memory_use_reads_rss_cache_and_peak_of_cgroup_v1(root: Path) -> None:
+    write(root, "sys/fs/cgroup/memory/memory.stat", "cache 2500\nrss 1000\ntotal_rss 1500\ntotal_cache 3000\n")
+    write(root, "sys/fs/cgroup/memory/memory.max_usage_in_bytes", "9000\n")
+    found = task_capacity.read_memory_use(root)
+    expect(found == {"anon_bytes": 1000, "file_bytes": 2500, "peak_bytes": 9000, "source": "cgroup memory.stat"}, found)
+
+
+def case_memory_use_without_a_peak_file_leaves_the_peak_empty(root: Path) -> None:
+    write(root, "sys/fs/cgroup/memory.stat", "anon 1000\nfile 2500\n")
+    found = task_capacity.read_memory_use(root)
+    expect(found is not None and found["peak_bytes"] is None and found["anon_bytes"] == 1000, found)
+
+
+def case_memory_use_is_none_when_nothing_is_readable_or_garbled(root: Path) -> None:
+    expect(task_capacity.read_memory_use(root) is None, "no cgroup files")
+    write(root, "sys/fs/cgroup/memory.stat", "anon lots\nfile 2500\n")
+    expect(task_capacity.read_memory_use(root) is None, "a garbled anon line")
+    write(root, "sys/fs/cgroup/memory.stat", "file 2500\n")
+    expect(task_capacity.read_memory_use(root) is None, "no anon line")
+
+
 CASES = [
     case_a_large_override_is_clipped_to_capacity,
     case_a_small_override_stays_exact,
@@ -429,6 +457,10 @@ CASES = [
     case_features_build_reads_the_deadline_from_the_environment,
     case_features_build_refuses_a_deadline_that_is_too_short,
     case_garbled_cgroup_file_fails_by_name,
+    case_memory_use_is_none_when_nothing_is_readable_or_garbled,
+    case_memory_use_reads_anon_file_and_peak_of_cgroup_v2,
+    case_memory_use_reads_rss_cache_and_peak_of_cgroup_v1,
+    case_memory_use_without_a_peak_file_leaves_the_peak_empty,
     case_more_siblings_leave_less_memory,
     case_no_override_changes_nothing,
     case_nothing_readable_fails_by_name,

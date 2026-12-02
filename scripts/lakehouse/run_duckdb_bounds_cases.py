@@ -149,6 +149,82 @@ def helper_cases() -> dict[str, bool]:
     return checks
 
 
+def settings_of(connection: Any) -> tuple[str, int]:
+    return str(connection.execute("SELECT current_setting('memory_limit')").fetchone()[0]), int(
+        connection.execute("SELECT current_setting('threads')").fetchone()[0]
+    )
+
+
+def mebibytes(text: str) -> float:
+    """The size DuckDB reports for ``memory_limit`` (for example ``143.0 MiB``) in MiB."""
+    number, unit = text.split()
+    return float(number) * {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}[unit]
+
+
+def engine_config_is_the_bounds(source: str) -> bool:
+    """Whether ``engine_config`` of the quality source returns ``duckdb_bounds.options()`` and nothing else: the module needs Great Expectations, which only
+    the quality image carries, so the function is read, not run."""
+    node = next(item for item in ast.parse(source).body if isinstance(item, ast.FunctionDef) and item.name == "engine_config")
+    returns = [item for item in ast.walk(node) if isinstance(item, ast.Return)]
+    return len(returns) == 1 and returns[0].value is not None and ast.unparse(returns[0].value) == "duckdb_bounds.options()"
+
+
+def engine_connection_gets_the_limits(source: str, folder: Path) -> bool:
+    """Whether the Great Expectations connection of the quality source is opened with ``engine_config()`` and that config holds the limits of the task."""
+    opened = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Dict)
+        and any(isinstance(key, ast.Constant) and key.value == "config" for key in node.keys)
+        and "engine_config" in ast.unparse(node)
+        and any(isinstance(key, ast.Constant) and key.value == "read_only" for key in node.keys)
+    ]
+    with mock.patch.dict(os.environ, task_environment(folder, 20 * 2**30)):
+        config = duckdb_bounds.options()
+    return (
+        len(opened) == 1
+        and engine_config_is_the_bounds(source)
+        and config.get("memory_limit") == "150MB"
+        and str(config.get("threads")) == "2"
+        and config.get("temp_directory") == str(folder / "spill")
+    )
+
+
+def limit_cases() -> dict[str, bool]:
+    """The memory limit and thread count of the task reach every connection of a validate phase, not only the spill directory and the cap."""
+    import duckdb
+
+    checks: dict[str, bool] = {}
+    for label, read_only, config in (
+        ("a writable connection", False, None),
+        ("a read-only connection", True, None),
+        ("a connection with external access locked", False, {"enable_external_access": False}),
+    ):
+        with tempfile.TemporaryDirectory(prefix="duckdb_limits_") as scratch:
+            folder = Path(scratch)
+            (folder / "spill").mkdir()
+            if read_only:
+                duckdb.connect(str(folder / "work.duckdb")).close()
+            with mock.patch.dict(os.environ, task_environment(folder, 20 * 2**30)):
+                connection = duckdb_bounds.connect(duckdb, folder / "work.duckdb", read_only=read_only, config=config)
+                memory, threads = settings_of(connection)
+                connection.close()
+        checks[f"{label}: the memory limit and thread count of the task are set"] = 140 <= mebibytes(memory) <= 150 and threads == 2
+    source = (ROOT / "scripts/lakehouse/silver_quality.py").read_text()
+    with tempfile.TemporaryDirectory(prefix="duckdb_limits_") as scratch:
+        folder = Path(scratch)
+        checks["the Great Expectations connection is opened with the limits, directory and threads of the task"] = engine_connection_gets_the_limits(
+            source, folder
+        )
+        planted = {
+            "an engine config without the limits": source.replace("return duckdb_bounds.options()", "return {}"),
+            "a connection that does not take the engine config": source.replace('"config": engine_config()', '"config": {}'),
+        }
+        for label, text in planted.items():
+            checks[f"planted defect, {label}, is found"] = not engine_connection_gets_the_limits(text, folder)
+    return checks
+
+
 def profile_cases() -> dict[str, bool]:
     """The dbt profiles that the feature build writes, through the pinned adapter with a real spill."""
     import yaml
@@ -373,7 +449,7 @@ def message_cases() -> dict[str, bool]:
 
 
 def main() -> int:
-    results = {**helper_cases(), **profile_cases(), **scan_cases(), **signature_cases(), **message_cases()}
+    results = {**helper_cases(), **limit_cases(), **profile_cases(), **scan_cases(), **signature_cases(), **message_cases()}
     for name, ok in results.items():
         sys.stdout.write(f"{'PASS' if ok else 'FAIL'} {name}\n")
     failed = [name for name, ok in results.items() if not ok]

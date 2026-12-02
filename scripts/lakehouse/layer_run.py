@@ -143,6 +143,10 @@ FEATURE_FILES = [
     "--contract",
     "data_contracts/lakehouse/features_publish.json",
 ]  # in the code folder
+MEMORY_RECORD = "validate_memory.json"  # in the run folder: the process memory and page cache the task held during validate (uploaded with the folder)
+CGROUP_ROOT = Path("/")  # where the cgroup files of the task are read from
+MEMORY_SAMPLE_SECONDS = 5.0
+MEMORY_SAMPLE_JOIN_SECONDS = 10.0
 QUALITY = {"silver": ("silver",), "gold": ("cross",), "features": ("features",)}  # gold's cross pass runs the gold suites too, so gold has no pass of its own
 PIN_FILE = {"silver": "pins.json", "gold": "silver_pins.json", "features": "gold_pins.json"}
 INPUT_FOLDER = {"gold": "silver_input", "features": "gold_input"}
@@ -684,28 +688,85 @@ def push_quality_results(job: Job) -> None:
         layer_metrics.quality_file(kind, job.folder / f"quality_{kind}" / "result.json")
 
 
-def validate(job: Job) -> None:
-    """Run the layer's quality gates and require every expectation to pass on the same build bytes."""
+class MemorySampler:
+    """Read the task's ``memory.stat`` every ``interval`` seconds while a phase runs, keep the highest process memory and page cache, and write the record.
+
+    The cgroup peak counts page cache, so a record of both shows whether a high peak was process memory or cache. The record is evidence only: an unreadable
+    file, a failed write or a sampler that does not stop in time never fails the phase."""
+
+    def __init__(self, root: Path, interval: float, path: Path, phase: str) -> None:
+        self.root, self.interval, self.path, self.phase = root, interval, path, phase
+        self.highest = {"anon_bytes": 0, "file_bytes": 0}
+        self.last: dict[str, Any] | None = None
+        self.samples = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def sample(self) -> None:
+        found = task_capacity.read_memory_use(self.root)
+        if found is None:
+            return
+        self.last, self.samples = found, self.samples + 1
+        self.highest = {name: max(value, found[name]) for name, value in self.highest.items()}
+
+    def watch(self) -> None:
+        while not self.stop.wait(self.interval):
+            self.sample()
+
+    def __enter__(self) -> MemorySampler:
+        self.sample()
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop.set()
+        self.thread.join(MEMORY_SAMPLE_JOIN_SECONDS)
+        self.sample()
+        record: dict[str, Any] = {"phase": self.phase, "readable": self.last is not None}
+        if self.last is not None:
+            record |= {
+                "source": self.last["source"],
+                "end_anon_bytes": self.last["anon_bytes"],
+                "end_file_bytes": self.last["file_bytes"],
+                "cgroup_peak_bytes": self.last["peak_bytes"],
+                "max_anon_bytes": self.highest["anon_bytes"],
+                "max_file_bytes": self.highest["file_bytes"],
+                "samples": self.samples,
+            }
+        try:
+            self.path.write_text(json.dumps(record, indent=2) + "\n")
+        except OSError as error:
+            sys.stderr.write(f"layer_run: the memory record of {self.phase} was not written: {type(error).__name__}\n")
+
+
+def run_quality(job: Job) -> None:
+    """Run each quality module of the layer on the build file and leave its result in the run folder."""
     baselines = "fixture_baselines.json" if job.mode == "publish_fixture" else "baselines.json"
+    for kind in QUALITY[job.layer]:
+        output = job.folder / f"quality_{kind}"
+        output.mkdir(exist_ok=True)
+        suites = {"silver": ["suites"], "cross": ["suites", "gold"], "features": ["features"]}[kind]
+        arguments: list[str | Path] = [
+            "--database",
+            job.folder / "staging.duckdb",
+            "--suites",
+            *(Path(SUITES) / name for name in suites),
+            "--output",
+            output / "result.json",
+        ]
+        if kind == "features":
+            run_module(job, "scripts.features.feature_validation", [*arguments, *FEATURE_FILES, *job.set_flags])
+        elif kind == "cross":
+            run_module(job, "scripts.lakehouse.gold_reconcile", [*arguments, "--baselines", Path(SUITES) / baselines])
+        else:
+            run_module(job, "scripts.lakehouse.silver_quality", [*arguments, "--baselines", Path(SUITES) / baselines])
+
+
+def validate(job: Job) -> None:
+    """Run the layer's quality gates and require every expectation to pass on the same build bytes. The memory the task held is recorded beside them."""
     try:
-        for kind in QUALITY[job.layer]:
-            output = job.folder / f"quality_{kind}"
-            output.mkdir(exist_ok=True)
-            suites = {"silver": ["suites"], "cross": ["suites", "gold"], "features": ["features"]}[kind]
-            arguments: list[str | Path] = [
-                "--database",
-                job.folder / "staging.duckdb",
-                "--suites",
-                *(Path(SUITES) / name for name in suites),
-                "--output",
-                output / "result.json",
-            ]
-            if kind == "features":
-                run_module(job, "scripts.features.feature_validation", [*arguments, *FEATURE_FILES, *job.set_flags])
-            elif kind == "cross":
-                run_module(job, "scripts.lakehouse.gold_reconcile", [*arguments, "--baselines", Path(SUITES) / baselines])
-            else:
-                run_module(job, "scripts.lakehouse.silver_quality", [*arguments, "--baselines", Path(SUITES) / baselines])
+        with MemorySampler(CGROUP_ROOT, MEMORY_SAMPLE_SECONDS, job.folder / MEMORY_RECORD, "validate"):
+            run_quality(job)
     finally:
         push_quality_results(job)
     validated_sha(job)
