@@ -301,6 +301,8 @@ def build(job: Job, module: str, arguments: Sequence[str | Path], environment: d
             fail(module)
     if job.layer == "silver" and job.mode == "real" and (environment or {}).get(provenance.VARIABLE_REQUIRED) != "1":
         fail(module)
+    if ("--suites" in arguments) != (job.layer == "gold") or (job.layer == "gold" and option(arguments, "--suites") != "data_contracts/great_expectations"):
+        fail(module)  # only the gold build checks its silver inputs against the quality suites
     profile_database(job)
     if module.endswith("features_build"):
         features_source_root(Path(option(arguments, "--project")))

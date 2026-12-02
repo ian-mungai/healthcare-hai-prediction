@@ -1,0 +1,749 @@
+"""Cases of the silver and gold publish cuts: fewer fingerprint scans (changes 1 and 2) and a smaller gold input (change 3).
+
+Run from the repository root: ``.venv/bin/python -m scripts.lakehouse.run_publish_cuts_cases [--case NAME ...] [--stamp STAMP]``. The report is
+data/e2e/publish_cuts/<stamp>/cases.json and holds counts, names and booleans only.
+
+The scan cases drive the real ``publish_candidates`` and ``reconcile_candidates`` against a small stand-in for the Spark session (``FakeSpark``). The stand-in
+keeps tables, snapshots and branches in memory and counts every fingerprint scan by its source, so a case can say how many scans a step ran. The Iceberg
+behavior of the same code and the null-position case of the fingerprint formula run in the Spark image (``run_gold_publish_cases``). A case whose tool is
+missing (the pinned dbt) reports itself as ``not_run``, never as passed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import re
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from scripts.lakehouse import gold_publish as publish
+from scripts.lakehouse.gold_publish import Context, Plan
+from scripts.lakehouse.gold_publish_record import PublishError
+
+REPORT_ROOT = Path("data/e2e/publish_cuts")
+CATALOG_NAME = publish.CATALOG
+NAMESPACE = "gold_e2e"
+RUN = "gold_00000001"
+BRANCH = publish.branch_name("publish_", RUN)
+SEALED = "a" * 64
+ACCEPTED = "b" * 64
+MANIFEST_SHA = "c" * 64
+PLAN = Plan(
+    tables={"fct_visit": ("k",), "dim_site": ("k",), "bridge_pair": ("k",)},
+    namespaces={"publish_fixture": NAMESPACE, "real": "gold"},
+    branch_prefix="publish_",
+    runs_table="publish_runs",
+    backup_prefix=None,
+    retain_sets=2,
+    expire_after_days=7,
+    orphan_after_days=7,
+)
+COLUMNS = [["k", "bigint"], ["v", "string"]]
+Check = dict[str, bool]
+Rows = tuple[tuple[Any, ...], ...]
+FP_SOURCE = re.compile(r" FROM (?P<source>.+)$")
+BRANCH_SOURCE = re.compile(r"^(?P<fq>[\w.]+)\.branch_(?P<branch>\w+)$")
+VALUES = "SELECT * FROM VALUES {tuples} AS v(a, b, c)"
+VERSION_SOURCE = re.compile(r"^(?P<fq>[\w.]+) VERSION AS OF (?P<snapshot>\d+)$")
+
+
+def content_fingerprint(rows: Rows) -> tuple[int, str]:
+    """A stand-in content fingerprint: the row count and an order-independent hash of the rows."""
+    total = sum(int(hashlib.sha256(repr(row).encode()).hexdigest()[:15], 16) for row in rows)
+    return len(rows), str(total)
+
+
+class Field:
+    def __init__(self, name: str, kind: str) -> None:
+        self.name = name
+        self.dataType = self
+        self._kind = kind
+
+    def simpleString(self) -> str:
+        return self._kind
+
+
+class Schema:
+    def __init__(self) -> None:
+        self.fields = [Field(name, kind) for name, kind in COLUMNS]
+
+
+class Frame:
+    """What ``spark.read.parquet`` and ``spark.table`` return: a schema, and ``createOrReplaceTempView`` for a read."""
+
+    def __init__(self, spark: FakeSpark, path: str | None = None) -> None:
+        self.spark = spark
+        self.path = path
+        self.schema = Schema()
+
+    def createOrReplaceTempView(self, name: str) -> None:
+        self.spark.views[name] = Path(str(self.path)).stem
+
+
+class Result:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.rows = rows
+
+    def collect(self) -> list[tuple[Any, ...]]:
+        return self.rows
+
+
+class Catalog:
+    def __init__(self, spark: FakeSpark) -> None:
+        self.spark = spark
+
+    def tableExists(self, fq: str) -> bool:
+        return fq.rsplit(".", 1)[-1] in self.spark.tables
+
+
+@dataclass
+class FakeTable:
+    snapshots: dict[int, Rows] = field(default_factory=dict)
+    refs: dict[str, int] = field(default_factory=dict)
+
+
+class FakeSpark:
+    """Tables with snapshots and branches, the export views, and a list of the fingerprint scans by source."""
+
+    def __init__(self, exports: dict[str, Rows]) -> None:
+        self.exports = exports
+        self.views: dict[str, str] = {}
+        self.tables: dict[str, FakeTable] = {}
+        self.scans: list[str] = []
+        self.merges: list[str] = []
+        self.next_snapshot = 1000
+        self.catalog = Catalog(self)
+        self.read = self
+
+    def parquet(self, path: str) -> Frame:
+        return Frame(self, path)
+
+    def table(self, name: str) -> Frame:
+        return Frame(self)
+
+    def snapshot(self, table: FakeTable, rows: Rows) -> int:
+        self.next_snapshot += 1
+        table.snapshots[self.next_snapshot] = rows
+        return self.next_snapshot
+
+    def seed_main(self, name: str, rows: Rows) -> int:
+        """A table that already has a committed main snapshot with these rows."""
+        table = self.tables.setdefault(name, FakeTable())
+        table.refs["main"] = self.snapshot(table, rows)
+        return table.refs["main"]
+
+    def rows_of(self, source: str) -> Rows:
+        if source.startswith("export_"):
+            return self.exports[self.views[source]]
+        match = BRANCH_SOURCE.fullmatch(source)
+        if match:
+            table = self.tables[match["fq"].rsplit(".", 1)[-1]]
+            return table.snapshots[table.refs[match["branch"]]]
+        match = VERSION_SOURCE.fullmatch(source)
+        if match:
+            return self.tables[match["fq"].rsplit(".", 1)[-1]].snapshots[int(match["snapshot"])]
+        raise AssertionError(f"unknown scan source {source!r}")
+
+    def sql(self, text: str) -> Result:
+        if "xxhash64" in text:
+            found = FP_SOURCE.search(text)
+            if found is None:
+                raise AssertionError(f"no scan source in {text[:80]!r}")
+            source = found["source"]
+            self.scans.append(source)
+            count, value = content_fingerprint(self.rows_of(source))
+            return Result([(count, value)])
+        if text.startswith("DESCRIBE NAMESPACE"):
+            return Result([])
+        if text.startswith("CREATE TABLE IF NOT EXISTS"):
+            self.tables.setdefault(text.split()[5].rsplit(".", 1)[-1], FakeTable())
+            return Result([])
+        if text.startswith("SELECT name, type, snapshot_id FROM"):
+            name = text.split()[5].removesuffix(".refs").rsplit(".", 1)[-1]
+            return Result([(ref, "BRANCH", snapshot) for ref, snapshot in self.tables[name].refs.items()])
+        if text.startswith("ALTER TABLE") and " CREATE BRANCH " in text:
+            parts = text.split()
+            table = self.tables[parts[2].rsplit(".", 1)[-1]]
+            table.refs[parts[5]] = table.refs["main"] if "main" in table.refs else self.snapshot(table, ())
+            return Result([])
+        if text.startswith("MERGE INTO"):
+            parts = text.split()
+            fq, branch = parts[2].rsplit(".branch_", 1)
+            table = self.tables[fq.rsplit(".", 1)[-1]]
+            view = parts[6]
+            table.refs[branch] = self.snapshot(table, self.rows_of(view))
+            self.merges.append(fq.rsplit(".", 1)[-1])
+            return Result([])
+        raise AssertionError(f"unexpected statement {text[:80]!r}")
+
+    def tamper(self, name: str, rows: Rows) -> int:
+        """Another snapshot with other rows on the run's branch, as a writer outside the run would leave it."""
+        table = self.tables[name]
+        table.refs[BRANCH] = self.snapshot(table, rows)
+        return table.refs[BRANCH]
+
+
+def export_rows(name: str, version: int = 1) -> Rows:
+    return tuple((index, f"{name}-{version}-{index}") for index in range(3))
+
+
+@contextmanager
+def patched(**replacements: Any) -> Iterator[None]:
+    """Replace names of ``gold_publish`` for the length of a case."""
+    saved = {name: getattr(publish, name) for name in replacements}
+    for name, value in replacements.items():
+        setattr(publish, name, value)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            setattr(publish, name, value)
+
+
+@dataclass
+class Rig:
+    """One run: a stand-in session, a folder for the run's records and a context on them."""
+
+    spark: FakeSpark
+    folder: Path
+    ctx: Context
+
+    def candidates(self) -> dict[str, Any]:
+        return publish.publish_candidates(self.ctx)
+
+    def reconcile(self) -> dict[str, Any]:
+        return publish.reconcile_candidates(self.ctx)
+
+    def scans_during(self, action: Callable[[], Any]) -> list[str]:
+        start = len(self.spark.scans)
+        action()
+        return self.spark.scans[start:]
+
+    def record(self) -> dict[str, Any]:
+        return json.loads((self.folder / "candidates.json").read_text())
+
+
+def manifest_for() -> dict[str, Any]:
+    tables = {
+        name: {"rows": 3, "columns": COLUMNS, "merge_key": list(key), "file": f"{name}.parquet", "file_sha256": "d" * 64} for name, key in PLAN.tables.items()
+    }
+    return {"tables": tables, "run_id": RUN}
+
+
+def rig(folder: Path, main: dict[str, Rows] | None = None) -> Rig:
+    """A run whose export holds version 1 of every table; ``main`` names the tables that already have a committed main snapshot."""
+    exports = {name: export_rows(name) for name in PLAN.tables}
+    spark = FakeSpark(exports)
+    for name, rows in (main or {}).items():
+        spark.seed_main(name, rows)
+    folder.mkdir(parents=True, exist_ok=True)
+    ctx = Context(spark, PLAN, RUN, "publish_fixture", folder, SEALED, None, publish.Faults(), True, True, ACCEPTED)
+    return Rig(spark, folder, ctx)
+
+
+@contextmanager
+def with_export(folder: Path) -> Iterator[None]:
+    manifest = manifest_for()
+    with patched(verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export")):
+        yield
+
+
+def scan_kinds(scans: Sequence[str]) -> dict[str, int]:
+    """How many scans read the export, a branch or a snapshot by ID."""
+    return {
+        "export": sum(1 for source in scans if source.startswith("export_")),
+        "branch": sum(1 for source in scans if ".branch_" in source),
+        "snapshot": sum(1 for source in scans if "VERSION AS OF" in source),
+    }
+
+
+def scans_of_unchanged_tables(work: Path) -> Check:
+    """Case 1: an unchanged table costs reconcile no scan; a table that a MERGE changed costs it one scan of the new snapshot."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "unchanged", main=unchanged)
+    with with_export(run.folder):
+        candidate_scans = run.scans_during(run.candidates)
+        reconcile_scans = run.scans_during(run.reconcile)
+    checks["candidates scans each table twice (the export and the branch) when nothing changed"] = scan_kinds(candidate_scans) == {
+        "export": 3,
+        "branch": 3,
+        "snapshot": 0,
+    }
+    checks["no table changed: the candidate snapshot is the base snapshot"] = not run.spark.merges
+    checks["reconcile runs no fingerprint scan for a table candidates already fingerprinted"] = reconcile_scans == []
+    checks["reconcile still records every table as equal"] = json.loads((run.folder / "reconcile.json").read_text())["pass"] is True
+    changed = rig(work / "changed", main={**unchanged, "fct_visit": export_rows("fct_visit", 0)})
+    with with_export(changed.folder):
+        changed.candidates()
+        scans = changed.scans_during(changed.reconcile)
+    checks["one table changed by a MERGE: reconcile scans exactly its new snapshot, once"] = (
+        len(scans) == 1 and "VERSION AS OF" in scans[0] and "fct_visit" in scans[0]
+    )
+    checks["the changed table was merged once"] = changed.spark.merges == ["fct_visit"]
+    fresh = rig(work / "fresh")
+    with with_export(fresh.folder):
+        fresh.candidates()
+        scans = fresh.scans_during(fresh.reconcile)
+    checks["a new table (no main snapshot) is merged, so reconcile scans each new snapshot once"] = scan_kinds(scans) == {
+        "export": 0,
+        "branch": 0,
+        "snapshot": 3,
+    }
+    return checks
+
+
+def planted_mismatch_is_caught(work: Path) -> Check:
+    """Case 2: a candidate whose content differs from the export fails reconcile, with or without the reuse."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "tamper", main=unchanged)
+    with with_export(run.folder):
+        run.candidates()
+        snapshot = run.spark.tamper("fct_visit", export_rows("fct_visit", 9))
+        document = run.record()
+        document["tables"]["fct_visit"]["candidate_snapshot_id"] = snapshot
+        publish.write_record(run.folder / "candidates.json", document)
+        try:
+            run.reconcile()
+            failed = ""
+        except PublishError as error:
+            failed = str(error)
+    checks["a candidate snapshot that differs from the export fails reconcile"] = "differs from the export" in failed
+    record = json.loads((run.folder / "reconcile.json").read_text())
+    checks["the reconcile record is not a pass and names the table"] = record["pass"] is False and record["tables"]["fct_visit"]["equal"] is False
+    checks["the untouched tables still reconcile equal"] = all(record["tables"][name]["equal"] for name in ("dim_site", "bridge_pair"))
+    other = rig(work / "tamper_rows", main=unchanged)
+    with with_export(other.folder):
+        other.candidates()
+        document = other.record()
+        document["tables"]["dim_site"]["rows"] = 99
+        publish.write_record(other.folder / "candidates.json", document)
+        other.reconcile()
+    checks["the manifest row count, not the record's, decides the row check"] = json.loads((other.folder / "reconcile.json").read_text())["pass"] is True
+    return checks
+
+
+def old_fingerprint_version_is_not_reused(work: Path) -> Check:
+    """Case 4: a candidates.json of fingerprint version 1 is not used by reconcile, and a candidates rerun fingerprints its tables again."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "version", main=unchanged)
+    with with_export(run.folder):
+        run.candidates()
+        checks["candidates.json records the fingerprint version"] = (
+            run.record().get("fingerprint_version") == getattr(publish, "FINGERPRINT_VERSION", None) == 2
+        )
+        document = run.record()
+        document["fingerprint_version"] = 1
+        publish.write_record(run.folder / "candidates.json", document)
+        try:
+            run.reconcile()
+            refused = ""
+        except PublishError as error:
+            refused = str(error)
+        checks["reconcile refuses a candidates.json of fingerprint version 1"] = "fingerprint version" in refused
+        run.ctx.faults = publish.Faults(points=frozenset({"candidates:planned"}))
+        with contextlib.suppress(publish.InjectedFault):
+            run.candidates()
+        run.ctx.faults = publish.Faults()
+        checks["a rerun stopped after its plan holds none of the version 1 table entries"] = (
+            run.record()["tables"] == {} and run.record()["fingerprint_version"] == 2
+        )
+        document = run.record()
+        document["fingerprint_version"] = 1
+        publish.write_record(run.folder / "candidates.json", document)
+        again = run.scans_during(run.candidates)
+        checks["a candidates rerun over version 1 fingerprints every table again"] = scan_kinds(again) == {"export": 3, "branch": 3, "snapshot": 0}
+        checks["the rewritten record is version 2"] = run.record().get("fingerprint_version") == 2
+        checks["reconcile passes on the rewritten record without a scan"] = run.scans_during(run.reconcile) == []
+        retry = run.scans_during(run.candidates)
+        checks["a candidates retry on version 2 creates no merge and no second snapshot"] = not run.spark.merges and scan_kinds(retry)["export"] == 3
+    return checks
+
+
+def reconcile_reuse_names_the_snapshot(work: Path) -> Check:
+    """The reuse is by snapshot ID: a record whose candidate snapshot is not the one candidates fingerprinted gets one scan of that snapshot."""
+    checks: Check = {}
+    unchanged = {name: export_rows(name) for name in PLAN.tables}
+    run = rig(work / "by_id", main=unchanged)
+    with with_export(run.folder):
+        run.candidates()
+        later = run.spark.tamper("dim_site", export_rows("dim_site"))
+        document = run.record()
+        document["tables"]["dim_site"]["candidate_snapshot_id"] = later
+        publish.write_record(run.folder / "candidates.json", document)
+        scans = run.scans_during(run.reconcile)
+    checks["a candidate snapshot that candidates did not fingerprint is scanned once by its ID"] = len(scans) == 1 and f"VERSION AS OF {later}" in scans[0]
+    return checks
+
+
+def formula_text() -> Check:
+    """Case 3, part 1: the fingerprint names one boolean null flag per column inside the same hash call and keeps no string mask."""
+    sql = publish.fingerprint_sql([["a", "string"], ["b", "string"], ["c", "string"]], "t")
+    return {
+        "the fingerprint version constant is 2": getattr(publish, "FINGERPRINT_VERSION", None) == 2,
+        "the formula builds no string mask": "concat_ws" not in sql,
+        "the formula carries one isnull flag per column": sql.count("isnull(") == 3,
+        "the flags sit in the same xxhash64 call as the columns": re.search(r"xxhash64\(`a`, `b`, `c`, isnull\(`a`\), isnull\(`b`\), isnull\(`c`\)\)", sql)
+        is not None,
+    }
+
+
+SILVER = ("stg_a", "stg_b", "int_c", "int_d", "int_e", "int_f", "int_g")
+PIN_RUN = "gold_00000002"
+SOURCE_RUN = "silver_00000001"
+SILVER_PLAN = Plan(
+    tables={name: ("k",) for name in SILVER},
+    namespaces={"publish_fixture": "silver_e2e", "real": "silver"},
+    branch_prefix="publish_",
+    runs_table="publish_runs",
+    backup_prefix=None,
+    retain_sets=2,
+    expire_after_days=7,
+    orphan_after_days=7,
+)
+
+
+def node(unique_id: str, kind: str, path: str, parents: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+    return unique_id, {"name": unique_id.split(".")[-1], "resource_type": kind, "original_file_path": path, "depends_on": {"nodes": list(parents)}}
+
+
+def small_manifest() -> dict[str, Any]:
+    """A dbt manifest of seven silver models, two gold models, a seed and tests in each place a gold node can sit.
+
+    Gold reads stg_a (model), int_c (a test of the gold model's YAML) and int_d (a singular test that also reads a gold model). int_e and int_f are silver
+    models that gold does not read: a silver suite names int_e and the gold contract's reconcile reads int_f. Silver tests alone read stg_b and int_g."""
+    nodes = dict(
+        [
+            *(node(f"model.hai.{name}", "model", f"models/silver/x/{name}.sql") for name in SILVER),
+            node("model.hai.fct_one", "model", "models/gold/facts/fct_one.sql", ["model.hai.stg_a", "seed.hai.codes"]),
+            node("model.hai.dim_two", "model", "models/gold/dimensions/dim_two.sql", ["model.hai.fct_one"]),
+            node("seed.hai.codes", "seed", "seeds/codes.csv"),
+            node("test.hai.gold_yaml_test", "test", "models/gold/facts/_facts.yml", ["model.hai.fct_one", "model.hai.int_c"]),
+            node("test.hai.singular_gold", "test", "tests/assert_gold.sql", ["model.hai.dim_two", "model.hai.int_d"]),
+            node("test.hai.silver_only", "test", "models/silver/x/_x.yml", ["model.hai.stg_b", "model.hai.int_g"]),
+        ]
+    )
+    return {"nodes": nodes, "sources": {}}
+
+
+def write_suites(root: Path, silver_tables: Sequence[str], gold_tables: Sequence[str]) -> Path:
+    """The suite files that ``gold_inputs.SUITE_FILES`` names: the tables in the first file of each folder and an empty suite in the others."""
+    from scripts.lakehouse import gold_inputs
+
+    for folder, tables in (("suites", silver_tables), ("gold", gold_tables)):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        for index, name in enumerate(gold_inputs.SUITE_FILES[folder]):
+            expectations = [
+                {"id": f"{table}.{n}", "table": table, "type": "ExpectTableRowCountToBeBetween", "kwargs": {}, "severity": "fail"}
+                for n, table in enumerate(tables if index == 0 else ())
+            ]
+            (root / folder / name).write_text(json.dumps({"name": name.removesuffix(".json"), "expectations": expectations}))
+    return root
+
+
+def write_contract(path: Path, silver_model: str) -> Path:
+    path.write_text(json.dumps({"facts": {"fct_one": {"silver_model": silver_model}}, "dimensions_and_bridges": {"dim_two": {"grain": "x"}}}))
+    return path
+
+
+def gold_inputs_module() -> Any:
+    """The module of change 3, or None while the checkout lacks it."""
+    try:
+        from scripts.lakehouse import gold_inputs
+    except ImportError:
+        return None
+    return gold_inputs
+
+
+def derived_in(work: Path, silver_suite: Sequence[str] = ("int_e",), reconcile: str = "int_f") -> dict[str, Any] | None:
+    """The derived inputs of the small project: dbt parents stg_a, int_c, int_d; suite tables int_e (silver suite) and fct_one (gold suite); reconcile int_f."""
+    inputs = gold_inputs_module()
+    if inputs is None:
+        return None
+    suites = write_suites(work / "suites_root", silver_suite, ["fct_one", "dim_two"])
+    contract = write_contract(work / "gold_contract.json", reconcile)
+    return dict(inputs.derive(small_manifest(), suites, contract))
+
+
+def derived_list_follows_the_project(work: Path) -> Check:
+    """Change 3: the list is the silver parents of gold nodes, the tables of the cross pass's suites and the silver models the reconcile reads."""
+    derived = derived_in(work)
+    if derived is None:
+        return {"the module scripts.lakehouse.gold_inputs exists": False}
+    return {
+        "the silver parents of gold models, gold tests and singular tests that read a gold model": derived["dbt_parents"] == ["int_c", "int_d", "stg_a"],
+        "a silver model that only a silver test reads is not in the list": not {"stg_b", "int_g"} & set(derived["tables"]),
+        "the tables of the cross pass's suites that are silver models": derived["suite_tables"] == ["int_e"],
+        "the silver models that the gold reconcile reads": derived["reconcile_models"] == ["int_f"],
+        "the list is the sorted union of the three": derived["tables"] == ["int_c", "int_d", "int_e", "int_f", "stg_a"],
+    }
+
+
+def build_refuses_gold_reading_an_unextracted_table(work: Path) -> Check:
+    """Change 3: a gold model that reads a silver table that was not extracted fails the gold build, by name; the control passes."""
+    inputs = gold_inputs_module()
+    if inputs is None:
+        return {"the module scripts.lakehouse.gold_inputs exists": False}
+    suites = write_suites(work / "suites_root", ["int_e"], ["fct_one"])
+    contract = write_contract(work / "gold_contract.json", "int_f")
+    everything = ["int_c", "int_d", "int_e", "int_f", "stg_a"]
+
+    def problem(extracted: Sequence[str], manifest: dict[str, Any] | None = None) -> str:
+        try:
+            inputs.check_build(manifest or small_manifest(), extracted, suites, contract)
+        except inputs.GoldInputsError as error:
+            return str(error)
+        return ""
+
+    gold_read = small_manifest()
+    gold_read["nodes"]["model.hai.dim_two"]["depends_on"]["nodes"].append("model.hai.int_g")
+    return {
+        "control: every table gold reads is extracted": problem(everything) == "",
+        "a gold model reads int_g, which was not extracted: the build fails and names it": "int_g" in problem(everything, gold_read),
+        "a missing table of the dbt parents fails and names it": "stg_a" in problem([name for name in everything if name != "stg_a"]),
+        "a gold test of a YAML file that reads an unextracted table fails": "int_c" in problem([name for name in everything if name != "int_c"]),
+        "a silver suite expectation that names an unextracted table fails the build, not only validate": "int_e"
+        in problem([name for name in everything if name != "int_e"]),
+        "the gold reconcile's silver model that was not extracted fails": "int_f" in problem([name for name in everything if name != "int_f"]),
+        "extra extracted tables are allowed": problem([*everything, "stg_b"]) == "",
+    }
+
+
+def derivation_refuses_unknown_tables(work: Path) -> Check:
+    """A suite or reconcile entry that names neither a silver model nor a gold table is refused, so a typo does not shrink the list."""
+    inputs = gold_inputs_module()
+    if inputs is None:
+        return {"the module scripts.lakehouse.gold_inputs exists": False}
+    checks: Check = {}
+    for label, silver_suite, reconcile in (("suite", ["int_typo"], "int_f"), ("reconcile", ["int_e"], "int_typo")):
+        suites = write_suites(work / f"suites_{label}", silver_suite, ["fct_one"])
+        contract = write_contract(work / f"contract_{label}.json", reconcile)
+        try:
+            inputs.derive(small_manifest(), suites, contract)
+            refused = ""
+        except inputs.GoldInputsError as error:
+            refused = str(error)
+        checks[f"a {label} entry that names an unknown table is refused by name"] = "int_typo" in refused
+    return checks
+
+
+class FakeFrame:
+    """The Spark frame of one snapshot read: ``write.mode(...).parquet(path)`` leaves one file."""
+
+    def __init__(self, table: str, log: list[str]) -> None:
+        self.table = table
+        self.log = log
+        self.write = self
+
+    def mode(self, name: str) -> FakeFrame:
+        return self
+
+    def parquet(self, path: str) -> None:
+        self.log.append(self.table)
+        Path(path).mkdir(parents=True)
+        (Path(path) / "part-00000.parquet").write_bytes(f"rows of {self.table}".encode())
+
+
+class ExtractSpark:
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    def sql(self, text: str) -> FakeFrame:
+        return FakeFrame(text.split(" version as of ")[0].split()[-1].rsplit(".", 1)[-1], self.read)
+
+
+class FakeConnection:
+    def __init__(self) -> None:
+        self.imported: list[str] = []
+
+    def execute(self, sql: str, parameters: Sequence[Any] = ()) -> None:
+        self.imported.append(sql.split('main."')[1].split('"')[0])
+
+
+def extraction(work: Path, tables: Sequence[str]) -> tuple[dict[str, Any], Path, list[str], str, str]:
+    """Run the real extract on a stand-in session; returns its manifest, the run folder, the tables read, and the pin's digest and text."""
+    from orchestration.pipeline_protocol import source_namespace
+    from scripts.lakehouse import silver_input
+
+    folder = work / "run"
+    folder.mkdir(parents=True)
+    pin = {
+        "schema": 1,
+        "run_id": PIN_RUN,
+        "mode": "publish_fixture",
+        "namespace": source_namespace("silver", "publish_fixture"),
+        "source_run_id": SOURCE_RUN,
+        "snapshot_set": {name: 5000 + index for index, name in enumerate(SILVER)},
+    }
+    pin_sha = publish.write_record(folder / "silver_pins.json", pin)
+    spark = ExtractSpark()
+    ctx = Context(spark, SILVER_PLAN, PIN_RUN, "publish_fixture", folder / "publish", "", needs_sealed=False)
+    silver_input.extract(ctx, folder, pin_sha, tables)
+    return json.loads((folder / "silver_input/manifest.json").read_text()), folder, spark.read, pin_sha, (folder / "silver_pins.json").read_text()
+
+
+def extract_reads_only_the_derived_tables(work: Path) -> Check:
+    """Change 3: the extract reads exactly the derived list, and the pin record still names the whole silver snapshot set and is not rewritten."""
+    wanted = ["int_c", "int_e", "stg_a"]
+    manifest, folder, read, pin_sha, pin_text = extraction(work, wanted)
+    pin = json.loads(pin_text)
+    files = sorted({name.split("/")[0] for name in manifest["files"]})
+    return {
+        "the extract reads exactly the derived tables": sorted(read) == wanted,
+        "the extract manifest lists those tables as extracted": manifest.get("extracted") == wanted,
+        "the extract wrote files for those tables only": files == wanted,
+        "the extract manifest still names the whole snapshot set of the pin": manifest["snapshot_set"] == pin["snapshot_set"]
+        and len(manifest["snapshot_set"]) == len(SILVER),
+        "the manifest names the digest of the unchanged pin record": manifest["pins_sha256"] == pin_sha,
+        "the pin record is byte for byte as it was": publish.sha256_file(folder / "silver_pins.json") == pin_sha,
+    }
+
+
+def extract_refuses_a_table_outside_the_pin(work: Path) -> Check:
+    """A list that names a table the pin does not hold is refused before any table is read."""
+    try:
+        extraction(work, ["int_c", "int_typo"])
+        refused = ""
+    except Exception as error:
+        refused = str(error)
+    return {"a table outside the pinned snapshot set is refused by name": "int_typo" in refused}
+
+
+def import_takes_the_extracted_tables(work: Path) -> Check:
+    """Change 3: import_silver imports exactly the extracted tables and refuses a file of another table."""
+    from orchestration.pipeline_protocol import PipelineError, digest_file
+    from scripts.lakehouse import pipeline_build
+
+    wanted = ["int_c", "int_e", "stg_a"]
+    manifest, folder, _, pin_sha, _ = extraction(work, wanted)
+    expected = publish.sha256_file(folder / "silver_input/manifest.json")
+    connection = FakeConnection()
+    pipeline_build.import_silver(folder, expected, pin_sha, PIN_RUN, connection)
+    checks: Check = {"the import creates exactly the extracted tables": sorted(connection.imported) == wanted}
+    other = work / "other"
+    other.mkdir()
+    shutil_copytree(folder, other / "run")
+    stray = other / "run/silver_input/int_d"
+    stray.mkdir()
+    (stray / "part-00000.parquet").write_bytes(b"x")
+    document = json.loads((other / "run/silver_input/manifest.json").read_text())
+    document["files"]["int_d/part-00000.parquet"] = digest_file(stray / "part-00000.parquet")
+    (other / "run/silver_input/manifest.json").chmod(0o644)
+    publish.write_record(other / "run/silver_input/manifest.json", document)
+    try:
+        pipeline_build.import_silver(other / "run", publish.sha256_file(other / "run/silver_input/manifest.json"), pin_sha, PIN_RUN, FakeConnection())
+        refused = ""
+    except PipelineError as error:
+        refused = str(error)
+    checks["a file of a table the manifest does not list as extracted is refused"] = "unexpected file" in refused
+    return checks
+
+
+def shutil_copytree(source: Path, destination: Path) -> None:
+    import shutil
+
+    shutil.copytree(source, destination)
+
+
+def committed_list_matches_the_project(work: Path) -> Check | None:
+    """Change 3: the committed list is what the derivation gives for the real dbt project, suites and contract (needs the pinned dbt; None without it)."""
+    inputs = gold_inputs_module()
+    if inputs is None:
+        return {"the module scripts.lakehouse.gold_inputs exists": False}
+    from scripts.lakehouse import gold_inputs_declare as declare
+    from scripts.quality import dbt_manifest_labels as labels
+
+    if not labels.DBT.exists():
+        return None
+    root = labels.ROOT
+    manifest = declare.parse_project(root)
+    derived = inputs.derive(manifest, root / "data_contracts/great_expectations", root / "data_contracts/lakehouse/gold_contract.json")
+    committed = json.loads((root / inputs.CONTRACT).read_text())
+    silver = {
+        item["name"] for item in manifest["nodes"].values() if item["resource_type"] == "model" and item["original_file_path"].startswith("models/silver/")
+    }
+    MEASURED["dbt_parents"] = len(derived["dbt_parents"])
+    MEASURED["suite_tables"] = len(derived["suite_tables"])
+    MEASURED["reconcile_models"] = len(derived["reconcile_models"])
+    MEASURED["tables"] = len(derived["tables"])
+    MEASURED["silver_models"] = len(silver)
+    return {
+        "the committed list equals the derivation from the real project": {key: committed.get(key) for key in derived} == derived,
+        "the derived list is a strict subset of the silver models": set(derived["tables"]) < silver,
+        "the suite folders hold exactly the files that SUITE_FILES names": declare.unlisted_suite_files(root / inputs.SUITES) == [],
+        "a gold build over the derived list passes the build check": inputs.check_build(
+            manifest, derived["tables"], root / "data_contracts/great_expectations", root / "data_contracts/lakehouse/gold_contract.json"
+        )
+        is None,
+    }
+
+
+MEASURED: dict[str, Any] = {}
+
+CASES: dict[str, Callable[[Path], Check | None]] = {
+    "scans_of_unchanged_tables": scans_of_unchanged_tables,
+    "planted_mismatch_is_caught": planted_mismatch_is_caught,
+    "old_fingerprint_version_is_not_reused": old_fingerprint_version_is_not_reused,
+    "reconcile_reuse_names_the_snapshot": reconcile_reuse_names_the_snapshot,
+    "formula_text": lambda work: formula_text(),
+    "derived_list_follows_the_project": derived_list_follows_the_project,
+    "build_refuses_gold_reading_an_unextracted_table": build_refuses_gold_reading_an_unextracted_table,
+    "derivation_refuses_unknown_tables": derivation_refuses_unknown_tables,
+    "extract_reads_only_the_derived_tables": extract_reads_only_the_derived_tables,
+    "extract_refuses_a_table_outside_the_pin": extract_refuses_a_table_outside_the_pin,
+    "import_takes_the_extracted_tables": import_takes_the_extracted_tables,
+    "committed_list_matches_the_project": committed_list_matches_the_project,
+}
+
+
+def run_cases(selected: Sequence[str], out: Path) -> int:
+    results = []
+    with tempfile.TemporaryDirectory(prefix="publish_cuts_") as scratch:
+        for name in selected or list(CASES):
+            error = ""
+            checks: Check | None = {}
+            try:
+                checks = CASES[name](Path(scratch) / name)
+            except Exception as exc:
+                checks = {}
+                error = f"{type(exc).__name__}: {str(exc)[:300]}\n{traceback.format_exc()[-1200:]}"
+            if checks is None:
+                status = "not_run"
+                checks = {}
+                error = "a tool this case needs (pyspark or the pinned dbt) is not installed here: run it where it is"
+            else:
+                status = "pass" if checks and all(checks.values()) and not error else "fail"
+            results.append({"case": name, "status": status, "checks": checks, "error": error})
+            sys.stdout.write(f"{status.upper():<8} {name}\n")
+            for check, ok in checks.items():
+                if not ok:
+                    sys.stdout.write(f"         failed: {check}\n")
+            if error:
+                sys.stdout.write(f"         error: {error.splitlines()[0]}\n")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "cases.json").write_text(json.dumps({"cases": results, "measured": MEASURED}, indent=2) + "\n")
+    return 0 if all(item["status"] in ("pass", "not_run") for item in results) else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--case", nargs="+", default=[], choices=sorted(CASES))
+    parser.add_argument("--stamp", default=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    return run_cases(args.case, REPORT_ROOT / args.stamp)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

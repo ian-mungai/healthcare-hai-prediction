@@ -23,6 +23,10 @@ lakehouse_gold_checks() {
   timed "lakehouse_gold: suites check" "$python_bin" -m scripts.lakehouse.gold_checks check-suites
   # Gold models read only published silver models and model YAML lists only tests dbt can bind, before the Docker build finds out.
   timed "lakehouse_gold: models check" "$python_bin" -m scripts.lakehouse.gold_checks check-models
+  # The silver tables that gold extracts and imports must be what the dbt project, the quality suites and the gold contract read, and the publish cuts
+  # (fewer fingerprint scans, a smaller gold input) keep their guarantees.
+  timed "lakehouse_gold: silver inputs check" "$python_bin" -m scripts.lakehouse.gold_inputs_declare
+  timed "lakehouse_gold: publish cuts E2E" "$python_bin" -m scripts.lakehouse.run_publish_cuts_cases
   timed "lakehouse_gold: publish contract E2E" "$python_bin" -m scripts.lakehouse.run_gold_publish_e2e --mode contract
   timed "lakehouse_gold: catalog registration E2E" "$python_bin" -m scripts.lakehouse.run_catalog_registration_e2e --out "$quality_output/catalog_registration" --mutations
   timed "lakehouse_gold: model metadata check" "$python_bin" -m scripts.quality.model_metadata

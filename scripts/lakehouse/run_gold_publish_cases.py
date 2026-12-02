@@ -317,6 +317,36 @@ def committed_baseline(h: Harness) -> dict[str, tuple[int, str]]:
 Case = Callable[[Harness], Check]
 
 
+NULL_VALUES = "SELECT * FROM VALUES {tuples} AS v(a, b, c)"
+
+
+def null_position_checks(spark: Any) -> Check:
+    """The fingerprint of rows that differ only in which column is null differs, and the row order does not change it."""
+    columns = [["a", "string"], ["b", "string"], ["c", "string"]]
+
+    def literal(item: Any) -> str:
+        return "CAST(NULL AS STRING)" if item is None else f"'{item}'"
+
+    def value(rows: list[tuple[Any, ...]]) -> str:
+        tuples = ", ".join("(" + ", ".join(literal(item) for item in row) + ")" for row in rows)
+        spark.sql(NULL_VALUES.format(tuples=tuples)).createOrReplaceTempView("null_position_rows")
+        return str(spark.sql(publish.fingerprint_sql(columns, "null_position_rows")).collect()[0][1])
+
+    singles = [value([(None, "x", "y")]), value([("x", None, "y")]), value([("x", "y", None)])]
+    both = value([(None, "x", "y"), ("x", None, "y")])
+    return {
+        "a null in column a, b or c gives three different fingerprints": len(set(singles)) == 3,
+        "the same rows in another order give the same fingerprint": both == value([("x", None, "y"), (None, "x", "y")]),
+        "the fingerprint is the decimal text that the layer run accepts": all(text.lstrip("-").isdigit() and len(text.lstrip("-")) <= 38 for text in singles),
+    }
+
+
+def fingerprint_null_position(h: Harness) -> Check:
+    """Publish cut 2: one boolean null flag per column inside the same xxhash64 call keeps a null's column in the fingerprint."""
+    h.fresh()
+    return null_position_checks(h.spark)
+
+
 def iceberg_check(h: Harness) -> Check:
     """The local Iceberg check: a branch per table, MERGE INTO on the branch, candidate snapshots invisible on main, the fast-forward, a read-back."""
     spark = h.fresh()
@@ -1501,6 +1531,7 @@ CASES: dict[str, Case] = {
     "contract_plan": contract_plan,
     "schema_evolution": schema_evolution,
     "base_pin_and_extract": base_pin_and_extract,
+    "fingerprint_null_position": fingerprint_null_position,
     "readback": readback,
 }
 STAMP = ""

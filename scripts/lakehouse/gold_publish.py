@@ -57,6 +57,8 @@ BACKUP_NAME = re.compile(rf"catalog_backup_{RUN_ID_PATTERN}\.json")
 COMMITTED_NAME = re.compile(rf"catalog_committed_{RUN_ID_PATTERN}\.json")
 SCHEMA = 1
 COMMITTED_SCHEMA = 2
+# The fingerprint formula of ``fingerprint_sql``. The candidates record names it, and a record of another version is not reused.
+FINGERPRINT_VERSION = 2
 
 DEFAULT_PUBLISH_DIR = "/workspace/out/publish"
 
@@ -72,7 +74,7 @@ ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
 DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
 FAST_FORWARD = "CALL {catalog}.system.fast_forward('{namespace}.{name}', 'main', '{branch}')"
-FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {mask}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
+FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
 RUNS_COLUMNS = (
@@ -388,11 +390,11 @@ def main_head(ctx: Context, name: str) -> int | None:
 
 
 def fingerprint_sql(columns: Sequence[Sequence[str]], source: str) -> str:
-    """Rows and an order-independent content hash over every column. A null mask joins the hash so that a null in one column and a null in
-    another are different rows."""
+    """Rows and an order-independent content hash over every column. ``xxhash64`` skips a null argument, so one boolean null flag per column follows the
+    columns in the same call: a null in one column and a null in another are different rows."""
     names = [str(column[0]) for column in columns]
-    mask = "concat_ws('', " + ", ".join(f"CAST(CAST({quote(name)} IS NULL AS INT) AS STRING)" for name in names) + ")"
-    return FINGERPRINT.format(columns=", ".join(quote(name) for name in names), mask=mask, source=source)
+    flags = ", ".join(f"isnull({quote(name)})" for name in names)
+    return FINGERPRINT.format(columns=", ".join(quote(name) for name in names), flags=flags, source=source)
 
 
 def fingerprint(ctx: Context, columns: Sequence[Sequence[str]], source: str) -> tuple[int, str]:
@@ -509,7 +511,9 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
     """Write every table to the run's branch and record the candidate snapshot IDs. Nothing becomes visible on ``main``.
 
     A rerun republishes into the same branches: a table whose branch already holds the export's rows and fingerprint is left as it is, so a
-    retry creates no second snapshot. A run that is already committed refuses.
+    retry creates no second snapshot. A run that is already committed refuses. Each table's entry records the export's fingerprint and, when the branch
+    head it fingerprinted is the candidate snapshot (no MERGE wrote), that snapshot's ID and fingerprint, so the reconcile step scans only the snapshots
+    that a MERGE wrote. A record of another fingerprint version keeps its base snapshots and none of its table entries.
     """
     manifest, manifest_sha, export_dir = verified_export(ctx)
     ensure_namespace(ctx)
@@ -525,7 +529,8 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
     bases = dict(previous["bases"]) if previous is not None else {}
     if previous is None:
         bases = {name: main_head(ctx, name) for name in ctx.plan.tables}
-    candidates: dict[str, Any] = dict(previous["tables"]) if previous is not None else {}
+    same_version = previous is not None and previous.get("fingerprint_version") == FINGERPRINT_VERSION
+    candidates: dict[str, Any] = dict(previous["tables"]) if previous is not None and same_version else {}
     document = {
         "schema": SCHEMA,
         "run_id": ctx.run_id,
@@ -534,6 +539,7 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         "branch": ctx.branch,
         "sealed_sha256": ctx.sealed_sha256,
         "export_manifest_sha256": manifest_sha,
+        "fingerprint_version": FINGERPRINT_VERSION,
         "bases": bases,
         "tables": candidates,
         "complete": False,
@@ -551,12 +557,25 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
             ctx.sql(CREATE_BRANCH, table=fq, branch=ctx.branch)
         ctx.faults.hit(f"candidates:after_branch:{name}")
         columns = item["columns"]
-        wanted = fingerprint(ctx, columns, view)
-        if fingerprint(ctx, columns, f"{fq}.branch_{ctx.branch}") != wanted:
+        export_rows, export_hash = fingerprint(ctx, columns, view)
+        before = table_refs(ctx, name).get(ctx.branch)
+        branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq}.branch_{ctx.branch}")
+        merged = (branch_rows, branch_hash) != (export_rows, export_hash)
+        if merged:
             ctx.spark.sql(merge_statement(ctx, name, view, columns, item["merge_key"]))
         ctx.faults.hit(f"candidates:after_merge:{name}")
         head = table_refs(ctx, name)[ctx.branch]
-        candidates[name] = {"candidate_snapshot_id": head, "rows": int(item["rows"]), "base_snapshot_id": bases[name]}
+        entry = {
+            "candidate_snapshot_id": head,
+            "rows": int(item["rows"]),
+            "base_snapshot_id": bases[name],
+            "export_rows": export_rows,
+            "export_fingerprint": export_hash,
+            "fingerprinted_snapshot_id": None,
+        }
+        if not merged and head == before:
+            entry |= {"fingerprinted_snapshot_id": head, "snapshot_rows": branch_rows, "snapshot_fingerprint": branch_hash}
+        candidates[name] = entry
         write_record(record_path, document)
         ctx.faults.hit(f"candidates:after_record:{name}")
     document["complete"] = True
@@ -573,19 +592,40 @@ def verified_candidates(ctx: Context, manifest_sha: str) -> tuple[dict[str, Any]
     return document, sha
 
 
+def candidate_fingerprints(name: str, candidate: Mapping[str, Any]) -> tuple[int, str]:
+    """The export's rows and fingerprint that the candidates step recorded for a table, or a refusal when the entry lacks them."""
+    rows, found = candidate.get("export_rows"), candidate.get("export_fingerprint")
+    if type(rows) is not int or not isinstance(found, str):
+        raise PublishError(f"{name}: the candidates record holds no export fingerprint")
+    return rows, found
+
+
 def reconcile_candidates(ctx: Context) -> dict[str, Any]:
-    """Compare rows and content fingerprints of exactly the candidate snapshot IDs with the export, and check that ``main`` is unchanged."""
-    manifest, manifest_sha, export_dir = verified_export(ctx)
+    """Compare rows and content fingerprints of exactly the candidate snapshot IDs with the export, and check that ``main`` is unchanged.
+
+    The export's fingerprint comes from the candidates record: the export files are bound by the manifest's hashes (``verified_export``) and the record by
+    the digest in the step chain. A snapshot that the candidates step fingerprinted by ID is not scanned again; every other candidate snapshot (a MERGE
+    wrote it, or the record names another one) is scanned once.
+    """
+    manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
+    if candidates.get("fingerprint_version") != FINGERPRINT_VERSION:
+        raise PublishError(
+            f"candidates.json has fingerprint version {candidates.get('fingerprint_version')}, not {FINGERPRINT_VERSION}; run the candidates step again"
+        )
     tables: dict[str, Any] = {}
     problems: list[str] = []
     for name, item in manifest["tables"].items():
         candidate = candidates["tables"][name]
         columns = item["columns"]
-        view = parquet_view(ctx, export_dir, name, item)
-        wanted_rows, wanted = fingerprint(ctx, columns, view)
+        wanted_rows, wanted = candidate_fingerprints(name, candidate)
         snapshot = int(candidate["candidate_snapshot_id"])
-        rows, found = fingerprint(ctx, columns, f"{ctx.fq(name)} VERSION AS OF {snapshot}")
+        if candidate.get("fingerprinted_snapshot_id") == snapshot:
+            rows, found = candidate_fingerprints(
+                name, {"export_rows": candidate.get("snapshot_rows"), "export_fingerprint": candidate.get("snapshot_fingerprint")}
+            )
+        else:
+            rows, found = fingerprint(ctx, columns, f"{ctx.fq(name)} VERSION AS OF {snapshot}")
         head = main_head(ctx, name)
         entry = {
             "candidate_snapshot_id": snapshot,

@@ -1,4 +1,6 @@
-"""Extract a committed silver snapshot set through Iceberg for an isolated gold build."""
+"""Extract the silver tables that gold reads, at the snapshots of a committed silver snapshot set, through Iceberg for an isolated gold build.
+
+The pin names the whole snapshot set and stays as it is; the tables to extract are the committed list of ``scripts.lakehouse.gold_inputs``."""
 
 from __future__ import annotations
 
@@ -7,10 +9,12 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, check_pin, digest_file, read_record
+from scripts.lakehouse import gold_inputs
 from scripts.lakehouse.gold_publish import Context, remove_tree, write_record
 from scripts.lakehouse.gold_publish_record import PublishError
 from scripts.lakehouse.silver_publish import publish_plan
@@ -18,12 +22,17 @@ from scripts.lakehouse.silver_publish import publish_plan
 SNAPSHOT_SQL = "select * from {table} version as of {snapshot}"
 
 
-def extract(ctx: Context, folder: Path, expected_pin: str) -> dict[str, Any]:
-    """Read exactly the accepted silver IDs and export each table with a manifest of file digests."""
+def extract(ctx: Context, folder: Path, expected_pin: str, tables: Collection[str]) -> dict[str, Any]:
+    """Read exactly the accepted silver IDs of ``tables`` and export each with a manifest of file digests. The manifest names the pin's whole snapshot set and,
+    as ``extracted``, the tables it holds."""
     pins, pin_sha = read_record(folder, "silver_pins.json")
     if pin_sha != expected_pin:
         raise PipelineError("the silver pin changed after launcher acceptance")
     check_pin(pins, ctx.run_id, ctx.mode, set(ctx.plan.tables))
+    wanted = set(tables)
+    outside = sorted(wanted - set(pins["snapshot_set"]))
+    if outside or not wanted:
+        raise PipelineError(f"the gold input list names tables that the silver pin does not hold: {', '.join(outside[:12]) or 'none listed'}")
     destination = folder / "silver_input"
     if destination.is_symlink():
         raise PipelineError("the silver extract destination is a symlink")
@@ -34,6 +43,8 @@ def extract(ctx: Context, folder: Path, expected_pin: str) -> dict[str, Any]:
     partial.mkdir()
     files = {}
     for name, snapshot in pins["snapshot_set"].items():
+        if name not in wanted:
+            continue
         table = ctx.fq(name)
         output = partial / name
         frame = ctx.spark.sql(SNAPSHOT_SQL.format(table=table, snapshot=snapshot))
@@ -50,6 +61,7 @@ def extract(ctx: Context, folder: Path, expected_pin: str) -> dict[str, Any]:
         "namespace": ctx.namespace,
         "pins_sha256": pin_sha,
         "snapshot_set": pins["snapshot_set"],
+        "extracted": sorted(wanted),
         "files": files,
     }
     write_record(partial / "manifest.json", document)
@@ -84,12 +96,15 @@ def main() -> int:
         spark = spark_session("silver_input", args.local_warehouse)
         try:
             ctx = Context(spark, publish_plan(args.mode), args.run, args.mode, args.folder / "publish", "", needs_sealed=False)
-            document = extract(ctx, args.folder, args.expected_pin_sha256)
+            document = extract(ctx, args.folder, args.expected_pin_sha256, gold_inputs.load(Path(__file__).resolve().parents[2]))
             raw = (args.folder / "silver_input/manifest.json").read_bytes()
-            sys.stdout.write(json.dumps({"tables": len(document["snapshot_set"]), "sha256": hashlib.sha256(raw).hexdigest()}) + "\n")
+            sys.stdout.write(
+                json.dumps({"tables": len(document["extracted"]), "pinned_tables": len(document["snapshot_set"]), "sha256": hashlib.sha256(raw).hexdigest()})
+                + "\n"
+            )
         finally:
             spark.stop()
-    except (PipelineError, PublishError) as error:
+    except (PipelineError, PublishError, gold_inputs.GoldInputsError) as error:
         sys.stderr.write(f"silver input: {error}\n")
         return 1
     return 0

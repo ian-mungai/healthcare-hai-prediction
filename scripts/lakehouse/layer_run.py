@@ -659,6 +659,11 @@ def build(job: Job) -> None:
     project = job.code / "dbt" if job.layer == "features" else snapshot / "project"
     arguments: list[str | Path] = ["--mode", job.mode, "--run", job.run, "--folder", job.folder, "--project", project]
     arguments += ["--source-sha256", source, "--input-sha256", input_sha, *(["--extract-sha256", extract] if extract else [])]
+    if job.layer == "gold":
+        arguments += [
+            "--suites",
+            Path(SUITES),
+        ]  # the quality suites and, beside them, the gold contract: the build checks that gold reads no silver table the pin left out
     try:
         if job.layer == "features":
             run_module(job, "scripts.features.features_build", [*arguments, *job.set_flags], environment | phase_deadline_environment(job))

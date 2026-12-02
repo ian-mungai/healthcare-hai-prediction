@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, read_record, safe_name
-from scripts.lakehouse import duckdb_bounds
+from scripts.lakehouse import duckdb_bounds, gold_inputs
 from scripts.lakehouse.ecs_engine import TemporaryStorageError, duckdb_temp_settings, in_task, refusal_code, validate_task_credentials
 
 IMPORT_SQL = 'create or replace table main."{table}" as select * from read_parquet(?)'
@@ -142,9 +142,10 @@ def import_silver(folder: Path, expected: str, pin_sha: str, run_id: str, connec
     manifest, digest = read_record(folder / "silver_input", "manifest.json")
     if digest != expected or manifest.get("pins_sha256") != pin_sha or manifest.get("run_id") != run_id:
         raise PipelineError("the silver extract manifest differs from its accepted input")
-    tables = manifest.get("snapshot_set")
+    pinned = manifest.get("snapshot_set")
     files = manifest.get("files")
-    if not isinstance(tables, dict) or not isinstance(files, dict) or not files:
+    tables = manifest.get("extracted")
+    if not isinstance(pinned, dict) or not isinstance(files, dict) or not files or not isinstance(tables, list) or not tables or not set(tables) <= set(pinned):
         raise PipelineError("the silver extract manifest is incomplete")
     with tempfile.TemporaryDirectory(prefix="silver_import_", dir=folder) as temporary:
         private = Path(temporary)
@@ -187,7 +188,25 @@ def import_silver(folder: Path, expected: str, pin_sha: str, run_id: str, connec
         "verified_copy_seconds": copy_seconds,
         "hash_seconds": hash_seconds,
         "import_seconds": time.monotonic() - started,
+        "imported_tables": len(copied),
     }
+
+
+def check_gold_inputs(folder: Path, suites: Path | None, build_passed: bool) -> None:
+    """Fail the gold build when gold reads a silver table that the extract does not hold. The manifest of the build gives the dbt parents; ``suites`` (the
+    folder of the quality suites, whose parent holds the gold contract folder of the code) adds the tables the suites and the reconcile name. A build that
+    failed without a manifest is left to report its own failure."""
+    extracted = read_record(folder / "silver_input", "manifest.json")[0].get("extracted")
+    manifest_path = folder / "target" / "manifest.json"
+    if not manifest_path.is_file():
+        if build_passed:
+            raise PipelineError("the gold build left no dbt manifest to check its silver inputs against")
+        return
+    contract = suites.parents[1] / gold_inputs.GOLD_CONTRACT if suites is not None else None
+    try:
+        gold_inputs.check_build(json.loads(manifest_path.read_text()), extracted if isinstance(extracted, list) else [], suites, contract)
+    except gold_inputs.GoldInputsError as error:
+        raise PipelineError(str(error)) from None
 
 
 def main() -> int:
@@ -201,6 +220,9 @@ def main() -> int:
     parser.add_argument("--source-sha256", required=True)
     parser.add_argument("--input-sha256", required=True)
     parser.add_argument("--extract-sha256")
+    parser.add_argument(
+        "--suites", type=Path, help="the quality suites folder; a gold build that is given it also checks the tables the suites and the reconcile name"
+    )
     args = parser.parse_args()
     try:
         try:
@@ -244,6 +266,8 @@ def main() -> int:
                 *(["--exclude", "tag:features"] if args.layer == "gold" else []),
             ]
             result = dbtRunner().invoke(arguments)
+            if args.layer == "gold":
+                check_gold_inputs(args.folder, args.suites, result.success)
             if not result.success:
                 raise PipelineError("the layer build did not pass every selected dbt node")
         results, _ = read_record(args.folder, "target/run_results.json")

@@ -134,7 +134,14 @@ def spark(values: dict[str, str], warehouse: Path | None = None) -> dict[str, An
 
 
 def build(
-    folder: Path, values: dict[str, str], *, mode: str = "real", layer: str = "silver", transient: bool = False, during_build: Callable[[], None] | None = None
+    folder: Path,
+    values: dict[str, str],
+    *,
+    mode: str = "real",
+    layer: str = "silver",
+    transient: bool = False,
+    during_build: Callable[[], None] | None = None,
+    dbt_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     output = folder / "out"
     output.mkdir(parents=True)
@@ -171,6 +178,7 @@ def build(
                 during_build()
             (output / "target").mkdir(exist_ok=True)
             (output / "target/run_results.json").write_text(json.dumps({"results": [{"status": "pass"}], "metadata": {"invocation_id": "synthetic"}}))
+            (output / "target/manifest.json").write_text(json.dumps(dbt_manifest or {"nodes": {}, "sources": {}}))
             return types.SimpleNamespace(success=True)
 
     module: Any = types.ModuleType("dbt.cli.main")
@@ -218,6 +226,7 @@ def build(
             "run_id": "silver_a1b2c3d4",
             "pins_sha256": "2" * 64,
             "snapshot_set": {"dim_one": 1},
+            "extracted": ["dim_one"],
             "files": {"dim_one/part-00000.parquet": hashlib.sha256(payload).hexdigest()},
         }
         raw = json.dumps(manifest).encode()
@@ -512,6 +521,27 @@ def gold_import(folder: Path) -> None:
     imported = captured["receipt"]["runtime_measurements"]["import"]
     require(imported["verified_input_bytes"] == len(b"synthetic parquet stand-in"), "gold_import_bytes")
     require(imported.get("hash_seconds", -1) >= 0, "gold_import_hash_measurement")
+    require(imported.get("imported_tables") == 1, "gold_import_table_count")
+
+
+def gold_manifest(read: str) -> dict[str, Any]:
+    """A dbt manifest with one silver model (``dim_one``, extracted) and one (``dim_two``, not extracted) and a gold model that reads ``read``."""
+    silver: dict[str, Any] = {
+        f"model.hai.{name}": {"name": name, "resource_type": "model", "original_file_path": f"models/silver/{name}.sql", "depends_on": {"nodes": []}}
+        for name in ("dim_one", "dim_two")
+    }
+    gold = {"name": "fct_one", "resource_type": "model", "original_file_path": "models/gold/fct_one.sql", "depends_on": {"nodes": [f"model.hai.{read}"]}}
+    return {"nodes": {**silver, "model.hai.fct_one": gold}, "sources": {}}
+
+
+def gold_reads_unextracted_table(folder: Path) -> None:
+    """The gold build fails, naming the table, when a gold model reads a silver table that the extract does not hold; reading an extracted one passes."""
+    values = environment(folder / "control")
+    control = build(folder / "control", values, layer="gold", dbt_manifest=gold_manifest("dim_one"))
+    require(control["exit_code"] == 0, "gold_inputs_control_failed")
+    values = environment(folder / "unextracted")
+    refused = build(folder / "unextracted", values, layer="gold", dbt_manifest=gold_manifest("dim_two"))
+    require(refused["exit_code"] == 1 and "dim_two" in refused["stderr"] and "were not extracted" in refused["stderr"], "gold_unextracted_table_accepted")
 
 
 def during_build_spill(folder: Path) -> None:
@@ -841,6 +871,7 @@ def main() -> int:
         "endpoint_refusals": endpoint_refusals,
         "storage_refusals": storage_refusals,
         "gold_import": gold_import,
+        "gold_reads_unextracted_table": gold_reads_unextracted_table,
         "during_build_spill": during_build_spill,
         "quality_connections": quality_connections,
         "sampler_failure": sampler_failure,
