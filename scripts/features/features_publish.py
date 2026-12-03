@@ -142,6 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ctx
                 )
             output = {"step": args.step, "tables": len(result.get("snapshot_set", {})) or result.get("tables", 0)}
+            if "branches_left" in result:
+                output["branches_left"] = result["branches_left"]
             if args.step == "record":
                 output["sha256"] = hashlib.sha256(args.record.read_bytes()).hexdigest()
             sys.stdout.write(json.dumps(output) + "\n")

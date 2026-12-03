@@ -74,7 +74,6 @@ SNAPSHOTS = "SELECT snapshot_id, parent_id, operation, committed_at FROM {table}
 METADATA_LOG = "SELECT file FROM {table}.metadata_log_entries ORDER BY timestamp DESC LIMIT 1"
 ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
-DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
@@ -939,6 +938,22 @@ def run_record(ctx: Context, manifest_sha: str, backup: Mapping[str, Any], snaps
     }
 
 
+def error_kind(error: Exception) -> str:
+    """The simple class name of an exception, of the Java exception behind a Py4J error when there is one. Its message can hold a catalog response body."""
+    java = getattr(error, "java_exception", None)
+    return str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
+
+
+def table_metadata(ctx: Context, name: str) -> tuple[Any, Any]:
+    """The table operations and freshly refreshed metadata of a table. A failed read is refused with the table and the exception's class only; the
+    exception stays chained, so its message (which can hold a catalog response body) stays out of the refusal that the command line prints."""
+    try:
+        ops = iceberg_table(ctx, name).operations()
+        return ops, ops.refresh()
+    except Exception as error:
+        raise PublishError(f"{name}: reading the table metadata failed ({error_kind(error)})") from error
+
+
 def require_descendant(ctx: Context, name: str, expected: int | None, candidate: int, metadata: Any = None) -> None:
     """Refuse unless ``expected`` (main's snapshot; None: no main) is the candidate or one of its ancestors in the table metadata (None: refresh it now).
 
@@ -948,7 +963,7 @@ def require_descendant(ctx: Context, name: str, expected: int | None, candidate:
     if expected is None:
         return
     if metadata is None:
-        metadata = iceberg_table(ctx, name).operations().refresh()
+        _, metadata = table_metadata(ctx, name)
     current: int | None = int(candidate)
     while current is not None:
         if current == expected:
@@ -970,8 +985,7 @@ def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -
     moves forward along its own lineage. A failed swap names the table and the exception's class only: the exception's message can hold a catalog response
     body, so it stays in the chained exception and out of the refusal that the command line prints.
     """
-    ops = iceberg_table(ctx, name).operations()
-    base = ops.refresh()
+    ops, base = table_metadata(ctx, name)
     ref = base.ref("main")
     current = None if ref is None else int(ref.snapshotId())
     if current != expected:
@@ -984,9 +998,51 @@ def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -
     try:
         ops.commit(base, updated)
     except Exception as error:
-        java = getattr(error, "java_exception", None)
-        kind = str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
-        raise PublishError(f"{name}: the compare-and-swap commit of main failed ({kind})") from error
+        raise PublishError(f"{name}: the compare-and-swap commit of main failed ({error_kind(error)})") from error
+
+
+def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
+    """Remove the run's branch of a table only while it is still at the candidate; returns the head of a branch that stays (None: no branch is left).
+
+    The removal is one ``TableOperations.commit(base, updated)`` on freshly refreshed metadata whose branch is at the candidate, with ``updated`` =
+    ``TableMetadata.buildFrom(base).setBranchSnapshot(other, branch).removeRef(branch).build()``. The builder records the move of the branch to another
+    snapshot (a move to the snapshot it already holds records nothing) and then its removal, so the REST catalog's ``UpdateRequirements`` sends
+    ``assert-ref-snapshot-id`` for the branch at the candidate, and the file catalog swaps the whole metadata version: a writer that moved the branch
+    after the read makes the commit fail instead of losing its snapshot. ``DROP BRANCH`` removes by name and checks nothing. A branch that another
+    writer moved, a failed removal and a table with no other snapshot to point the branch at leave the branch, and the caller names it.
+    """
+    ops, base = table_metadata(ctx, name)
+    ref = base.ref(ctx.branch)
+    if ref is None:
+        return None
+    head = int(ref.snapshotId())
+    if head != candidate:
+        return head
+    snapshot = base.snapshot(candidate)
+    parent = None if snapshot is None else snapshot.parentId()
+    others = [int(s.snapshotId()) for s in base.snapshots() if int(s.snapshotId()) != candidate]
+    other = int(parent) if parent is not None and int(parent) in others else next(iter(others), None)
+    if other is None:
+        return head
+    updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(other, ctx.branch).removeRef(ctx.branch).build()
+    ctx.faults.hit(f"commit:before_drop:{name}")
+    try:
+        ops.commit(base, updated)
+    except Exception:
+        _, now = table_metadata(ctx, name)
+        ref = now.ref(ctx.branch)
+        return None if ref is None else int(ref.snapshotId())
+    return None
+
+
+def branches_left(ctx: Context, snapshot_set: Mapping[str, int]) -> dict[str, int]:
+    """The head of each table's run branch that is still present, by table: what a committed run left."""
+    left: dict[str, int] = {}
+    for name in snapshot_set:
+        ref = table_metadata(ctx, name)[1].ref(ctx.branch)
+        if ref is not None:
+            left[name] = int(ref.snapshotId())
+    return left
 
 
 def commit_publish(ctx: Context) -> dict[str, Any]:
@@ -999,8 +1055,8 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     Each table moves through ``commit_main``: main lands only on the reconciled candidate and only while it is still at the recorded base that the checks saw.
     A table that still has to move needs its run branch at the candidate and its recorded base among the candidate's ancestors, checked before any table
     moves. A table whose main already holds its candidate (an earlier attempt's swap applied though the attempt failed) is accepted whatever its branch now
-    holds. The run's branch of a table is dropped only while it is at the candidate; a branch that another writer moved is left and named in
-    ``branches_left``.
+    holds. The run's branch of a table is removed only while it is at the candidate (``remove_run_branch``); a branch that another writer moved, or
+    whose removal failed, is left and named in ``branches_left``. A rerun of a committed run names every run branch still present and changes no ref.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -1032,6 +1088,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
             "tables": len(snapshot_set),
             "record_sha256": sha,
             "recovery_snapshot": recovery,
+            "branches_left": branches_left(ctx, snapshot_set),
             "mirror": mirror_after_commit(ctx),
         }
     for label, record in (("candidates", candidates), ("reconcile", reconcile)):
@@ -1064,11 +1121,9 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
             raise PublishError(f"{name}: main is not at the reconciled candidate after its commit")
     left: dict[str, int] = {}
     for name, candidate in snapshot_set.items():
-        branch_head = table_refs(ctx, name).get(ctx.branch)
-        if branch_head == candidate:
-            ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=ctx.branch)
-        elif branch_head is not None:
-            left[name] = branch_head  # another writer moved the run's branch: it is not this run's to drop
+        branch_head = remove_run_branch(ctx, name, candidate)
+        if branch_head is not None:
+            left[name] = branch_head
     ctx.faults.hit("commit:before_publish_runs")
     ensure_runs_table(ctx)
     row = run_record(ctx, manifest_sha, backup, snapshot_set)
