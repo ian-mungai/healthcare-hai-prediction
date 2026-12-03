@@ -69,6 +69,7 @@ from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.mapped_archives import TREE_BYTES, expand_tree, stored_member_names
 from scripts.acquisition.s3_store import StorageError, encoded_json, upload_snapshot
 from scripts.acquisition.source_registry import RegistryError, canonical_hash, load_registry, read_json, require
+from scripts.acquisition.storage_controls import queue_approved_registry, route_id_of
 from scripts.acquisition.transport import CaptureError, StopAtRateLimit, canonical_url
 
 BYTE_CAP = 128 * 2**30
@@ -606,7 +607,7 @@ def registry_of(run: CaptureRun, unit: dict) -> dict:
     """The registry view the storage check reads for a unit. The reviewed registry loads once per run."""
     if "registry" not in run.cache:
         run.cache["registry"] = load_registry()
-    return redownload.queue_approved_registry(unit, run.cache["registry"])
+    return queue_approved_registry(unit, run.cache["registry"])
 
 
 def validator_of(run: CaptureRun) -> Any:
@@ -1362,7 +1363,7 @@ def capture_file(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: 
     if not isinstance(fmt, str):
         raise SpecError("A file unit needs an expected_format in its specification")
     template = {name: value for name, value in template.items() if name != "expected_sha256"}
-    plan = template | {"route_id": redownload.route_id_of(unit, registry), "file_name": download_name(unit, spec), "expected_format": fmt}
+    plan = template | {"route_id": route_id_of(unit, registry), "file_name": download_name(unit, spec), "expected_format": fmt}
     if "release_binding" in spec:
         plan |= {"lineage_bindings": release_bindings(unit, spec, registry)}
     if spec.get("reviewed_unsigned_redirect"):
