@@ -939,13 +939,36 @@ def run_record(ctx: Context, manifest_sha: str, backup: Mapping[str, Any], snaps
     }
 
 
+def require_descendant(ctx: Context, name: str, expected: int | None, candidate: int, metadata: Any = None) -> None:
+    """Refuse unless ``expected`` (main's snapshot; None: no main) is the candidate or one of its ancestors in the table metadata (None: refresh it now).
+
+    The walk follows the candidate's parent IDs. A parent that the metadata no longer holds (an expired snapshot) ends the walk, so the commit is refused:
+    moving main to a snapshot whose lineage cannot be shown to contain main's head could drop main's commits. Iceberg's fast-forward made the same check.
+    """
+    if expected is None:
+        return
+    if metadata is None:
+        metadata = iceberg_table(ctx, name).operations().refresh()
+    current: int | None = int(candidate)
+    while current is not None:
+        if current == expected:
+            return
+        snapshot = metadata.snapshot(current)
+        parent = None if snapshot is None else snapshot.parentId()
+        current = None if parent is None else int(parent)
+    raise PublishError(f"{name}: main's snapshot {expected} is not an ancestor of the candidate {candidate}, so the commit would drop it; main is not moved")
+
+
 def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -> None:
-    """Set ``main`` of a table to the candidate snapshot ID in one compare-and-swap commit, only while main is still at ``expected`` (None: no main).
+    """Set ``main`` of a table to the candidate snapshot ID in one compare-and-swap commit, only while main is still at ``expected`` (None: no main) and
+    ``expected`` is an ancestor of the candidate.
 
     The commit is ``TableOperations.commit(base, TableMetadata.buildFrom(base).setBranchSnapshot(candidate, "main").build())`` on freshly refreshed
     metadata, with no retry: the REST catalog asserts that main is still at base's snapshot and the file catalog swaps the metadata version, so another
     writer's commit, rollback or branch move between the check here and the swap makes the commit fail instead of being replaced. ``manageSnapshots`` and a
-    ``Transaction`` retry on a refreshed base and would undo that writer's change.
+    ``Transaction`` retry on a refreshed base and would undo that writer's change. The ancestry is checked on the same base that the swap uses, so main only
+    moves forward along its own lineage. A failed swap names the table and the exception's class only: the exception's message can hold a catalog response
+    body, so it stays in the chained exception and out of the refusal that the command line prints.
     """
     ops = iceberg_table(ctx, name).operations()
     base = ops.refresh()
@@ -955,15 +978,15 @@ def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -
         raise PublishError(f"{name}: main moved after the commit's checks (expected {expected}, found {current}); main is not moved")
     if base.snapshot(int(candidate)) is None:
         raise PublishError(f"{name}: the candidate snapshot {candidate} is not in the table; main is not moved")
+    require_descendant(ctx, name, expected, candidate, base)
     updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(int(candidate), "main").build()
     ctx.faults.hit(f"commit:before_cas:{name}")
     try:
         ops.commit(base, updated)
     except Exception as error:
         java = getattr(error, "java_exception", None)
-        kind = str(java.getClass().getName()) if java is not None else type(error).__name__
-        detail = str(java.getMessage()) if java is not None else str(error)
-        raise PublishError(f"{name}: the compare-and-swap commit of main failed: {kind}: {detail}") from error
+        kind = str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
+        raise PublishError(f"{name}: the compare-and-swap commit of main failed ({kind})") from error
 
 
 def commit_publish(ctx: Context) -> dict[str, Any]:
@@ -974,6 +997,10 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     sealed digest, export manifest digest, backup name and digest and snapshot set against the run's records, then restores a missing ``commit.json``.
     A run that is not yet committed stops before any table moves when its candidates or reconcile record has another fingerprint version than this code.
     Each table moves through ``commit_main``: main lands only on the reconciled candidate and only while it is still at the recorded base that the checks saw.
+    A table that still has to move needs its run branch at the candidate and its recorded base among the candidate's ancestors, checked before any table
+    moves. A table whose main already holds its candidate (an earlier attempt's swap applied though the attempt failed) is accepted whatever its branch now
+    holds. The run's branch of a table is dropped only while it is at the candidate; a branch that another writer moved is left and named in
+    ``branches_left``.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -1018,10 +1045,14 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         base = candidates["tables"][name]["base_snapshot_id"]
         if heads[name] not in (base, candidate):
             raise PublishError(f"{name}: main moved since the run started; nothing is committed")
-        if ctx.branch not in table_refs(ctx, name) and heads[name] != candidate:
+        if heads[name] == candidate:
+            continue  # main already holds the verified candidate (an earlier attempt's swap applied); the branch no longer matters
+        branch_head = table_refs(ctx, name).get(ctx.branch)
+        if branch_head is None:
             raise PublishError(f"{name}: the run's branch is gone and main is not at the candidate")
-        if ctx.branch in table_refs(ctx, name) and table_refs(ctx, name)[ctx.branch] != candidate:
+        if branch_head != candidate:
             raise PublishError(f"{name}: the branch head is not the reconciled candidate")
+        require_descendant(ctx, name, None if base is None else int(base), candidate)
     for name, candidate in snapshot_set.items():
         if heads[name] != candidate:
             ctx.faults.hit(f"commit:before_ff:{name}")
@@ -1030,10 +1061,14 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         ctx.faults.hit(f"commit:after_ff:{name}")
     for name, candidate in snapshot_set.items():
         if main_head(ctx, name) != candidate:
-            raise PublishError(f"{name}: main is not at the reconciled candidate after the fast-forward")
-    for name in snapshot_set:
-        if ctx.branch in table_refs(ctx, name):
+            raise PublishError(f"{name}: main is not at the reconciled candidate after its commit")
+    left: dict[str, int] = {}
+    for name, candidate in snapshot_set.items():
+        branch_head = table_refs(ctx, name).get(ctx.branch)
+        if branch_head == candidate:
             ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=ctx.branch)
+        elif branch_head is not None:
+            left[name] = branch_head  # another writer moved the run's branch: it is not this run's to drop
     ctx.faults.hit("commit:before_publish_runs")
     ensure_runs_table(ctx)
     row = run_record(ctx, manifest_sha, backup, snapshot_set)
@@ -1048,6 +1083,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         "tables": len(snapshot_set),
         "record_sha256": sha,
         "recovery_snapshot": recovery,
+        "branches_left": left,
         "mirror": mirror_after_commit(ctx),
     }
 
