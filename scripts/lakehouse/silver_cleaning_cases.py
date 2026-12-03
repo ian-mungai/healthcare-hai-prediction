@@ -328,6 +328,24 @@ def cast_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None
     finally:
         connection.close()
     record("S3", "a value that is neither a number nor a mark: the cast test reports a places row", bool(found), found=found[:3])
+    # A 2020-release form row with no county ID that the name crosswalk makes a county row: its literal NaN must reach the cast test too.
+    rows = [
+        ("f_places", "1", "13001", "GA", "Baker", "DIABETES", "AgeAdjPrv", "10.5", None, "2022", "9", "12", "1000"),
+        ("f_places", "2", "", "GA", "Baker", "OBESITY", "AgeAdjPrv", "NaN", None, "2022", "", "", "1000"),
+    ]
+    connection = built(duckdb, compiled, rows)
+    try:
+        eligible = run(connection, "select places_row_key from int_places_county_values where county_source = 'places_name_crosswalk'")
+        found = [found for found in run(connection, cast) if found[0] == "places"]
+    finally:
+        connection.close()
+    record(
+        "S3",
+        "a crosswalk county row without a county ID and a NaN value: the cast test reports that places row",
+        eligible == [("f_places:2",)] and found == [("places", "f_places:2")],
+        eligible=eligible,
+        found=found[:3],
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

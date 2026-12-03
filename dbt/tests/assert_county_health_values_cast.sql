@@ -1,14 +1,19 @@
 -- Fails for each PLACES value or limit, geographic variation field or WONDER count or rate that is neither a number nor its
--- published mark [449] [455] [459].
+-- published mark [449] [455] [459]. PLACES rows are the ones the silver county build keeps, crosswalk rows without a county ID included.
 with
+
+county_rows as (
+    select distinct places_row_key
+    from {{ ref('int_places_county_values') }}
+),
 
 places as (
     select
-        _member_sha256 as member_sha256,
-        _row_number as source_row_number,
-        list_value(data_value, low_confidence_limit, high_confidence_limit) as published
-    from {{ ref('stg_places') }}
-    where regexp_full_match(trim(locationid), '[0-9]{5}')
+        stg._member_sha256 as member_sha256,
+        stg._row_number as source_row_number,
+        list_value(stg.data_value, stg.low_confidence_limit, stg.high_confidence_limit) as published
+    from {{ ref('stg_places') }} as stg
+    inner join county_rows on stg._member_sha256 || ':' || stg._row_number = county_rows.places_row_key
 ),
 
 places_values as (
