@@ -40,7 +40,7 @@ and ``feast`` run only for a run that passed them. Any failed check exits 1 and 
 commit is already done and a Feast failure must not lose its evidence. ``feast`` then adds the records of its own two steps. ``upload`` also copies the run's
 dbt files once to ``metadata/dbt/<layer>/<run>/`` for the catalog (best effort).
 
-One publish of a target runs at a time. ``publish`` holds the target's lease from before the candidates step until after the record step, and ``maintain``
+One publish of a target runs at a time. ``publish`` holds the target's lease from before its input checks until after the record step, and ``maintain``
 holds the gold lease while it runs (``publish_lease``). The target is the namespace that the layer's contract gives the run's mode, so an E2E namespace never
 blocks the real one. A task with an S3 client keeps the lease in the object ``lakehouse/publish_locks/<namespace>.json`` of its bucket, which expires at the
 task deadline plus the time the driver needs to stop the phase. A local warehouse holds an exclusive file lock in the warehouse folder instead. A run that
@@ -1053,11 +1053,11 @@ def publish(job: Job, bucket: str, client: Any = None) -> None:
         write_bucket_file(bucket)
     common = ["--run", job.run, "--mode", job.mode]
     check_pin_tables(job)
-    if client is not None:
-        check_input_versions(job, bucket, client)
-        check_input_objects(job, bucket, client)
     pin_flags: list[str | Path] = ["--base-pin", job.folder / job.pin_name] if job.model_set else []
     with publish_lease(job, bucket, client) as still_held:
+        if client is not None:  # under the lease: a run that waited for another publish checks its inputs as that publish left them
+            check_input_versions(job, bucket, client)
+            check_input_objects(job, bucket, client)
         for step in ("candidates", "reconcile", "backup", "commit"):
             still_held(f"the {step} step")
             step_flags = pin_flags if step in ("candidates", "commit") else []

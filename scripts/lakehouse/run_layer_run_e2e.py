@@ -2189,6 +2189,37 @@ def case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit(case:
     require(gold_rows == [GOLD_RUN, GOLD_OTHER], f"the ledger names the runs in commit order: {gold_rows}")
 
 
+FEATURES_OTHER = "features_9a8b7c6d"  # a run of the features layer that holds the features lease
+
+
+def case_lease_inputs_that_change_during_the_wait_stop_the_publish(case: Case) -> None:
+    """Review round 5, finding 3: a model set waits for the features lease while the holder publishes and changes a table the set read. The input checks
+    run once the lease is held, so the set refuses by name, runs no step and releases the lease, which it took before any write."""
+    sets_up_to(case, ["m1"])
+    plant_lease("features", FEATURES_OTHER, time.time() + 3600)
+
+    def holder_publishes_and_releases() -> None:
+        bucket_write("lakehouse/features/feature_matrix_hospital/data/new.parquet")
+        LOCKS[0].put_object(Key=lease_key("features"), Body=json.dumps({"token": "f" * 32, "expires_at": 0, "released": True}).encode())
+
+    holder = threading.Timer(0.5, holder_publishes_and_releases)
+    before = len(writes())
+    with (
+        mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+        mock.patch.object(layer_run, "LEASE_POLL_SECONDS", 0.1, create=True),
+        mock.patch.dict(os.environ, launch_deadline(LEASE_RESERVE + 4)),
+    ):
+        holder.start()
+        try:
+            code = case.set_phase("m1", "publish")
+        finally:
+            holder.join(10)
+    require(code != 0 and "input version changed" in case.err and "feature_matrix_hospital" in case.err, f"the set refused by name: {case.err}")
+    require(steps_of(SET_RUNS["m1"]) == [] and len(writes()) == before and not committed_sets(), f"no step ran after the inputs changed: {PUBLISH_CALLS}")
+    lease = lease_document("features") or {}
+    require(lease.get("expires_at") == 0 and lease.get("token") not in (None, "f" * 32), f"the set took the lease and released it: {lease}")
+
+
 def set_publish_arguments(case: Case, name: str) -> list[str]:
     """The arguments of the publish phase of one model set run, as ``Case.set_phase`` gives them."""
     work = case.work("features", name)
@@ -2454,6 +2485,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: a lease lost between steps stops the run before the commit": case_lease_lost_between_steps_stops_before_the_commit,
     "publish lease: gold maintenance takes the gold lease": case_lease_gold_maintenance_takes_the_gold_lease,
     "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
+    "publish lease: inputs that change during the wait stop the publish": case_lease_inputs_that_change_during_the_wait_stop_the_publish,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
     "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,
 }
