@@ -2338,10 +2338,11 @@ class WonTakeoverS3(catalog_setup_stand_in.FakeS3):
         return super().get_object(**kwargs)
 
 
-def zero_wait_publish(case: Case) -> int:
-    """The gold publish with a task deadline inside the wait reserve: the run gets one acquisition attempt and no wait."""
+def zero_wait_publish(case: Case, attempt: float = 10.0) -> int:
+    """The gold publish with a task deadline inside the wait reserve: the run gets one acquisition attempt of at most ``attempt`` seconds and no wait."""
     with (
         mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+        mock.patch.object(layer_run, "LEASE_ATTEMPT_SECONDS", attempt, create=True),
         mock.patch.dict(os.environ, launch_deadline(LEASE_RESERVE - 2)),
     ):
         return case.phase("gold", "publish")
@@ -2363,13 +2364,14 @@ def case_lease_a_lost_takeover_with_zero_wait_names_the_winner(case: Case) -> No
 
 def case_lease_an_unreadable_winner_is_reported_unknown(case: Case) -> None:
     """Review round 6, finding 3: as above, but the read of the winner stalls until the acquisition window ends. The refusal reports the holder as
-    unknown and does not name the expired holder."""
+    unknown and does not name the expired holder. The window (``attempt``) ends well before the task deadline, so the store deadline ends the read and
+    not the task alarm."""
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case)
     LOCKS[0] = WonTakeoverS3(stall_after_loss=True)
     plant_lease("gold", "gold_deadbeef", time.time() - 1)
     started = time.monotonic()
-    code = zero_wait_publish(case)
+    code = zero_wait_publish(case, attempt=1.0)
     waited = time.monotonic() - started
     require(isinstance(LOCKS[0], WonTakeoverS3) and LOCKS[0].lost, "the run's takeover write lost to another run's")
     require(code != 0 and "unknown" in case.err and "gold_deadbeef" not in case.err, f"the refusal reports the holder as unknown: {case.err}")
