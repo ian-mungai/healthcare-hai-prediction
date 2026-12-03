@@ -1005,11 +1005,13 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
     """Remove the run's branch of a table only while it is still at the candidate; returns the head of a branch that stays (None: no branch is left).
 
     The removal is one ``TableOperations.commit(base, updated)`` on freshly refreshed metadata whose branch is at the candidate, with ``updated`` =
-    ``TableMetadata.buildFrom(base).setBranchSnapshot(other, branch).removeRef(branch).build()``. The builder records the move of the branch to another
-    snapshot (a move to the snapshot it already holds records nothing) and then its removal, so the REST catalog's ``UpdateRequirements`` sends
-    ``assert-ref-snapshot-id`` for the branch at the candidate, and the file catalog swaps the whole metadata version: a writer that moved the branch
-    after the read makes the commit fail instead of losing its snapshot. ``DROP BRANCH`` removes by name and checks nothing. A branch that another
-    writer moved, a failed removal and a table with no other snapshot to point the branch at leave the branch, and the caller names it.
+    ``TableMetadata.buildFrom(base).setRef(branch, marked).removeRef(branch).build()``, where ``marked`` is the branch's ref at the same snapshot with
+    another minimum number of snapshots to keep. The builder records the changed ref (a ref equal to the one it holds records nothing; equality includes
+    the retention fields) and then the removal, so the REST catalog's ``UpdateRequirements`` sends ``assert-ref-snapshot-id`` for the branch at the
+    candidate, and the file catalog swaps the whole metadata version: a writer that moved the branch after the read makes the commit fail instead of losing
+    its snapshot. The ref keeps the candidate, so this also holds when the candidate is the table's only snapshot (a first publish whose merge wrote
+    nothing). ``DROP BRANCH`` removes by name and checks nothing. A branch that another writer moved and a failed removal leave the branch, and the caller
+    names it.
     """
     ops, base = table_metadata(ctx, name)
     ref = base.ref(ctx.branch)
@@ -1018,13 +1020,10 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
     head = int(ref.snapshotId())
     if head != candidate:
         return head
-    snapshot = base.snapshot(candidate)
-    parent = None if snapshot is None else snapshot.parentId()
-    others = [int(s.snapshotId()) for s in base.snapshots() if int(s.snapshotId()) != candidate]
-    other = int(parent) if parent is not None and int(parent) in others else next(iter(others), None)
-    if other is None:
-        return head
-    updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(other, ctx.branch).removeRef(ctx.branch).build()
+    keep = 2 if ref.minSnapshotsToKeep() is not None and int(ref.minSnapshotsToKeep()) == 1 else 1
+    iceberg = ctx.spark._jvm.org.apache.iceberg
+    marked = iceberg.SnapshotRef.builderFrom(ref).minSnapshotsToKeep(keep).build()
+    updated = iceberg.TableMetadata.buildFrom(base).setRef(ctx.branch, marked).removeRef(ctx.branch).build()
     ctx.faults.hit(f"commit:before_drop:{name}")
     try:
         ops.commit(base, updated)
