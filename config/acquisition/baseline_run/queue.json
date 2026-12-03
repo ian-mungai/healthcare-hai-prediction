@@ -65,7 +65,22 @@
   },
   "path": "data/redownload_checks/20261111_run3_scope_v2/queue.json",
   "rule": "keep disposition in api, direct_download, approved_manual; drop mode reference_download (owner, Nov 12 2026: the documents are not seeded or captured)",
-  "sha256": "c1b0e0032d9417fd9e008b07dfa701169fc9063702dc95792a7009373344fd42"
+  "sha256": "c1b0e0032d9417fd9e008b07dfa701169fc9063702dc95792a7009373344fd42",
+  "socrata_soda3_export": {
+   "from": "https://<host>/api/views/<id>/rows.csv?accessType=DOWNLOAD",
+   "moved": [
+    "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5",
+    "PLACES__20260924T060646Z__476f8feb513347bb9521180d1b0226f5",
+    "PLACES__20260924T060735Z__531acb0a1c114857ba2ac83f6fc08654",
+    "PLACES__20260924T175600Z__03e73f80d62d489498860d4d2274a9c2",
+    "PLACES__20260924T175600Z__129f54a1803049c1bdc163f75ca5cc73",
+    "PLACES__20260924T175600Z__27772833de314ba3ad9c1dac92775f06",
+    "PLACES__20260924T175701Z__c632c792b61e4f8481d1a095a45caa3a",
+    "PLACES__20261002T174208Z__a53d020b6c8b4f5aa6e64b220cda5f40"
+   ],
+   "rule": "move each unit on Socrata's retired file export route, which answers HTTP 410 feature_deprecated, to the SODA3 export on the same host; keep its snapshot ID, receipt and stored file name (lead, Dec 3 2026)",
+   "to": "https://<host>/api/v3/views/<id>/export.csv"
+  }
  },
  "dispositions": {
   "api": 1297,
@@ -1475,7 +1490,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T060646Z__476f8feb513347bb9521180d1b0226f5",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/swc5-untb/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/swc5-untb/export.csv"
   },
   {
    "bytes": 56159701,
@@ -1490,7 +1505,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T060735Z__531acb0a1c114857ba2ac83f6fc08654",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/fu4u-a9bh/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/fu4u-a9bh/export.csv"
   },
   {
    "bytes": 48749811,
@@ -4912,7 +4927,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T175600Z__129f54a1803049c1bdc163f75ca5cc73",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/duw2-7jbt/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/duw2-7jbt/export.csv"
   },
   {
    "bytes": 53180359,
@@ -4927,7 +4942,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T175600Z__27772833de314ba3ad9c1dac92775f06",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/h3ej-a9ec/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/h3ej-a9ec/export.csv"
   },
   {
    "bytes": 44551858,
@@ -4942,7 +4957,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T175600Z__03e73f80d62d489498860d4d2274a9c2",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/pqpp-u99h/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/pqpp-u99h/export.csv"
   },
   {
    "bytes": 85898882,
@@ -5087,7 +5102,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20260924T175701Z__c632c792b61e4f8481d1a095a45caa3a",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/dv4u-3x3q/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/dv4u-3x3q/export.csv"
   },
   {
    "bytes": 715904,
@@ -5888,7 +5903,7 @@
    "route": "publisher_url",
    "snapshot_id": "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5",
    "source_id": "HHS",
-   "url": "https://healthdata.gov/api/views/anag-cw7u/rows.csv?accessType=DOWNLOAD"
+   "url": "https://healthdata.gov/api/v3/views/anag-cw7u/export.csv"
   },
   {
    "bytes": 1265802,
@@ -26430,7 +26445,7 @@
    "route": "publisher_url",
    "snapshot_id": "PLACES__20261002T174208Z__a53d020b6c8b4f5aa6e64b220cda5f40",
    "source_id": "PLACES",
-   "url": "https://data.cdc.gov/api/views/m35w-spkz/rows.csv?accessType=DOWNLOAD"
+   "url": "https://data.cdc.gov/api/v3/views/m35w-spkz/export.csv"
   },
   {
    "bytes": 63823,

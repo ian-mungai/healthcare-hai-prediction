@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -72,8 +73,13 @@ def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after
     check(check_run.queue_problems(ROOT) == [], f"queue problems: {check_run.queue_problems(ROOT)}")
 
 
-def before_the_move(unit: dict) -> dict:
-    """A hospital archive unit as the queue held it before the owner saved it in a browser (the annual archive was 43,570,839 bytes)."""
+def before_the_move(unit: dict, soda3_moved: frozenset[str] = frozenset()) -> dict:
+    """A unit as the queue held it before the later reviewed moves: a hospital archive before the owner saved it in a browser (the annual archive was
+    43,570,839 bytes), and a unit of SODA3_MOVED on the export route Socrata retired, before its move to the SODA3 export (``move_socrata_export``)."""
+    if unit["snapshot_id"] in soda3_moved:
+        match = re.fullmatch(r"https://([^/]+)/api/v3/views/([a-z0-9]{4}-[a-z0-9]{4})/export\.csv", unit["url"])
+        check(match is not None, f"{unit['snapshot_id']} is recorded as moved but is not on the SODA3 export: {unit['url']}")
+        return unit | {"url": f"https://{match[1]}/api/views/{match[2]}/rows.csv?accessType=DOWNLOAD"} if match else unit
     if unit["mode"] != "hospital_archive":
         return unit
     size = 43_570_839 if unit["url"].endswith("hospitals_annual_2026.zip") else unit["bytes"]
@@ -82,7 +88,8 @@ def before_the_move(unit: dict) -> dict:
 
 def test_the_other_1867_units_are_byte_equal_to_the_entries_the_queue_held_before_but_for_the_move_of_the_hospital_archives() -> None:
     queue = tracked()
-    others = [before_the_move(u) for u in queue["queue"] if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
+    moved = frozenset(queue["derived_from"]["socrata_soda3_export"]["moved"])
+    others = [before_the_move(u, moved) for u in queue["queue"] if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
     check(len(others) == 1867 and units_digest(others) == UNCHANGED_UNITS_SHA256, "an entry other than the swapped ones changed")
     swap = queue["derived_from"]["acs_api_swap"]
     check(swap["kept_units_sha256"] == UNCHANGED_UNITS_SHA256 and swap["dropped"] == 16 and swap["added"] == 173, f"swap record: {swap}")

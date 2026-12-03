@@ -32,7 +32,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/capture_specs.json",
-      "sha256": "639eb2bb8df718bd6e2b702330655ae23d9f00de6eeddffbc872579bab12f463"
+      "sha256": "09db27917e5ecd2077a3e605c128b911e0eed647415196c13e0cbd001388bed9"
     },
     {
       "path": "config/acquisition/baseline_run/expected_plan_inputs.json",
@@ -44,7 +44,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/inputs.lock.json",
-      "sha256": "4cf08811eb1b6f53a66a0819527af7447195d917972ceb570e631734c5509c54"
+      "sha256": "81e5cd7b2901718beadb21dd4db999fa028cc508ebbda7618b39f265c660ac8e"
     },
     {
       "path": "config/acquisition/baseline_run/plan_inputs/data/acquisition_planning/registry_legacy_20260929/registry_additions.json",
@@ -120,15 +120,15 @@
     },
     {
       "path": "config/acquisition/baseline_run/publisher_hosts_scope.json",
-      "sha256": "071eacb1a5ff365775a20f0f98cb8541cc2f9a60c93579dbefced388fa2ad922"
+      "sha256": "483390f6c4bf37196ba67e5213141c543580a6dff3b132a343826d1d3e99f313"
     },
     {
       "path": "config/acquisition/baseline_run/queue.json",
-      "sha256": "d079bee85a6e21bfebfc7e5cf1569a19880e260e27adcd754fd5802a0a66b703"
+      "sha256": "95c9ee7ed9741d3367d7d48240365da38ea0346db621dbfea965336f4f7abe5c"
     },
     {
       "path": "config/acquisition/baseline_run/queue.lock.json",
-      "sha256": "e138240b3da7921e9c0c8807711504d411e590d7c8ab5c98effa00699f9a1559"
+      "sha256": "c48a64284fcc3968bd3ceaa2c5abf376fadfb097a012570ee6838ed7ac4dd096"
     },
     {
       "path": "config/acquisition/baseline_run/required_secrets.json",
@@ -144,7 +144,7 @@
     },
     {
       "path": "config/acquisition/bootstrap_seed/manifest.json",
-      "sha256": "9fec40f5667031df98a065945811696429a4515f0ebe9a58f6c9a3f57df9fbed"
+      "sha256": "9afe45d89d297fa88741507febf49792ec43e277991499bd452923bab759a05a"
     },
     {
       "path": "config/acquisition/census_acs_api_plan.json",
@@ -308,7 +308,7 @@
     },
     {
       "path": "config/ingestion/unit_golden.json",
-      "sha256": "c6c66f64bf6d07236844054bf5c9ecf1543e2a3d38a5343ce90936ffbe343a3f"
+      "sha256": "02818ef5862c9196bf6f00c60dba6f642d96fec387108cc9b6ea6ec8aae5806a"
     },
     {
       "path": "config/lakehouse/bronze_leaving_scope.json",
