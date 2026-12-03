@@ -1321,11 +1321,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 3721,
+      "line": 3723,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "ac34b1368b957d92cec0978b8bac448d1b74d74214330df792a0a60da95d759d",
+      "file_sha256": "de75bd80b61809ae46a86765c2a42d50a11885f6ac8703abb1fed53690fe84fc",
       "dependencies": {
         "scripts/lakehouse/feature_shards.py": "sha256:1d12a5016dd5c183c487c31758725af1c39dda78af91ca695cc663e3da639b8c",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7",
@@ -1334,7 +1334,7 @@
         "scripts/quality/ci_hooks.py": "sha256:26821626f35871d78624c6ee1efb3fd96426b5d69e9ae05305f3690e3bb37b99",
         "scripts/quality/core_commands.py": "sha256:efa5f4bbcad7c180a2934462fb39d6b59aa8c9b6968262e68e169110aadca458",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:6003a2eb3feca1828e7cbfe321431fb8c7a004f1a3e31f5f2644cf850d8f29e4",
+        "scripts/quality/pre_push.py": "sha256:a1a272836f7181a302a1b66398fb6cdf246c9e08a744357d979631107b5fb547",
         "scripts/quality/repo_checks.py": "sha256:4ef947669be1c2fd1369d45d6d9d993ce62c8fd0705b24197f4550e25e50cd5c",
         "scripts/quality/run_checks_e2e.py": "sha256:012582929c08e843cc4adc11f8ca9357073f577a36d9cb79886cc3cbd47a8bd1",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
@@ -1346,11 +1346,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 3773,
+      "line": 3775,
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "ac34b1368b957d92cec0978b8bac448d1b74d74214330df792a0a60da95d759d",
+      "file_sha256": "de75bd80b61809ae46a86765c2a42d50a11885f6ac8703abb1fed53690fe84fc",
       "dependencies": {
         "scripts/lakehouse/feature_shards.py": "sha256:1d12a5016dd5c183c487c31758725af1c39dda78af91ca695cc663e3da639b8c",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7",
@@ -1359,7 +1359,7 @@
         "scripts/quality/ci_hooks.py": "sha256:26821626f35871d78624c6ee1efb3fd96426b5d69e9ae05305f3690e3bb37b99",
         "scripts/quality/core_commands.py": "sha256:efa5f4bbcad7c180a2934462fb39d6b59aa8c9b6968262e68e169110aadca458",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:6003a2eb3feca1828e7cbfe321431fb8c7a004f1a3e31f5f2644cf850d8f29e4",
+        "scripts/quality/pre_push.py": "sha256:a1a272836f7181a302a1b66398fb6cdf246c9e08a744357d979631107b5fb547",
         "scripts/quality/repo_checks.py": "sha256:4ef947669be1c2fd1369d45d6d9d993ce62c8fd0705b24197f4550e25e50cd5c",
         "scripts/quality/run_checks_e2e.py": "sha256:012582929c08e843cc4adc11f8ca9357073f577a36d9cb79886cc3cbd47a8bd1",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
@@ -1632,7 +1632,7 @@
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7",
         "scripts/quality/lint_sources.py": "sha256:e79ffb2d1fe4ba8ffab204c0adb5cbdf5aafd287e4e0c08f80b6bfb22cf1a32a",
         "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a",
-        "scripts/quality/pre_push.py": "sha256:6003a2eb3feca1828e7cbfe321431fb8c7a004f1a3e31f5f2644cf850d8f29e4"
+        "scripts/quality/pre_push.py": "sha256:a1a272836f7181a302a1b66398fb6cdf246c9e08a744357d979631107b5fb547"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
     }

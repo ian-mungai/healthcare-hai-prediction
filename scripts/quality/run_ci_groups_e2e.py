@@ -27,7 +27,9 @@ Push gate cases build small repositories with stand-ins for the commands: the pl
 names, the secret scan and the privacy scan of the files, the same scans of the commits the push sends and of its tag messages
 (real scanners on scratch repositories: a value that one commit adds and the next removes is found, also on a new branch with no merge base) and OSV
 over the range, and no step of the old gate, a failing step is named, a step that outlives its deadline fails visibly, and a missing base leaves out
-the checks that read a range. Pushes through Git, the shim and pre-commit in scratch repositories cover a new branch, a lightweight tag and an
+the checks that read a range. Under ``TMPDIR=.`` the secret scan's ``source_scan_`` copy of the tree is in the gate's ignored run folder, so a listing of
+the tree that another step takes while the scan runs does not hold it (three planted defects: the caller's ``TMPDIR`` kept, a folder in the tree, no
+folder). Pushes through Git, the shim and pre-commit in scratch repositories cover a new branch, a lightweight tag and an
 annotated tag in ``origin/main`` (recorded, its message scanned), an annotated tag and a force push at the checked-out commit (checked once), a ref
 that pre-commit does not dispatch for, several refs, deletions, a tag of a tree, an up-to-date push, a tracked change and a missing, disabled or
 changed shim; an inherited ``SKIP`` and the other pre-commit selection variables never reach the gate or a step. Planted defects (a heavy hook back in
@@ -5558,10 +5560,12 @@ def pre_push_repo(
     remote: bool = True,
     timeout: int | None = None,
     mutate: Callable[[str], str] | None = None,
+    stubs: dict[str, str] | None = None,
 ) -> Path:
     """A small repository with the real selector configuration, a copy of the push gate and stand-ins for the commands a push runs.
 
     One topic commit per path in ``changed`` follows the base commit; ``mutate`` rewrites the copy of ``scripts/quality/pre_push.py`` to plant a defect.
+    ``stubs`` maps a repository path to the text that replaces its default stand-in (or adds a file) before the base commit.
     """
     root = scratch / name
     suffix = 1
@@ -5588,6 +5592,8 @@ def pre_push_repo(
     (root / "scripts/quality/pre_push.py").write_text(mutate(source) if mutate else source)
     (root / ".pre-commit-config.yaml").write_text((ROOT / ".pre-commit-config.yaml").read_text())
     (root / "README.md").write_text("base\n")
+    for stub_path, text in (stubs or {}).items():
+        (root / stub_path).write_text(text)
     probe_git(root, "init", "--quiet", "--initial-branch", "main")
     probe_git(root, "add", "--all")
     probe_git(root, "-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "base")
@@ -5696,6 +5702,77 @@ def gate_scan_failure_case(scratch: Path) -> dict[str, Any]:
         "other_steps_ran": repo_checks == ["commit-range", "privacy-scan", "privacy-scan", "removed-names"],
     }
     return {"case": "pre_push_secret_scan_failure_is_reported", "passed": all(checks.values()), "checks": checks, "output": (out + error)[-300:]}
+
+
+# The secret scan of the tree in the form of scripts/quality/scan_secrets.py: a TemporaryDirectory named source_scan_* that holds a copy of the source.
+# It stays until the listing below has run (both wait at most 60 s), so the two steps of the gate overlap every time.
+SCRATCH_SCAN_PROGRAM = """import os, sys, tempfile, time
+from pathlib import Path
+sync = Path(os.environ['STUB_SYNC'])
+if sys.argv[1:]:
+    sys.exit(0)
+with tempfile.TemporaryDirectory(prefix='source_scan_') as directory:
+    copy = Path(directory) / 'source/scripts/copied.py'
+    copy.parent.mkdir(parents=True)
+    copy.write_text('')
+    (sync / 'scratch.tmp').write_text(str(Path(directory).resolve()))
+    os.replace(sync / 'scratch.tmp', sync / 'scratch')
+    deadline = time.monotonic() + 60
+    while not (sync / 'listed').exists():
+        if time.monotonic() > deadline:
+            sys.exit('stub scan: the listing did not run within 60 s')
+        time.sleep(0.05)
+"""
+# The removed-name check lists the Python files of the tree as scripts/quality/typecheck.py source_files does, once the scan's copy exists.
+SCRATCH_LISTING_PROGRAM = """import os, subprocess, sys, time
+from pathlib import Path
+sync = Path(os.environ['STUB_SYNC'])
+if sys.argv[1:2] != ['removed-names']:
+    sys.exit(0)
+deadline = time.monotonic() + 60
+while not (sync / 'scratch').exists():
+    if time.monotonic() > deadline:
+        sys.exit('stub listing: the scan made no scratch folder within 60 s')
+    time.sleep(0.05)
+command = ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.py']
+listed = subprocess.run(command, capture_output=True, text=True, check=True, timeout=60).stdout
+(sync / 'listing').write_text(listed)
+(sync / 'listed').write_text('')
+"""
+
+
+def gate_scratch_case(scratch: Path, mutate: Callable[[str], str] | None = None) -> dict[str, Any]:
+    """Under ``TMPDIR=.`` the secret scan's scratch copy of the tree is never in a listing of the tree that another step takes while the scan runs.
+
+    The scan puts its copy below the gate's run folder (data/ is ignored), so the listing skips it, and the copy is gone once the scan ends.
+    """
+    stubs = {
+        "scripts/quality/scan_secrets.py": SCRATCH_SCAN_PROGRAM,
+        "scripts/quality/repo_checks.py": SCRATCH_LISTING_PROGRAM,
+        ".gitignore": (ROOT / ".gitignore").read_text(),
+    }
+    root = pre_push_repo(scratch, "gate_scratch", "README.md", mutate=mutate, stubs=stubs)
+    sync = scratch / f"{root.name}_sync"
+    sync.mkdir()
+    code, out, error = pre_push(root, "run", extra={"TMPDIR": ".", "STUB_SYNC": str(sync)}, timeout=300)
+    made = Path((sync / "scratch").read_text()) if (sync / "scratch").is_file() else None
+    listed = (sync / "listing").read_text().split("\0") if (sync / "listing").is_file() else []
+    runs = sorted(path.resolve() for path in (root / "data/e2e/pre_push").glob("*") if path.is_dir())
+    checks = {
+        "exit": code == 0,
+        "listing_ran_while_the_copy_existed": made is not None and bool(listed),
+        "copy_in_the_gate_run_folder": made is not None and bool(runs) and made.is_relative_to(runs[-1]),
+        "listing_skips_the_copy": bool(listed) and not [name for name in listed if "source_scan_" in name],
+        "copy_removed": made is not None and not made.exists(),
+    }
+    return {
+        "case": "pre_push_tree_listing_skips_the_scan_scratch_copy",
+        "passed": all(checks.values()),
+        "checks": checks,
+        "copy": str(made.relative_to(root.resolve())) if made is not None and made.is_relative_to(root.resolve()) else str(made),
+        "listed_copies": [name for name in listed if "source_scan_" in name],
+        "output": (out + error)[-300:],
+    }
 
 
 def gate_no_range_case(scratch: Path) -> dict[str, Any]:
@@ -6424,6 +6501,7 @@ def run_ci_release_cases(scratch: Path) -> list[dict[str, Any]]:
 def pre_push_cases(work: Path, scratch: Path, gate_stage: bool = True) -> list[dict[str, Any]]:
     """The push gate plan and run (the two scans, the range checks and OSV, no step of the old gate), its deadlines, and the hook and tree cases."""
     results = [gate_plan_case(scratch), gate_run_case(scratch), gate_scan_failure_case(scratch), gate_no_range_case(scratch), gate_deadline_case(scratch)]
+    results.append(gate_scratch_case(scratch))
     results += pushed_scan_cases(scratch) + destination_cases(scratch) + run_ci_release_cases(scratch)
     results += [
         planted_case(
@@ -6452,6 +6530,19 @@ def pre_push_cases(work: Path, scratch: Path, gate_stage: bool = True) -> list[d
             scratch,
             mutate=source_edit('{"name": "privacy_scan", "kind": "repo_checks", "arguments": ["privacy-scan"], "env": {}},', ""),
         ),
+        planted_case(
+            "step_keeps_the_caller_tmpdir",
+            gate_scratch_case,
+            scratch,
+            mutate=source_edit('environment = {**step_environment(step), "TMPDIR": str(scratch)}', "environment = step_environment(step)"),
+        ),
+        planted_case(
+            "step_tmpdir_in_the_tree",
+            gate_scratch_case,
+            scratch,
+            mutate=source_edit('scratch = output / "tmp" / step["name"]', 'scratch = root / "tmp" / step["name"]'),
+        ),
+        planted_case("step_tmpdir_not_made", gate_scratch_case, scratch, mutate=source_edit("    scratch.mkdir(parents=True, exist_ok=True)\n", "")),
     ]
     if gate_stage:
         results += gate_stage_cases(scratch)

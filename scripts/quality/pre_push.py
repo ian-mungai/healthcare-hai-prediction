@@ -24,7 +24,9 @@ Hosted CI still runs every group. A Git call that the scope, the destination lis
 refuses the push and names the command: the gate fails closed.
 Every step has the deadline ``pre_push.timeout_seconds`` (the changed-file checks have twice ``pre_push.changed_file_seconds``) and fails visibly with
 its name when it expires. The run and every step start without the variables that change what pre-commit or the scans run (``EXECUTION_CONTROLS``,
-``SKIP`` included) and without the Git repository variables of the caller.
+``SKIP`` included) and without the Git repository variables of the caller. Each step's ``TMPDIR`` is its own folder ``tmp/<step>`` in the run folder
+(data/e2e/pre_push/<UTC>_<pid>, ignored by Git), whatever the caller's ``TMPDIR`` is: under ``TMPDIR=.`` the secret scan's copy of the tree would otherwise
+be in the tree, and a step that lists the files Git does not ignore while the scan runs would list the copy and fail to read it once the scan removes it.
 
 The checks read the working tree, so ``run`` refuses a head that is not the checked-out commit and tracked files that differ from it (staged or unstaged).
 The hook form, ``run --hook``, is the gate of every push. ``install-shim`` registers it as a Git config hook (Git 2.54 or newer; Git starts it before the
@@ -305,7 +307,10 @@ def step_environment(step: dict[str, Any]) -> dict[str, str]:
 
 
 def run_step(root: Path, output: Path, step: dict[str, Any]) -> dict[str, Any]:
-    environment = step_environment(step)
+    # Temporary files go below the run folder in the ignored data/: under TMPDIR=. a scan's copy of the tree would be in the listings of the other steps.
+    scratch = output / "tmp" / step["name"]
+    scratch.mkdir(parents=True, exist_ok=True)
+    environment = {**step_environment(step), "TMPDIR": str(scratch)}
     sys.stdout.write(f"pre-push: start {step['name']} (deadline {step['timeout_seconds']} s)\n")
     sys.stdout.flush()
     started = time.monotonic()

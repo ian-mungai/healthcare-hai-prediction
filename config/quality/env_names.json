@@ -100,6 +100,7 @@
     "STUB_PLAN_FRACTION": {"category": "test", "reason": "Set and read only by the stand-in dispatcher of scripts/quality/run_worker_deadline_e2e.py"},
     "STUB_PYTHON_LINT": {"category": "test", "reason": "Set and read only by the stand-in dispatcher of scripts/quality/run_worker_deadline_e2e.py"},
     "STUB_SLEEP": {"category": "test", "reason": "Set and read only by the stand-ins of scripts/quality/run_ci_groups_e2e.py"},
+    "STUB_SYNC": {"category": "test", "reason": "Set and read only by the stand-ins of scripts/quality/run_ci_groups_e2e.py"},
     "SYNTHETIC_RENDER_EXIT": {"category": "test", "reason": "Set and read only by the jobs preparation wrapper E2E (scripts/infrastructure/run_jobs_preparation_e2e.py)"},
     "AIRFLOW__API_AUTH__JWT_SECRET": {"category": "container", "reason": "Set by the Airflow service."},
     "AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION": {"category": "container", "reason": "Set to false on the Airflow services and by the real-image rig."},
