@@ -1946,7 +1946,8 @@ def case_phase_not_in_layer(case: Case) -> None:
 
 
 GOLD_OTHER = "gold_5e6f7a8b"  # a second gold run of the same layer and namespace
-LEASE_WAIT = 0.6  # the bounded wait of the lease in the cases, in seconds
+LEASE_WAIT = 1.0  # about how long a case's lease wait lasts: the task deadline is this much plus the reserve from now (whole seconds, so +-0.5 s)
+LEASE_RESERVE = 5.0  # the wait reserve of the cases: the publish phase still has this long before its task deadline when the wait ends
 HELD_FIELDS = {"layer": "gold", "token": "f" * 32}
 
 
@@ -1965,8 +1966,14 @@ def plant_lease(name: str, run: str, expires_at: float) -> None:
     LOCKS[0].put_object(Key=lease_key(name), Body=json.dumps(document).encode())
 
 
-def short_lease_wait() -> Any:
-    return mock.patch.object(layer_run, "PUBLISH_LEASE_WAIT_SECONDS", LEASE_WAIT, create=True)
+@contextlib.contextmanager
+def short_lease_wait() -> Iterator[None]:
+    """A task deadline close enough that the lease wait, which is what is left of it less the reserve, lasts about ``LEASE_WAIT`` seconds."""
+    with (
+        mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+        mock.patch.dict(os.environ, launch_deadline(LEASE_WAIT + LEASE_RESERVE)),
+    ):
+        yield
 
 
 def gold_up_to_publish(case: Case, label: str = "w", run: str = GOLD_RUN) -> None:
@@ -1990,7 +1997,7 @@ def case_lease_a_second_run_of_the_layer_waits_then_fails_by_name(case: Case) ->
     require(code != 0 and "step publish" in case.err, case.err)
     expiry = (lease_document("gold") or {}).get("expires_utc", "?")
     require(GOLD_RUN in case.err and expiry in case.err, f"the failure names the holder and its expiry: {case.err}")
-    require(LEASE_WAIT <= waited < LEASE_WAIT + 10, f"the run waited the bounded time and no longer: {waited:.2f} s")
+    require(LEASE_WAIT - 0.6 <= waited < LEASE_WAIT + 10, f"the run waited the bounded time and no longer: {waited:.2f} s")
     require(steps_of(GOLD_OTHER) == [], f"no publish step of the waiting run started: {PUBLISH_CALLS}")
     require((lease_document("gold") or {}).get("run_id") == GOLD_RUN, "the holder's lease is untouched")
 
@@ -2000,7 +2007,7 @@ def case_lease_wait_ends_at_the_task_deadline(case: Case) -> None:
     gold_up_to_publish(case, "b", GOLD_OTHER)
     plant_lease("gold", GOLD_RUN, time.time() + 3600)
     started = time.monotonic()
-    with mock.patch.dict(os.environ, launch_deadline(3)), mock.patch.object(layer_run, "PUBLISH_LEASE_WAIT_SECONDS", 60.0, create=True):
+    with mock.patch.dict(os.environ, launch_deadline(3)):
         code = case.phase("gold", "publish", label="b", run=GOLD_OTHER)
     waited = time.monotonic() - started
     require(code != 0 and GOLD_RUN in case.err and "waited" in case.err, f"the wait ends at the task deadline and names the holder: {case.err}")
@@ -2015,7 +2022,7 @@ def case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline(case
     deadline = time.time() + 1000
     held: list[dict[str, Any] | None] = []
     AFTER_STEP[(GOLD_RUN, "candidates")] = lambda: held.append(lease_document("gold"))
-    with mock.patch.dict(os.environ, launch_deadline(1000)), short_lease_wait():
+    with mock.patch.dict(os.environ, launch_deadline(1000)):
         require(case.phase("gold", "publish") == 0, case.err)
     lease = held[0] or {}
     margin = layer_run.STEP_GRACE_SECONDS + getattr(layer_run, "LEASE_STOP_MARGIN_SECONDS", 0)
@@ -2026,40 +2033,58 @@ def case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline(case
     require(len(takeover) >= 1, f"the takeover replaced the lease at the version read: {LOCKS[0].calls}")
 
 
+class OrderedLeaseS3(FakeS3):
+    """The bucket as one run's client sees it, in a forced order: both runs read the expired lease before either replaces it (``both_read``), and every
+    later read and the takeover write of run B wait until run A's takeover write has ended (``a_took_over``)."""
+
+    def __init__(self, who: str, both_read: threading.Barrier, a_took_over: threading.Event) -> None:
+        self.who, self.both_read, self.a_took_over, self.reads = who, both_read, a_took_over, 0
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self.reads += 1
+        if self.who == "b" and self.reads > 1:
+            self.a_took_over.wait(10)
+        found = super().get_object(Bucket, Key)
+        if self.reads == 1:
+            self.both_read.wait()
+        return found
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes | str, IfNoneMatch: str = "", **conditions: str) -> dict[str, Any]:
+        takeover = "IfMatch" in conditions and b'"expires_at": 0' not in (Body.encode() if isinstance(Body, str) else Body)
+        if self.who == "b" and takeover:
+            self.a_took_over.wait(10)
+        try:
+            return super().put_object(Bucket, Key, Body, IfNoneMatch, **conditions)
+        finally:
+            if self.who == "a" and takeover:
+                self.a_took_over.set()
+
+
 def case_lease_two_runs_that_read_one_expired_lease_one_wins(case: Case) -> None:
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case, "a", GOLD_RUN)
     gold_up_to_publish(case, "b", GOLD_OTHER)
     plant_lease("gold", "gold_deadbeef", time.time() - 1)
-    both_read = threading.Barrier(2, timeout=10)
-    reads = [0]
-    original = LOCKS[0].get_object
-
-    def get_object(**kwargs: Any) -> dict[str, Any]:
-        found = original(**kwargs)
-        reads[0] += 1
-        if reads[0] <= 2:
-            both_read.wait()  # both runs hold the same expired version before either replaces it
-        return found
-
+    both_read, a_took_over = threading.Barrier(2, timeout=10), threading.Event()
     outcomes: dict[str, str] = {}
 
     def take(label: str, run: str) -> None:
         job = Job("gold", run, "real", case.work("gold", label) / "code", code_run=CODE_RUN)
         try:
-            with layer_run.publish_lease(job, BUCKET, FakeS3()):
+            with layer_run.publish_lease(job, BUCKET, OrderedLeaseS3(label, both_read, a_took_over)):
                 outcomes[run] = "won"
                 time.sleep(LEASE_WAIT * 3)
         except StepError as error:
             outcomes[run] = f"refused: {error}"
 
-    with short_lease_wait(), mock.patch.object(LOCKS[0], "get_object", get_object):
+    with short_lease_wait():
         threads = [threading.Thread(target=take, args=item) for item in (("a", GOLD_RUN), ("b", GOLD_OTHER))]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(30)
-    require(sorted(value == "won" for value in outcomes.values()) == [False, True], f"exactly one run holds the lease: {outcomes}")
+    require(a_took_over.is_set(), "run A replaced the expired lease")
+    require(outcomes.get(GOLD_RUN) == "won" and outcomes.get(GOLD_OTHER, "").startswith("refused"), f"exactly one run holds the lease: {outcomes}")
 
 
 def case_lease_is_released_after_success_and_after_a_failing_step(case: Case) -> None:
@@ -2162,6 +2187,67 @@ def case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit(case:
     require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) == 0, case.err)
     gold_rows = [row["run_id"] for row in model("publish_runs.json", []) if row["layer"] == "gold"]
     require(gold_rows == [GOLD_RUN, GOLD_OTHER], f"the ledger names the runs in commit order: {gold_rows}")
+
+
+def set_publish_arguments(case: Case, name: str) -> list[str]:
+    """The arguments of the publish phase of one model set run, as ``Case.set_phase`` gives them."""
+    work = case.work("features", name)
+    return [
+        "publish",
+        *("--layer", "features", "--run", SET_RUNS[name], "--work", str(work), "--code-sha256", case.digest, "--code-run-id", CODE_RUN, "--bucket", BUCKET),
+        *("--feature-set", name, "--input-run", BASE_RUN),
+    ]
+
+
+@contextlib.contextmanager
+def no_task_alarm(job: Job) -> Iterator[None]:
+    """The task deadline without its alarm: a signal handler can be set only in the main thread, and these publishes run in threads."""
+    yield
+
+
+def case_lease_three_model_sets_contend_and_publish_in_turn(case: Case) -> None:
+    """Up to three model sets of the features layer publish at once and share the features lease (one namespace, one publish_runs ledger): each waits for
+    the others' publishes and all three commit, one after another, none failing for its wait."""
+    names = ["m1", "m2", "m3"]
+    sets_up_to(case, names)
+    for name in names:
+        BEFORE_ROW[SET_RUNS[name]] = functools.partial(time.sleep, 0.5)  # a publish that holds the lease for a while
+    codes: dict[str, int] = {}
+
+    def publish(name: str) -> None:
+        try:
+            codes[name] = layer_run.main(set_publish_arguments(case, name))
+        except SystemExit as stop:
+            codes[name] = int(stop.code or 0)
+
+    real_write, guard = layer_run.write_bucket_file, threading.Lock()
+
+    def write_one_at_a_time(bucket: str) -> None:
+        with guard:  # its temporary name holds the process ID, which the threads of one process share; each real task is its own process
+            real_write(bucket)
+
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(layer_run, "task_deadline", no_task_alarm),
+        mock.patch.object(layer_run, "LEASE_POLL_SECONDS", 0.05, create=True),
+        mock.patch.object(layer_run, "write_bucket_file", write_one_at_a_time),
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        threads = [threading.Thread(target=publish, args=(name,)) for name in names]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(120)
+    case.err += err.getvalue()
+    require(codes == dict.fromkeys(names, 0), f"every set published, none failed for its wait: {codes} {err.getvalue()[-600:]}")
+    require(sorted(committed_sets()) == sorted(SET_RUNS[name] for name in names), committed_sets())
+    order = [run for run, _ in PUBLISH_CALLS if run in {SET_RUNS[name] for name in names}]
+    blocks = [run for index, run in enumerate(order) if index == 0 or order[index - 1] != run]
+    require(len(blocks) == 3 and len(set(blocks)) == 3, f"each set ran its publish steps in one turn, never between another's: {blocks}")
+    refused = [key for kind, key, conditions in LOCKS[0].calls if kind == "put" and conditions.get("IfNoneMatch") == "*"]
+    require(len(refused) > 3, f"the sets contended for the one features lease: {len(refused)} attempts to create it")
+    require("publish lease is held" not in err.getvalue(), err.getvalue())
 
 
 HOLDER_SCRIPT = """
@@ -2341,6 +2427,7 @@ CASES: dict[str, Callable[[Case], None]] = {
         case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline
     ),
     "publish lease: the wait for a held lease ends at the task deadline": case_lease_wait_ends_at_the_task_deadline,
+    "publish lease: three model sets contend for the features lease and publish in turn": case_lease_three_model_sets_contend_and_publish_in_turn,
     "publish lease: of two runs that read one expired lease, exactly one wins": case_lease_two_runs_that_read_one_expired_lease_one_wins,
     "publish lease: released after a passing publish and after a failing step": case_lease_is_released_after_success_and_after_a_failing_step,
     "publish lease: a failed release hides no result": case_lease_a_failed_release_hides_no_result,
