@@ -172,10 +172,11 @@ def synthetic_cases() -> dict[str, dict[str, Any]]:
             for table, sql in SYNTHETIC_TABLES.items():
                 build.execute(f"create table {ident(SYNTHETIC_SCHEMA)}.{ident(table)} as {sql[side]}")
             build.close()
-        builds = [duckdb.connect(str(path), read_only=True) for path in paths]
-        for build in builds:
-            build.execute(f"set schema = '{ident(SYNTHETIC_SCHEMA)}'")
+        builds: list[Any] = []
         try:
+            for path in paths:
+                builds.append(duckdb.connect(str(path), read_only=True))
+                builds[-1].execute(f"set schema = '{ident(SYNTHETIC_SCHEMA)}'")
             for table, (_, _, expected) in SYNTHETIC_TABLES.items():
                 try:
                     reported = differing_tables(builds[0], builds[1], [table])
