@@ -24,10 +24,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -74,6 +75,8 @@ SNAPSHOTS = "SELECT snapshot_id, parent_id, operation, committed_at FROM {table}
 METADATA_LOG = "SELECT file FROM {table}.metadata_log_entries ORDER BY timestamp DESC LIMIT 1"
 ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
+CREATE_BRANCH_AT = "ALTER TABLE {table} CREATE BRANCH {branch} AS OF VERSION {snapshot}"
+PRIVATE_SUFFIX = re.compile(r"_[0-9a-f]{16}")
 DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
 FAST_FORWARD = "CALL {catalog}.system.fast_forward('{namespace}.{name}', 'main', '{branch}')"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
@@ -103,14 +106,20 @@ class InjectedFault(Exception):
 
 @dataclass
 class Faults:
-    """Interruption points for the end-to-end cases. The command line never builds one; only a case passes it to a step."""
+    """Interruption points for the end-to-end cases. The command line never builds one; only a case passes it to a step.
+
+    ``actions`` lets a case act at a point (for example write to the catalog as another writer would) before the step goes on or the point raises."""
 
     points: frozenset[str] = frozenset()
     hits: list[str] = field(default_factory=list)
+    actions: Mapping[str, Callable[[], None]] = field(default_factory=dict)
 
     def hit(self, point: str) -> None:
-        """Raise at a named point when a case asked for it."""
+        """Run the case's action at a named point, then raise there when the case asked for it."""
         self.hits.append(point)
+        action = self.actions.get(point)
+        if action is not None:
+            action()
         if point in self.points:
             raise InjectedFault(point)
 
@@ -929,6 +938,31 @@ def run_record(ctx: Context, manifest_sha: str, backup: Mapping[str, Any], snaps
     }
 
 
+def private_branches(ctx: Context, name: str) -> list[str]:
+    """The commit's private branches of a table: the run's branch name, an underscore and 16 hex digits."""
+    return sorted(ref for ref in table_refs(ctx, name) if ref.startswith(ctx.branch) and PRIVATE_SUFFIX.fullmatch(ref[len(ctx.branch) :]))
+
+
+def fast_forward_to(ctx: Context, name: str, candidate: int) -> None:
+    """Move ``main`` of a table to exactly the candidate snapshot ID.
+
+    ``fast_forward`` moves main to a branch's head at the time of the call, so the target is a private branch made at the candidate's snapshot ID with a
+    random name that no other writer knows; a later move of the run's branch cannot reach main. Iceberg checks that main is an ancestor of the target and
+    commits by swapping the table's metadata, so another writer's commit to main makes the call fail instead of being replaced. The private branch is dropped
+    on every path after its creation.
+    """
+    fq = ctx.fq(name)
+    private = ident(f"{ctx.branch}_{secrets.token_hex(8)}")
+    ctx.sql(CREATE_BRANCH_AT, table=fq, branch=private, snapshot=str(int(candidate)))
+    try:
+        ctx.faults.hit(f"commit:after_private_branch:{name}")
+        if table_refs(ctx, name).get(private) != candidate:
+            raise PublishError(f"{name}: the private branch is not at the reconciled candidate")
+        ctx.sql(FAST_FORWARD, name=name, branch=private)
+    finally:
+        ctx.sql(DROP_BRANCH, table=fq, branch=private)
+
+
 def commit_publish(ctx: Context) -> dict[str, Any]:
     """Fast-forward every table to its reconciled candidate and write the ``publish_runs`` row last.
 
@@ -936,6 +970,8 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     neither the recorded base nor the candidate stops the commit before any table moves. A rerun that finds the run's row checks the row's mode,
     sealed digest, export manifest digest, backup name and digest and snapshot set against the run's records, then restores a missing ``commit.json``.
     A run that is not yet committed stops before any table moves when its candidates or reconcile record has another fingerprint version than this code.
+    Each table moves through ``fast_forward_to``, so main lands only on the reconciled candidate, and the private branch that a killed commit left is
+    dropped with the run's branch.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -986,14 +1022,15 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
             raise PublishError(f"{name}: the branch head is not the reconciled candidate")
     for name, candidate in snapshot_set.items():
         if heads[name] != candidate:
-            ctx.sql(FAST_FORWARD, name=name, branch=ctx.branch)
+            ctx.faults.hit(f"commit:before_ff:{name}")
+            fast_forward_to(ctx, name, candidate)
         ctx.faults.hit(f"commit:after_ff:{name}")
     for name, candidate in snapshot_set.items():
         if main_head(ctx, name) != candidate:
             raise PublishError(f"{name}: main is not at the reconciled candidate after the fast-forward")
     for name in snapshot_set:
-        if ctx.branch in table_refs(ctx, name):
-            ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=ctx.branch)
+        for branch in ([ctx.branch] if ctx.branch in table_refs(ctx, name) else []) + private_branches(ctx, name):
+            ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=branch)
     ctx.faults.hit("commit:before_publish_runs")
     ensure_runs_table(ctx)
     row = run_record(ctx, manifest_sha, backup, snapshot_set)

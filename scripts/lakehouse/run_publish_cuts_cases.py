@@ -198,7 +198,14 @@ class FakeSpark:
         if text.startswith("ALTER TABLE") and " CREATE BRANCH " in text:
             parts = text.split()
             table = self.tables[parts[2].rsplit(".", 1)[-1]]
-            table.refs[parts[5]] = table.refs["main"] if "main" in table.refs else self.snapshot(table, ())
+            if " AS OF VERSION " in text:
+                table.refs[parts[5]] = int(parts[-1])
+            else:
+                table.refs[parts[5]] = table.refs["main"] if "main" in table.refs else self.snapshot(table, ())
+            return Result([])
+        if text.startswith("ALTER TABLE") and " DROP BRANCH IF EXISTS " in text:
+            parts = text.split()
+            self.tables[parts[2].rsplit(".", 1)[-1]].refs.pop(parts[-1], None)
             return Result([])
         if text.startswith("MERGE INTO"):
             parts = text.split()

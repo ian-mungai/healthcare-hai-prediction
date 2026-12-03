@@ -752,6 +752,123 @@ def main_moved_refused(h: Harness) -> Check:
     }
 
 
+def private_refs(ctx: Context) -> dict[str, list[str]]:
+    """The refs of each table whose name starts with the run's branch name and an underscore: the commit's private branches."""
+    return {n: sorted(ref for ref in publish.table_refs(ctx, n) if ref.startswith(ctx.branch + "_")) for n in ctx.plan.tables}
+
+
+def candidate_set(ctx: Context) -> dict[str, int]:
+    tables = publish.read_record(ctx.path("candidates.json"))[0]["tables"]
+    return {n: int(tables[n]["candidate_snapshot_id"]) for n in tables}
+
+
+def branch_moved_before_ff(h: Harness) -> Check:
+    """The run's branch moves after the commit's checks and before the fast-forward of one table; main still lands on the reconciled candidate."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="branch_moved")
+    want = expected_content(ctx)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    moved: dict[str, int] = {}
+
+    def move_branch() -> None:
+        q(spark, UPDATE_AMOUNT_Q, table=ctx.fq("fct_visit"), branch=ctx.branch)
+        moved["fct_visit"] = publish.table_refs(ctx, "fct_visit")[ctx.branch]
+
+    ctx = replace(ctx, faults=Faults(actions={"commit:before_ff:fct_visit": move_branch}))
+    error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
+    checks["the other writer moved the run's branch after the checks"] = moved.get("fct_visit") not in (None, candidates["fct_visit"])
+    checks["the commit completes"] = error == ""
+    checks["main of the moved table is not at the moved head"] = mains(ctx)["fct_visit"] != moved.get("fct_visit")
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    view = reader_view(ctx)
+    checks["the run's publish_runs row names the candidate set with the export's content"] = (
+        view.get("run_id") == run_id(2) and view.get("set") == candidates and view.get("content") == want
+    )
+    checks["no private branch is left"] = not any(private_refs(ctx).values())
+    return checks
+
+
+def main_moved_before_ff(h: Harness) -> Check:
+    """Another writer commits to main of one table after the commit's checks and before its fast-forward; the fast-forward fails and main keeps that commit."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="main_moved_ff")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    view_before = reader_view(ctx)
+    other: dict[str, int] = {}
+
+    def other_commit() -> None:
+        q(spark, INSERT_SITE_Q, table=ctx.fq("dim_site"))
+        head = publish.main_head(ctx, "dim_site")
+        if head is not None:
+            other["dim_site"] = head
+
+    ctx = replace(ctx, faults=Faults(actions={"commit:before_ff:dim_site": other_commit}))
+    error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
+    checks["the other writer committed to main after the checks"] = other.get("dim_site") not in (None, view_before["set"]["dim_site"])
+    checks["the fast-forward fails because main is no longer an ancestor of the candidate"] = "not an ancestor" in error
+    checks["main of the table keeps the other writer's commit"] = publish.main_head(ctx, "dim_site") == other.get("dim_site")
+    checks["publish_runs still names the first run"] = reader_view(ctx) == view_before
+    checks["no private branch is left"] = not any(private_refs(ctx).values())
+    return checks
+
+
+def private_branch_cleanup(h: Harness) -> Check:
+    """The commit's private branches: present only between their creation and the fast-forward, gone after a success, a failure there, a rerun and a
+    killed process that left one."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    ctx = h.context(2, 2, work="private_success")
+    run_steps(ctx)
+    checks["after a success: no private branch is left"] = not any(private_refs(ctx).values())
+    checks["after a success: the reader gets the second run"] = (reader_view(ctx) or {}).get("run_id") == run_id(2)
+
+    spark = h.restore("r1")
+    point = "commit:after_private_branch:dim_site"
+    seen: dict[str, int] = {}
+    ctx = h.context(2, 2, work="private_fault")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+
+    def record_private() -> None:
+        seen.update({ref: head for ref, head in publish.table_refs(ctx, "dim_site").items() if ref.startswith(ctx.branch + "_")})
+
+    ctx = replace(ctx, faults=Faults(frozenset({point}), actions={point: record_private}))
+    raised = False
+    try:
+        step(ctx, "commit")
+    except InjectedFault:
+        raised = True
+    checks["the failure between the private branch and the fast-forward fired"] = raised
+    checks["at that point the table had one private branch, at the candidate"] = list(seen.values()) == [candidates["dim_site"]]
+    checks["after the failure: no private branch is left"] = not any(private_refs(ctx).values())
+    checks["after the failure: the reader still gets the first run"] = (reader_view(ctx) or {}).get("run_id") == run_id(1)
+    resume = replace(ctx, spark=spark, faults=Faults())
+    done = step(resume, "commit")
+    checks["the rerun commits the candidate set"] = done.get("already_committed") is False and mains(resume) == candidates
+    checks["after the rerun: no private branch is left"] = not any(private_refs(resume).values())
+    again = step(resume, "commit")
+    checks["a second rerun reports the run as committed and leaves no private branch"] = again.get("already_committed") is True and not any(
+        private_refs(resume).values()
+    )
+
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="private_killed")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    left = f"{ctx.branch}_{'0' * 16}"
+    q(spark, "ALTER TABLE {table} CREATE BRANCH {branch} AS OF VERSION {snapshot}", table=ctx.fq("dim_site"), branch=left, snapshot=candidates["dim_site"])
+    checks["a killed process's private branch is in place before the rerun"] = private_refs(ctx)["dim_site"] == [left]
+    step(ctx, "commit")
+    checks["the rerun commits and drops the private branch a killed process left"] = mains(ctx) == candidates and not any(private_refs(ctx).values())
+    return checks
+
+
 def export_and_consumer(h: Harness) -> Check:
     """A changed export file, a consumer result for another digest or a missing export writes nothing to the catalog."""
     checks = h.begin()
@@ -1557,6 +1674,9 @@ CASES: dict[str, Case] = {
     "retry_no_double_commit": retry_no_double_commit,
     "tamper_and_order": tamper_and_order,
     "main_moved_refused": main_moved_refused,
+    "branch_moved_before_ff": branch_moved_before_ff,
+    "main_moved_before_ff": main_moved_before_ff,
+    "private_branch_cleanup": private_branch_cleanup,
     "export_and_consumer": export_and_consumer,
     "rejected_result_commit": rejected_result_commit,
     "namespace_guard": namespace_guard,
