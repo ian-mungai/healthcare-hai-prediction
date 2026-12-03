@@ -1035,13 +1035,9 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
 
 
 def branches_left(ctx: Context, snapshot_set: Mapping[str, int]) -> dict[str, int]:
-    """The head of each table's run branch that is still present, by table: what a committed run left."""
-    left: dict[str, int] = {}
-    for name in snapshot_set:
-        ref = table_metadata(ctx, name)[1].ref(ctx.branch)
-        if ref is not None:
-            left[name] = int(ref.snapshotId())
-    return left
+    """The head of each table's run branch that is still present, by table: what a committed run left. It reads the refs only and changes none."""
+    heads = {name: table_refs(ctx, name).get(ctx.branch) for name in snapshot_set}
+    return {name: head for name, head in heads.items() if head is not None}
 
 
 def commit_publish(ctx: Context) -> dict[str, Any]:
