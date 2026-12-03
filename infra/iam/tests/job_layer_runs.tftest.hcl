@@ -245,3 +245,39 @@ run "each_layer_writer_reaches_only_its_own_objects" {
     error_message = "The combined upload, dbt copy and claim grants of each layer writer name only its own run folder (silver and gold), its own dbt prefix, the features claim objects and, for gold, the three fixed dbt keys: no wildcard reaches another layer's objects."
   }
 }
+
+run "each_layer_holds_only_its_own_publish_lease" {
+  command = plan
+
+  variables {
+    job_writer_layers_prepared = true
+    job_layer_runs_prepared    = true
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role_policy.job_writer_layer_lease)) == toset(["silver", "gold", "features"]) &&
+      alltrue([for layer in ["silver", "gold", "features"] : (
+        aws_iam_role_policy.job_writer_layer_lease[layer].role == aws_iam_role.job_write_layer_task[layer].name &&
+        length(jsondecode(aws_iam_role_policy.job_writer_layer_lease[layer].policy).Statement) == 1 &&
+        jsondecode(aws_iam_role_policy.job_writer_layer_lease[layer].policy).Statement[0].Effect == "Allow" &&
+        jsondecode(aws_iam_role_policy.job_writer_layer_lease[layer].policy).Statement[0].Action == ["s3:GetObject", "s3:PutObject"] &&
+        jsondecode(aws_iam_role_policy.job_writer_layer_lease[layer].policy).Statement[0].Resource == ["arn:aws:s3:::example-project-ci-bucket/lakehouse/publish_locks/${layer}.json"]
+      )])
+    )
+    error_message = "Each layer writer reads and conditionally writes only the publish lease object of its own real namespace, lakehouse/publish_locks/<layer>.json: no other layer's lease, no E2E namespace's lease and no wildcard."
+  }
+}
+
+run "publish_lease_grants_default_off" {
+  command = plan
+
+  variables {
+    job_writer_layers_prepared = true
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.job_writer_layer_lease) == 0
+    error_message = "The publish lease grant belongs to the layer runs and is off until they are prepared."
+  }
+}

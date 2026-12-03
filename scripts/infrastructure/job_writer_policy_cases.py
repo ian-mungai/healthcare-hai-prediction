@@ -46,6 +46,10 @@ def cases() -> list[Case]:
             add(f"writer excludes {namespace} {action}", "writer", action, resource, False)
         for action in ("s3:ListBucket", "s3:ListBucketVersions"):
             add(f"writer excludes list {namespace} {action}", "writer", action, BUCKET, False, {"s3:prefix": (f"lakehouse/{namespace}/",)})
+    # A fixture publish holds a lease only in a local warehouse (scripts/lakehouse/layer_run.py publish_lease), so the test writer reaches no lease object.
+    for namespace in (*TEST_NAMESPACES, "silver", "gold", "features"):
+        for action in ("s3:GetObject", "s3:PutObject"):
+            add(f"writer reaches no publish lease {namespace} {action}", "writer", action, f"{BUCKET}/lakehouse/publish_locks/{namespace}.json", False)
     for actor in ("writer",):
         for action in ("s3:ListBucket", "s3:ListBucketVersions"):
             for prefix in ("", "lakehouse/", "lakehouse/gold", "lakehouse/gold_e2e_other/", "cms/other/", "cms/hospitals"):

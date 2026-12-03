@@ -1329,6 +1329,7 @@
     "infra/iam/owner_policies/job_writer_glue_mirror.json",
     "infra/iam/owner_policies/job_writer_layer_dbt.json",
     "infra/iam/owner_policies/job_writer_layer_input.json",
+    "infra/iam/owner_policies/job_writer_layer_lease.json",
     "infra/iam/owner_policies/job_writer_layer_storage.json",
     "infra/iam/owner_policies/job_writer_layer_upload.json",
     "infra/iam/owner_policies/mlflow_artifacts.json",

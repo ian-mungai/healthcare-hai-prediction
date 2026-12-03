@@ -30,12 +30,15 @@ BACKUP_FOLDERS = {"silver": "lakehouse/silver/catalog_backups/", "gold": "lakeho
 COMMITTED_KEY = "catalog_committed_20261117T120000Z-aaaaaaaa.json"
 LARGEST_BUCKET = f"arn:aws:s3:::{LARGEST_BUCKET_NAME}"
 MANAGED_PREFIX = "storage_bronze_"
-EXTRAS = ("layer_input", "layer_upload", "layer_state", "layer_feast", "layer_activation")
+EXTRAS = ("layer_input", "layer_upload", "layer_state", "layer_feast", "layer_activation", "layer_lease")
 PRODUCTION_PREFIX = "promote/production/"
 LEASE_PREFIX = "promote/models/"
 RUN_RECORDS = ("online_hold.json", "online_release.json", "feast_materialize.json")  # what the release phase reads of a features run (feast_sets)
 READBACK_RECORDS = ("feast_apply.json",)  # what the Feast phase reads back of its own run on a retry: a read and no list
 RUN_RECORD_PREFIX = "lakehouse/layer_runs/features/"
+# The publish lease object of each layer's publish target (scripts/lakehouse/layer_run.py publish_lease): the real namespace of its publish contract.
+PUBLISH_LOCKS = "lakehouse/publish_locks/"
+LEASE_NAMES = {"silver": "silver", "gold": "gold", "features": "features"}
 POLICIES = (
     "job_writer_layer_storage",
     "job_writer_execution",
@@ -48,6 +51,7 @@ POLICIES = (
     "job_writer_layer_state",
     "job_writer_features_feast",
     "job_writer_features_activation",
+    "job_writer_layer_lease",
 )
 
 
@@ -240,6 +244,24 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
             add(f"{layer} features run list excludes {other}", layer, "s3:ListBucket", BUCKET, False, {"s3:prefix": (f"{RUN_RECORD_PREFIX}run/{other}",)})
         for prefix in (RUN_RECORD_PREFIX, f"{RUN_RECORD_PREFIX}run/", "lakehouse/layer_runs/", "lakehouse/layer_runs/features"):
             add(f"{layer} features run folders are not listed {prefix}", layer, "s3:ListBucket", BUCKET, False, {"s3:prefix": (prefix,)})
+        # The publish phase holds the lease of its own target only: it reads and conditionally writes that one object, and reaches no other layer's lease,
+        # no E2E namespace's lease and no other key under the lease prefix.
+        for target in (*LEASE_NAMES.values(), *TEST_NAMESPACES, "bronze", "other"):
+            key = f"{BUCKET}/{PUBLISH_LOCKS}{target}.json"
+            for action in ("s3:GetObject", "s3:PutObject"):
+                add(f"{layer} publish lease {target} {action}", layer, action, key, LEASE_NAMES.get(layer) == target)
+            for action in ("s3:DeleteObject", "s3:GetObjectVersion", "s3:PutObjectAcl", "s3:DeleteObjectVersion"):
+                add(f"{layer} publish lease excludes {target} {action}", layer, action, key, False)
+            add(f"{layer} publish lease other bucket {target}", layer, "s3:PutObject", f"{OTHER_BUCKET}/{PUBLISH_LOCKS}{target}.json", False)
+        for lookalike in (
+            f"{PUBLISH_LOCKS}{layer}.json.old",
+            f"{PUBLISH_LOCKS}{layer}/other.json",
+            f"{PUBLISH_LOCKS}{layer}_other.json",
+            f"lakehouse/publish_locksx/{layer}.json",
+        ):
+            add(f"{layer} publish lease lookalike {lookalike}", layer, "s3:PutObject", f"{BUCKET}/{lookalike}", False)
+        for prefix in (PUBLISH_LOCKS, f"{PUBLISH_LOCKS}{layer}"):
+            add(f"{layer} publish leases are not listed {prefix}", layer, "s3:ListBucket", BUCKET, False, {"s3:prefix": (prefix,)})
         add(f"{layer} redis password read", layer, "ssm:GetParameter", REDIS_PARAMETER, layer == "features")
         for action in ("ssm:GetParameters", "ssm:GetParametersByPath", "ssm:PutParameter", "ssm:DeleteParameter"):
             add(f"{layer} redis password excludes {action}", layer, action, REDIS_PARAMETER, False)
@@ -422,6 +444,10 @@ def render_documents(root: Path, base: dict[str, dict[str, Any]], bucket: str, c
     documents["layer_feast_features"] = load(directory / "job_writer_features_feast.json", feast)
     activation = {"BUCKET_ARN": bucket, "RUN_OBJECT_ARNS": json.dumps([f"{bucket}/lakehouse/layer_runs/features/*"])}
     documents["layer_activation_features"] = load(directory / "job_writer_features_activation.json", activation)
+    for layer, name in LEASE_NAMES.items():
+        documents[f"layer_lease_{layer}"] = load(
+            directory / "job_writer_layer_lease.json", {"LEASE_OBJECT_ARNS": json.dumps([f"{bucket}/{PUBLISH_LOCKS}{name}.json"])}
+        )
     parameters = [PARAMETER + f"aws_polaris_{layer}_{suffix}" for layer in LAYERS for suffix in ("client_id", "client_secret")]
     documents["job_writer_execution"] = load(directory / "job_writer_execution.json", {"WRITER_PARAMETER_ARNS": json.dumps(parameters)})
     return documents
@@ -469,6 +495,12 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
                 )
             ]
             variants.append(("versions_without_features_base", "Condition", {"StringLike": {"s3:prefix": ["lakehouse/gold/*"]}}))
+        if name.startswith("layer_lease_"):
+            variants += [
+                ("every_layer_lease", "Resource", [f"{BUCKET}/{PUBLISH_LOCKS}*"]),
+                ("also_e2e_lease", "Resource", [*statement["Resource"], f"{BUCKET}/{PUBLISH_LOCKS}{name.removeprefix('layer_lease_')}_e2e.json"]),
+                ("lease_delete", "Action", [*statement["Action"], "s3:DeleteObject"]),
+            ]
         if name == "project_iam" and statement["Sid"] == "PassLayerWriterRoles":
             variants.append(("writer_family_wildcard", "Resource", ["arn:aws:iam::111111111111:role/example_project_job_write_*_task_dev"]))
         if name.startswith(f"{MANAGED_PREFIX}source_objects_") and statement["Sid"] == "SourceObjectVersionsOnly":

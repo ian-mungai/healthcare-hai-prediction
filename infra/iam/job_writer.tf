@@ -230,6 +230,23 @@ resource "aws_iam_role_policy" "job_writer_layer_dbt" {
   })
 }
 
+# One publish of a layer target runs at a time: the publish phase (and gold maintenance) holds the lease object lakehouse/publish_locks/<namespace>.json, read
+# and written only with conditional puts (scripts/lakehouse/layer_run.py publish_lease, scripts/lakehouse/object_lease.py). Each layer role reaches only the lease
+# of the real namespace of its own publish contract. A fixture publish holds its lease only in a local warehouse, so no role reaches an E2E namespace's lease.
+locals {
+  job_layer_run_lease_keys = { for layer, path in local.athena_contracts : layer => "lakehouse/publish_locks/${jsondecode(file(path)).publish.namespaces.real}.json" }
+}
+
+resource "aws_iam_role_policy" "job_writer_layer_lease" {
+  for_each = local.job_layer_run_prepared_roles
+
+  name = "layer_publish_lease"
+  role = each.value.name
+  policy = templatefile("${path.module}/owner_policies/job_writer_layer_lease.json", {
+    LEASE_OBJECT_ARNS = jsonencode(["${local.bronze_bucket_arn}/${local.job_layer_run_lease_keys[each.key]}"])
+  })
+}
+
 resource "aws_iam_role_policy" "job_writer_layer_state" {
   for_each = { for layer, role in local.job_layer_run_prepared_roles : layer => role if layer == "features" }
 

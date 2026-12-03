@@ -59,7 +59,8 @@
         "owner_policies/job_stage_read.json",
         "owner_policies/job_writer_layer_input.json",
         "owner_policies/job_writer_layer_upload.json",
-        "owner_policies/job_writer_layer_dbt.json"
+        "owner_policies/job_writer_layer_dbt.json",
+        "owner_policies/job_writer_layer_lease.json"
       ],
       "attachments": [
         {
@@ -75,6 +76,11 @@
         {
           "policy": "owner_policies/job_writer_layer_dbt.json",
           "resource": "job_writer_layer_dbt",
+          "flag": "job_layer_runs_prepared"
+        },
+        {
+          "policy": "owner_policies/job_writer_layer_lease.json",
+          "resource": "job_writer_layer_lease",
           "flag": "job_layer_runs_prepared"
         }
       ]
@@ -90,7 +96,8 @@
         "owner_policies/job_stage_read.json",
         "owner_policies/job_writer_layer_input.json",
         "owner_policies/job_writer_layer_upload.json",
-        "owner_policies/job_writer_layer_dbt.json"
+        "owner_policies/job_writer_layer_dbt.json",
+        "owner_policies/job_writer_layer_lease.json"
       ],
       "attachments": [
         {
@@ -106,6 +113,11 @@
         {
           "policy": "owner_policies/job_writer_layer_dbt.json",
           "resource": "job_writer_layer_dbt",
+          "flag": "job_layer_runs_prepared"
+        },
+        {
+          "policy": "owner_policies/job_writer_layer_lease.json",
+          "resource": "job_writer_layer_lease",
           "flag": "job_layer_runs_prepared"
         }
       ]
@@ -123,7 +135,8 @@
         "owner_policies/job_writer_layer_upload.json",
         "owner_policies/job_writer_features_feast.json",
         "owner_policies/job_writer_features_activation.json",
-        "owner_policies/job_writer_layer_dbt.json"
+        "owner_policies/job_writer_layer_dbt.json",
+        "owner_policies/job_writer_layer_lease.json"
       ],
       "attachments": [
         {
@@ -149,6 +162,11 @@
         {
           "policy": "owner_policies/job_writer_layer_dbt.json",
           "resource": "job_writer_layer_dbt",
+          "flag": "job_layer_runs_prepared"
+        },
+        {
+          "policy": "owner_policies/job_writer_layer_lease.json",
+          "resource": "job_writer_layer_lease",
           "flag": "job_layer_runs_prepared"
         }
       ]
@@ -2062,6 +2080,36 @@
       "role": "write_features",
       "action": "s3:GetObject",
       "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/features/example_run/manifest.json"
+    },
+    {
+      "role": "write_silver",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/silver.json"
+    },
+    {
+      "role": "write_silver",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/silver.json"
+    },
+    {
+      "role": "write_gold",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/gold.json"
+    },
+    {
+      "role": "write_gold",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/gold.json"
+    },
+    {
+      "role": "write_features",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/features.json"
+    },
+    {
+      "role": "write_features",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/publish_locks/features.json"
     },
     {
       "role": "airflow_launch",
