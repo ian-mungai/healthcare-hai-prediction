@@ -15,13 +15,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-TABLE_HASH = 'select count(*), sum(hash(t)::hugeint) from "{table}" as t'
+TABLE_HASH = "select count(*), sum(hash(t)::hugeint) from {table} as t"
 TABLE_COLUMNS = (
     "select column_name, data_type from information_schema.columns where table_schema = current_schema() and table_name = ? order by ordinal_position"
 )
 BUILD_LOCATION = "select path, current_schema() from duckdb_databases() where database_name = current_database()"
-ALL_ROWS = 'select * from {one}."{table}"'
-EXTRA_ROWS = 'select * from {one}."{table}" except all select * from {two}."{table}"'
+ALL_ROWS = "select * from {one}.{table}"
+EXTRA_ROWS = "select * from {one}.{table} except all select * from {two}.{table}"
 ORDERED_ROWS = "select * from ({rows}) order by all"
 ROW_COUNT = "select count(*) from ({rows})"
 SAMPLED_TABLES = 3
@@ -30,9 +30,14 @@ SAMPLE_CHARACTERS = 400
 ABSENT = "<no such column>"
 
 
+def ident(name: str) -> str:
+    """A DuckDB identifier in double quotes, with each double quote inside it doubled."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def fingerprint(connection: Any, table: str) -> tuple[Any, ...]:
     """The row count and the sum of the row hashes of one table."""
-    return tuple(connection.execute(TABLE_HASH.format(table=table)).fetchone())
+    return tuple(connection.execute(TABLE_HASH.format(table=ident(table))).fetchone())
 
 
 def columns(connection: Any, table: str) -> list[tuple[str, str]]:
@@ -53,9 +58,9 @@ def attached(first: Any, second: Any) -> tuple[Any, list[str]]:
                 raise ValueError("a build to compare must be a database file, not an in-memory database")
             quoted = str(path).replace("'", "''")
             connection.execute(f"attach '{quoted}' as {catalog} (read_only)")
-            names.append(f'{catalog}."{schema}"')
+            names.append(f"{catalog}.{ident(schema)}")
         return connection, names
-    except Exception:
+    except BaseException:
         connection.close()
         raise
 
@@ -71,7 +76,7 @@ def row_sample(connection: Any, names: list[str], table: str, same_columns: bool
     build's columns, and for rows with the same first column value in both sets the columns whose values differ."""
     sides: list[list[dict[str, Any]]] = []
     for one, two in ((names[0], names[1]), (names[1], names[0])):
-        rows = EXTRA_ROWS.format(one=one, two=two, table=table) if same_columns else ALL_ROWS.format(one=one, table=table)
+        rows = EXTRA_ROWS.format(one=one, two=two, table=ident(table)) if same_columns else ALL_ROWS.format(one=one, table=ident(table))
         result = connection.execute(ORDERED_ROWS.format(rows=rows))
         keys = [column[0] for column in result.description]
         sides.append([dict(zip(keys, row, strict=True)) for row in result.fetchall()])
@@ -110,7 +115,7 @@ def differing_tables(first: Any, second: Any, tables: Iterable[str]) -> dict[str
                 entry = {"columns_first": [f"{name} {kind}" for name, kind in one], "columns_second": [f"{name} {kind}" for name, kind in two]}
             else:
                 extra = [
-                    connection.execute(ROW_COUNT.format(rows=EXTRA_ROWS.format(one=a, two=b, table=table))).fetchone()[0]
+                    connection.execute(ROW_COUNT.format(rows=EXTRA_ROWS.format(one=a, two=b, table=ident(table)))).fetchone()[0]
                     for a, b in ((names[0], names[1]), (names[1], names[0]))
                 ]
                 if not any(extra):
@@ -138,6 +143,7 @@ SYNTHETIC_TABLES = {
     "decimal_double": ("select 1 as id, 1.5::decimal(4, 1) as v", "select 1 as id, 1.5::double as v", True),
     "repeated_row": ("select * from (values (1), (2)) as t(id)", "select * from (values (1), (2), (2)) as t(id)", True),
     "dropped_row": ("select * from (values (1), (2)) as t(id)", "select * from (values (1)) as t(id)", True),
+    'quoted"name': ("select 1 as id", "select 2 as id", True),
 }
 SYNTHETIC_DESCRIPTIONS = {
     "collides": "a NULL against -4.645812804824922e112, with the same row count and DuckDB row hash",
@@ -147,22 +153,28 @@ SYNTHETIC_DESCRIPTIONS = {
     "decimal_double": "the same value as DECIMAL in one build and DOUBLE in the other",
     "repeated_row": "a row that the second build holds twice and the first once",
     "dropped_row": "a row that only the first build holds",
+    'quoted"name': "a changed row in a table whose name holds a double quote",
 }
+SYNTHETIC_SCHEMA = 'quoted"schema'
 
 
 def synthetic_cases() -> dict[str, dict[str, Any]]:
-    """Two builds as database files with one table for each case of ``SYNTHETIC_TABLES``. For each case: whether ``differing_tables`` reports the table
-    exactly when the case expects it (``collides`` also requires the same row count and row hash in both builds), what it reported and any error it raised."""
+    """Two builds as database files, in a schema whose name holds a double quote, with one table for each case of ``SYNTHETIC_TABLES``. For each case:
+    whether ``differing_tables`` reports the table exactly when the case expects it (``collides`` also requires the same row count and row hash in both
+    builds), what it reported and any error it raised."""
     duckdb: Any = importlib.import_module("duckdb")
     found: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="rebuild_cases_") as scratch:
         paths = [Path(scratch) / f"build_{side}.duckdb" for side in ("one", "two")]
         for side, path in enumerate(paths):
             build = duckdb.connect(str(path))
+            build.execute(f"create schema {ident(SYNTHETIC_SCHEMA)}")
             for table, sql in SYNTHETIC_TABLES.items():
-                build.execute(f'create table "{table}" as {sql[side]}')
+                build.execute(f"create table {ident(SYNTHETIC_SCHEMA)}.{ident(table)} as {sql[side]}")
             build.close()
         builds = [duckdb.connect(str(path), read_only=True) for path in paths]
+        for build in builds:
+            build.execute(f"set schema = '{ident(SYNTHETIC_SCHEMA)}'")
         try:
             for table, (_, _, expected) in SYNTHETIC_TABLES.items():
                 try:
