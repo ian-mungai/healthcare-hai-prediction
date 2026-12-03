@@ -34,6 +34,11 @@ Failure modes written before the code (fresh ingestion a043fc2a paused MMD after
     wait before the next try and a peer process waits for it.
 25. The slot of a request is returned only when its response is closed, not when its body was read to the end, so a peer waits while the answer is parsed.
 26. A connection that fails to be made keeps the slot it took through the wait before the next try.
+27. A pair of the earlier two-file layout is read before the record, so a writer of that layout that missed before the record was saved changes the answer
+    with a late pair, and a pair whose body does not match its metadata hides a whole record.
+28. A read that asks for exactly the rest of a fixed-length body ends it (``http.client`` reports the response closed), yet the slot stays taken until a
+    further empty read.
+29. The interrupted-write case forks the pytest process while its other threads run and waits for the child without a deadline.
 
 The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
 """
@@ -45,6 +50,7 @@ import io
 import json
 import os
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -56,9 +62,11 @@ import pytest
 from scripts.acquisition import capture_mode as mode
 from scripts.acquisition import collect_mmd_api as collector
 from scripts.acquisition import collection_layout, lane_shared, publisher_lanes, rate_limit, redownload_controls, s3_store, transport
+from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.acquisition.tests import mmd_world
 from scripts.acquisition.tests import test_capture_mode as capture_cases
 from scripts.acquisition.tests.mmd_world import API_MEASURE, Cms, Connection, Response, World
+from scripts.process import run_command
 from tests.support import check
 
 STALL, UNAVAILABLE, LIMITED, CUT, REAL_CUT, HOLD, REAL_STALL, IMPROPER, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT, REAL_SHORT = (
@@ -1005,8 +1013,37 @@ def test_a_writer_that_missed_before_a_peer_saved_the_response_keeps_the_peer_an
     check(collector.fetch(folder, "main", url, False) == used, "the saved answer was not replaced")
 
 
+def test_a_late_pair_of_the_earlier_layout_leaves_the_saved_record_as_the_answer(tmp_path: Path) -> None:
+    """A writer of the earlier two-file layout that missed before a record was saved writes its whole pair after it: a later reader still reads the record.
+    A whole pair is read only where no record exists."""
+    url, first, late = URL.format(year=2012), answer_of(b"[1]"), answer_of(b"[0]")
+    folder = tmp_path / "late_pair"
+    collector.publish_record(folder / "main_response", first[0], s3_store.encoded_json(first[1]))
+    check(collector.fetch(folder, "main", url, False) == first, "the record is read")
+    s3_store.write_once(folder / "main.json", late[0])
+    s3_store.write_once(folder / "main_metadata.json", s3_store.encoded_json(late[1]))
+    check(collector.fetch(folder, "main", url, False) == first, "a late pair of the earlier layout changed the saved answer")
+    folder = tmp_path / "pair_only"
+    s3_store.write_once(folder / "main.json", late[0])
+    s3_store.write_once(folder / "main_metadata.json", s3_store.encoded_json(late[1]))
+    check(collector.fetch(folder, "main", url, False) == late, "a whole pair without a record is read")
+
+
+def test_a_mismatched_pair_of_the_earlier_layout_does_not_hide_a_whole_record(tmp_path: Path) -> None:
+    """A pair of the earlier layout whose body does not match its metadata sits beside a whole record: a reader reads the record."""
+    url, first, late = URL.format(year=2012), answer_of(b"[1]"), answer_of(b"[0]")
+    collector.publish_record(tmp_path / "main_response", first[0], s3_store.encoded_json(first[1]))
+    (tmp_path / "main.json").write_bytes(b"[2]")
+    (tmp_path / "main_metadata.json").write_bytes(s3_store.encoded_json(late[1]))
+    try:
+        seen: Any = collector.fetch(tmp_path, "main", url, False)
+    except ValueError as error:
+        seen = f"{type(error).__name__}: {error}"
+    check(seen == first, f"a mismatched pair hid the whole record: {seen!r}")
+
+
 def stop_before_write(folder: Path, url: str, answer: tuple[bytes, dict], stop_at: int) -> None:
-    """In a forked child: fetch ANSWER into FOLDER and end the process (exit 71) before its STOP_AT-th file system write; exit 70 when it saved the answer
+    """In a child process: fetch ANSWER into FOLDER and end the process (exit 71) before its STOP_AT-th file system write; exit 70 when it saved the answer
     first, 72 on any failure."""
     written = [0]
 
@@ -1025,6 +1062,10 @@ def stop_before_write(folder: Path, url: str, answer: tuple[bytes, dict], stop_a
     os._exit(70)
 
 
+# The deadline of one crash child, which starts an interpreter and makes one fetch with no network.
+CRASH_SECONDS = 60
+
+
 def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tmp_path: Path) -> None:
     """A fetch process stops (``os._exit``) before each of its file system writes in turn, from an empty folder and from the two half pairs that the old
     two-file layout can leave. After each stop a reader without the network reads either nothing (``Missing response``) or the whole answer, and the next
@@ -1032,6 +1073,9 @@ def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tm
     url = URL.format(year=2012)
     body, meta = answer_of(b"[1]")
     starts = {"absent": {}, "body_only": {"main.json": b"[0]"}, "metadata_only": {"main_metadata.json": s3_store.encoded_json(meta)}}
+    child_env = {
+        name: value for name, value in os.environ.items() if name not in {transport.APPROVED_HOSTS_VARIABLE, transport.APPROVED_HOSTS_APPROVAL_VARIABLE}
+    }
     stops = 0
     for start, files in starts.items():
         for stop_at in range(1, 9):
@@ -1039,11 +1083,15 @@ def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tm
             folder.mkdir(parents=True)
             for name, content in files.items():
                 (folder / name).write_bytes(content)
-            child = os.fork()
-            if child == 0:
-                stop_before_write(folder, url, (body, meta), stop_at)
-            _, status = os.waitpid(child, 0)
-            code = os.waitstatus_to_exitcode(status)
+            # A new interpreter, not a fork of this one: a fork copies only the forking thread, so a lock that another pytest thread held stays held
+            # in the child. ``run_command`` stops and reaps the child when it passes its deadline and raises.
+            code = run_command(
+                sys.executable,
+                ["-m", "scripts.acquisition.tests.test_mmd_fetch_retry", str(folder), url, str(stop_at)],
+                cwd=REPO_ROOT,
+                env=child_env,
+                timeout=CRASH_SECONDS,
+            ).returncode
             check(code in {70, 71}, f"{start} stop {stop_at}: the fetch process ended with {code}")
             stops += code == 71
             try:
@@ -1147,6 +1195,36 @@ def test_the_slot_returns_when_the_body_is_read_to_its_end_before_the_answer_is_
     check(at_parse == [True], f"the slot is free once the body was read to its end: {at_parse}")
 
 
+# The block size of ``transport.download``'s body reads.
+BLOCK = 1024 * 1024
+
+
+def test_the_slot_returns_when_a_read_of_one_whole_block_ends_the_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fixed-length answer of exactly one block is read with one block read, as ``transport.download`` reads it. That read ends the body (``http.client``
+    reports the response closed), so a peer process can take the host's one slot before the caller handles the block, without a further empty read. During
+    the body read the slot is still taken."""
+    slots, during_body = tmp_path / "slots", list[bool]()
+    data = b"x" * BLOCK
+    raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(data), data)
+    monkeypatch.setattr(
+        collector, "https_connection", lambda netloc, timeout: WireConnection(raw, lambda: during_body.append(slot_is_free(slots, netloc)), timeout)
+    )
+    observer = mode.Observer(10 * BLOCK, lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 5))
+    with mode.observing(observer):
+        connection = collector.https_connection("data.cms.gov", 5)
+        try:
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            block = redownload_controls.read(response, BLOCK)
+            free_before_handling = slot_is_free(slots, "data.cms.gov")
+            rest = redownload_controls.read(response, BLOCK)
+        finally:
+            connection.close()
+    check(block == data and rest == b"" and response.isclosed(), f"one whole block, then the end: {len(block)} {rest!r}")
+    check(during_body and not any(during_body), f"the slot is taken while the body is read: {during_body}")
+    check(free_before_handling, "the slot is still taken after the read that ended the body")
+
+
 def test_a_connection_that_fails_to_be_made_frees_its_slot_before_the_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The connection factory fails on each try (as a refused TLS setup does): at each wait before the next try a peer process can take the host's slot."""
     slots, free_at_wait = tmp_path / "slots", list[bool]()
@@ -1160,3 +1238,10 @@ def test_a_connection_that_fails_to_be_made_frees_its_slot_before_the_wait(tmp_p
     with mode.observing(observer), pytest.raises(ConnectionRefusedError):
         collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
     check(free_at_wait == [True, True], f"the slot is free at each wait: {free_at_wait}")
+
+
+if __name__ == "__main__":
+    # The child of the interrupted-write case: one fetch of the answer ``[1]`` into the folder of the first argument that ends before the file system write
+    # its third argument names.
+    s3_store.load_routes = collection_layout.load_routes
+    stop_before_write(Path(sys.argv[1]), sys.argv[2], answer_of(b"[1]", sys.argv[2]), int(sys.argv[3]))

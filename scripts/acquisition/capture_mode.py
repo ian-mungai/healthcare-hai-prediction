@@ -249,8 +249,10 @@ class Observer:
                 ended = True
                 break
         body = b"".join(parts)
-        # A short part is the end of the body: the request is over, so its slot is returned before the caller parses what it read.
-        if ended or not body:
+        # A short part is the end of the body, and so is a response that reports it (``http.client`` drops its stream once a read reaches the length): the
+        # request is over, so its slot is returned before the caller handles what it read, without waiting for a further empty read.
+        reported = getattr(response, "isclosed", None)
+        if ended or not body or (callable(reported) and reported()):
             self.finished(self.current())
         if size > left and len(body) >= left:
             raise ContractFailure("byte_cap_exceeded")

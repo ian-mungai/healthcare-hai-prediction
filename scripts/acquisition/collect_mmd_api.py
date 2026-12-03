@@ -71,8 +71,8 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
     A saved response is one record: the folder ``<name>_response`` with the body and its metadata, which names the body's hash. The record is staged whole in
     a temporary folder and published with one rename that never replaces a record, so a reader sees a whole record or none, and the first record saved for
     a key stays: a writer whose rename finds one returns it. A pair of ``<name>.json`` and ``<name>_metadata.json`` that an earlier layout saved is still read
-    when both files exist; a half pair is absent and stays as it is, so no file is ever removed. Under a redownload boundary the record's paths are checked
-    before anything is staged.
+    when both files exist and no record does; a half pair is absent and stays as it is, so no file is ever removed. Under a redownload boundary the record's
+    paths are checked before anything is staged.
     """
     body_path, meta_path, record = root / f"{name}.json", root / f"{name}_metadata.json", root / f"{name}_response"
     if (saved := read_saved(body_path, meta_path, record, url)) is not None:
@@ -106,11 +106,12 @@ RECORD_BODY, RECORD_METADATA = "body.json", "metadata.json"
 
 
 def read_saved(body_path: Path, meta_path: Path, record: Path, url: str) -> tuple[bytes, dict] | None:
-    """The saved response of a key, or None: an earlier layout's whole pair first (it was saved before any record), then the record."""
-    if body_path.exists() and meta_path.exists():
-        body, meta = body_path.read_bytes(), read_json(meta_path)
-    elif record.exists():
+    """The saved response of a key, or None: the record first, then an earlier layout's whole pair where no record exists. A writer of the earlier layout
+    that missed before the record was saved can still write its pair after it, so the record decides the answer, and that late pair is never read."""
+    if record.exists():
         body, meta = (record / RECORD_BODY).read_bytes(), read_json(record / RECORD_METADATA)
+    elif body_path.exists() and meta_path.exists():
+        body, meta = body_path.read_bytes(), read_json(meta_path)
     else:
         return None
     require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
