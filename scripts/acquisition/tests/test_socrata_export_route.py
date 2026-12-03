@@ -93,3 +93,16 @@ def test_the_move_puts_a_retired_unit_on_the_soda3_export_and_a_second_run_gives
 def test_the_move_refuses_a_retired_unit_with_a_query_the_soda3_export_has_no_equal_for() -> None:
     with pytest.raises(ValueError, match="query"):
         move.move(*planted("anag-cw7u", "accessType=DOWNLOAD&%24limit=5"))
+
+
+@pytest.mark.parametrize("suffix", ["", "?", "?&", "?accessType=DOWNLOAD&&", "?accessType=DOWNLOAD#part", "?accessType=DOWNLOAD&key=REVIEW_SAMPLE"])
+def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_its_refusal(suffix: str) -> None:
+    """Only ``?accessType=DOWNLOAD`` is the retired route's query. Any other query, none, or a fragment is refused, and the refusal echoes no part of it."""
+    address = f"https://data.cdc.gov/api/views/swc5-untb/rows.csv{suffix}"
+    with pytest.raises(ValueError) as refused:
+        move.soda3_url(address)
+    check(
+        all(part not in str(refused.value) for part in ("REVIEW_SAMPLE", "data.cdc.gov", "swc5-untb", "#part")),
+        f"the refusal names no address: {refused.value}",
+    )
+    check(move.soda3_url(retired("swc5-untb")) == soda3("swc5-untb"), "the exact retired address still moves")

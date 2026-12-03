@@ -3,7 +3,7 @@
 Socrata retired ``/api/views/<id>/rows.csv?accessType=DOWNLOAD``: the route answers HTTP 410 ``feature_deprecated`` (deprecated Oct 7 2026, sunset Dec 22
 2026). Socrata's SODA3 guide names ``/api/v3/views/<id>/export.csv`` for a file download, and it serves the CSV without credentials. Each unit on the retired
 route keeps its snapshot ID, stored receipt, byte estimate and flags and gets the SODA3 address on the same host. A recorded export selection drops the query
-it copied from the retired address, because the new request sends none; a retired address with any other query is refused. The stored file name stays
+it copied from the retired address, because the new request sends none; a retired address without exactly that query is refused. The stored file name stays
 (``rows.csv`` for a data unit), so bronze's PLACES and HHS tables still read the file. The registry routes and the stored receipts stay as they are: they
 record what was fetched then. The step records the moved units in ``derived_from`` (a second run gives the same bytes) and rebinds the specification, the
 queue lock and the hosts file's queue digest; the host list stays as approved, because the hosts do not change. Run ``build_seed_manifest``,
@@ -21,7 +21,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from scripts.acquisition.build_bootstrap_queue import encode_queue as encode
 from scripts.acquisition.build_bootstrap_queue import queue_lock, rewrite_hosts
@@ -33,18 +33,23 @@ RULE = (
     "snapshot ID, receipt and stored file name (lead, Dec 3 2026)"
 )
 RETIRED = re.compile(r"/api/views/(?P<dataset>[a-z0-9]{4}-[a-z0-9]{4})/rows\.csv")
+# The one query the retired route's addresses in the queue carry, exactly as written there.
+RETIRED_QUERY_TEXT = "accessType=DOWNLOAD"
 RETIRED_QUERY = {"accessType": ["DOWNLOAD"]}
 FROM, TO = "https://<host>/api/views/<id>/rows.csv?accessType=DOWNLOAD", "https://<host>/api/v3/views/<id>/export.csv"
 
 
 def soda3_url(url: str) -> str | None:
-    """The SODA3 export address for an address on the retired route, or None for any other address. A query other than the retired route's is refused."""
+    """The SODA3 export address for an address on the retired route, or None for any other address.
+
+    Only the exact retired query ``accessType=DOWNLOAD`` moves. An address on the retired path with no query, another query or a fragment is refused, and the
+    refusal names no part of the address."""
     parts = urlsplit(url)
     match = RETIRED.fullmatch(parts.path)
     if match is None:
         return None
-    if parse_qs(parts.query, keep_blank_values=True) not in ({}, RETIRED_QUERY):
-        raise ValueError(f"The retired address {url} has a query that the SODA3 export has no equal for")
+    if parts.query != RETIRED_QUERY_TEXT or parts.fragment or "#" in url:
+        raise ValueError(f"An address on the retired route has a query other than {RETIRED_QUERY_TEXT}, so the SODA3 export has no equal for it")
     return urlunsplit((parts.scheme, parts.netloc, f"/api/v3/views/{match['dataset']}/export.csv", "", ""))
 
 
