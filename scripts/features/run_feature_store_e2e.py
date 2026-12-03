@@ -2850,17 +2850,15 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
         report.case(
             "E06b",
             "A8",
-            "the data tables of the second build have the same row counts and content hashes",
+            "the data tables of the second build have the same ordered columns and types and the same rows (EXCEPT ALL both ways)",
             not differing,
             tables=sorted(differing),
             details=differing,
         )
-        report.case(
-            "E06b",
-            "A8",
-            "the table comparison reports two tables with the same row count and row hashes but different rows, and not two equal tables",
-            rebuild_cases.synthetic_collision_found(),
-        )
+        for table, outcome in rebuild_cases.synthetic_cases().items():
+            verdict = "reports" if rebuild_cases.SYNTHETIC_TABLES[table][2] else "does not report"
+            description = rebuild_cases.SYNTHETIC_DESCRIPTIONS[table]
+            report.case("E06b", "A8", f"the table comparison {verdict} a table with {description}", outcome.pop("passed"), **outcome)
     finally:
         other.close()
         this.close()
