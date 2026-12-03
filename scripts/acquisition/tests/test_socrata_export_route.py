@@ -117,6 +117,7 @@ def test_the_move_refuses_a_retired_unit_with_a_query_the_soda3_export_has_no_eq
         "?accessType=DOWN\tLOAD",
         "?accessType=DOWNLOAD\n",
         "?accessType=DOWNLOAD\r",
+        "#example?accessType=DOWNLOAD",
     ],
 )
 def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_its_refusal(suffix: str) -> None:
@@ -129,6 +130,14 @@ def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_i
         f"the refusal names no address: {refused.value}",
     )
     check(move.soda3_url(retired("swc5-untb")) == soda3("swc5-untb"), "the exact retired address still moves")
+
+
+@pytest.mark.parametrize("path", ["/api/views/swc5-untb/rows.c\tsv", "/api/views/swc5-untb/rows.csv\n", "/api/views/swc5-\runtb/rows.csv"])
+def test_the_move_refuses_a_retired_address_with_a_control_character_that_address_parsing_drops(path: str) -> None:
+    """Address parsing drops a tab or line break anywhere, so an address the move would rewrite must be spelled exactly as the retired route."""
+    with pytest.raises(ValueError) as refused:
+        move.soda3_url(f"https://data.cdc.gov{path}?accessType=DOWNLOAD")
+    check(all(part not in str(refused.value) for part in ("data.cdc.gov", "swc5")), f"the refusal names no address: {refused.value}")
 
 
 @pytest.fixture
