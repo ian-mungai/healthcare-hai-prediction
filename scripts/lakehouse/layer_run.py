@@ -124,7 +124,8 @@ LEASE_WAIT_RESERVE_SECONDS = 30.0
 # Past the task deadline (plus STEP_GRACE_SECONDS for the process runner's backstop), the driver stops every process of the phase. The listing of those
 # processes takes at most 10 s (descendants), and a request that a stopped child had already sent can still be applied by the service while the client
 # waits for its reply, which botocore gives up after 60 s (its default read timeout). 120 s holds both with 50 s to spare, so a lease that has expired
-# belongs to a run that writes nothing more.
+# belongs to a run that writes nothing more. Every layer task runs on the one ECS host and reads its clock, so the run that writes an expiry and the run that
+# compares it share one clock and the margin needs no allowance for skew.
 LEASE_STOP_MARGIN_SECONDS = 120.0
 LOCAL_LEASE_FILE = ".publish_lock_{name}"  # in a local warehouse: the file whose exclusive flock is the lease of one publish target
 BUCKET_FILE = Path("/workspace/infra/deployment.auto.tfvars.json")  # the path gold_publish.build_store reads for the backup bucket
