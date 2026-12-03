@@ -2243,6 +2243,41 @@ def case_lease_inputs_that_change_during_the_wait_stop_the_publish(case: Case) -
     require(lease.get("expires_at") == 0 and lease.get("token") not in (None, "f" * 32), f"the set took the lease and released it: {lease}")
 
 
+class StalledCreateS3(catalog_setup_stand_in.FakeS3):
+    """The lease bucket whose second create of the lease (``IfNoneMatch``) gets no answer for ``STALL_SECONDS``, as a stalled S3 request would."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.creates = 0
+
+    def put_object(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("IfNoneMatch") == "*":
+            self.creates += 1
+            if self.creates == 2:
+                time.sleep(STALL_SECONDS)
+        return super().put_object(**kwargs)
+
+
+STALL_SECONDS = 4.0  # longer than the case's lease wait and shorter than its reserve: only the acquisition deadline can end the stalled call in time
+
+
+def case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline(case: Case) -> None:
+    """Review round 5, finding 5: one S3 call of the wait stalls. The acquisition deadline ends it, so the wait lasts about as long as it may and the
+    refusal still names the holder that an earlier read saw."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    LOCKS[0] = StalledCreateS3()
+    plant_lease("gold", GOLD_RUN, time.time() + 3600)
+    started = time.monotonic()
+    with short_lease_wait(), mock.patch.object(layer_run, "LEASE_POLL_SECONDS", 0.2, create=True):
+        code = case.phase("gold", "publish", label="b", run=GOLD_OTHER)
+    waited = time.monotonic() - started
+    require(isinstance(LOCKS[0], StalledCreateS3) and LOCKS[0].creates >= 2, "the second create of the lease stalled")
+    require(code != 0 and GOLD_RUN in case.err, f"the refusal names the holder seen before the stalled call: {case.err}")
+    require(waited < LEASE_WAIT + 2, f"the stalled call ended at the acquisition deadline: the wait took {waited:.2f} s")
+    require(steps_of(GOLD_OTHER) == [], f"no publish step started: {PUBLISH_CALLS}")
+
+
 class LostTakeoversS3(catalog_setup_stand_in.FakeS3):
     """The lease bucket where another run wins each of the first ``LOST_TAKEOVERS`` takeovers of an expired lease and releases it at once: the lease is free
     again every time, at a new version."""
@@ -2548,6 +2583,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: gold maintenance takes the gold lease": case_lease_gold_maintenance_takes_the_gold_lease,
     "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
     "publish lease: inputs that change during the wait stop the publish": case_lease_inputs_that_change_during_the_wait_stop_the_publish,
+    "publish lease: a stalled S3 call ends at the acquisition deadline": case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline,
     "publish lease: lost takeovers of a free lease retry until the deadline": case_lease_lost_takeovers_retry_until_the_deadline,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
     "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,

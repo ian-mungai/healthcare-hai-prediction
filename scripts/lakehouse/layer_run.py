@@ -122,6 +122,9 @@ LEASE_RETRY_PAUSE_SECONDS = 0.5  # the pause after another run's conditional wri
 # deadline stops it. The wait has no shorter bound: the model sets of the features layer share its lease and publish one after another, and a set may
 # wait for the publishes of every set launched with it.
 LEASE_WAIT_RESERVE_SECONDS = 30.0
+# The acquisition deadline is the end of the wait, or this long (within the task deadline) when the wait is zero, so a run that starts late still
+# reads the lease once and names its holder. Every S3 call and every pause of the acquisition ends by it.
+LEASE_ATTEMPT_SECONDS = 10.0
 # Past the task deadline (plus STEP_GRACE_SECONDS for the process runner's backstop), the driver stops every process of the phase. The listing of those
 # processes takes at most 10 s (descendants), and a request that a stopped child had already sent can still be applied by the service while the client
 # waits for its reply, which botocore gives up after 60 s (its default read timeout). 120 s holds both with 50 s to spare, so a lease that has expired
@@ -971,6 +974,10 @@ def local_lease(warehouse: Path, name: str, run: str, *, wait: float) -> Iterato
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def utc_text(seconds: float) -> str:
+    return object_lease.utc(seconds)
+
+
 def holder_text(document: dict[str, Any] | None) -> str:
     if document is None:
         return "no lease object"
@@ -1007,9 +1014,10 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
 
     store = CatalogState(lambda service, seconds: client, bucket, deadline=Deadline.after(left))
     expires = time.time() + left + STEP_GRACE_SECONDS + LEASE_STOP_MARGIN_SECONDS
+    seen: list[dict[str, Any]] = []
     try:
         held = object_lease.acquire(
-            store,
+            store.bounded(Deadline.after(wait if wait > 0 else min(left, LEASE_ATTEMPT_SECONDS))),
             f"{LEASE_PREFIX}/{name}.json",
             {"run_id": job.run, "layer": job.layer, "namespace": name},
             expiry=lambda: expires,
@@ -1018,11 +1026,18 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
             sleep=time.sleep,
             poll=LEASE_POLL_SECONDS,
             pause=LEASE_RETRY_PAUSE_SECONDS,
+            seen=seen,
         )
     except object_lease.LeaseBusy as busy:
         raise StepError(f"the {name} publish lease is held by {holder_text(busy.holder)}; this run waited {wait:g} s and starts no publish step") from None
     except StateError as error:
-        raise StepError(f"the {name} publish lease could not be taken: {error}") from None
+        mine = f"; a lease write of this run may have landed and ends by itself at {utc_text(expires)}" if error.unconfirmed else ""
+        if error.code == "deadline" and seen:
+            raise StepError(
+                f"the {name} publish lease is held by {holder_text(seen[-1])}; this run waited {wait:g} s, its last S3 call ended at the acquisition "
+                f"deadline ({error}), and it starts no publish step{mine}"
+            ) from None
+        raise StepError(f"the {name} publish lease could not be taken: {error}{mine}") from None
 
     writing: list[str] = []  # the write step the run started last, once a check has passed
 
