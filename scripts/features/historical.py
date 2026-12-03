@@ -4,7 +4,7 @@
 training extract wrong or irreproducible:
 
 - the publication is selected once (the head ``publish_runs`` row, or a named run) and the ``main`` snapshot of every table it names is verified before
-  the read and again after ``to_arrow()`` consumed the result (``publication_reads.consistent_read``), so a commit between fast-forwards cannot slip in;
+  the read and again after ``to_arrow()`` consumed the result (``publication_reads.consistent_read``), so a half-done publish cannot slip in;
 - the entity frame is built from ``int_hospital_spine`` read at that publication's snapshot, with each key's event time equal to its own window start at
   00:00 UTC, timezone aware; a caller's entity time that differs from its key's window start, is naive or names an unknown or repeated key is refused;
 - every feature reference must be a registered predictor or label of ``feature_schema.json`` (no identifier, no excluded control, no typo);

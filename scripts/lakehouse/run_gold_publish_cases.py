@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError
@@ -55,6 +56,8 @@ CREATE_SPACE = "CREATE NAMESPACE IF NOT EXISTS {catalog}.gold_e2e"
 CREATE_CHECK = "CREATE TABLE {table} (k int, v string) USING iceberg TBLPROPERTIES ('format-version' = '2')"
 REFS_Q = "SELECT name, type, snapshot_id FROM {table}.refs"
 BRANCH_Q = "ALTER TABLE {table} CREATE BRANCH {branch}"
+TAG_Q = "ALTER TABLE {table} CREATE TAG {tag}"
+ROLLBACK_Q = "CALL {catalog}.system.rollback_to_snapshot('{namespace}.{name}', {snapshot})"
 MERGE_Q = (
     "MERGE INTO {table}.branch_{branch} t USING {source} s ON t.k = s.k "
     "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
@@ -71,6 +74,9 @@ COUNT_AT_Q = "SELECT count(*) FROM {table} VERSION AS OF {snapshot}"
 UPDATE_AMOUNT_Q = "UPDATE {table}.branch_{branch} SET amount = amount + 1 WHERE visit_key = 'v1'"
 UPDATE_SITE_Q = "UPDATE {table}.branch_{branch} SET site_name = 'x' WHERE site_sk = 's1'"
 INSERT_SITE_Q = "INSERT INTO {table} VALUES ('s9', 'other writer')"
+REPLACE_BRANCH_Q = "ALTER TABLE {table} REPLACE BRANCH {branch} AS OF VERSION {snapshot}"
+PARENT_Q = "SELECT parent_id FROM {table}.snapshots WHERE snapshot_id = {snapshot}"
+COMMIT_MARKER = "RESPONSEBODY-5c2e8d"
 BASE_INSERT = "INSERT INTO {table} SELECT * FROM base_rows"
 ADVANCE_Q = "UPDATE {table} SET v = v + 1000"
 LAST_SNAPSHOT_Q = "SELECT snapshot_id FROM {table}.snapshots ORDER BY committed_at DESC LIMIT 1"
@@ -752,6 +758,622 @@ def main_moved_refused(h: Harness) -> Check:
     }
 
 
+def ref_heads(ctx: Context) -> dict[str, dict[str, tuple[str, int]]]:
+    """Every ref of each table: its type (branch or tag) and its snapshot ID, by name."""
+    return {n: {str(row[0]): (str(row[1]), int(row[2])) for row in q(ctx.spark, REFS_Q, table=ctx.fq(n)).collect()} for n in ctx.plan.tables}
+
+
+def ref_names(ctx: Context) -> dict[str, set[str]]:
+    return {n: set(refs) for n, refs in ref_heads(ctx).items()}
+
+
+def candidate_set(ctx: Context) -> dict[str, int]:
+    tables = publish.read_record(ctx.path("candidates.json"))[0]["tables"]
+    return {n: int(tables[n]["candidate_snapshot_id"]) for n in tables}
+
+
+def branch_moved_before_ff(h: Harness) -> Check:
+    """The run's branch moves after the commit's checks and before the commit of one table; main still lands on the reconciled candidate. The moved branch
+    is another writer's now: the commit leaves it at its head and names it, and drops the run's branch of every other table."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="branch_moved")
+    want = expected_content(ctx)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    refs_before = ref_names(ctx)
+    moved: dict[str, int] = {}
+
+    def move_branch() -> None:
+        q(spark, UPDATE_AMOUNT_Q, table=ctx.fq("fct_visit"), branch=ctx.branch)
+        moved["fct_visit"] = publish.table_refs(ctx, "fct_visit")[ctx.branch]
+
+    ctx = replace(ctx, faults=Faults(actions={"commit:before_ff:fct_visit": move_branch}))
+    result: dict[str, Any] = {}
+    error = refusal_of(lambda: result.update(step(ctx, "commit")), (Exception,))
+    checks["the other writer moved the run's branch after the checks"] = moved.get("fct_visit") not in (None, candidates["fct_visit"])
+    checks["the commit completes"] = error == ""
+    checks["main of the moved table is not at the moved head"] = mains(ctx)["fct_visit"] != moved.get("fct_visit")
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    view = reader_view(ctx)
+    checks["the run's publish_runs row names the candidate set with the export's content"] = (
+        view.get("run_id") == run_id(2) and view.get("set") == candidates and view.get("content") == want
+    )
+    checks["each other table holds main and the refs it held before, without the run's branch"] = all(
+        ref_names(ctx)[n] == (refs - {ctx.branch}) | {"main"} for n, refs in refs_before.items() if n != "fct_visit"
+    )
+    checks["the moved branch is left at its head and the result names it"] = ref_heads(ctx)["fct_visit"].get(ctx.branch, ("", 0))[1] == moved.get(
+        "fct_visit"
+    ) and result.get("branches_left") == {"fct_visit": moved.get("fct_visit")}
+    return checks
+
+
+def main_moved_before_ff(h: Harness) -> Check:
+    """Control: another writer commits to main of one table after the commit's checks and before its commit; the commit fails and main keeps that commit.
+
+    The old fast-forward refused this too (the candidate does not descend from the other writer's snapshot), so this case does not tell the old commit from the
+    new; ``rollback_before_commit`` does."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="main_moved_ff")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    view_before = reader_view(ctx)
+    refs_before = ref_names(ctx)
+    other: dict[str, int] = {}
+
+    def other_commit() -> None:
+        q(spark, INSERT_SITE_Q, table=ctx.fq("dim_site"))
+        head = publish.main_head(ctx, "dim_site")
+        if head is not None:
+            other["dim_site"] = head
+
+    ctx = replace(ctx, faults=Faults(actions={"commit:before_ff:dim_site": other_commit}))
+    error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
+    checks["the other writer committed to main after the checks"] = other.get("dim_site") not in (None, view_before["set"]["dim_site"])
+    checks["the commit fails"] = error != ""
+    checks["main of the table keeps the other writer's commit"] = publish.main_head(ctx, "dim_site") == other.get("dim_site")
+    checks["publish_runs still names the first run"] = reader_view(ctx) == view_before
+    checks["no ref was added or dropped"] = ref_names(ctx) == refs_before
+    return checks
+
+
+def rollback_at(h: Harness, checks: Check, point: str) -> None:
+    """Run 2's commit with another writer rolling main of dim_site back to an ancestor at ``point``; the checks are labelled with the point."""
+    label = point.split(":")[1]
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work=f"rollback_{label}")
+    ancestor = publish.main_head(ctx, "dim_site")
+    q(spark, INSERT_SITE_Q, table=ctx.fq("dim_site"))
+    base = publish.main_head(ctx, "dim_site")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    view_before = reader_view(ctx)
+    refs_before = ref_names(ctx)
+    rolled: dict[str, int | None] = {}
+
+    def roll_back() -> None:
+        q(spark, ROLLBACK_Q, namespace=ctx.namespace, name="dim_site", snapshot=ancestor)
+        rolled["dim_site"] = publish.main_head(ctx, "dim_site")
+
+    racing = replace(ctx, faults=Faults(actions={point: roll_back}))
+    failure: Exception | None = None
+    try:
+        step(racing, "commit")
+    except Exception as error:
+        failure = error
+    checks[f"[{label}] main had an ancestor before the other writer's insert"] = ancestor is not None and ancestor != base
+    checks[f"[{label}] the other writer rolled main back to the ancestor after the checks"] = rolled.get("dim_site") == ancestor
+    checks[f"[{label}] the commit fails with a publish refusal"] = isinstance(failure, PublishError)
+    checks[f"[{label}] main of the table stays at the rolled-back snapshot"] = publish.main_head(ctx, "dim_site") == ancestor
+    checks[f"[{label}] no publish_runs row is written: readers still get the first run"] = reader_view(ctx) == view_before
+    checks[f"[{label}] no ref was added or dropped"] = ref_names(ctx) == refs_before
+    if label == "before_cas":
+        checks[f"[{label}] the refusal keeps the commit's own error, named and chained"] = (
+            failure is not None and "CommitFailedException" in str(failure) and failure.__cause__ is not None
+        )
+    rerun = refusal_of(lambda: step(ctx, "commit"))
+    checks[f"[{label}] a rerun refuses at its checks"] = "main moved" in rerun
+    checks[f"[{label}] after the rerun main stays rolled back and no ref was added or dropped"] = (
+        publish.main_head(ctx, "dim_site") == ancestor and ref_names(ctx) == refs_before
+    )
+
+
+def rollback_before_commit(h: Harness) -> Check:
+    """Another writer rolls main of one table back to an ancestor after the commit's checks: before the table's commit starts and between the commit's
+    compare and its swap. The commit fails with its own error, main stays at the rolled-back snapshot, no publish_runs row is written and no ref is added or
+    dropped; a rerun refuses at its checks and changes nothing.
+
+    The old fast-forward moved main from the ancestor to the candidate, because Iceberg checks only that main is an ancestor of the target."""
+    committed_baseline(h)
+    checks = h.begin()
+    for point in ("commit:before_ff:dim_site", "commit:before_cas:dim_site"):
+        rollback_at(h, checks, point)
+    return checks
+
+
+def parent_of(ctx: Context, name: str, snapshot: int) -> int | None:
+    rows = q(ctx.spark, PARENT_Q, table=ctx.fq(name), snapshot=snapshot).collect()
+    return None if not rows or rows[0][0] is None else int(rows[0][0])
+
+
+def sibling_candidate_refused(h: Harness) -> Check:
+    """Another writer resets the run's branch of one table to an ancestor A of main's B before the merge, so the candidate descends from A and not from B.
+    Reconcile passes on content, but the commit refuses before any table moves: main stays at B, no publish_runs row is written and the run's branches stay.
+    ``commit_main`` refuses the same swap on its own refreshed metadata.
+
+    Before the ancestry check the compare-and-swap moved main from B to the candidate and dropped B's commit from main."""
+    committed_baseline(h)
+    checks = h.begin()
+    checks["control: when the branch is not reset the same commit succeeds"] = control_commit_succeeds(h)
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="sibling")
+    ancestor = publish.main_head(ctx, "dim_site")
+    q(spark, INSERT_SITE_Q, table=ctx.fq("dim_site"))
+    base = publish.main_head(ctx, "dim_site")
+
+    def reset_branch() -> None:
+        q(spark, REPLACE_BRANCH_Q, table=ctx.fq("dim_site"), branch=ctx.branch, snapshot=ancestor)
+
+    step(replace(ctx, faults=Faults(actions={"candidates:after_branch:dim_site": reset_branch})), "candidates")
+    run_steps(ctx, ("reconcile", "backup"))
+    candidate = candidate_set(ctx)["dim_site"]
+    heads_before = mains(ctx)
+    view_before = reader_view(ctx)
+    refs_before = ref_heads(ctx)
+    checks["main had an ancestor before the other writer's insert"] = ancestor is not None and ancestor != base
+    checks["the candidate's parent is the ancestor, not main's head"] = parent_of(ctx, "dim_site", candidate) == ancestor
+    checks["reconcile passed: main is unchanged and the candidate holds the export"] = publish.read_record(ctx.path("reconcile.json"))[0]["pass"] is True
+    error = refusal_of(lambda: step(ctx, "commit"), (PublishError,))
+    checks["the commit is refused and names the table and the ancestry"] = "dim_site" in error and "ancestor" in error
+    checks["no table's main moved"] = mains(ctx) == heads_before
+    checks["no publish_runs row is written: readers still get the first run"] = reader_view(ctx) == view_before
+    checks["no ref was added, dropped or moved"] = ref_heads(ctx) == refs_before
+    direct = refusal_of(lambda: publish.commit_main(ctx, "dim_site", base, candidate), (PublishError,))
+    checks["commit_main alone refuses the swap from main's head to the sibling candidate"] = "ancestor" in direct
+    checks["after both refusals main of the table is still at its head"] = publish.main_head(ctx, "dim_site") == base
+    return checks
+
+
+def swap_applied_branch_moved(h: Harness) -> Check:
+    """The catalog applies the swap of one table but the commit reports a failure (a lost response), and another writer then moves that table's run branch.
+    A rerun accepts the table whose main already equals its verified candidate, moves the rest and writes one publish_runs row; it leaves the moved branch at
+    its head and names it in the result.
+
+    Before the fix the rerun refused because the moved branch head differed from the candidate, although main was already at the candidate."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="swap_applied")
+    want = expected_content(ctx)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    moved: dict[str, int] = {}
+
+    def move_branch() -> None:
+        q(spark, UPDATE_SITE_Q, table=ctx.fq("dim_site"), branch=ctx.branch)
+        moved["dim_site"] = publish.table_refs(ctx, "dim_site")[ctx.branch]
+
+    point = "commit:after_ff:dim_site"
+    lost = replace(ctx, faults=Faults(points=frozenset({point}), actions={point: move_branch}))
+    failure = refusal_of(lambda: step(lost, "commit"), (InjectedFault,))
+    checks["the first commit swapped main of the table and then reported a failure"] = failure == point and mains(ctx)["dim_site"] == candidates["dim_site"]
+    checks["the other writer moved the run's branch of the table off the candidate"] = moved.get("dim_site") not in (None, candidates["dim_site"])
+    checks["no publish_runs row after the failed commit"] = (reader_view(ctx) or {}).get("run_id") == run_id(1)
+    result: dict[str, Any] = {}
+    rerun = refusal_of(lambda: result.update(step(ctx, "commit")), (Exception,))
+    checks["the rerun completes"] = rerun == ""
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    view = reader_view(ctx)
+    checks["one publish_runs row of the run names the candidate set with the export's content"] = (
+        [r["run_id"] for r in publish.published_runs(ctx)].count(run_id(2)) == 1
+        and view.get("run_id") == run_id(2)
+        and view.get("set") == candidates
+        and view.get("content") == want
+    )
+    refs = ref_heads(ctx)
+    checks["the moved branch is left at its head"] = refs["dim_site"].get(ctx.branch, ("", 0))[1] == moved.get("dim_site")
+    checks["the result names the branch it left"] = result.get("branches_left") == {"dim_site": moved.get("dim_site")}
+    checks["the other tables' run branches are dropped"] = all(ctx.branch not in refs[n] for n in ctx.plan.tables if n != "dim_site")
+    return checks
+
+
+class FailingOperations:
+    """Table operations whose refresh is the real one and whose commit raises a real Java exception whose message carries ``COMMIT_MARKER``, as a REST
+    response body would."""
+
+    def __init__(self, spark: Any, real: Any) -> None:
+        self.spark = spark
+        self.real = real
+
+    def refresh(self) -> Any:
+        return self.real.refresh()
+
+    def commit(self, base: Any, updated: Any) -> None:
+        self.spark._jvm.java.util.Objects.requireNonNull(None, f"409 Conflict: {{'message': '{COMMIT_MARKER}'}}")
+
+
+def commit_error_text(h: Harness) -> Check:
+    """A commit of main that fails with an exception whose message carries a response body: the refusal names the table and the exception's class only, the
+    message stays out of it and the exception stays chained. Main does not move and no publish_runs row is written."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    ctx = h.context(2, 2, work="commit_error")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    heads_before = mains(ctx)
+    view_before = reader_view(ctx)
+    real = publish.iceberg_table
+
+    def failing(ctx: Context, name: str) -> Any:
+        table = real(ctx, name)
+        return SimpleNamespace(operations=lambda: FailingOperations(ctx.spark, table.operations()))
+
+    failure: Exception | None = None
+    publish.iceberg_table = failing
+    try:
+        step(ctx, "commit")
+    except Exception as error:
+        failure = error
+    finally:
+        publish.iceberg_table = real
+    text = str(failure)
+    cause = failure.__cause__ if failure is not None else None
+    checks["the commit fails with a publish refusal"] = isinstance(failure, PublishError)
+    checks["the chained exception carries the marker"] = cause is not None and COMMIT_MARKER in str(cause)
+    checks["the refusal text does not carry the marker"] = COMMIT_MARKER not in text
+    checks["the refusal names the table and the exception's class"] = "bridge_pair" in text and "NullPointerException" in text
+    checks["the refusal names the class without its package"] = "java.lang" not in text
+    checks["no table's main moved"] = mains(ctx) == heads_before
+    checks["no publish_runs row is written"] = reader_view(ctx) == view_before
+    return checks
+
+
+class RefreshFailingOperations:
+    """Table operations whose refresh raises a real Java exception whose message carries ``COMMIT_MARKER``, as a catalog load error body would."""
+
+    def __init__(self, spark: Any) -> None:
+        self.spark = spark
+
+    def refresh(self) -> Any:
+        self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
+
+    def commit(self, base: Any, updated: Any) -> None:
+        raise AssertionError("no commit is reached when the metadata read fails")
+
+
+def metadata_read_error_text(h: Harness) -> Check:
+    """A metadata read in the commit path fails with an exception whose message carries a response body: the refusal names the table and the exception's
+    class only, the message stays out of it and the exception stays chained. Main does not move and no publish_runs row is written.
+
+    Before the fix the ancestry check's refresh let the raw exception, with its message, reach the command line."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    ctx = h.context(2, 2, work="read_error")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    heads_before = mains(ctx)
+    view_before = reader_view(ctx)
+    real = publish.iceberg_table
+
+    def failing(ctx: Context, name: str) -> Any:
+        return SimpleNamespace(operations=lambda: RefreshFailingOperations(ctx.spark))
+
+    failure: Exception | None = None
+    publish.iceberg_table = failing
+    try:
+        step(ctx, "commit")
+    except Exception as error:
+        failure = error
+    finally:
+        publish.iceberg_table = real
+    text = str(failure)
+    cause = failure.__cause__ if failure is not None else None
+    checks["the commit fails with a publish refusal"] = isinstance(failure, PublishError)
+    checks["the chained exception carries the marker"] = cause is not None and COMMIT_MARKER in str(cause)
+    checks["the refusal text does not carry the marker"] = COMMIT_MARKER not in text
+    checks["the refusal names a table and the exception's class"] = any(n in text for n in TEST_PLAN.tables) and "NullPointerException" in text
+    checks["the refusal names the class without its package"] = "java.lang" not in text
+    checks["no table's main moved"] = mains(ctx) == heads_before
+    checks["no publish_runs row is written"] = reader_view(ctx) == view_before
+    return checks
+
+
+class RecordingOperations:
+    """Table operations that pass every call to the real ones and keep the base and updated metadata of each commit."""
+
+    def __init__(self, real: Any, commits: list[tuple[Any, Any]]) -> None:
+        self.real = real
+        self.commits = commits
+
+    def refresh(self) -> Any:
+        return self.real.refresh()
+
+    def commit(self, base: Any, updated: Any) -> None:
+        self.commits.append((base, updated))
+        self.real.commit(base, updated)
+
+
+def asserts_branch_at(ctx: Context, base: Any, updated: Any, branch: str, snapshot: int) -> bool:
+    """True when the commit removes ``branch`` and the requirements a REST catalog checks for it include that ``branch`` is still at ``snapshot``."""
+    requirements = ctx.spark._jvm.org.apache.iceberg.UpdateRequirements.forUpdateTable(base, updated.changes())
+    asserted = [
+        (str(r.refName()), None if r.snapshotId() is None else int(r.snapshotId()))
+        for r in requirements
+        if str(r.getClass().getSimpleName()) == "AssertRefSnapshotID"
+    ]
+    return base.ref(branch) is not None and updated.ref(branch) is None and (branch, snapshot) in asserted
+
+
+def branch_moved_before_drop(h: Harness) -> Check:
+    """Another writer moves the run's branch of one table after the commit's clean-up read it at the candidate and before its removal. The removal fails
+    and the branch survives at the other writer's head, named in the result; every other table's branch is removed by a catalog commit that requires the
+    branch to be still at the candidate (the REST requirement ``assert-ref-snapshot-id``), and a rerun names the branch it left.
+
+    Before the fix the clean-up dropped the branch by name (``DROP BRANCH``), so the other writer's snapshot was lost and the result named nothing."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="drop_race")
+    want = expected_content(ctx)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    moved: dict[str, int] = {}
+
+    def move_branch() -> None:
+        q(spark, UPDATE_AMOUNT_Q, table=ctx.fq("fct_visit"), branch=ctx.branch)
+        moved["fct_visit"] = publish.table_refs(ctx, "fct_visit")[ctx.branch]
+
+    real = publish.iceberg_table
+    commits: dict[str, list[tuple[Any, Any]]] = {n: [] for n in TEST_PLAN.tables}
+
+    def recording(ctx: Context, name: str) -> Any:
+        table = real(ctx, name)
+        return SimpleNamespace(operations=lambda: RecordingOperations(table.operations(), commits[name]))
+
+    racing = replace(ctx, faults=Faults(actions={"commit:before_drop:fct_visit": move_branch}))
+    result: dict[str, Any] = {}
+    publish.iceberg_table = recording
+    try:
+        error = refusal_of(lambda: result.update(step(racing, "commit")), (Exception,))
+    finally:
+        publish.iceberg_table = real
+    refs = ref_heads(ctx)
+    checks["the other writer moved the run's branch before its removal"] = moved.get("fct_visit") not in (None, candidates["fct_visit"])
+    checks["the commit completes"] = error == ""
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    view = reader_view(ctx)
+    checks["the run's publish_runs row names the candidate set with the export's content"] = (
+        view.get("run_id") == run_id(2) and view.get("set") == candidates and view.get("content") == want
+    )
+    checks["the moved branch survives at the other writer's head"] = refs["fct_visit"].get(ctx.branch, ("", 0))[1] == moved.get("fct_visit")
+    checks["the result names the branch it left"] = result.get("branches_left") == {"fct_visit": moved.get("fct_visit")}
+    checks["the other tables' run branches are removed"] = all(ctx.branch not in refs[n] for n in ctx.plan.tables if n != "fct_visit")
+    checks["each removal is a catalog commit that requires the branch at the candidate"] = all(
+        any(asserts_branch_at(ctx, base, updated, ctx.branch, candidates[n]) for base, updated in commits[n]) for n in ctx.plan.tables if n != "fct_visit"
+    )
+    again: dict[str, Any] = {}
+    rerun = refusal_of(lambda: again.update(step(ctx, "commit")), (Exception,))
+    checks["a rerun reports the run as committed, names the branch it left and changes no ref"] = (
+        rerun == "" and again.get("already_committed") is True and again.get("branches_left") == result.get("branches_left") and ref_heads(ctx) == refs
+    )
+    return checks
+
+
+class RefsFailingSpark:
+    """A Spark session whose reads of a table's ``refs`` metadata table raise a real Java exception whose message carries ``COMMIT_MARKER``, as a catalog
+    error body would; every other call goes to the real session."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+    def sql(self, text: str, *args: Any, **kwargs: Any) -> Any:
+        if text.rstrip().endswith(".refs"):
+            self.real._jvm.java.util.Objects.requireNonNull(None, f"503 Service Unavailable: {{'message': '{COMMIT_MARKER}'}}")
+        return self.real.sql(text, *args, **kwargs)
+
+
+def refs_read_error_text(h: Harness) -> Check:
+    """A read of a table's refs in the commit path (``main_head``, ``table_refs``) fails with an exception whose message carries a response body: the
+    refusal names the table and the exception's class only, the message stays out of it and the exception stays chained. Main does not move and no
+    publish_runs row is written."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    ctx = h.context(2, 2, work="refs_error")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    heads_before = mains(ctx)
+    view_before = reader_view(ctx)
+    failure: Exception | None = None
+    try:
+        step(replace(ctx, spark=RefsFailingSpark(ctx.spark)), "commit")
+    except Exception as error:
+        failure = error
+    text = str(failure)
+    cause = failure.__cause__ if failure is not None else None
+    checks["the commit fails with a publish refusal"] = isinstance(failure, PublishError)
+    checks["the chained exception carries the marker"] = cause is not None and COMMIT_MARKER in str(cause)
+    checks["the refusal text does not carry the marker"] = COMMIT_MARKER not in text
+    checks["the refusal names a table and the exception's class"] = any(n in text for n in TEST_PLAN.tables) and "NullPointerException" in text
+    checks["no table's main moved"] = mains(ctx) == heads_before
+    checks["no publish_runs row is written"] = reader_view(ctx) == view_before
+    return checks
+
+
+class RefFailingMetadata:
+    """Refreshed table metadata whose ``ref`` raises a real Java exception carrying ``COMMIT_MARKER``; every other attribute is the real metadata's."""
+
+    def __init__(self, spark: Any, real: Any) -> None:
+        self.spark = spark
+        self.real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+    def ref(self, name: str) -> Any:
+        self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
+
+
+class CleanupFailingOperations:
+    """Table operations that pass every call to the real ones until ``state["failing"]`` is set; from then on the commit raises a real Java exception whose
+    message carries ``COMMIT_MARKER``, and so does the refresh, or (with ``state["refresh_passes"]``) the ``ref`` lookup of the refreshed metadata."""
+
+    def __init__(self, spark: Any, real: Any, state: dict[str, bool]) -> None:
+        self.spark = spark
+        self.real = real
+        self.state = state
+
+    def refresh(self) -> Any:
+        if self.state["failing"] and self.state.get("refresh_passes"):
+            return RefFailingMetadata(self.spark, self.real.refresh())
+        if self.state["failing"]:
+            self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
+        return self.real.refresh()
+
+    def commit(self, base: Any, updated: Any) -> None:
+        if self.state["failing"]:
+            self.spark._jvm.java.util.Objects.requireNonNull(None, f"409 Conflict: {{'message': '{COMMIT_MARKER}'}}")
+        self.real.commit(base, updated)
+
+
+class OperationsProxy:
+    """A table whose ``operations()`` are ``CleanupFailingOperations``; every other attribute is the real table's."""
+
+    def __init__(self, spark: Any, table: Any, state: dict[str, bool]) -> None:
+        self.spark = spark
+        self.table = table
+        self.state = state
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.table, name)
+
+    def operations(self) -> Any:
+        return CleanupFailingOperations(self.spark, self.table.operations(), self.state)
+
+
+def branch_cleanup_read_error(h: Harness) -> Check:
+    """After every main moved, the conditional removal of one table's run branch fails and the read of that branch that follows fails too. Main is right, so
+    the commit still writes the run's publish_runs row and its receipt, and names the table whose branch it could not clean up, without the response body.
+    A rerun names the branch that was left."""
+    return cleanup_lookup_failure(h, "cleanup_error", refresh_passes=False)
+
+
+def branch_cleanup_ref_error(h: Harness) -> Check:
+    """Review round 5, finding 4: as ``branch_cleanup_read_error``, but the refresh after the failed removal passes and the lookup of the branch in the
+    refreshed metadata fails. The commit still writes the row and names the table among the branches whose clean-up is unknown."""
+    return cleanup_lookup_failure(h, "cleanup_ref_error", refresh_passes=True)
+
+
+def cleanup_lookup_failure(h: Harness, work: str, *, refresh_passes: bool) -> Check:
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    ctx = h.context(2, 2, work=work)
+    want = expected_content(ctx)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    state = {"failing": False, "refresh_passes": refresh_passes}
+    real = publish.iceberg_table
+
+    def failing(ctx: Context, name: str) -> Any:
+        table = real(ctx, name)
+        return OperationsProxy(ctx.spark, table, state) if name == "fct_visit" else table
+
+    racing = replace(ctx, faults=Faults(actions={"commit:before_drop:fct_visit": lambda: state.update(failing=True)}))
+    result: dict[str, Any] = {}
+    publish.iceberg_table = failing
+    try:
+        error = refusal_of(lambda: result.update(step(racing, "commit")), (Exception,))
+    finally:
+        publish.iceberg_table = real
+        state["failing"] = False
+    checks["the commit completes"] = error == ""
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    view = reader_view(ctx)
+    checks["the run's publish_runs row names the candidate set with the export's content"] = (
+        view.get("run_id") == run_id(2) and view.get("set") == candidates and view.get("content") == want
+    )
+    checks["the commit receipt is written"] = ctx.path("commit.json").is_file()
+    unknown = result.get("branches_unknown", {})
+    checks["the result names the table whose branch clean-up failed"] = isinstance(unknown, dict) and set(unknown) == {"fct_visit"}
+    checks["the result does not carry the marker"] = COMMIT_MARKER not in json.dumps(result)
+    refs = ref_heads(ctx)
+    checks["the other tables' run branches are removed"] = all(ctx.branch not in refs[n] for n in ctx.plan.tables if n != "fct_visit")
+    again: dict[str, Any] = {}
+    rerun = refusal_of(lambda: again.update(step(ctx, "commit")), (Exception,))
+    checks["a rerun reports the run as committed and names the branch left at the candidate"] = (
+        rerun == "" and again.get("already_committed") is True and again.get("branches_left") == {"fct_visit": candidates["fct_visit"]}
+    )
+    return checks
+
+
+def branch_moved_after_recovery(h: Harness) -> Check:
+    """A committed run left its moved branch of one table; another writer then moves that branch again, which writes a new metadata file of the table while
+    main stays at the committed snapshot. A rerun of the commit reports the run as committed and names the branch at its new head, and keeps the stored
+    recovery snapshot unchanged."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="moved_after_recovery")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+
+    def move_branch() -> None:
+        q(spark, UPDATE_AMOUNT_Q, table=ctx.fq("fct_visit"), branch=ctx.branch)
+
+    racing = replace(ctx, faults=Faults(actions={"commit:before_drop:fct_visit": move_branch}))
+    first = refusal_of(lambda: step(racing, "commit"), (Exception,))
+    stored = ctx.store.get(publish.committed_name(ctx.run_id)) if ctx.store is not None else None
+    file_before = publish.metadata_file(ctx, "fct_visit")
+    move_branch()
+    moved = publish.table_refs(ctx, "fct_visit").get(ctx.branch)
+    checks["the first commit completes and leaves the moved branch"] = first == "" and stored is not None
+    checks["the second move writes a new metadata file and leaves main at the candidate"] = (
+        publish.metadata_file(ctx, "fct_visit") != file_before and mains(ctx) == candidates
+    )
+    again: dict[str, Any] = {}
+    rerun = refusal_of(lambda: again.update(step(ctx, "commit")), (Exception,))
+    checks["a rerun reports the run as committed"] = rerun == "" and again.get("already_committed") is True
+    checks["the rerun names the branch at its new head"] = again.get("branches_left") == {"fct_visit": moved}
+    checks["the stored recovery snapshot is unchanged"] = ctx.store is not None and ctx.store.get(publish.committed_name(ctx.run_id)) == stored
+    checks["main of every table is still at the candidate"] = mains(ctx) == candidates
+    return checks
+
+
+def foreign_refs_survive(h: Harness) -> Check:
+    """Another writer's branch and tag whose names are the run's branch, an underscore and 16 hex digits survive a commit, and the commit adds no ref: each
+    table ends with main and the refs it held before, without the run's branch. A rerun changes no ref."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(2, 2, work="foreign_refs")
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    candidates = candidate_set(ctx)
+    lookalike = f"{ctx.branch}_{'a1' * 8}"
+    q(spark, BRANCH_Q, table=ctx.fq("dim_site"), branch=lookalike)
+    q(spark, TAG_Q, table=ctx.fq("fct_visit"), tag=lookalike)
+    before = ref_heads(ctx)
+    checks["the other writer's branch and tag are in place before the commit"] = (
+        before["dim_site"].get(lookalike, ("", 0))[0] == "BRANCH" and before["fct_visit"].get(lookalike, ("", 0))[0] == "TAG"
+    )
+    error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
+    after = ref_heads(ctx)
+    checks["the commit completes"] = error == ""
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    checks["the other writer's branch survives at its snapshot"] = after["dim_site"].get(lookalike) == before["dim_site"][lookalike]
+    checks["the other writer's tag survives at its snapshot"] = after["fct_visit"].get(lookalike) == before["fct_visit"][lookalike]
+    checks["each table holds main and the refs it held before, without the run's branch"] = {n: set(refs) for n, refs in after.items()} == {
+        n: (set(refs) - {ctx.branch}) | {"main"} for n, refs in before.items()
+    }
+    again: dict[str, Any] = {}
+    rerun = refusal_of(lambda: again.update(step(ctx, "commit")), (Exception,))
+    checks["a rerun reports the run as committed and changes no ref"] = rerun == "" and again.get("already_committed") is True and ref_heads(ctx) == after
+    return checks
+
+
 def export_and_consumer(h: Harness) -> Check:
     """A changed export file, a consumer result for another digest or a missing export writes nothing to the catalog."""
     checks = h.begin()
@@ -1092,7 +1714,7 @@ def rejected_result_commit(h: Harness) -> Check:
     rewrite_result(ctx, expected_sha256="b" * 64)
     late = bound(ctx)
     checks["[late rejection] the commit is refused after a valid backup"] = step_refused(late, "commit")
-    checks["[late rejection] the fast-forward and the publish_runs write did not happen"] = (
+    checks["[late rejection] no main moved and the publish_runs write did not happen"] = (
         mains(late) == heads_before and reader_view(late) == view_before and run_id(2) not in [r["run_id"] for r in publish.published_runs(late)]
     )
     checks["[late rejection] the candidates stay on their branches"] = all(late.branch in publish.table_refs(late, n) for n in late.plan.tables)
@@ -1557,6 +2179,19 @@ CASES: dict[str, Case] = {
     "retry_no_double_commit": retry_no_double_commit,
     "tamper_and_order": tamper_and_order,
     "main_moved_refused": main_moved_refused,
+    "branch_moved_before_ff": branch_moved_before_ff,
+    "main_moved_before_ff": main_moved_before_ff,
+    "rollback_before_commit": rollback_before_commit,
+    "sibling_candidate_refused": sibling_candidate_refused,
+    "swap_applied_branch_moved": swap_applied_branch_moved,
+    "commit_error_text": commit_error_text,
+    "metadata_read_error_text": metadata_read_error_text,
+    "branch_moved_before_drop": branch_moved_before_drop,
+    "refs_read_error_text": refs_read_error_text,
+    "branch_cleanup_read_error": branch_cleanup_read_error,
+    "branch_cleanup_ref_error": branch_cleanup_ref_error,
+    "branch_moved_after_recovery": branch_moved_after_recovery,
+    "foreign_refs_survive": foreign_refs_survive,
     "export_and_consumer": export_and_consumer,
     "rejected_result_commit": rejected_result_commit,
     "namespace_guard": namespace_guard,

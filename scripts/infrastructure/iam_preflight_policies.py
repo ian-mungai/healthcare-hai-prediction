@@ -24,6 +24,12 @@ INFRA = REPO_ROOT / "infra" / "iam"
 TABLE = REPO_ROOT / "config" / "aws" / "iam_preflight_checks.json"
 BRONZE_TABLES = REPO_ROOT / "config" / "lakehouse" / "bronze_tables.json"
 SILVER_CONTRACT = REPO_ROOT / "data_contracts" / "lakehouse" / "silver_publish.json"
+# The publish contract of each layer: its real namespace names the layer's publish lease object (job_writer.tf job_layer_run_lease_keys).
+PUBLISH_CONTRACTS = {
+    "silver": SILVER_CONTRACT,
+    "gold": REPO_ROOT / "data_contracts" / "lakehouse" / "gold_contract.json",
+    "features": REPO_ROOT / "data_contracts" / "lakehouse" / "features_publish.json",
+}
 # The values of the offline run. The project name is the real one because the parameter name defaults start with it.
 OFFLINE_VALUES = {
     "AWS_REGION": "us-west-2",
@@ -225,6 +231,9 @@ def policy_inputs(policy: str, role: Mapping[str, Any], infra: Path, values: Map
         return {"UPLOAD_OBJECT_ARNS": json.dumps([f"arn:aws:s3:::{bucket}/lakehouse/layer_runs/{role['layer']}/{rest}"])}
     if policy.endswith("job_writer_features_activation.json"):
         return {"BUCKET_ARN": f"arn:aws:s3:::{bucket}", "RUN_OBJECT_ARNS": json.dumps([f"arn:aws:s3:::{bucket}/lakehouse/layer_runs/features/*"])}
+    if policy.endswith("job_writer_layer_lease.json"):
+        namespace = json.loads(PUBLISH_CONTRACTS[role["layer"]].read_text(encoding="utf-8"))["publish"]["namespaces"]["real"]
+        return {"LEASE_OBJECT_ARNS": json.dumps([f"arn:aws:s3:::{bucket}/lakehouse/publish_locks/{namespace}.json"])}
     if policy.endswith("job_writer_layer_dbt.json"):
         return {"DBT_OBJECT_ARNS": json.dumps([f"arn:aws:s3:::{bucket}/metadata/dbt/{role['layer']}/*"])}
     if policy.endswith("job_writer_features_feast.json"):

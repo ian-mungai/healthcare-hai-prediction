@@ -86,7 +86,7 @@ def count(spark: Any, template: str, **parts: Any) -> int:
 
 
 def changed_tables(old: Context, new: Context) -> list[str]:
-    """The tables, in fast-forward order, whose exported rows differ between two runs: the tables a publication of ``new`` over ``old`` moves."""
+    """The tables, in the order the commit moves them, whose exported rows differ between two runs: the tables a publication of ``new`` over ``old`` moves."""
     prints: list[dict[str, tuple[int, str]]] = []
     for ctx in (old, new):
         manifest, _, export_dir = publish.verified_export(ctx)
@@ -201,9 +201,9 @@ def version_two(h: Features) -> Check:
     return checks
 
 
-def interruption_between_fast_forwards(h: Features) -> Check:
-    """E08 and E17's publisher half: a stop after the first fast-forward leaves the tables at different publications; the head verification names it, and the
-    resume completes with every table at the new set."""
+def interruption_between_table_commits(h: Features) -> Check:
+    """E08 and E17's publisher half: a stop after the commit of the first table's main leaves the tables at different publications; the head verification
+    names it, and the resume completes with every table at the new set."""
     h.committed("a", "a")
     spark = h.restore("a")
     checks = h.begin()
@@ -211,7 +211,7 @@ def interruption_between_fast_forwards(h: Features) -> Check:
     before = publish.published_head(probe)
     ctx = h.features_context("v2", work="fault")
     changed = changed_tables(probe, ctx)
-    checks["the second export changes at least two tables, so a stop after the first fast-forward leaves the others behind"] = len(changed) >= 2
+    checks["the second export changes at least two tables, so a stop after the first table's commit leaves the others behind"] = len(changed) >= 2
     if len(changed) < 2:
         return checks
     first_table = changed[0]
@@ -222,7 +222,7 @@ def interruption_between_fast_forwards(h: Features) -> Check:
     except InjectedFault:
         raised = True
     head = publish.published_head(ctx)
-    checks["the interruption fired between fast-forwards"] = raised
+    checks["the interruption fired between the commits of two tables"] = raised
     checks["publish_runs still names the first publication"] = before is not None and head is not None and head["run_id"] == before["run_id"]
     checks["the head verification of the first publication names the table that moved"] = head is not None and head_matches(ctx, head) == [first_table]
     resume = replace(ctx, spark=spark, faults=Faults())
@@ -287,7 +287,7 @@ CASES: dict[str, Case] = {
     "happy_and_types": happy_and_types,
     "retry_and_new_publication": retry_and_new_publication,
     "version_two": version_two,
-    "interruption_between_fast_forwards": interruption_between_fast_forwards,
+    "interruption_between_table_commits": interruption_between_table_commits,
     "tamper": tamper,
     "republish_after_retirement": republish_after_retirement,
 }

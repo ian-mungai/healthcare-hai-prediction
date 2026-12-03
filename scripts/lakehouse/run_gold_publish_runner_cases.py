@@ -726,6 +726,19 @@ GOLD_DEFAULT = (
     "retry_no_double_commit",
     "tamper_and_order",
     "main_moved_refused",
+    "branch_moved_before_ff",
+    "main_moved_before_ff",
+    "rollback_before_commit",
+    "sibling_candidate_refused",
+    "swap_applied_branch_moved",
+    "commit_error_text",
+    "metadata_read_error_text",
+    "branch_moved_before_drop",
+    "refs_read_error_text",
+    "branch_cleanup_read_error",
+    "branch_cleanup_ref_error",
+    "branch_moved_after_recovery",
+    "foreign_refs_survive",
     "export_and_consumer",
     "rejected_result_commit",
     "namespace_guard",
@@ -743,7 +756,7 @@ FEATURE_DEFAULT = (
     "happy_and_types",
     "retry_and_new_publication",
     "version_two",
-    "interruption_between_fast_forwards",
+    "interruption_between_table_commits",
     "tamper",
     "republish_after_retirement",
 )
@@ -1172,6 +1185,35 @@ def producer_report_cases(root: Path) -> Check:
     return checks
 
 
+def cli_branches_left_cases(root: Path) -> Check:
+    """The silver and features commit steps print the branches the commit left in their JSON line; a result without the key prints none.
+
+    The step functions are stand-ins: this checks only the command line's projection of the commit result, without Spark."""
+    from scripts.features import features_publish
+    from scripts.lakehouse import silver_publish
+
+    checks: Check = {}
+    left = {"fct_visit": 7}
+    for module in (silver_publish, features_publish):
+        label = module.__name__.split(".")[-1]
+        for result, expected in (({"step": "commit", "tables": 2, "branches_left": left}, left), ({"step": "commit", "tables": 2}, None)):
+            printed = io.StringIO()
+            stand_in = SimpleNamespace(spark_session=lambda *args, **kwargs: SimpleNamespace(stop=lambda: None))
+            with (
+                patch.dict(sys.modules, {"scripts.lakehouse.session": stand_in}),
+                patch.object(module, "publish_plan", return_value=SimpleNamespace()),
+                patch.object(module, "Context", return_value=SimpleNamespace()),
+                patch.object(module, "build_store", return_value=None),
+                patch.object(module, "commit_publish", return_value=result),
+                contextlib.redirect_stdout(printed),
+            ):
+                status = module.main(["commit", "--run", "r1", "--mode", "publish_fixture", "--publish-dir", str(root)])
+            line = json.loads(printed.getvalue().strip().splitlines()[-1]) if printed.getvalue().strip() else {}
+            name = "names the branches left" if expected is not None else "prints no branches_left when the result has none"
+            checks[f"{label}: the commit step's JSON line {name}"] = status == 0 and line.get("branches_left") == expected and line.get("tables") == 2
+    return checks
+
+
 CASES: dict[str, Callable[[Path], Check]] = {
     "startup_cleanup": startup_cases,
     "final_report_scan": sentinel_cases,
@@ -1189,6 +1231,7 @@ CASES: dict[str, Callable[[Path], Check]] = {
     "selected_report_consumer": selected_report_cases,
     "report_transport_cleanup": report_lifecycle_cases,
     "producer_report_semantics": producer_report_cases,
+    "cli_branches_left": cli_branches_left_cases,
 }
 
 

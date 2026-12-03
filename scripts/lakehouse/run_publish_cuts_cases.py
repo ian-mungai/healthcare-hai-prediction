@@ -69,8 +69,8 @@ def content_fingerprint(rows: Rows) -> tuple[int, str]:
     return len(rows), str(total)
 
 
-class ReachedFastForward(Exception):
-    """The stand-in session was asked to fast-forward ``main``: the commit passed every check before it."""
+class ReachedMainCommit(Exception):
+    """The stand-in session was asked to move ``main`` (``commit_main``): the commit passed every check before it."""
 
 
 class Field:
@@ -133,7 +133,7 @@ class FakeSpark:
         self.tables: dict[str, FakeTable] = {}
         self.scans: list[str] = []
         self.merges: list[str] = []
-        self.fast_forwards: list[str] = []
+        self.main_commits: list[str] = []
         self.field_reads: list[int | None] | None = None
         self.on_scan: Callable[[str], Callable[[], None] | None] | None = None
         self.next_snapshot = 1000
@@ -184,9 +184,6 @@ class FakeSpark:
             if restore is not None:
                 restore()
             return Result([(count, value)])
-        if text.startswith("CALL ") and ".system.fast_forward(" in text:
-            self.fast_forwards.append(text)
-            raise ReachedFastForward(text)
         if text.startswith("DESCRIBE NAMESPACE"):
             return Result([])
         if text.startswith("CREATE TABLE IF NOT EXISTS"):
@@ -211,6 +208,11 @@ class FakeSpark:
             self.merges.append(fq.rsplit(".", 1)[-1])
             return Result([])
         raise AssertionError(f"unexpected statement {text[:80]!r}")
+
+    def commit_main(self, name: str, expected: int | None, candidate: int) -> None:
+        """The stand-in for ``gold_publish.commit_main``: it records the request and stops the commit there."""
+        self.main_commits.append(f"{name}: {expected} -> {candidate}")
+        raise ReachedMainCommit(name)
 
     def fields(self, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
         """The Iceberg fields (ID, name and type) of the table's schema now, or of the schema that a snapshot was written with."""
@@ -288,9 +290,14 @@ def rig(folder: Path, main: dict[str, Rows] | None = None) -> Rig:
 
 @contextmanager
 def with_export(folder: Path) -> Iterator[None]:
+    """The export, the Iceberg field reads and the commit of main come from the stand-in. The lineage check of the commit reads Iceberg metadata, which the
+    stand-in does not keep, so it passes here; ``run_gold_publish_cases`` (``sibling_candidate_refused``) covers it."""
     manifest = manifest_for()
     with patched(
-        verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export"), table_fields=lambda ctx, name, snapshot=None: ctx.spark.fields(name, snapshot)
+        verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export"),
+        table_fields=lambda ctx, name, snapshot=None: ctx.spark.fields(name, snapshot),
+        commit_main=lambda ctx, name, expected, candidate: ctx.spark.commit_main(name, expected, candidate),
+        require_descendant=lambda ctx, name, expected, candidate, metadata=None: None,
     ):
         yield
 
@@ -990,7 +997,7 @@ def column_identity_is_checked_by_field_id(work: Path) -> Check:
 
 
 def commit_refuses_a_moved_branch(work: Path) -> Check:
-    """Only the branch moves after candidates (the record is intact): commit refuses before it fast-forwards any table. A branch at the candidate goes on."""
+    """Only the branch moves after candidates (the record is intact): commit refuses before it moves main of any table. A branch at the candidate goes on."""
     checks: Check = {}
     run = rig(work / "branch_moved")
     with with_export(run.folder):
@@ -1010,15 +1017,15 @@ def commit_refuses_a_moved_branch(work: Path) -> Check:
             refused = str(error)
         checks["commit refuses and names the table and the branch head"] = "fct_visit" in refused and "branch head is not the reconciled candidate" in refused
         checks["the candidates record is intact"] = publish.sha256_file(run.folder / "candidates.json") == record_before
-        checks["no table was fast-forwarded before the refusal"] = run.spark.fast_forwards == []
+        checks["no main commit was issued before the refusal"] = run.spark.main_commits == []
         checks["no table's main moved"] = all("main" not in run.spark.tables[name].refs for name in PLAN.tables)
         run.spark.tables["fct_visit"].refs[BRANCH] = candidate
         try:
             publish.commit_publish(run.ctx)
             reached = False
-        except ReachedFastForward:
+        except ReachedMainCommit:
             reached = True
-    checks["control: a branch at the reconciled candidate passes the checks and reaches the first fast-forward"] = reached
+    checks["control: a branch at the reconciled candidate passes the checks and reaches the first main commit"] = reached
     return checks
 
 
@@ -1058,7 +1065,7 @@ def reconciled_run(work: Path) -> Rig:
 
 def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
     """A record that the version 2 scan wrote (the branch read by name) is refused at reconcile and regenerated by a candidates rerun; an uncommitted run whose
-    records are version 2 stops before any fast-forward; a committed run keeps its receipt recovery."""
+    records are version 2 stops before any main commit; a committed run keeps its receipt recovery."""
     checks: Check = {}
     unchanged = {name: export_rows(name) for name in PLAN.tables}
     run = rig(work / "reconcile", main=unchanged)
@@ -1120,7 +1127,7 @@ def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
         checks[f"an uncommitted run with {label}: commit refuses and says to rerun candidates and reconcile"] = (
             "fingerprint version" in message and "rerun" in message and "candidates" in message and "reconcile" in message
         )
-        checks[f"an uncommitted run with {label}: no fast-forward was issued and no main moved"] = ready.spark.fast_forwards == [] and all(
+        checks[f"an uncommitted run with {label}: no main commit was issued and no main moved"] = ready.spark.main_commits == [] and all(
             "main" not in ready.spark.tables[name].refs for name in PLAN.tables
         )
     current = reconciled_run(work / "current")
@@ -1128,9 +1135,9 @@ def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
         try:
             publish.commit_publish(current.ctx)
             reached = False
-        except ReachedFastForward:
+        except ReachedMainCommit:
             reached = True
-    checks["control: records of the current version reach the first fast-forward"] = reached
+    checks["control: records of the current version reach the first main commit"] = reached
 
     old = reconciled_run(work / "committed")
     with with_export(old.folder):
@@ -1153,8 +1160,8 @@ def old_fingerprint_versions_are_regenerated(work: Path) -> Check:
         }
         with patched(**stubs):
             result = publish.commit_publish(old.ctx)
-    checks["a committed run of version 2 records still recovers: it reports itself committed and issues no fast-forward"] = (
-        result["already_committed"] is True and old.spark.fast_forwards == []
+    checks["a committed run of version 2 records still recovers: it reports itself committed and issues no main commit"] = (
+        result["already_committed"] is True and old.spark.main_commits == []
     )
     receipt = json.loads((old.folder / "commit.json").read_text())
     checks["a committed run of version 2 records restores its missing receipt"] = receipt["state"] == "committed" and receipt["snapshot_set"] == snapshot_set

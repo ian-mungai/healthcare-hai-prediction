@@ -4,10 +4,11 @@ The setup runs as a one-off task on the host, so it has no checkout folder to ke
 
 - The namespace approvals are write-once objects ``<prefix>/approvals/<identity>.json``, created with ``IfNoneMatch="*"``. A second approval for the same
   identity never replaces the first.
-- The lock of one principal (P11) is the lease object ``<prefix>/locks/<role>.json``. It is created with ``IfNoneMatch="*"``, replaced only with
-  ``IfMatch`` on the version that was read (after its own expiry) and released by writing its expiry as zero at the version this run holds. Its expiry is
-  the step's absolute deadline plus the longest a pair write past that deadline is awaited, so a lease that has expired belongs to a run that can no longer
-  change anything. A crashed task leaves its lease; the next run waits for it, at most to the end of its own wait bound, then refuses with the expiry time.
+- The lock of one principal (P11) is the lease object ``<prefix>/locks/<role>.json`` (``scripts.lakehouse.object_lease``). It is created with
+  ``IfNoneMatch="*"``, replaced only with ``IfMatch`` on the version that was read (after its own expiry) and released by writing its expiry as zero at the
+  version this run holds. Its expiry is the step's absolute deadline plus the longest a pair write past that deadline is awaited, so a lease that has
+  expired belongs to a run that can no longer change anything. A crashed task leaves its lease; the next run waits for it, at most to the end of its own
+  wait bound, then refuses with the expiry time.
 - The mark of an unconfirmed pair write is the object ``<prefix>/pending/<role>.json``, which holds the time until which the write may still commit.
 - The launch hold (P5) is the services apply lock parameter, which every host launch honours. The setup creates it without overwrite with a token that
   ``services_apply resolve`` accepts, waits the longest time a launch admitted before the hold can still need to reach RunTask, proves that no job task of
@@ -37,10 +38,11 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, ReadTimeoutError
 
+from scripts.lakehouse import object_lease
+from scripts.lakehouse.object_lease import utc
+
 PREFIX = "lakehouse/catalog_setup"
 POLL_SECONDS = 0.2
-# The most takeovers of an expired lease one acquisition tries before it waits like any other holder.
-MAX_TAKEOVERS = 3
 # The longest a pair write past its deadline may still commit: botocore's own bound for one call (secret_store.CLIENT_OPTIONS) plus the wait for it.
 WRITE_MAY_COMMIT_SECONDS = 90.0
 CONNECT_SECONDS = 5.0
@@ -78,10 +80,6 @@ class StateError(RuntimeError):
 
 def error_code(error: ClientError | BotoCoreError) -> str:
     return str(error.response.get("Error", {}).get("Code", "unknown")) if isinstance(error, ClientError) else type(error).__name__
-
-
-def utc(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def client_options(left: float) -> dict[str, Any]:
@@ -250,32 +248,27 @@ class CatalogState:
         exact version that was read, so of two runs that read the same expired lease one wins. Release writes the expiry as zero at the version this run
         holds; it is never deleted, because a delete has no version condition on a general-purpose bucket.
         """
-        key, end = self.key("locks", role), self.clock() + wait
-        takeovers = 0
-        while True:
-            expires = self.clock() + hold
-            mine = {"token": secrets.token_hex(16), "expires_at": expires, "expires_utc": utc(expires)}
-            version = self.create(key, mine)
-            if version is not None:
-                break
-            found = self.read(key)
-            if found is not None and found[0].get("expires_at", float("inf")) <= self.clock() and takeovers < MAX_TAKEOVERS:
-                takeovers += 1
-                version = self.replace(key, mine, found[1])
-                if version is not None:
-                    break
-                continue
-            if self.clock() < end:
-                self.sleep(min(POLL_SECONDS, max(end - self.clock(), 0.0)))
-            if self.clock() >= end:
-                until = f"; its lease ends {found[0].get('expires_utc', 'at an unknown time')}" if found is not None else ""
-                raise StateError("credentials", f"another update of principal {role} did not finish within {wait:g} s{until}")
+        try:
+            held = object_lease.acquire(
+                self,
+                self.key("locks", role),
+                {},
+                expiry=lambda: self.clock() + hold,
+                wait=wait,
+                clock=self.clock,
+                sleep=self.sleep,
+                poll=POLL_SECONDS,
+                pause=POLL_SECONDS,
+            )
+        except object_lease.LeaseBusy as busy:
+            until = f"; its lease ends {busy.holder.get('expires_utc', 'at an unknown time')}" if busy.holder is not None else ""
+            raise StateError("credentials", f"another update of principal {role} did not finish within {wait:g} s{until}") from None
         try:
             yield
         finally:
             # A lease that cannot be released expires by itself; the result of the step is not hidden by it.
             with contextlib.suppress(StateError):
-                self.replace(key, {"token": mine["token"], "expires_at": 0, "released": True}, version, window=self.own_window())
+                object_lease.release(self, held, window=self.own_window())
 
     def refuse_pending_write(self, role: str) -> None:
         """Stop while an earlier pair write of the principal may still commit: its mark stays until the write ends or its time has passed."""
