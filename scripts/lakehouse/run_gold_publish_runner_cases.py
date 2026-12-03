@@ -752,7 +752,7 @@ FEATURE_DEFAULT = (
     "happy_and_types",
     "retry_and_new_publication",
     "version_two",
-    "interruption_between_fast_forwards",
+    "interruption_between_table_commits",
     "tamper",
     "republish_after_retirement",
 )

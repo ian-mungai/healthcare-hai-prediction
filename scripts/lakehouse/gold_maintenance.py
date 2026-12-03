@@ -35,9 +35,10 @@ before any expiry. A registration names a committed run. A pending reservation d
 time it was taken (less a margin for clock difference) and every set committed after.
 
 Beyond the protected sets maintenance always keeps: the newest ``retain_sets`` committed sets (the newest is the published head), every branch and tag head of
-a table (a candidate in flight is a branch) and every snapshot newer than the expiry cutoff. Orphan removal never uses a cutoff newer than one day (the gold
-publish lease of ``scripts.lakehouse.layer_run``, which the maintain phase holds, keeps a publish and maintenance apart, but a file of a running write is
-unreferenced until it commits).
+a table (a candidate in flight is a branch) and every snapshot newer than the expiry cutoff. Orphan removal never uses a cutoff newer than one day (a file
+of a running write is unreferenced until it commits). The gold publish lease keeps a publish and maintenance apart only when maintenance runs through the
+layer driver (the maintain phase of ``scripts.lakehouse.layer_run`` holds it); the pipeline's maintenance step (``orchestration.pipeline_render``) runs
+this module directly, without the lease.
 """
 
 from __future__ import annotations

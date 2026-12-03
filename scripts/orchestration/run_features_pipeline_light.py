@@ -741,7 +741,7 @@ def case_features_publish_job(fixture: Fixture, scratch: Path) -> Checks:
     }
     if not checks["shape"]:
         return checks
-    cases = ["happy_and_types", "retry_and_new_publication", "version_two", "interruption_between_fast_forwards", "tamper", "republish_after_retirement"]
+    cases = ["happy_and_types", "retry_and_new_publication", "version_two", "interruption_between_table_commits", "tamper", "republish_after_retirement"]
     arguments = ["--case", *cases, "--stamp", "20261023T041210Z"]
     checks["grammar_accepts_cases_and_stamp"] = launcher.validate_spark_args("features_publish_e2e", arguments) == arguments
     checks["grammar_accepts_stamp_only"] = launcher.validate_spark_args("features_publish_e2e", ["--stamp", "20261023T041210Z"]) == [

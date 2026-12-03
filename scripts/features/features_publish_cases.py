@@ -201,7 +201,7 @@ def version_two(h: Features) -> Check:
     return checks
 
 
-def interruption_between_fast_forwards(h: Features) -> Check:
+def interruption_between_table_commits(h: Features) -> Check:
     """E08 and E17's publisher half: a stop after the commit of the first table's main leaves the tables at different publications; the head verification
     names it, and the resume completes with every table at the new set."""
     h.committed("a", "a")
@@ -287,7 +287,7 @@ CASES: dict[str, Case] = {
     "happy_and_types": happy_and_types,
     "retry_and_new_publication": retry_and_new_publication,
     "version_two": version_two,
-    "interruption_between_fast_forwards": interruption_between_fast_forwards,
+    "interruption_between_table_commits": interruption_between_table_commits,
     "tamper": tamper,
     "republish_after_retirement": republish_after_retirement,
 }
