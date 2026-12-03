@@ -39,6 +39,8 @@ Failure modes written before the code (fresh ingestion a043fc2a paused MMD after
 28. A read that asks for exactly the rest of a fixed-length body ends it (``http.client`` reports the response closed), yet the slot stays taken until a
     further empty read.
 29. The interrupted-write case forks the pytest process while its other threads run and waits for the child without a deadline.
+30. A reader that found no record, before a writer published one and a writer of the earlier layout its late pair, reads that pair: it returns the late
+    answer, or refuses the key when the pair does not match.
 
 The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
 """
@@ -1040,6 +1042,40 @@ def test_a_mismatched_pair_of_the_earlier_layout_does_not_hide_a_whole_record(tm
     except ValueError as error:
         seen = f"{type(error).__name__}: {error}"
     check(seen == first, f"a mismatched pair hid the whole record: {seen!r}")
+
+
+def test_a_pair_written_after_a_reader_missed_the_record_leaves_the_record_as_the_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader finds no record; a writer then publishes its record and a writer of the earlier layout its pair (whole, or with a body that does not match its
+    metadata). The reader returns the record, in both cases, and so does every later reader."""
+    url, first, late = URL.format(year=2012), answer_of(b"[1]"), answer_of(b"[0]")
+    exists = Path.exists
+    failures: list[str] = []
+    for variant, legacy_body in (("whole", late[0]), ("mismatched", b"[2]")):
+        folder = tmp_path / variant
+        record = folder / "main_response"
+        published: list[bool] = []
+
+        def interleave(
+            path: Path, *args: Any, folder: Path = folder, record: Path = record, legacy_body: bytes = legacy_body, published: list[bool] = published
+        ) -> bool:
+            found = exists(path, *args)
+            if path == record and not found and not published:
+                published.append(True)
+                collector.publish_record(record, first[0], s3_store.encoded_json(first[1]))
+                s3_store.write_once(folder / "main.json", legacy_body)
+                s3_store.write_once(folder / "main_metadata.json", s3_store.encoded_json(late[1]))
+            return found
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "exists", interleave)
+            try:
+                seen: Any = collector.fetch(folder, "main", url, False)
+            except ValueError as error:
+                seen = f"{type(error).__name__}: {error}"
+        later = collector.fetch(folder, "main", url, False)
+        if not (published and seen == first and later == first):
+            failures.append(f"{variant}: interleaved={bool(published)} overlap={seen!r:.80} later={later!r:.80}")
+    check(not failures, f"a pair written after a reader missed the record changed the answer: {failures}")
 
 
 def stop_before_write(folder: Path, url: str, answer: tuple[bytes, dict], stop_at: int) -> None:

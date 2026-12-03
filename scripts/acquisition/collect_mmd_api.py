@@ -107,10 +107,13 @@ RECORD_BODY, RECORD_METADATA = "body.json", "metadata.json"
 
 def read_saved(body_path: Path, meta_path: Path, record: Path, url: str) -> tuple[bytes, dict] | None:
     """The saved response of a key, or None: the record first, then an earlier layout's whole pair where no record exists. A writer of the earlier layout
-    that missed before the record was saved can still write its pair after it, so the record decides the answer, and that late pair is never read."""
+    that missed before the record was saved can still write its pair after it, so the record decides the answer, and that late pair is never read. A record
+    can be published after the first check and before a late pair: the record is checked again after the pair is found, before the pair is read."""
     if record.exists():
         body, meta = (record / RECORD_BODY).read_bytes(), read_json(record / RECORD_METADATA)
     elif body_path.exists() and meta_path.exists():
+        if record.exists():
+            return read_saved(body_path, meta_path, record, url)
         body, meta = body_path.read_bytes(), read_json(meta_path)
     else:
         return None
