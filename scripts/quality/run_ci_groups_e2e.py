@@ -5724,8 +5724,9 @@ with tempfile.TemporaryDirectory(prefix='source_scan_') as directory:
         time.sleep(0.05)
 """
 # The removed-name check lists the Python files of the tree as scripts/quality/typecheck.py source_files does, once the scan's copy exists.
-SCRATCH_LISTING_PROGRAM = """import os, subprocess, sys, time
+SCRATCH_LISTING_PROGRAM = """import os, sys, time
 from pathlib import Path
+from scripts.process import run_command
 sync = Path(os.environ['STUB_SYNC'])
 if sys.argv[1:2] != ['removed-names']:
     sys.exit(0)
@@ -5734,8 +5735,7 @@ while not (sync / 'scratch').exists():
     if time.monotonic() > deadline:
         sys.exit('stub listing: the scan made no scratch folder within 60 s')
     time.sleep(0.05)
-command = ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.py']
-listed = subprocess.run(command, capture_output=True, text=True, check=True, timeout=60).stdout
+listed = run_command('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '*.py'], timeout=60, check=True).stdout
 (sync / 'listing').write_text(listed)
 (sync / 'listed').write_text('')
 """
