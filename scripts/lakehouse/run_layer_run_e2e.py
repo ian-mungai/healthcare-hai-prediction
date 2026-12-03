@@ -2243,6 +2243,44 @@ def case_lease_inputs_that_change_during_the_wait_stop_the_publish(case: Case) -
     require(lease.get("expires_at") == 0 and lease.get("token") not in (None, "f" * 32), f"the set took the lease and released it: {lease}")
 
 
+class LostTakeoversS3(catalog_setup_stand_in.FakeS3):
+    """The lease bucket where another run wins each of the first ``LOST_TAKEOVERS`` takeovers of an expired lease and releases it at once: the lease is free
+    again every time, at a new version."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.takeovers = 0
+
+    def put_object(self, **kwargs: Any) -> dict[str, Any]:
+        body = kwargs.get("Body", b"")
+        if "IfMatch" in kwargs and b'"expires_at": 0' not in (body.encode() if isinstance(body, str) else body):
+            self.takeovers += 1
+            if self.takeovers <= LOST_TAKEOVERS:
+                released = {"run_id": f"gold_0000000{self.takeovers}", "token": "e" * 32, "expires_at": 0, "released": True}
+                super().put_object(Key=kwargs["Key"], Body=json.dumps(released).encode())
+        return super().put_object(**kwargs)
+
+
+LOST_TAKEOVERS = 5  # more than the three takeovers that one acquisition tried before
+
+
+def case_lease_lost_takeovers_retry_until_the_deadline(case: Case) -> None:
+    """Review round 5, finding 6: other runs win several takeovers of a free lease in a row. The run keeps trying, after a short pause each time, until it
+    holds the lease or the wait ends; it never waits out the deadline on a lease that is free."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    LOCKS[0] = LostTakeoversS3()
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    with (
+        mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+        mock.patch.dict(os.environ, launch_deadline(LEASE_RESERVE + 8)),
+    ):
+        code = case.phase("gold", "publish")
+    require(isinstance(LOCKS[0], LostTakeoversS3) and LOCKS[0].takeovers == LOST_TAKEOVERS + 1, f"the run lost {LOST_TAKEOVERS} takeovers, then won one")
+    require(code == 0, f"the run published once it held the free lease: {case.err}")
+    require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup", "commit"], PUBLISH_CALLS)
+
+
 def set_publish_arguments(case: Case, name: str) -> list[str]:
     """The arguments of the publish phase of one model set run, as ``Case.set_phase`` gives them."""
     work = case.work("features", name)
@@ -2510,6 +2548,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: gold maintenance takes the gold lease": case_lease_gold_maintenance_takes_the_gold_lease,
     "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
     "publish lease: inputs that change during the wait stop the publish": case_lease_inputs_that_change_during_the_wait_stop_the_publish,
+    "publish lease: lost takeovers of a free lease retry until the deadline": case_lease_lost_takeovers_retry_until_the_deadline,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
     "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,
 }

@@ -117,6 +117,7 @@ STEP_SECONDS = 4 * 3600
 STEP_GRACE_SECONDS = 60  # the process runner stops a module this long after the timer of run_module should have
 LEASE_PREFIX = "lakehouse/publish_locks"  # one publish lease object per publish target: <prefix>/<namespace>.json in the run's bucket
 LEASE_POLL_SECONDS = 5.0  # how often a waiting run reads a held lease again
+LEASE_RETRY_PAUSE_SECONDS = 0.5  # the pause after another run's conditional write beat this run's takeover of an expired lease, before it reads again
 # A held lease is waited for until this long before the task deadline (21600 s for each layer task), so the phase fails naming the holder before the
 # deadline stops it. The wait has no shorter bound: the model sets of the features layer share its lease and publish one after another, and a set may
 # wait for the publishes of every set launched with it.
@@ -1002,7 +1003,7 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
         return
     if client is None:
         raise StepError(f"the {name} publish lease needs an S3 client or a local warehouse: a {job.mode} run on a remote catalog starts no step without it")
-    from scripts.lakehouse.catalog_setup_state import MAX_TAKEOVERS, CatalogState, Deadline, StateError
+    from scripts.lakehouse.catalog_setup_state import CatalogState, Deadline, StateError
 
     store = CatalogState(lambda service, seconds: client, bucket, deadline=Deadline.after(left))
     expires = time.time() + left + STEP_GRACE_SECONDS + LEASE_STOP_MARGIN_SECONDS
@@ -1016,7 +1017,7 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
             clock=time.time,
             sleep=time.sleep,
             poll=LEASE_POLL_SECONDS,
-            max_takeovers=MAX_TAKEOVERS,
+            pause=LEASE_RETRY_PAUSE_SECONDS,
         )
     except object_lease.LeaseBusy as busy:
         raise StepError(f"the {name} publish lease is held by {holder_text(busy.holder)}; this run waited {wait:g} s and starts no publish step") from None

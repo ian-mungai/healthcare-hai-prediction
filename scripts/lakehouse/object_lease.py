@@ -61,14 +61,16 @@ def acquire(
     clock: Clock,
     sleep: Callable[[float], None],
     poll: float,
-    max_takeovers: int,
+    pause: float,
+    seen: list[dict[str, Any]] | None = None,
 ) -> Held:
     """Take the lease at ``key``, waiting at most ``wait`` seconds of ``clock`` for a holder; ``expiry()`` is the absolute expiry of each attempt.
 
-    A held lease is polled every ``poll`` seconds. An expired one is taken over at the exact version read, at most ``max_takeovers`` times; after that the
-    run waits like for any other holder. At the end of the wait ``LeaseBusy`` names the holder."""
+    A held lease is polled every ``poll`` seconds. An expired one is taken over at the exact version read. A takeover that another run's conditional write
+    beat is tried again after ``pause`` seconds, as often as the wait allows: that run may release the lease at once, and a fixed number of tries would
+    leave this run waiting on a free lease. The wait bounds every pause and poll; the store bounds each call. At the end of the wait ``LeaseBusy`` names the
+    holder last read. ``seen``, when given, collects every lease document read, so a caller whose store call ends at its deadline can still name it."""
     end = clock() + wait
-    takeovers = 0
     while True:
         expires = expiry()
         mine = {**fields, "token": secrets.token_hex(16), "expires_at": expires, "expires_utc": utc(expires)}
@@ -76,14 +78,16 @@ def acquire(
         if version is not None:
             return Held(key, mine["token"], version, mine)
         found = store.read(key)
-        if found is not None and found[0].get("expires_at", float("inf")) <= clock() and takeovers < max_takeovers:
-            takeovers += 1
+        if found is not None and seen is not None:
+            seen.append(found[0])
+        delay = poll
+        if found is not None and found[0].get("expires_at", float("inf")) <= clock():
             version = store.replace(key, mine, found[1])
             if version is not None:
                 return Held(key, mine["token"], version, mine)
-            continue
+            delay = pause
         if clock() < end:
-            sleep(min(poll, max(end - clock(), 0.0)))
+            sleep(min(delay, max(end - clock(), 0.0)))
         if clock() >= end:
             raise LeaseBusy(None if found is None else found[0])
 

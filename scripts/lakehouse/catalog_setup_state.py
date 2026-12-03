@@ -43,8 +43,6 @@ from scripts.lakehouse.object_lease import utc
 
 PREFIX = "lakehouse/catalog_setup"
 POLL_SECONDS = 0.2
-# The most takeovers of an expired lease one acquisition tries before it waits like any other holder.
-MAX_TAKEOVERS = 3
 # The longest a pair write past its deadline may still commit: botocore's own bound for one call (secret_store.CLIENT_OPTIONS) plus the wait for it.
 WRITE_MAY_COMMIT_SECONDS = 90.0
 CONNECT_SECONDS = 5.0
@@ -260,7 +258,7 @@ class CatalogState:
                 clock=self.clock,
                 sleep=self.sleep,
                 poll=POLL_SECONDS,
-                max_takeovers=MAX_TAKEOVERS,
+                pause=POLL_SECONDS,
             )
         except object_lease.LeaseBusy as busy:
             until = f"; its lease ends {busy.holder.get('expires_utc', 'at an unknown time')}" if busy.holder is not None else ""
