@@ -14,7 +14,7 @@ from concurrent.futures import as_completed
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition.capture import capture, prepare_capture, receipt_validator, validate_receipt
+from scripts.acquisition.capture import capture, on_retired_route, prepare_capture, receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.collection_layout import load_routes
 from scripts.acquisition.county_change_pages import FILE_PATTERN, page_problem
@@ -81,6 +81,8 @@ def extend_registry(original: dict, lock: dict, candidates: list[dict], rules: d
             and source["source_id"] in set(rules["privacy_review_sources"] + rules["large_file_review_sources"])
         ):
             raise CaptureError("Historical route retains an access, privacy or large-file hold.")
+        if on_retired_route(candidate["url"]):
+            raise CaptureError("Historical route is on Socrata's retired file export, which answers HTTP 410; list its SODA3 export instead.")
         if candidate["url"] in seen:
             continue
         seen.add(candidate["url"])

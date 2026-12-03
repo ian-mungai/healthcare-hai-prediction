@@ -164,7 +164,9 @@ def test_the_storage_command_refuses_a_frozen_queue_route_that_the_approved_queu
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, refusal: str
 ) -> None:
     receipt = SocrataWorld(tmp_path).local_receipt("swc5-untb", monkeypatch)
-    monkeypatch.setattr(s3_store, "APPROVED_QUEUE", approved_queue_copy(tmp_path, damage), raising=False)
+    queue = approved_queue_copy(tmp_path, damage)
+    monkeypatch.setattr(s3_store, "APPROVED_QUEUE", queue, raising=False)
+    monkeypatch.setattr(s3_store, "APPROVED_QUEUE_LOCK", queue.with_name("queue.lock.json"), raising=False)
     client = FakeS3()
     with pytest.raises(CaptureError, match=refusal):
         s3_store.upload_snapshot(receipt, [], client, OUTPUTS, load_registry(), receipt_validator())

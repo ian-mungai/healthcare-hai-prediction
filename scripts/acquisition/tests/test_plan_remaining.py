@@ -11,13 +11,13 @@ from scripts.acquisition import historical_inventory
 from scripts.acquisition import plan_remaining as planning
 from scripts.acquisition import s3_store as storage
 from scripts.acquisition.archive_review import expand_snapshot
-from scripts.acquisition.capture import capture
+from scripts.acquisition.capture import capture, prepare_capture, receipt_validator
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.tests.test_capture import Opener, Response
 from scripts.acquisition.tests.test_capture import setup_capture as setup_capture
 from scripts.acquisition.tests.test_s3_store import OUTPUTS
 from scripts.acquisition.tests.test_s3_store import bundle as bundle
-from scripts.acquisition.transport import inspect_payload
+from scripts.acquisition.transport import CaptureError, inspect_payload
 from tests.support import check
 
 
@@ -385,3 +385,18 @@ def test_no_committed_registry_route_on_the_retired_export_gets_a_capture_plan()
     plans = [planning.route_plan(source, route, rules, []) for source, route in retired]
     ready = [plan["route_id"] for plan in plans if plan["capture_plan"] is not None or "publisher_route_retired_http_410" not in plan["blockers"]]
     check(ready == [], f"retired routes that a plan would capture: {ready}")
+
+
+def test_capture_preparation_refuses_each_committed_batch_job_on_the_retired_export() -> None:
+    """The committed bounded batch was planned before the hold and still names two PLACES routes on the retired export: running it must stop before a
+    download, while its other jobs still prepare."""
+    registry, validator = load_registry(), receipt_validator()
+    batch = read_json(planning.REPO_ROOT / "config/acquisition/planning_v1/bounded_batch_v1.json")
+    urls = {route["route_id"]: route["url"] for source in registry["sources"] for route in source["file_routes"]}
+    retired = [job for job in batch["jobs"] if "/api/views/" in urls.get(job["plan"].get("route_id"), "") and "/rows.csv" in urls[job["plan"]["route_id"]]]
+    check(sorted(job["plan"]["route_id"] for job in retired) == ["PLACES:file:001", "PLACES:file:002"], f"the retired batch jobs: {retired}")
+    for job in retired:
+        with pytest.raises(CaptureError, match="retired"):
+            prepare_capture(job["plan"], registry, validator)
+    other = next(job for job in batch["jobs"] if job["plan"].get("route_id") == "CMS_HCRIS_PUF:file:001")
+    check(prepare_capture(other["plan"], registry, validator)[1] == "file", "a job on a live route still prepares")

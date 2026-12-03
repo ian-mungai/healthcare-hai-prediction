@@ -389,6 +389,7 @@ def bound_release(source: dict, recorded_sha256: str) -> tuple[Path, dict, dict]
 # The approved bootstrap queue, bound by its lock. A unit's address that no registry route names takes the queue's approval under a frozen queue route
 # (``storage_controls.queue_approved_registry``), so a capture of it records that registry view's fingerprint.
 APPROVED_QUEUE = REPO_ROOT / "config/acquisition/baseline_run/queue.json"
+APPROVED_QUEUE_LOCK = REPO_ROOT / "config/acquisition/baseline_run/queue.lock.json"
 FROZEN_QUEUE_ROUTE = "frozen_queue_"
 
 
@@ -400,7 +401,7 @@ def queue_approved_view(receipt: dict, lineage: dict, registry: dict) -> dict | 
     if not isinstance(route_id, str) or not route_id.startswith(FROZEN_QUEUE_ROUTE):
         return None
     body = APPROVED_QUEUE.read_bytes()
-    if hashlib.sha256(body).hexdigest() != read_json(APPROVED_QUEUE.with_name("queue.lock.json")).get("queue_sha256"):
+    if hashlib.sha256(body).hexdigest() != read_json(APPROVED_QUEUE_LOCK).get("queue_sha256"):
         raise CaptureError("The approved queue differs from its lock, so it cannot approve a frozen queue route.")
     source_id, address = receipt["source"]["source_record_id"], receipt["acquisition"]["requested_url"]
     for unit in json.loads(body)["queue"]:

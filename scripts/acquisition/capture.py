@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry
@@ -22,6 +23,14 @@ from scripts.acquisition.source_registry import LOCK_PATH, REGISTRY_PATH, canoni
 from scripts.acquisition.transport import CaptureError, Download, Limits, download, validate_request
 
 SCHEMA_PATH = REGISTRY_PATH.with_name("snapshot_contract.schema.json")
+# Socrata's retired file export route: it answers HTTP 410 feature_deprecated since Oct 7 2026 (sunset Dec 22 2026). The registry keeps such routes, because
+# stored receipts name them, but no plan captures one; the SODA3 export (/api/v3/views/<id>/export.csv) replaces it.
+RETIRED_ROUTE = re.compile(r"/api/views/[a-z0-9]{4}-[a-z0-9]{4}/rows\.csv")
+
+
+def on_retired_route(url: str) -> bool:
+    """Whether ``url`` is on Socrata's retired file export route. The planners hold such a route and capture preparation refuses it."""
+    return RETIRED_ROUTE.fullmatch(urlsplit(url).path) is not None
 
 
 def receipt_validator(schema_path: Path = SCHEMA_PATH) -> Draft202012Validator:
@@ -219,6 +228,8 @@ def prepare_capture(plan: dict, sources: dict, validator: Draft202012Validator) 
         route = routes[0]
         if route.get("route_type") == "file_index" or route.get("status") in {"access_failed", "HTTP_403_file_route_unverified"}:
             raise CaptureError("This route is a discovery index or failed access evidence, not a downloadable artifact.")
+        if on_retired_route(route["url"]):
+            raise CaptureError("This route is on Socrata's retired file export, which answers HTTP 410; plan its SODA3 export instead.")
         url, expected_format = route["url"], plan["expected_format"]
         if route.get("route_type") == "permitted_export" and not plan.get("export_selections"):
             raise CaptureError("Record permitted export selections before capture.")

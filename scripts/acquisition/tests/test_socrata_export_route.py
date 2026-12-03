@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.acquisition import capture as captures
 from scripts.acquisition import collection_layout, s3_store, transport
 from scripts.acquisition import move_socrata_export as move
 from scripts.acquisition import redownload as harness
@@ -152,6 +153,8 @@ def old_places_capture(monkeypatch: pytest.MonkeyPatch, folder: Path, body: byte
     plan = template | {"route_id": "PLACES:file:001", "file_name": "rows.csv", "expected_format": "csv", "export_selections": selections}
     with monkeypatch.context() as earlier:
         earlier.delenv("HAI_CAPTURE_ROOT", raising=False)
+        # Stored before Socrata retired the route, when capture preparation still accepted it.
+        earlier.setattr(captures, "on_retired_route", lambda url: False)
         limits = Limits(attempts=1, timeout_seconds=5, max_seconds=30)
         receipt = capture(plan, folder / "stored", registry, receipt_validator(), limits, opener(Web({retired("swc5-untb"): body})))
     stored = read_json(receipt)
