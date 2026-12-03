@@ -44,7 +44,8 @@ One publish of a target runs at a time. ``publish`` holds the target's lease fro
 holds the gold lease while it runs (``publish_lease``). The target is the namespace that the layer's contract gives the run's mode, so an E2E namespace never
 blocks the real one. A task with an S3 client keeps the lease in the object ``lakehouse/publish_locks/<namespace>.json`` of its bucket, which expires at the
 task deadline plus the time the driver needs to stop the phase. A local warehouse holds an exclusive file lock in the warehouse folder instead. A held lease is
-waited for a bounded time, then the phase fails naming the holder's run and expiry. Before each step the run checks that it still holds the lease.
+waited for a bounded time that ends before the task deadline, then the phase fails naming the holder's run and expiry. Before each step the run checks
+that it still holds the lease.
 
 ``maintain`` is the last gold phase, on every gold run: Iceberg snapshot expiry and orphan-file removal on gold (``scripts.lakehouse.gold_maintenance``)
 under the chain rule, so it reads no reader record. It keeps the newest ``retain_sets`` committed sets, branch and tag heads, snapshots newer than the
@@ -116,6 +117,7 @@ STEP_GRACE_SECONDS = 60  # the process runner stops a module this long after the
 LEASE_PREFIX = "lakehouse/publish_locks"  # one publish lease object per publish target: <prefix>/<namespace>.json in the run's bucket
 PUBLISH_LEASE_WAIT_SECONDS = 1800.0  # the longest a publish or maintain phase waits for a held lease of its target, never past its task deadline
 LEASE_POLL_SECONDS = 5.0  # how often a waiting run reads a held lease again
+LEASE_WAIT_RESERVE_SECONDS = 30.0  # the wait ends this long before the task deadline, so the phase fails naming the holder before the deadline stops it
 # Past the task deadline (plus STEP_GRACE_SECONDS for the process runner's backstop), the driver stops every process of the phase. The listing of those
 # processes takes at most 10 s (descendants), and a request that a stopped child had already sent can still be applied by the service while the client
 # waits for its reply, which botocore gives up after 60 s (its default read timeout). 120 s holds both with 50 s to spare, so a lease that has expired
@@ -977,14 +979,14 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
     With an S3 client the lease is the object ``lakehouse/publish_locks/<namespace>.json`` in the run's bucket (``object_lease``). It expires at the task's
     absolute deadline plus ``STEP_GRACE_SECONDS`` and ``LEASE_STOP_MARGIN_SECONDS``: the driver has stopped every process of the phase by then, so an expired
     holder writes nothing more and is taken over at the exact version read. A local warehouse uses ``local_lease``. A publish fixture on a remote catalog has
-    no S3 client and takes no lease. A held lease is waited for at most ``PUBLISH_LEASE_WAIT_SECONDS`` and never past the task deadline; the failure names the
-    holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that fails is reported on standard error and leaves
-    the block's own result: the lease then ends at its expiry."""
+    no S3 client and takes no lease. A held lease is waited for at most ``PUBLISH_LEASE_WAIT_SECONDS`` and at most until ``LEASE_WAIT_RESERVE_SECONDS``
+    before the task deadline; the failure names the holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that
+    fails is reported on standard error and leaves the block's own result: the lease then ends at its expiry."""
     name = lease_name(job)
     left = task_seconds_left(job)
     if left <= 0:
         raise StepError("the task deadline has passed")
-    wait = min(PUBLISH_LEASE_WAIT_SECONDS, left)
+    wait = max(min(PUBLISH_LEASE_WAIT_SECONDS, left - LEASE_WAIT_RESERVE_SECONDS), 0.0)
     if job.local is not None:
         with local_lease(job.local, name, job.run, wait=wait):
             yield lambda before: None

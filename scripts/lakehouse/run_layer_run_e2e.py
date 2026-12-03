@@ -1995,6 +1995,19 @@ def case_lease_a_second_run_of_the_layer_waits_then_fails_by_name(case: Case) ->
     require((lease_document("gold") or {}).get("run_id") == GOLD_RUN, "the holder's lease is untouched")
 
 
+def case_lease_wait_ends_at_the_task_deadline(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    plant_lease("gold", GOLD_RUN, time.time() + 3600)
+    started = time.monotonic()
+    with mock.patch.dict(os.environ, launch_deadline(3)), mock.patch.object(layer_run, "PUBLISH_LEASE_WAIT_SECONDS", 60.0, create=True):
+        code = case.phase("gold", "publish", label="b", run=GOLD_OTHER)
+    waited = time.monotonic() - started
+    require(code != 0 and GOLD_RUN in case.err and "waited" in case.err, f"the wait ends at the task deadline and names the holder: {case.err}")
+    require(waited < 10, f"the wait did not outlast the task deadline: {waited:.1f} s")
+    require(steps_of(GOLD_OTHER) == [], PUBLISH_CALLS)
+
+
 def case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline(case: Case) -> None:
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case)
@@ -2327,6 +2340,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: an expired lease is taken over and ends at the task deadline plus the stop margin": (
         case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline
     ),
+    "publish lease: the wait for a held lease ends at the task deadline": case_lease_wait_ends_at_the_task_deadline,
     "publish lease: of two runs that read one expired lease, exactly one wins": case_lease_two_runs_that_read_one_expired_lease_one_wins,
     "publish lease: released after a passing publish and after a failing step": case_lease_is_released_after_success_and_after_a_failing_step,
     "publish lease: a failed release hides no result": case_lease_a_failed_release_hides_no_result,
