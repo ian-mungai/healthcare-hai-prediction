@@ -1203,9 +1203,23 @@ def refs_read_error_text(h: Harness) -> Check:
     return checks
 
 
+class RefFailingMetadata:
+    """Refreshed table metadata whose ``ref`` raises a real Java exception carrying ``COMMIT_MARKER``; every other attribute is the real metadata's."""
+
+    def __init__(self, spark: Any, real: Any) -> None:
+        self.spark = spark
+        self.real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+    def ref(self, name: str) -> Any:
+        self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
+
+
 class CleanupFailingOperations:
-    """Table operations that pass every call to the real ones until ``state["failing"]`` is set; from then on the commit and the refresh raise a real Java
-    exception whose message carries ``COMMIT_MARKER``."""
+    """Table operations that pass every call to the real ones until ``state["failing"]`` is set; from then on the commit raises a real Java exception whose
+    message carries ``COMMIT_MARKER``, and so does the refresh, or (with ``state["refresh_passes"]``) the ``ref`` lookup of the refreshed metadata."""
 
     def __init__(self, spark: Any, real: Any, state: dict[str, bool]) -> None:
         self.spark = spark
@@ -1213,6 +1227,8 @@ class CleanupFailingOperations:
         self.state = state
 
     def refresh(self) -> Any:
+        if self.state["failing"] and self.state.get("refresh_passes"):
+            return RefFailingMetadata(self.spark, self.real.refresh())
         if self.state["failing"]:
             self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
         return self.real.refresh()
@@ -1242,14 +1258,24 @@ def branch_cleanup_read_error(h: Harness) -> Check:
     """After every main moved, the conditional removal of one table's run branch fails and the read of that branch that follows fails too. Main is right, so
     the commit still writes the run's publish_runs row and its receipt, and names the table whose branch it could not clean up, without the response body.
     A rerun names the branch that was left."""
+    return cleanup_lookup_failure(h, "cleanup_error", refresh_passes=False)
+
+
+def branch_cleanup_ref_error(h: Harness) -> Check:
+    """Review round 5, finding 4: as ``branch_cleanup_read_error``, but the refresh after the failed removal passes and the lookup of the branch in the
+    refreshed metadata fails. The commit still writes the row and names the table among the branches whose clean-up is unknown."""
+    return cleanup_lookup_failure(h, "cleanup_ref_error", refresh_passes=True)
+
+
+def cleanup_lookup_failure(h: Harness, work: str, *, refresh_passes: bool) -> Check:
     committed_baseline(h)
     checks = h.begin()
     h.restore("r1")
-    ctx = h.context(2, 2, work="cleanup_error")
+    ctx = h.context(2, 2, work=work)
     want = expected_content(ctx)
     run_steps(ctx, ("candidates", "reconcile", "backup"))
     candidates = candidate_set(ctx)
-    state = {"failing": False}
+    state = {"failing": False, "refresh_passes": refresh_passes}
     real = publish.iceberg_table
 
     def failing(ctx: Context, name: str) -> Any:
@@ -2163,6 +2189,7 @@ CASES: dict[str, Case] = {
     "branch_moved_before_drop": branch_moved_before_drop,
     "refs_read_error_text": refs_read_error_text,
     "branch_cleanup_read_error": branch_cleanup_read_error,
+    "branch_cleanup_ref_error": branch_cleanup_ref_error,
     "branch_moved_after_recovery": branch_moved_after_recovery,
     "foreign_refs_survive": foreign_refs_survive,
     "export_and_consumer": export_and_consumer,

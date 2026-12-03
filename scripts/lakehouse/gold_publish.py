@@ -1032,7 +1032,8 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
     candidate, and the file catalog swaps the whole metadata version: a writer that moved the branch after the read makes the commit fail instead of losing
     its snapshot. The ref keeps the candidate, so this also holds when the candidate is the table's only snapshot (a first publish whose merge wrote
     nothing). ``DROP BRANCH`` removes by name and checks nothing. A branch that another writer moved and a failed removal leave the branch, and the caller
-    names it.
+    names it. A failed removal whose branch cannot be read back (the refresh, the ref lookup or its snapshot ID fails) is refused with ``PublishError``
+    naming the table and the exception classes only, so the caller names it among the branches whose clean-up is unknown and still writes the run's row.
     """
     ops, base = table_metadata(ctx, name)
     ref = base.ref(ctx.branch)
@@ -1048,10 +1049,15 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
     ctx.faults.hit(f"commit:before_drop:{name}")
     try:
         ops.commit(base, updated)
-    except Exception:
+    except Exception as failure:
         _, now = table_metadata(ctx, name)
-        ref = now.ref(ctx.branch)
-        return None if ref is None else int(ref.snapshotId())
+        try:
+            ref = now.ref(ctx.branch)
+            return None if ref is None else int(ref.snapshotId())
+        except Exception as error:
+            raise PublishError(
+                f"{name}: the removal of the run branch failed ({error_kind(failure)}) and its head could not be read back ({error_kind(error)})"
+            ) from error
     return None
 
 
