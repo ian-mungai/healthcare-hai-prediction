@@ -1652,6 +1652,7 @@
     "scripts/acquisition/reference_download_contract.py",
     "scripts/acquisition/registry_additions.py",
     "scripts/acquisition/registry_additions_boundary.py",
+    "scripts/acquisition/relist_code_versions.py",
     "scripts/acquisition/repin_mmd_plans.py",
     "scripts/acquisition/repin_registry.py",
     "scripts/acquisition/restored_outcomes.py",

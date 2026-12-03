@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import tarfile
 from functools import cache
 from pathlib import Path
 from types import ModuleType
@@ -139,7 +140,8 @@ def test_every_collector_entry_is_checked_against_its_list() -> None:
     checked = {entry for _, entry in ENTRIES.values()} | {contract.CODE_ENTRY for contract in CONTRACTS}
     bound: set[str] = set()
     for path in sorted((REPO_ROOT / "scripts/acquisition").glob("*.py")):
-        if path.stem.endswith(("_contract", "_e2e")):
+        # The relist generator computes every closure to write the lists; it binds no collector to one.
+        if path.stem.endswith(("_contract", "_e2e")) or path.stem == "relist_code_versions":
             continue
         if binding_names(path.read_text(encoding="utf-8")):
             bound.add(f"scripts.acquisition.{path.stem}")
@@ -166,3 +168,43 @@ def test_every_version_map_at_the_last_commit_is_still_listed_unchanged(tmp_path
         if len(new) < len(old):
             changed.append(f"{name} dropped versions {len(new) + 1} to {len(old)}")
     check(not changed, "Accepted fingerprint maps changed or were dropped: " + ", ".join(changed))
+
+
+# A fixed historical relist: commit 42c96e7 appended one version per collector entry module to the lists of its parent, by hand, before the generator was
+# committed. The case rebuilds that commit from its own tree, so a later relist of the current lists never changes what the case compares.
+SNAPSHOT = "42c96e7aca40841c827f23ce5ff006f3920a21ed"
+
+
+def unpack(revision: str, folder: str, into: Path) -> None:
+    """Write FOLDER as it is at REVISION under INTO, through ``git archive``."""
+    archive = into.with_suffix(".tar")
+    run_command("git", ["archive", "--format=tar", "-o", str(archive), revision, folder], cwd=REPO_ROOT, check=True)
+    into.mkdir(parents=True)
+    with tarfile.open(archive) as members:
+        members.extractall(into, filter="data")
+
+
+def test_the_relist_generator_rebuilds_the_committed_lists_and_a_rerun_changes_nothing(tmp_path: Path) -> None:
+    """The committed generator (scripts/acquisition/relist_code_versions.py) covers every committed list. Over the code of commit 42c96e7 and the lists of
+    its parent, it writes each list of 42c96e7 byte for byte, and a second run and a check run change nothing."""
+    from scripts.acquisition import relist_code_versions as generator
+
+    present = {path.name.removesuffix("_code_versions.json") for path in VERSIONS.glob("*_code_versions.json")}
+    check({stem for stem, _ in generator.ENTRIES} == present, f"the generator's lists: {sorted({stem for stem, _ in generator.ENTRIES} ^ present)}")
+    code, lists = tmp_path / "code", tmp_path / "lists"
+    unpack(SNAPSHOT, "scripts", code)
+    unpack(f"{SNAPSHOT}^", generator.LISTS, lists)
+    copy = lists / generator.LISTS
+    expected = {
+        path.name: run_command("git", ["show", f"{SNAPSHOT}:{generator.LISTS}/{path.name}"], cwd=REPO_ROOT, check=True).stdout
+        for path in copy.glob("*_code_versions.json")
+    }
+    stale = [name for name, text in expected.items() if (copy / name).read_text(encoding="utf-8") != text]
+    check(len(expected) >= 10 and len(stale) == len(expected), f"the snapshot relisted every list: {sorted(set(expected) - set(stale))}")
+    changed = generator.relist(code, lists, write=True)
+    check(len(changed) >= len(stale), f"at least one version per relisted list: {changed}")
+    for name, text in sorted(expected.items()):
+        check((copy / name).read_text(encoding="utf-8") == text, f"{name} is not rebuilt byte for byte")
+    before = {path.name: path.read_bytes() for path in copy.glob("*_code_versions.json")}
+    check(generator.relist(code, lists, write=True) == [] and generator.relist(code, lists, write=False) == [], "a rerun adds nothing")
+    check({path.name: path.read_bytes() for path in copy.glob("*_code_versions.json")} == before, "a rerun left every list as it was")

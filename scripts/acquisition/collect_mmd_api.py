@@ -1,14 +1,17 @@
 """Acquire approved MMD condition-years and reuse immutable, verified S3 storage."""
 
 import argparse
+import errno
 import http.client
 import json
 import logging
+import os
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 from urllib.parse import urlsplit
 
 from scripts.acquisition import rate_limit
@@ -63,15 +66,18 @@ RETRIED_ANSWER_ERRORS = (http.client.IncompleteRead, http.client.BadStatusLine, 
 
 
 def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, dict]:
-    """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times."""
-    body_path, meta_path = root / f"{name}.json", root / f"{name}_metadata.json"
-    if meta_path.exists():
-        meta = read_json(meta_path)
-        body = body_path.read_bytes()
-        require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
-        return body, meta
+    """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times.
+
+    A saved response is one record: the folder ``<name>_response`` with the body and its metadata, which names the body's hash. The record is staged whole in
+    a temporary folder and published with one rename that never replaces a record, so a reader sees a whole record or none, and the first record saved for
+    a key stays: a writer whose rename finds one returns it. A pair of ``<name>.json`` and ``<name>_metadata.json`` that an earlier layout saved is still read
+    when both files exist and no record does; a half pair is absent and stays as it is, so no file is ever removed. Under a redownload boundary the record's
+    paths are checked before anything is staged.
+    """
+    body_path, meta_path, record = root / f"{name}.json", root / f"{name}_metadata.json", root / f"{name}_response"
+    if (saved := read_saved(body_path, meta_path, record, url)) is not None:
+        return saved
     require(allow_network, "Missing response; --fetch is required")
-    require(not body_path.exists(), "Unreceipted response requires provenance review")
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == "data.cms.gov" and parsed.path == "/data-api/v1/mmd-tool/", "Unapproved API endpoint")
     require_approved(url)
@@ -89,9 +95,48 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
             except controls.BudgetExceeded:
                 raise_ended(failure)
             SLEEP(2 ** (attempt + 1))
-    write_once(body_path, body)
-    write_once(meta_path, encoded_json(meta))
+    publish_record(record, body, encoded_json(meta))
+    saved = read_saved(body_path, meta_path, record, url)
+    require(saved is not None, "Saved transport missing after publication")
+    return cast(tuple[bytes, dict], saved)
+
+
+# The two files of a saved response record.
+RECORD_BODY, RECORD_METADATA = "body.json", "metadata.json"
+
+
+def read_saved(body_path: Path, meta_path: Path, record: Path, url: str) -> tuple[bytes, dict] | None:
+    """The saved response of a key, or None: the record first, then an earlier layout's whole pair where no record exists. A writer of the earlier layout
+    that missed before the record was saved can still write its pair after it, so the record decides the answer, and that late pair is never read. A record
+    can be published after the first check and before a late pair: the record is checked again after the pair is found, before the pair is read."""
+    if record.exists():
+        body, meta = (record / RECORD_BODY).read_bytes(), read_json(record / RECORD_METADATA)
+    elif body_path.exists() and meta_path.exists():
+        if record.exists():
+            return read_saved(body_path, meta_path, record, url)
+        body, meta = body_path.read_bytes(), read_json(meta_path)
+    else:
+        return None
+    require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
     return body, meta
+
+
+def publish_record(record: Path, body: bytes, metadata: bytes) -> None:
+    """Stage BODY and METADATA in a temporary folder beside RECORD and publish it with one rename. A record that exists is never replaced: the rename of a
+    folder onto a folder that holds files fails, and the staged folder is removed. The bytes are charged to a redownload boundary as ``write_once`` does."""
+    for path, content in ((record / RECORD_BODY, body), (record / RECORD_METADATA, metadata)):
+        controls.writing(path, len(content))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=record.parent, prefix=f".{record.name}.") as temporary:
+        staged = Path(temporary) / "record"
+        staged.mkdir()
+        (staged / RECORD_BODY).write_bytes(body)
+        (staged / RECORD_METADATA).write_bytes(metadata)
+        try:
+            os.rename(staged, record)
+        except OSError as error:
+            if error.errno not in {errno.EEXIST, errno.ENOTEMPTY} or not record.is_dir():
+                raise
 
 
 def ended(failure: Exception) -> Exception:
@@ -126,6 +171,10 @@ def request_once(url: str, target: str, last: bool) -> tuple[bytes, dict]:
         content_type = response.getheader("Content-Type", "")
         require(response.status == 200 and "application/json" in content_type, f"MMD response status/type failed: {response.status}")
         body = controls.read(response, 16 * 1024**2 + 1)
+        # ``http.client`` returns a body that ends before its length header says without an error, and keeps the missing count: that body was cut.
+        missing = getattr(response, "length", None)
+        if isinstance(missing, int) and missing > 0 and len(body) <= 16 * 1024**2:
+            raise http.client.IncompleteRead(body, missing)
         require(0 < len(body) <= 16 * 1024**2 and isinstance(json.loads(body), list), "Invalid or oversized MMD response")
         meta = {
             "url": url,
