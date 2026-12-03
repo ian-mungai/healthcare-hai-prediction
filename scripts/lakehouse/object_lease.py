@@ -70,8 +70,9 @@ def acquire(
     beat is tried again after ``pause`` seconds, as often as the wait allows: that run may release the lease at once, and a fixed number of tries would
     leave this run waiting on a free lease. The wait bounds every pause and poll; the store bounds each call. At the end of the wait ``LeaseBusy`` names the
     holder last read. A lost takeover reads the lease again, in what is left of the store's window, so the refusal names the winner and not the expired
-    holder whose version it replaced. ``seen``, when given, collects every lease document read, so a caller whose store call ends at its deadline can still
-    name it; a lost takeover adds None first, because until the winner is read the holder is unknown."""
+    holder whose version it replaced; a failure of that read leaves the holder unknown and does not end the attempt. ``seen``, when given, collects every
+    lease document read, so a caller whose store call ends at its deadline can still name it; a lost takeover adds None first, because until the winner is
+    read the holder is unknown."""
     end = clock() + wait
     while True:
         expires = expiry()
@@ -90,7 +91,10 @@ def acquire(
             delay = pause
             if seen is not None:
                 seen.append(None)
-            found = store.read(key)
+            try:
+                found = store.read(key)
+            except Exception:  # this read only names the winner: its failure leaves the holder unknown and the next attempt reads again
+                found = None
             if found is not None and seen is not None:
                 seen.append(found[0])
         if clock() < end:

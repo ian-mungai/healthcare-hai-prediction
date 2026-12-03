@@ -2320,21 +2320,29 @@ class WonTakeoverS3(catalog_setup_stand_in.FakeS3):
     """The lease bucket where run ``GOLD_OTHER`` takes over the expired lease just before this run's takeover write: that write's version condition
     fails. With ``stall_after_loss`` every read after the lost write gets no answer for ``STALL_SECONDS``."""
 
-    def __init__(self, stall_after_loss: bool = False) -> None:
+    def __init__(self, stall_after_loss: bool = False, released_winner: bool = False) -> None:
         super().__init__()
-        self.stall_after_loss, self.lost = stall_after_loss, False
+        self.stall_after_loss, self.released_winner, self.lost, self.failed_read = stall_after_loss, released_winner, False, False
+        self.taken_by: list[str | None] = []  # the run of every lease write that landed
 
     def put_object(self, **kwargs: Any) -> dict[str, Any]:
         body = kwargs.get("Body", b"")
-        if "IfMatch" in kwargs and b'"expires_at": 0' not in (body.encode() if isinstance(body, str) else body) and not self.lost:
+        raw = body.encode() if isinstance(body, str) else body
+        if "IfMatch" in kwargs and b'"expires_at": 0' not in raw and not self.lost:
             self.lost = True
-            winner = {**HELD_FIELDS, "run_id": GOLD_OTHER, "expires_at": time.time() + 3600, "expires_utc": "2099-01-01T00:00:00Z"}
+            expires = 0 if self.released_winner else time.time() + 3600
+            winner = {**HELD_FIELDS, "run_id": GOLD_OTHER, "expires_at": expires, "expires_utc": "2099-01-01T00:00:00Z"}
             super().put_object(Key=kwargs["Key"], Body=json.dumps(winner).encode())
-        return super().put_object(**kwargs)
+        reply = super().put_object(**kwargs)
+        self.taken_by.append(json.loads(raw).get("run_id"))
+        return reply
 
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
         if self.lost and self.stall_after_loss:
             time.sleep(STALL_SECONDS)
+        if self.lost and self.released_winner and not self.failed_read:
+            self.failed_read = True
+            raise catalog_setup_stand_in.refusal("ServiceUnavailable", "GetObject")
         return super().get_object(**kwargs)
 
 
@@ -2377,6 +2385,28 @@ def case_lease_an_unreadable_winner_is_reported_unknown(case: Case) -> None:
     require(code != 0 and "unknown" in case.err and "gold_deadbeef" not in case.err, f"the refusal reports the holder as unknown: {case.err}")
     require(waited < STALL_SECONDS + 3, f"the stalled read ended at the acquisition deadline: {waited:.2f} s")
     require(steps_of(GOLD_RUN) == [], f"no publish step started: {PUBLISH_CALLS}")
+
+
+def case_lease_a_failed_read_after_a_lost_takeover_keeps_trying(case: Case) -> None:
+    """Review round 7, finding 1: another run wins this run's takeover of an expired lease and releases it at once, and the one read that follows the lost
+    write fails (ServiceUnavailable). That read only names the winner, so its failure must not end the wait: the run tries again and takes the released
+    lease."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    LOCKS[0] = WonTakeoverS3(released_winner=True)
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    with (
+        mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+        mock.patch.dict(os.environ, launch_deadline(LEASE_RESERVE + 8)),
+    ):
+        code = case.phase("gold", "publish")
+    stand_in = LOCKS[0]
+    if not isinstance(stand_in, WonTakeoverS3):
+        raise AssertionError("the lease bucket is the won-takeover stand-in")
+    require(stand_in.lost and stand_in.failed_read, "the takeover write lost and the read after it failed")
+    require(GOLD_RUN in stand_in.taken_by, f"the run took the released lease: {stand_in.taken_by}; {case.err}")
+    require(code == 0, f"the run published once it held the released lease: {case.err}")
+    require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup", "commit"], PUBLISH_CALLS)
 
 
 def set_publish_arguments(case: Case, name: str) -> list[str]:
@@ -2716,6 +2746,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: lost takeovers of a free lease retry until the deadline": case_lease_lost_takeovers_retry_until_the_deadline,
     "publish lease: a lost takeover with zero wait names the winner": case_lease_a_lost_takeover_with_zero_wait_names_the_winner,
     "publish lease: a lost takeover whose winner cannot be read names no stale holder": case_lease_an_unreadable_winner_is_reported_unknown,
+    "publish lease: a failed read after a lost takeover keeps trying": case_lease_a_failed_read_after_a_lost_takeover_keeps_trying,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
     "publish lease: a killed driver's lock holds until its child ends": case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends,
     "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,

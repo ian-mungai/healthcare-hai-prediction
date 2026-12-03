@@ -117,7 +117,7 @@ STEP_SECONDS = 4 * 3600
 STEP_GRACE_SECONDS = 60  # the process runner stops a module this long after the timer of run_module should have
 LEASE_PREFIX = "lakehouse/publish_locks"  # one publish lease object per publish target: <prefix>/<namespace>.json in the run's bucket
 LEASE_POLL_SECONDS = 5.0  # how often a waiting run reads a held lease again
-LEASE_RETRY_PAUSE_SECONDS = 0.5  # the pause after another run's conditional write beat this run's takeover of an expired lease, before it reads again
+LEASE_RETRY_PAUSE_SECONDS = 0.5  # the pause after another run's conditional write beat this run's takeover of an expired lease and the lease was read again
 # A held lease is waited for until this long before the task deadline (21600 s for each layer task), so the phase fails naming the holder before the
 # deadline stops it. The wait has no shorter bound: the model sets of the features layer share its lease and publish one after another, and a set may
 # wait for the publishes of every set launched with it.
@@ -1037,7 +1037,8 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
             seen=seen,
         )
     except object_lease.LeaseBusy as busy:
-        raise StepError(f"the {name} publish lease is held by {holder_text(busy.holder)}; this run waited {wait:g} s and starts no publish step") from None
+        holder = "an unknown run (it won the takeover of the expired lease)" if busy.holder is None and seen and seen[-1] is None else holder_text(busy.holder)
+        raise StepError(f"the {name} publish lease is held by {holder}; this run waited {wait:g} s and starts no publish step") from None
     except StateError as error:
         mine = f"; a lease write of this run may have landed and ends by itself at {utc_text(expires)}" if error.unconfirmed else ""
         if error.code == "deadline" and seen:
