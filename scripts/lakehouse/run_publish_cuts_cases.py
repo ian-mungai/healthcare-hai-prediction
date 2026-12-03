@@ -70,7 +70,7 @@ def content_fingerprint(rows: Rows) -> tuple[int, str]:
 
 
 class ReachedFastForward(Exception):
-    """The stand-in session was asked to fast-forward ``main``: the commit passed every check before it."""
+    """The stand-in session was asked to move ``main`` (``commit_main``): the commit passed every check before it."""
 
 
 class Field:
@@ -184,9 +184,6 @@ class FakeSpark:
             if restore is not None:
                 restore()
             return Result([(count, value)])
-        if text.startswith("CALL ") and ".system.fast_forward(" in text:
-            self.fast_forwards.append(text)
-            raise ReachedFastForward(text)
         if text.startswith("DESCRIBE NAMESPACE"):
             return Result([])
         if text.startswith("CREATE TABLE IF NOT EXISTS"):
@@ -198,14 +195,7 @@ class FakeSpark:
         if text.startswith("ALTER TABLE") and " CREATE BRANCH " in text:
             parts = text.split()
             table = self.tables[parts[2].rsplit(".", 1)[-1]]
-            if " AS OF VERSION " in text:
-                table.refs[parts[5]] = int(parts[-1])
-            else:
-                table.refs[parts[5]] = table.refs["main"] if "main" in table.refs else self.snapshot(table, ())
-            return Result([])
-        if text.startswith("ALTER TABLE") and " DROP BRANCH IF EXISTS " in text:
-            parts = text.split()
-            self.tables[parts[2].rsplit(".", 1)[-1]].refs.pop(parts[-1], None)
+            table.refs[parts[5]] = table.refs["main"] if "main" in table.refs else self.snapshot(table, ())
             return Result([])
         if text.startswith("MERGE INTO"):
             parts = text.split()
@@ -218,6 +208,11 @@ class FakeSpark:
             self.merges.append(fq.rsplit(".", 1)[-1])
             return Result([])
         raise AssertionError(f"unexpected statement {text[:80]!r}")
+
+    def commit_main(self, name: str, expected: int | None, candidate: int) -> None:
+        """The stand-in for ``gold_publish.commit_main``: it records the request and stops the commit there."""
+        self.fast_forwards.append(f"{name}: {expected} -> {candidate}")
+        raise ReachedFastForward(name)
 
     def fields(self, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
         """The Iceberg fields (ID, name and type) of the table's schema now, or of the schema that a snapshot was written with."""
@@ -297,7 +292,9 @@ def rig(folder: Path, main: dict[str, Rows] | None = None) -> Rig:
 def with_export(folder: Path) -> Iterator[None]:
     manifest = manifest_for()
     with patched(
-        verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export"), table_fields=lambda ctx, name, snapshot=None: ctx.spark.fields(name, snapshot)
+        verified_export=lambda ctx: (manifest, MANIFEST_SHA, folder / "export"),
+        table_fields=lambda ctx, name, snapshot=None: ctx.spark.fields(name, snapshot),
+        commit_main=lambda ctx, name, expected, candidate: ctx.spark.commit_main(name, expected, candidate),
     ):
         yield
 

@@ -9,8 +9,8 @@ step runs only on the exact output of the step before:
 - ``candidates``: one Iceberg branch per table and run; ``MERGE INTO`` the export on the branch. Nothing changes on ``main``.
 - ``reconcile``: rows and a content fingerprint of exactly the candidate snapshot IDs against the export.
 - ``backup``: the catalog state written under a repeatable name and read back.
-- ``commit``: fast-forward each table to its reconciled candidate, then write the ``publish_runs`` row last. Readers read that row first and
-  read only the snapshot IDs it names.
+- ``commit``: set ``main`` of each table to its reconciled candidate in one compare-and-swap commit, then write the ``publish_runs`` row last.
+  Readers read that row first and read only the snapshot IDs it names.
 
 Spark runs inside the project's Spark image; this module imports no Spark package at load time. It records counts, names, hashes and snapshot
 IDs only, never row values or credentials.
@@ -24,7 +24,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import sys
 import tempfile
 import time
@@ -75,10 +74,7 @@ SNAPSHOTS = "SELECT snapshot_id, parent_id, operation, committed_at FROM {table}
 METADATA_LOG = "SELECT file FROM {table}.metadata_log_entries ORDER BY timestamp DESC LIMIT 1"
 ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
-CREATE_BRANCH_AT = "ALTER TABLE {table} CREATE BRANCH {branch} AS OF VERSION {snapshot}"
-PRIVATE_SUFFIX = re.compile(r"_[0-9a-f]{16}")
 DROP_BRANCH = "ALTER TABLE {table} DROP BRANCH IF EXISTS {branch}"
-FAST_FORWARD = "CALL {catalog}.system.fast_forward('{namespace}.{name}', 'main', '{branch}')"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
@@ -429,10 +425,15 @@ def canonical_type(kind: Any) -> str:
     return f"map<{pairs.keyId()}:{canonical_type(pairs.keyType())}, {pairs.valueId()}:{pairs.isValueRequired()}:{canonical_type(pairs.valueType())}>"
 
 
+def iceberg_table(ctx: Context, name: str) -> Any:
+    """The Iceberg table object of a gold table, through the Spark session's JVM."""
+    return ctx.spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(ctx.spark._jsparkSession, ctx.fq(name))
+
+
 def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
     """The Iceberg fields (ID, name and type) of the table's current schema, or of the schema that ``snapshot`` was written with. A snapshot read by ID uses
     its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot."""
-    table = ctx.spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(ctx.spark._jsparkSession, ctx.fq(name))
+    table = iceberg_table(ctx, name)
     if snapshot is None:
         schema = table.schema()
     else:
@@ -938,40 +939,41 @@ def run_record(ctx: Context, manifest_sha: str, backup: Mapping[str, Any], snaps
     }
 
 
-def private_branches(ctx: Context, name: str) -> list[str]:
-    """The commit's private branches of a table: the run's branch name, an underscore and 16 hex digits."""
-    return sorted(ref for ref in table_refs(ctx, name) if ref.startswith(ctx.branch) and PRIVATE_SUFFIX.fullmatch(ref[len(ctx.branch) :]))
+def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -> None:
+    """Set ``main`` of a table to the candidate snapshot ID in one compare-and-swap commit, only while main is still at ``expected`` (None: no main).
 
-
-def fast_forward_to(ctx: Context, name: str, candidate: int) -> None:
-    """Move ``main`` of a table to exactly the candidate snapshot ID.
-
-    ``fast_forward`` moves main to a branch's head at the time of the call, so the target is a private branch made at the candidate's snapshot ID with a
-    random name that no other writer knows; a later move of the run's branch cannot reach main. Iceberg checks that main is an ancestor of the target and
-    commits by swapping the table's metadata, so another writer's commit to main makes the call fail instead of being replaced. The private branch is dropped
-    on every path after its creation.
+    The commit is ``TableOperations.commit(base, TableMetadata.buildFrom(base).setBranchSnapshot(candidate, "main").build())`` on freshly refreshed
+    metadata, with no retry: the REST catalog asserts that main is still at base's snapshot and the file catalog swaps the metadata version, so another
+    writer's commit, rollback or branch move between the check here and the swap makes the commit fail instead of being replaced. ``manageSnapshots`` and a
+    ``Transaction`` retry on a refreshed base and would undo that writer's change.
     """
-    fq = ctx.fq(name)
-    private = ident(f"{ctx.branch}_{secrets.token_hex(8)}")
-    ctx.sql(CREATE_BRANCH_AT, table=fq, branch=private, snapshot=str(int(candidate)))
+    ops = iceberg_table(ctx, name).operations()
+    base = ops.refresh()
+    ref = base.ref("main")
+    current = None if ref is None else int(ref.snapshotId())
+    if current != expected:
+        raise PublishError(f"{name}: main moved after the commit's checks (expected {expected}, found {current}); main is not moved")
+    if base.snapshot(int(candidate)) is None:
+        raise PublishError(f"{name}: the candidate snapshot {candidate} is not in the table; main is not moved")
+    updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(int(candidate), "main").build()
+    ctx.faults.hit(f"commit:before_cas:{name}")
     try:
-        ctx.faults.hit(f"commit:after_private_branch:{name}")
-        if table_refs(ctx, name).get(private) != candidate:
-            raise PublishError(f"{name}: the private branch is not at the reconciled candidate")
-        ctx.sql(FAST_FORWARD, name=name, branch=private)
-    finally:
-        ctx.sql(DROP_BRANCH, table=fq, branch=private)
+        ops.commit(base, updated)
+    except Exception as error:
+        java = getattr(error, "java_exception", None)
+        kind = str(java.getClass().getName()) if java is not None else type(error).__name__
+        detail = str(java.getMessage()) if java is not None else str(error)
+        raise PublishError(f"{name}: the compare-and-swap commit of main failed: {kind}: {detail}") from error
 
 
 def commit_publish(ctx: Context) -> dict[str, Any]:
-    """Fast-forward every table to its reconciled candidate and write the ``publish_runs`` row last.
+    """Move ``main`` of every table to its reconciled candidate and write the ``publish_runs`` row last.
 
-    A rerun after a success changes nothing. A rerun after an interruption fast-forwards the tables still behind. A table whose ``main`` is
+    A rerun after a success changes nothing. A rerun after an interruption moves the tables still behind. A table whose ``main`` is
     neither the recorded base nor the candidate stops the commit before any table moves. A rerun that finds the run's row checks the row's mode,
     sealed digest, export manifest digest, backup name and digest and snapshot set against the run's records, then restores a missing ``commit.json``.
     A run that is not yet committed stops before any table moves when its candidates or reconcile record has another fingerprint version than this code.
-    Each table moves through ``fast_forward_to``, so main lands only on the reconciled candidate, and the private branch that a killed commit left is
-    dropped with the run's branch.
+    Each table moves through ``commit_main``: main lands only on the reconciled candidate and only while it is still at the recorded base that the checks saw.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -1023,14 +1025,15 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     for name, candidate in snapshot_set.items():
         if heads[name] != candidate:
             ctx.faults.hit(f"commit:before_ff:{name}")
-            fast_forward_to(ctx, name, candidate)
+            base = candidates["tables"][name]["base_snapshot_id"]
+            commit_main(ctx, name, None if base is None else int(base), candidate)
         ctx.faults.hit(f"commit:after_ff:{name}")
     for name, candidate in snapshot_set.items():
         if main_head(ctx, name) != candidate:
             raise PublishError(f"{name}: main is not at the reconciled candidate after the fast-forward")
     for name in snapshot_set:
-        for branch in ([ctx.branch] if ctx.branch in table_refs(ctx, name) else []) + private_branches(ctx, name):
-            ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=branch)
+        if ctx.branch in table_refs(ctx, name):
+            ctx.sql(DROP_BRANCH, table=ctx.fq(name), branch=ctx.branch)
     ctx.faults.hit("commit:before_publish_runs")
     ensure_runs_table(ctx)
     row = run_record(ctx, manifest_sha, backup, snapshot_set)

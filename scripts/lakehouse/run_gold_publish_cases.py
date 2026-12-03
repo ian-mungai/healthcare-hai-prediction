@@ -55,6 +55,8 @@ CREATE_SPACE = "CREATE NAMESPACE IF NOT EXISTS {catalog}.gold_e2e"
 CREATE_CHECK = "CREATE TABLE {table} (k int, v string) USING iceberg TBLPROPERTIES ('format-version' = '2')"
 REFS_Q = "SELECT name, type, snapshot_id FROM {table}.refs"
 BRANCH_Q = "ALTER TABLE {table} CREATE BRANCH {branch}"
+TAG_Q = "ALTER TABLE {table} CREATE TAG {tag}"
+ROLLBACK_Q = "CALL {catalog}.system.rollback_to_snapshot('{namespace}.{name}', {snapshot})"
 MERGE_Q = (
     "MERGE INTO {table}.branch_{branch} t USING {source} s ON t.k = s.k "
     "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
@@ -752,9 +754,13 @@ def main_moved_refused(h: Harness) -> Check:
     }
 
 
-def private_refs(ctx: Context) -> dict[str, list[str]]:
-    """The refs of each table whose name starts with the run's branch name and an underscore: the commit's private branches."""
-    return {n: sorted(ref for ref in publish.table_refs(ctx, n) if ref.startswith(ctx.branch + "_")) for n in ctx.plan.tables}
+def ref_heads(ctx: Context) -> dict[str, dict[str, tuple[str, int]]]:
+    """Every ref of each table: its type (branch or tag) and its snapshot ID, by name."""
+    return {n: {str(row[0]): (str(row[1]), int(row[2])) for row in q(ctx.spark, REFS_Q, table=ctx.fq(n)).collect()} for n in ctx.plan.tables}
+
+
+def ref_names(ctx: Context) -> dict[str, set[str]]:
+    return {n: set(refs) for n, refs in ref_heads(ctx).items()}
 
 
 def candidate_set(ctx: Context) -> dict[str, int]:
@@ -763,7 +769,7 @@ def candidate_set(ctx: Context) -> dict[str, int]:
 
 
 def branch_moved_before_ff(h: Harness) -> Check:
-    """The run's branch moves after the commit's checks and before the fast-forward of one table; main still lands on the reconciled candidate."""
+    """The run's branch moves after the commit's checks and before the commit of one table; main still lands on the reconciled candidate."""
     committed_baseline(h)
     checks = h.begin()
     spark = h.restore("r1")
@@ -771,6 +777,7 @@ def branch_moved_before_ff(h: Harness) -> Check:
     want = expected_content(ctx)
     run_steps(ctx, ("candidates", "reconcile", "backup"))
     candidates = candidate_set(ctx)
+    refs_before = ref_names(ctx)
     moved: dict[str, int] = {}
 
     def move_branch() -> None:
@@ -787,18 +794,24 @@ def branch_moved_before_ff(h: Harness) -> Check:
     checks["the run's publish_runs row names the candidate set with the export's content"] = (
         view.get("run_id") == run_id(2) and view.get("set") == candidates and view.get("content") == want
     )
-    checks["no private branch is left"] = not any(private_refs(ctx).values())
+    checks["each table holds main and the refs it held before, without the run's branch"] = ref_names(ctx) == {
+        n: (refs - {ctx.branch}) | {"main"} for n, refs in refs_before.items()
+    }
     return checks
 
 
 def main_moved_before_ff(h: Harness) -> Check:
-    """Another writer commits to main of one table after the commit's checks and before its fast-forward; the fast-forward fails and main keeps that commit."""
+    """Control: another writer commits to main of one table after the commit's checks and before its commit; the commit fails and main keeps that commit.
+
+    The old fast-forward refused this too (the candidate does not descend from the other writer's snapshot), so this case does not tell the old commit from the
+    new; ``rollback_before_commit`` does."""
     committed_baseline(h)
     checks = h.begin()
     spark = h.restore("r1")
     ctx = h.context(2, 2, work="main_moved_ff")
     run_steps(ctx, ("candidates", "reconcile", "backup"))
     view_before = reader_view(ctx)
+    refs_before = ref_names(ctx)
     other: dict[str, int] = {}
 
     def other_commit() -> None:
@@ -810,62 +823,94 @@ def main_moved_before_ff(h: Harness) -> Check:
     ctx = replace(ctx, faults=Faults(actions={"commit:before_ff:dim_site": other_commit}))
     error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
     checks["the other writer committed to main after the checks"] = other.get("dim_site") not in (None, view_before["set"]["dim_site"])
-    checks["the fast-forward fails because main is no longer an ancestor of the candidate"] = "not an ancestor" in error
+    checks["the commit fails"] = error != ""
     checks["main of the table keeps the other writer's commit"] = publish.main_head(ctx, "dim_site") == other.get("dim_site")
     checks["publish_runs still names the first run"] = reader_view(ctx) == view_before
-    checks["no private branch is left"] = not any(private_refs(ctx).values())
+    checks["no ref was added or dropped"] = ref_names(ctx) == refs_before
     return checks
 
 
-def private_branch_cleanup(h: Harness) -> Check:
-    """The commit's private branches: present only between their creation and the fast-forward, gone after a success, a failure there, a rerun and a
-    killed process that left one."""
-    committed_baseline(h)
-    checks = h.begin()
-    h.restore("r1")
-    ctx = h.context(2, 2, work="private_success")
-    run_steps(ctx)
-    checks["after a success: no private branch is left"] = not any(private_refs(ctx).values())
-    checks["after a success: the reader gets the second run"] = (reader_view(ctx) or {}).get("run_id") == run_id(2)
-
+def rollback_at(h: Harness, checks: Check, point: str) -> None:
+    """Run 2's commit with another writer rolling main of dim_site back to an ancestor at ``point``; the checks are labelled with the point."""
+    label = point.split(":")[1]
     spark = h.restore("r1")
-    point = "commit:after_private_branch:dim_site"
-    seen: dict[str, int] = {}
-    ctx = h.context(2, 2, work="private_fault")
+    ctx = h.context(2, 2, work=f"rollback_{label}")
+    ancestor = publish.main_head(ctx, "dim_site")
+    q(spark, INSERT_SITE_Q, table=ctx.fq("dim_site"))
+    base = publish.main_head(ctx, "dim_site")
     run_steps(ctx, ("candidates", "reconcile", "backup"))
-    candidates = candidate_set(ctx)
+    view_before = reader_view(ctx)
+    refs_before = ref_names(ctx)
+    rolled: dict[str, int | None] = {}
 
-    def record_private() -> None:
-        seen.update({ref: head for ref, head in publish.table_refs(ctx, "dim_site").items() if ref.startswith(ctx.branch + "_")})
+    def roll_back() -> None:
+        q(spark, ROLLBACK_Q, namespace=ctx.namespace, name="dim_site", snapshot=ancestor)
+        rolled["dim_site"] = publish.main_head(ctx, "dim_site")
 
-    ctx = replace(ctx, faults=Faults(frozenset({point}), actions={point: record_private}))
-    raised = False
+    racing = replace(ctx, faults=Faults(actions={point: roll_back}))
+    failure: Exception | None = None
     try:
-        step(ctx, "commit")
-    except InjectedFault:
-        raised = True
-    checks["the failure between the private branch and the fast-forward fired"] = raised
-    checks["at that point the table had one private branch, at the candidate"] = list(seen.values()) == [candidates["dim_site"]]
-    checks["after the failure: no private branch is left"] = not any(private_refs(ctx).values())
-    checks["after the failure: the reader still gets the first run"] = (reader_view(ctx) or {}).get("run_id") == run_id(1)
-    resume = replace(ctx, spark=spark, faults=Faults())
-    done = step(resume, "commit")
-    checks["the rerun commits the candidate set"] = done.get("already_committed") is False and mains(resume) == candidates
-    checks["after the rerun: no private branch is left"] = not any(private_refs(resume).values())
-    again = step(resume, "commit")
-    checks["a second rerun reports the run as committed and leaves no private branch"] = again.get("already_committed") is True and not any(
-        private_refs(resume).values()
+        step(racing, "commit")
+    except Exception as error:
+        failure = error
+    checks[f"[{label}] main had an ancestor before the other writer's insert"] = ancestor is not None and ancestor != base
+    checks[f"[{label}] the other writer rolled main back to the ancestor after the checks"] = rolled.get("dim_site") == ancestor
+    checks[f"[{label}] the commit fails with a publish refusal"] = isinstance(failure, PublishError)
+    checks[f"[{label}] main of the table stays at the rolled-back snapshot"] = publish.main_head(ctx, "dim_site") == ancestor
+    checks[f"[{label}] no publish_runs row is written: readers still get the first run"] = reader_view(ctx) == view_before
+    checks[f"[{label}] no ref was added or dropped"] = ref_names(ctx) == refs_before
+    if label == "before_cas":
+        checks[f"[{label}] the refusal keeps the commit's own error, named and chained"] = (
+            failure is not None and "CommitFailedException" in str(failure) and failure.__cause__ is not None
+        )
+    rerun = refusal_of(lambda: step(ctx, "commit"))
+    checks[f"[{label}] a rerun refuses at its checks"] = "main moved" in rerun
+    checks[f"[{label}] after the rerun main stays rolled back and no ref was added or dropped"] = (
+        publish.main_head(ctx, "dim_site") == ancestor and ref_names(ctx) == refs_before
     )
 
+
+def rollback_before_commit(h: Harness) -> Check:
+    """Another writer rolls main of one table back to an ancestor after the commit's checks: before the table's commit starts and between the commit's
+    compare and its swap. The commit fails with its own error, main stays at the rolled-back snapshot, no publish_runs row is written and no ref is added or
+    dropped; a rerun refuses at its checks and changes nothing.
+
+    The old fast-forward moved main from the ancestor to the candidate, because Iceberg checks only that main is an ancestor of the target."""
+    committed_baseline(h)
+    checks = h.begin()
+    for point in ("commit:before_ff:dim_site", "commit:before_cas:dim_site"):
+        rollback_at(h, checks, point)
+    return checks
+
+
+def foreign_refs_survive(h: Harness) -> Check:
+    """Another writer's branch and tag whose names are the run's branch, an underscore and 16 hex digits survive a commit, and the commit adds no ref: each
+    table ends with main and the refs it held before, without the run's branch. A rerun changes no ref."""
+    committed_baseline(h)
+    checks = h.begin()
     spark = h.restore("r1")
-    ctx = h.context(2, 2, work="private_killed")
+    ctx = h.context(2, 2, work="foreign_refs")
     run_steps(ctx, ("candidates", "reconcile", "backup"))
     candidates = candidate_set(ctx)
-    left = f"{ctx.branch}_{'0' * 16}"
-    q(spark, "ALTER TABLE {table} CREATE BRANCH {branch} AS OF VERSION {snapshot}", table=ctx.fq("dim_site"), branch=left, snapshot=candidates["dim_site"])
-    checks["a killed process's private branch is in place before the rerun"] = private_refs(ctx)["dim_site"] == [left]
-    step(ctx, "commit")
-    checks["the rerun commits and drops the private branch a killed process left"] = mains(ctx) == candidates and not any(private_refs(ctx).values())
+    lookalike = f"{ctx.branch}_{'a1' * 8}"
+    q(spark, BRANCH_Q, table=ctx.fq("dim_site"), branch=lookalike)
+    q(spark, TAG_Q, table=ctx.fq("fct_visit"), tag=lookalike)
+    before = ref_heads(ctx)
+    checks["the other writer's branch and tag are in place before the commit"] = (
+        before["dim_site"].get(lookalike, ("", 0))[0] == "BRANCH" and before["fct_visit"].get(lookalike, ("", 0))[0] == "TAG"
+    )
+    error = refusal_of(lambda: step(ctx, "commit"), (Exception,))
+    after = ref_heads(ctx)
+    checks["the commit completes"] = error == ""
+    checks["main of every table is at the reconciled candidate"] = mains(ctx) == candidates
+    checks["the other writer's branch survives at its snapshot"] = after["dim_site"].get(lookalike) == before["dim_site"][lookalike]
+    checks["the other writer's tag survives at its snapshot"] = after["fct_visit"].get(lookalike) == before["fct_visit"][lookalike]
+    checks["each table holds main and the refs it held before, without the run's branch"] = {n: set(refs) for n, refs in after.items()} == {
+        n: (set(refs) - {ctx.branch}) | {"main"} for n, refs in before.items()
+    }
+    again: dict[str, Any] = {}
+    rerun = refusal_of(lambda: again.update(step(ctx, "commit")), (Exception,))
+    checks["a rerun reports the run as committed and changes no ref"] = rerun == "" and again.get("already_committed") is True and ref_heads(ctx) == after
     return checks
 
 
@@ -1676,7 +1721,8 @@ CASES: dict[str, Case] = {
     "main_moved_refused": main_moved_refused,
     "branch_moved_before_ff": branch_moved_before_ff,
     "main_moved_before_ff": main_moved_before_ff,
-    "private_branch_cleanup": private_branch_cleanup,
+    "rollback_before_commit": rollback_before_commit,
+    "foreign_refs_survive": foreign_refs_survive,
     "export_and_consumer": export_and_consumer,
     "rejected_result_commit": rejected_result_commit,
     "namespace_guard": namespace_guard,
