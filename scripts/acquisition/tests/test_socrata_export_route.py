@@ -1,12 +1,13 @@
 """Socrata retired its file export route ``/api/views/<id>/rows.csv?accessType=DOWNLOAD`` (HTTP 410 ``feature_deprecated``, deprecated Oct 7 2026).
 
 The bootstrap queue's Socrata units request the SODA3 export ``/api/v3/views/<id>/export.csv`` instead (``move_socrata_export``). These cases check the
-committed queue and specification and the step that moves them. ``tests/test_socrata_export_bronze.py`` runs the moved units through the real capture into
-bronze's reader.
+committed queue and specification, the step that moves them and a redownload of a capture stored before the move. ``tests/test_socrata_export_bronze.py``
+runs the moved units through the real capture into bronze's reader.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.parse
@@ -14,7 +15,15 @@ from pathlib import Path
 
 import pytest
 
+from scripts.acquisition import collection_layout, s3_store, transport
 from scripts.acquisition import move_socrata_export as move
+from scripts.acquisition import redownload as harness
+from scripts.acquisition.capture import capture, receipt_validator
+from scripts.acquisition.run_redownload_e2e import Fixture
+from scripts.acquisition.source_registry import load_registry, read_json
+from scripts.acquisition.tests.task_fixture import task_run
+from scripts.acquisition.tests.test_task_owners import TaskS3, Web, opener, storage
+from scripts.acquisition.transport import Limits
 from tests.support import check
 
 BASELINE = Path("config/acquisition/baseline_run")
@@ -106,3 +115,64 @@ def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_i
         f"the refusal names no address: {refused.value}",
     )
     check(move.soda3_url(retired("swc5-untb")) == soda3("swc5-untb"), "the exact retired address still moves")
+
+
+@pytest.fixture
+def raw_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage path of a task run: the collection layout, no approved hosts file inherited and the raw capture root."""
+    monkeypatch.setattr(s3_store, "load_routes", collection_layout.load_routes)
+    for name in (transport.APPROVED_HOSTS_VARIABLE, transport.APPROVED_HOSTS_APPROVAL_VARIABLE):
+        # Set before the removal, so the teardown restores the variable even when the run under test sets it.
+        monkeypatch.setenv(name, "placeholder")
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", "raw/")
+
+
+def old_places_capture(monkeypatch: pytest.MonkeyPatch, folder: Path, body: bytes) -> tuple[Fixture, dict]:
+    """A PLACES capture stored before the move: fetched from the retired route with the query it sent, recorded in its export selection, and the queue
+    unit that now asks the SODA3 export for it."""
+    registry = load_registry()
+    queue, specs = committed()
+    unit = moved_units(queue)["swc5-untb"]
+    template = specs["specs"][unit["snapshot_id"]]["receipt_template"]
+    selections = template["export_selections"] | {"query": move.RETIRED_QUERY}
+    plan = template | {"route_id": "PLACES:file:001", "file_name": "rows.csv", "expected_format": "csv", "export_selections": selections}
+    with monkeypatch.context() as earlier:
+        earlier.delenv("HAI_CAPTURE_ROOT", raising=False)
+        limits = Limits(attempts=1, timeout_seconds=5, max_seconds=30)
+        receipt = capture(plan, folder / "stored", registry, receipt_validator(), limits, opener(Web({retired("swc5-untb"): body})))
+    stored = read_json(receipt)
+    check(stored["acquisition"]["export_selections"]["query"] == move.RETIRED_QUERY, "the old capture records the query it sent")
+    fixture = Fixture(folder)
+    entry = {
+        "snapshot_id": stored["snapshot_id"],
+        "source_id": "PLACES",
+        "receipt": str(receipt.relative_to(folder)),
+        "receipt_sha256": hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        "url": soda3("swc5-untb"),
+        "mode": "file",
+        "bytes": len(body),
+        "pages": 1,
+        "disposition": "direct_download",
+        "route": "publisher_url",
+        "flags": [],
+    }
+    fixture.entries.append(entry)
+    return fixture, entry
+
+
+def test_a_redownload_of_an_old_places_capture_records_the_query_the_soda3_request_sent(
+    raw_route: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The fresh receipt keeps the stored capture's reviewed scope but states the request it made: the SODA3 address and no retired query."""
+    body = b"Year,StateAbbr,LocationName\n2023,CA,Alameda\n"
+    fixture, entry = old_places_capture(monkeypatch, tmp_path, body)
+    bucket = TaskS3()
+    run = task_run(tmp_path, fixture, opener=opener(Web({soda3("swc5-untb"): body})), task_storage=storage(bucket))
+    check(harness.execute(run)["outcomes"] == {"exact_match": 1}, "the SODA3 bytes match the stored capture")
+    fresh = json.loads(bucket.objects[(harness.outcome(run, entry["snapshot_id"]) or {})["stored"]["receipt"]["key"]][1])
+    acquisition = fresh["acquisition"]
+    check(acquisition["requested_url"] == soda3("swc5-untb"), f"the fresh receipt names the SODA3 request: {acquisition['requested_url']}")
+    selections = acquisition["export_selections"]
+    check(selections["query"] == {}, f"the fresh selection records the query the SODA3 request sent, none: {selections}")
+    check(selections["dataset_id"] == "swc5-untb" and selections["scope"] == "whole publisher release", f"the reviewed selection is kept: {selections}")

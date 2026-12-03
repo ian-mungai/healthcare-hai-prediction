@@ -12,7 +12,7 @@ from scripts.acquisition import plan_remaining as planning
 from scripts.acquisition import s3_store as storage
 from scripts.acquisition.archive_review import expand_snapshot
 from scripts.acquisition.capture import capture
-from scripts.acquisition.source_registry import canonical_hash, read_json
+from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.tests.test_capture import Opener, Response
 from scripts.acquisition.tests.test_capture import setup_capture as setup_capture
 from scripts.acquisition.tests.test_s3_store import OUTPUTS
@@ -351,3 +351,37 @@ def test_cli_generates_immutable_outputs_outside_repo_checklist(setup_capture: t
     argv[-1] = str(planning.REPO_ROOT / "review.md")
     with pytest.raises(SystemExit):
         planning.main()
+
+
+RETIRED_EXPORT = "https://data.cdc.gov/api/views/abcd-1234/rows.csv?accessType=DOWNLOAD"
+SODA3_EXPORT = "https://data.cdc.gov/api/v3/views/abcd-1234/export.csv"
+
+
+def test_a_route_on_socratas_retired_export_is_never_a_batch_job(setup_capture: tuple) -> None:
+    """Socrata answers ``/api/views/<id>/rows.csv`` with HTTP 410 since Oct 7 2026: a plan that made it a bounded job would end every such capture at 410."""
+    registry, _, rules, routes, validator = inputs(setup_capture)
+    registry["sources"][0]["file_routes"][0].update(url=RETIRED_EXPORT, route_type="permitted_export", format="CSV")
+    _, register, batch = planning.build_plans(registry, historical_inventory.build_inventory(registry), rules, routes, [], validator)
+    plan = register["routes"][0]
+    check(batch["jobs"] == [], f"no bounded job: {batch['jobs']}")
+    check(plan["status"] == "blocked_or_discovery" and plan["capture_plan"] is None, f"the route is held: {plan['status']}")
+    check("publisher_route_retired_http_410" in plan["blockers"], f"the hold names the retired route: {plan['blockers']}")
+
+
+def test_the_soda3_export_of_the_same_dataset_stays_a_batch_job(setup_capture: tuple) -> None:
+    registry, _, rules, routes, validator = inputs(setup_capture)
+    registry["sources"][0]["file_routes"][0].update(url=SODA3_EXPORT, route_type="published_file", format="CSV")
+    _, register, batch = planning.build_plans(registry, historical_inventory.build_inventory(registry), rules, routes, [], validator)
+    check(len(batch["jobs"]) == 1 and register["routes"][0]["status"] == "ready_for_bounded_batch", f"the SODA3 route is ready: {register['routes'][0]}")
+
+
+def test_no_committed_registry_route_on_the_retired_export_gets_a_capture_plan() -> None:
+    """The registry keeps the retired routes as history (receipts name them); a newly generated plan must hold every one of them."""
+    registry, rules = load_registry(), read_json(planning.RULES_PATH)
+    retired = [
+        (source, route) for source in registry["sources"] for route in source["file_routes"] if "/api/views/" in route["url"] and "/rows.csv" in route["url"]
+    ]
+    check(len(retired) == 4, f"the committed registry names four routes on the retired export: {[route['route_id'] for _, route in retired]}")
+    plans = [planning.route_plan(source, route, rules, []) for source, route in retired]
+    ready = [plan["route_id"] for plan in plans if plan["capture_plan"] is not None or "publisher_route_retired_http_410" not in plan["blockers"]]
+    check(ready == [], f"retired routes that a plan would capture: {ready}")

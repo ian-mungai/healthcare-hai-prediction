@@ -3,11 +3,13 @@
 Socrata answers the retired route ``/api/views/<id>/rows.csv`` with HTTP 410 ``feature_deprecated``. The case runs the committed units and specifications
 through the capture against a publisher stand-in that answers the retired route that way and serves the SODA3 export with the source's published header
 (``tests/fixtures/socrata_export_headers.json``). Each data unit must store ``rows.csv``, which bronze's ``places`` and ``hhs_capacity_csv`` tables select,
-and its header must give every column that bronze's consumers read.
+and its header must give every column that bronze's consumers read. The standalone storage command (``s3_store``) must store such a capture too: it reads
+the default registry, which does not name the SODA3 address, so it resolves the capture's frozen queue route from the approved queue.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -18,11 +20,15 @@ import pytest
 from scripts.acquisition import capture_mode as mode
 from scripts.acquisition import collection_layout, s3_store, transport
 from scripts.acquisition import completion_record as record
+from scripts.acquisition.capture import receipt_validator
 from scripts.acquisition.run_cms_owners_e2e import Response
 from scripts.acquisition.s3_store import encoded_json
-from scripts.acquisition.tests.test_capture_mode import ROOT, Bucket, Site, World
-from scripts.acquisition.tests.test_socrata_export_route import committed, moved_units, retired, soda3
-from scripts.acquisition.tests.test_task_owners import storage
+from scripts.acquisition.source_registry import load_registry, read_json
+from scripts.acquisition.tests.test_capture_mode import BUNDLE, CODE, ROOT, Bucket, Site, World
+from scripts.acquisition.tests.test_s3_store import OUTPUTS, FakeS3
+from scripts.acquisition.tests.test_socrata_export_route import BASELINE, committed, moved_units, retired, soda3
+from scripts.acquisition.tests.test_task_owners import opener, storage
+from scripts.acquisition.transport import CaptureError
 from scripts.lakehouse import bronze
 from tests.support import check
 
@@ -73,6 +79,31 @@ class SocrataWorld(World):
         self.write_inputs(chosen)
         self.runs = 0
 
+    def local_receipt(self, dataset: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """One moved unit downloaded by the bootstrap capture's file path into a local folder, before any storage: the receipt a host run then stores. The
+        run's preflight checks the inputs and, as ``capture_run`` does, the approved hosts file is set for the download."""
+        unit = moved_units(committed()[0])[dataset]
+        scratch = self.folder / "scratch"
+        self.site.scratch = scratch
+        run = mode.CaptureRun(
+            queue_path=self.folder / "queue.json",
+            specs_path=self.folder / "capture_specs.json",
+            root=ROOT,
+            run_id="local",
+            storage=storage(self.bucket),
+            opener=opener(self.site),
+            scratch=scratch,
+            code_sha256=CODE,
+            bundle_sha256=BUNDLE,
+            hosts=self.folder / "hosts.json",
+            hosts_approval=self.folder / "hosts_approval.json",
+        )
+        mode.preflight(run)
+        monkeypatch.setenv(transport.APPROVED_HOSTS_VARIABLE, str(run.hosts))
+        monkeypatch.setenv(transport.APPROVED_HOSTS_APPROVAL_VARIABLE, str(run.hosts_approval))
+        spec = read_json(self.folder / "capture_specs.json")["specs"][unit["snapshot_id"]]
+        return mode.capture_file(unit, spec, self.folder / "local" / dataset, run, opener(self.site))
+
 
 def test_the_eight_units_capture_through_the_soda3_export_and_store_the_file_bronze_reads(tmp_path: Path) -> None:
     world = SocrataWorld(tmp_path)
@@ -99,3 +130,42 @@ def test_the_eight_units_capture_through_the_soda3_export_and_store_the_file_bro
             check(missing == [], f"the stored header of {unit['snapshot_id']} gives every column bronze's consumers read: missing {missing}")
     check(stored_names["rows.csv"] == 7, f"the seven data units store rows.csv: {dict(stored_names)}")
     check(mode.verify_records(storage(world.bucket), ROOT) == [], "the evidence check passes")
+
+
+def test_the_storage_command_stores_a_soda3_capture_that_it_checks_against_the_default_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``s3_store`` passes the default registry, as its command line does. The capture names a frozen queue route, which the approved queue resolves."""
+    receipt = SocrataWorld(tmp_path).local_receipt("swc5-untb", monkeypatch)
+    lineage = json.loads(read_json(receipt)["lineage"]["extraction_or_query"])
+    check(lineage["route_id"].startswith("frozen_queue_"), f"the default registry does not name the SODA3 address: {lineage['route_id']}")
+    client = FakeS3()
+    result = s3_store.upload_snapshot(receipt, [], client, OUTPUTS, load_registry(), receipt_validator())
+    check(result["objects_created"] > 0, f"the capture is stored: {result}")
+    stored = [key for key in client.objects if key.endswith("/rows.csv")]
+    check(len(stored) == 1, f"the data file is stored as rows.csv: {sorted(client.objects)}")
+
+
+def approved_queue_copy(folder: Path, damage: str) -> Path:
+    """A copy of the approved queue without the swc5-untb unit and with a matching lock, or with the unit but a lock of other bytes."""
+    document = json.loads((BASELINE / "queue.json").read_bytes())
+    if damage == "unit_missing":
+        dropped = moved_units(document)["swc5-untb"]["snapshot_id"]
+        document["queue"] = [unit for unit in document["queue"] if unit["snapshot_id"] != dropped]
+    body = json.dumps(document).encode()
+    path = folder / "approved" / "queue.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(body)
+    locked = body if damage == "unit_missing" else body + b"\n"
+    path.with_name("queue.lock.json").write_text(json.dumps({"entries": len(document["queue"]), "queue_sha256": hashlib.sha256(locked).hexdigest()}))
+    return path
+
+
+@pytest.mark.parametrize("damage,refusal", [("unit_missing", "fingerprints differ"), ("lock_differs", "differs from its lock")])
+def test_the_storage_command_refuses_a_frozen_queue_route_that_the_approved_queue_does_not_bind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, refusal: str
+) -> None:
+    receipt = SocrataWorld(tmp_path).local_receipt("swc5-untb", monkeypatch)
+    monkeypatch.setattr(s3_store, "APPROVED_QUEUE", approved_queue_copy(tmp_path, damage), raising=False)
+    client = FakeS3()
+    with pytest.raises(CaptureError, match=refusal):
+        s3_store.upload_snapshot(receipt, [], client, OUTPUTS, load_registry(), receipt_validator())
+    check(client.objects == {}, "nothing is stored")

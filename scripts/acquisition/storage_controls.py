@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 from pathlib import Path
 
 from scripts.acquisition.api_fallbacks import api_specification, check_bls, check_il_page, il_page_url
-from scripts.acquisition.source_registry import canonical_hash, read_json
+from scripts.acquisition.source_registry import canonical_hash, read_json, require
 from scripts.acquisition.transport import CaptureError, canonical_url
 
 DENIED_ROUTE_STATUSES = frozenset({"access_failed", "HTTP_403_file_route_unverified"})
@@ -19,6 +21,46 @@ SEED_ONLY_MODES = frozenset({"ahrq_compendium", "hospital_archive"})
 def route_denied(route: dict) -> bool:
     """Whether the registry marks a route as a discovery index or a failed route, which cannot supply a data upload."""
     return route.get("route_type") == "file_index" or route.get("status") in DENIED_ROUTE_STATUSES
+
+
+def queue_approved_registry(unit: dict, registry: dict) -> dict:
+    """The registry the storage check reads for a queue unit. A route the registry names keeps its own identity and restrictions, in any source and under any
+    spelling. A denied route of another source denies the address. A route with a failed status (``DENIED_ROUTE_STATUSES``) denies it in any source and no
+    allowed route overrides that. In the unit's own source a discovery index (``file_index``) refuses the address only when every route that names it is
+    denied, so an allowed route approves it. Only an address no route names takes the frozen queue's approval: most stored captures came from routes the
+    current registry no longer names and their old registries are not catalogued, the owner reviewed the queue, its digest binds the run and the hosts file
+    limits its hosts."""
+    wanted = canonical_url(unit["url"])
+
+    def naming(own: bool) -> list[dict]:
+        return [
+            route
+            for source in registry["sources"]
+            if (source["source_id"] == unit["source_id"]) == own
+            for route in source.get("file_routes", [])
+            if canonical_url(route.get("url") or "") == wanted
+        ]
+
+    own = naming(True)
+    failed = any(route.get("status") in DENIED_ROUTE_STATUSES for route in own)
+    if any(route_denied(route) for route in naming(False)) or failed or (own and all(route_denied(route) for route in own)):
+        raise CaptureError("The registry denies this route, so the frozen queue cannot approve it.")
+    view = copy.deepcopy(registry)
+    sources = [item for item in view["sources"] if item["source_id"] == unit["source_id"]]
+    require(len(sources) == 1, "The queue unit's source is not in the registry")
+    source = sources[0]
+    if not any(canonical_url(route.get("url") or "") == wanted for route in source.get("file_routes", [])):
+        alias = {"route_id": f"frozen_queue_{hashlib.sha256(unit['url'].encode()).hexdigest()[:16]}", "url": unit["url"]}
+        source["file_routes"] = [*source.get("file_routes", []), alias]
+    return view
+
+
+def route_id_of(unit: dict, registry: dict) -> str:
+    """The ID of the unit's route in its source: the first route that names the address and is not denied, else the first that names it."""
+    wanted = canonical_url(unit["url"])
+    source = next(item for item in registry["sources"] if item["source_id"] == unit["source_id"])
+    named = [route for route in source["file_routes"] if canonical_url(route.get("url") or "") == wanted]
+    return str(next((route for route in named if not route_denied(route)), named[0])["route_id"])
 
 
 def verify_route(receipt: dict, source: dict, lineage: dict, root: Path, evidence_only: bool) -> None:

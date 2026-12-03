@@ -562,6 +562,7 @@
     "config/acquisition/access_releases_20261002.json",
     "config/acquisition/access_releases_20261108.json",
     "config/acquisition/access_releases_20261117.json",
+    "config/acquisition/baseline_run/queue.json",
     "config/acquisition/bls_api_code_versions.json",
     "config/acquisition/bls_api_plan.json",
     "config/acquisition/census_acs_api_code_versions.json",

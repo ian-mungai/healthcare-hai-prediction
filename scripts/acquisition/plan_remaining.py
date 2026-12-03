@@ -32,6 +32,9 @@ FAILURES = {
     "access_hold_empty_HTTP_202",
     "http_200_error_page_not_data",
 }
+# Socrata's retired file export route: it answers HTTP 410 feature_deprecated since Oct 7 2026 (sunset Dec 22 2026). The registry keeps such routes, because
+# stored receipts name them, but a new plan never captures one; the SODA3 export (/api/v3/views/<id>/export.csv) replaces it.
+RETIRED_ROUTE = re.compile(r"/api/views/[a-z0-9]{4}-[a-z0-9]{4}/rows\.csv")
 
 
 def strategies(registry: dict, rules: dict) -> dict[str, dict]:
@@ -169,6 +172,8 @@ def route_plan(source: dict, route: dict, rules: dict, stored: list[dict]) -> di
         blockers.append("discovery_index_not_an_artifact")
     if route.get("status") in FAILURES:
         blockers.append("publisher_access_unresolved")
+    if RETIRED_ROUTE.fullmatch(urlsplit(route["url"]).path):
+        blockers.append("publisher_route_retired_http_410")
     if kind is None:
         blockers.append("unimplemented_or_ambiguous_format")
     if kind == "html":

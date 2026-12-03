@@ -50,14 +50,13 @@ from scripts.acquisition.mapped_archives import expand_tree
 from scripts.acquisition.raw_root import RAW_ROOT
 from scripts.acquisition.s3_store import StorageError, encoded_json, fingerprint, upload_snapshot, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, canonical_hash, load_registry, read_json, require
-from scripts.acquisition.storage_controls import DENIED_ROUTE_STATUSES, route_denied
+from scripts.acquisition.storage_controls import queue_approved_registry, route_id_of
 from scripts.acquisition.transport import (
     APPROVED_HOSTS_APPROVAL_VARIABLE,
     APPROVED_HOSTS_VARIABLE,
     CaptureError,
     Download,
     Limits,
-    canonical_url,
     download,
     known_failure,
     on_raw_route,
@@ -738,46 +737,6 @@ def file_unit(unit: dict, run: Run) -> dict:
     return stored_outcome(unit, run, fields, [result]) if result.complete else fields
 
 
-def queue_approved_registry(unit: dict, registry: dict) -> dict:
-    """The registry the storage check reads for a queue unit. A route the registry names keeps its own identity and restrictions, in any source and under any
-    spelling. A denied route of another source denies the address. A route with a failed status (``DENIED_ROUTE_STATUSES``) denies it in any source and no
-    allowed route overrides that. In the unit's own source a discovery index (``file_index``) refuses the address only when every route that names it is
-    denied, so an allowed route approves it. Only an address no route names takes the frozen queue's approval: most stored captures came from routes the
-    current registry no longer names and their old registries are not catalogued, the owner reviewed the queue, its digest binds the run and the hosts file
-    limits its hosts."""
-    wanted = canonical_url(unit["url"])
-
-    def naming(own: bool) -> list[dict]:
-        return [
-            route
-            for source in registry["sources"]
-            if (source["source_id"] == unit["source_id"]) == own
-            for route in source.get("file_routes", [])
-            if canonical_url(route.get("url") or "") == wanted
-        ]
-
-    own = naming(True)
-    failed = any(route.get("status") in DENIED_ROUTE_STATUSES for route in own)
-    if any(route_denied(route) for route in naming(False)) or failed or (own and all(route_denied(route) for route in own)):
-        raise CaptureError("The registry denies this route, so the frozen queue cannot approve it.")
-    view = copy.deepcopy(registry)
-    sources = [item for item in view["sources"] if item["source_id"] == unit["source_id"]]
-    require(len(sources) == 1, "The queue unit's source is not in the registry")
-    source = sources[0]
-    if not any(canonical_url(route.get("url") or "") == wanted for route in source.get("file_routes", [])):
-        alias = {"route_id": f"frozen_queue_{digest(unit['url'].encode())[:16]}", "url": unit["url"]}
-        source["file_routes"] = [*source.get("file_routes", []), alias]
-    return view
-
-
-def route_id_of(unit: dict, registry: dict) -> str:
-    """The ID of the unit's route in its source: the first route that names the address and is not denied, else the first that names it."""
-    wanted = canonical_url(unit["url"])
-    source = next(item for item in registry["sources"] if item["source_id"] == unit["source_id"])
-    named = [route for route in source["file_routes"] if canonical_url(route.get("url") or "") == wanted]
-    return str(next((route for route in named if not route_denied(route)), named[0])["route_id"])
-
-
 def link_download(result: Any, target: Path) -> None:
     """Put a download into its capture folder by a hard link. A folder an interrupted attempt already filled is reused when its file is this download.
 
@@ -791,6 +750,15 @@ def link_download(result: Any, target: Path) -> None:
         target.is_file() and not target.is_symlink() and fingerprint(target) == (result.sha256, result.byte_count),
         "The capture folder of an earlier attempt holds another file than this download",
     )
+
+
+def fresh_selections(stored: Any, url: str) -> Any:
+    """The export selection of a fresh download: the stored capture's reviewed selection, with the address query it records (a parsed query, as
+    ``plan_remaining.export_selection`` writes it) replaced by the query of the queue's reviewed address, which is the request this download sent. A unit
+    moved to another route (the retired Socrata export to SODA3) sends another query. Any other selection is kept as stored."""
+    if not isinstance(stored, dict) or not isinstance(stored.get("query"), dict):
+        return stored
+    return stored | {"query": urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)}
 
 
 def fresh_capture(unit: dict, run: Run, results: list[Any], registry: dict, companions: Sequence[tuple[str, bytes, str]] = ()) -> Path:
@@ -866,6 +834,8 @@ def fresh_capture(unit: dict, run: Run, results: list[Any], registry: dict, comp
         "retrieved_at_utc": first.retrieved_at_utc,
         "http_status": first.http_status,
     }
+    if "export_selections" in stored["acquisition"]:
+        stored["acquisition"]["export_selections"] = fresh_selections(stored["acquisition"]["export_selections"], unit["url"])
     validate_receipt(stored, validator, root)
     path = root / "receipt.json"
     write_once(path, encoded_json(stored))

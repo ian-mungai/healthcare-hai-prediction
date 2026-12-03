@@ -23,7 +23,7 @@ from scripts.acquisition.dataset_layout import CATEGORIES, dataset_id, group_ent
 from scripts.acquisition.legacy_versions import bound_record
 from scripts.acquisition.single_copy import load_policy, reference_scope
 from scripts.acquisition.source_registry import RegistryError, canonical_hash, load_registry, read_json, require_collection_scope
-from scripts.acquisition.storage_controls import reuse_identity, verify_route
+from scripts.acquisition.storage_controls import queue_approved_registry, reuse_identity, route_id_of, verify_route
 from scripts.acquisition.transport import CaptureError, inspect_payload, validate_request
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 from scripts.process import SubprocessError, TimeoutExpired
@@ -386,6 +386,31 @@ def bound_release(source: dict, recorded_sha256: str) -> tuple[Path, dict, dict]
     return None
 
 
+# The approved bootstrap queue, bound by its lock. A unit's address that no registry route names takes the queue's approval under a frozen queue route
+# (``storage_controls.queue_approved_registry``), so a capture of it records that registry view's fingerprint.
+APPROVED_QUEUE = REPO_ROOT / "config/acquisition/baseline_run/queue.json"
+FROZEN_QUEUE_ROUTE = "frozen_queue_"
+
+
+def queue_approved_view(receipt: dict, lineage: dict, registry: dict) -> dict | None:
+    """The registry view that a capture of an approved queue unit was checked against, rebuilt from the approved queue and ``registry``. Only a receipt whose
+    route is a frozen queue route has one, and only when the queue equals its lock and a unit of the receipt's source and address gives the receipt's own
+    registry fingerprint and route. None for any other receipt."""
+    route_id = lineage.get("route_id")
+    if not isinstance(route_id, str) or not route_id.startswith(FROZEN_QUEUE_ROUTE):
+        return None
+    body = APPROVED_QUEUE.read_bytes()
+    if hashlib.sha256(body).hexdigest() != read_json(APPROVED_QUEUE.with_name("queue.lock.json")).get("queue_sha256"):
+        raise CaptureError("The approved queue differs from its lock, so it cannot approve a frozen queue route.")
+    source_id, address = receipt["source"]["source_record_id"], receipt["acquisition"]["requested_url"]
+    for unit in json.loads(body)["queue"]:
+        if unit.get("source_id") == source_id and unit.get("url") == address:
+            view = queue_approved_registry(unit, registry)
+            if canonical_hash(view) == lineage.get("registry_sha256") and route_id_of(unit, view) == route_id:
+                return view
+    return None
+
+
 def upload_snapshot(
     receipt_path: Path,
     references: list[dict],
@@ -448,7 +473,10 @@ def upload_snapshot(
         try:
             registry = load_registry(expected_sha256=lineage.get("registry_sha256"))
         except RegistryError:
-            raise CaptureError("Receipt registry/schema fingerprints differ from the selected locked inputs.") from None
+            view = queue_approved_view(receipt, lineage, registry)
+            if view is None:
+                raise CaptureError("Receipt registry/schema fingerprints differ from the selected locked inputs.") from None
+            registry = view
     if lineage.get("registry_sha256") != canonical_hash(registry) or lineage.get("schema_sha256") != canonical_hash(validator.schema):
         raise CaptureError("Receipt registry/schema fingerprints differ from the selected locked inputs.")
     sources = [source for source in registry["sources"] if source["source_id"] == source_id]
