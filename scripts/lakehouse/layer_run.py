@@ -1021,7 +1021,7 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
 
     store = CatalogState(lambda service, seconds: client, bucket, deadline=Deadline.after(left))
     expires = time.time() + left + STEP_GRACE_SECONDS + LEASE_STOP_MARGIN_SECONDS
-    seen: list[dict[str, Any]] = []
+    seen: list[dict[str, Any] | None] = []  # the lease documents read; None after a lost takeover until the winner is read
     try:
         held = object_lease.acquire(
             store.bounded(Deadline.after(wait if wait > 0 else min(left, LEASE_ATTEMPT_SECONDS))),
@@ -1040,8 +1040,9 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
     except StateError as error:
         mine = f"; a lease write of this run may have landed and ends by itself at {utc_text(expires)}" if error.unconfirmed else ""
         if error.code == "deadline" and seen:
+            holder = "an unknown run (it won the takeover of the expired lease)" if seen[-1] is None else holder_text(seen[-1])
             raise StepError(
-                f"the {name} publish lease is held by {holder_text(seen[-1])}; this run waited {wait:g} s, its last S3 call ended at the acquisition "
+                f"the {name} publish lease is held by {holder}; this run waited {wait:g} s, its last S3 call ended at the acquisition "
                 f"deadline ({error}), and it starts no publish step{mine}"
             ) from None
         raise StepError(f"the {name} publish lease could not be taken: {error}{mine}") from None

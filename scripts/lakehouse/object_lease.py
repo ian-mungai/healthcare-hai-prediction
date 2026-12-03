@@ -62,14 +62,16 @@ def acquire(
     sleep: Callable[[float], None],
     poll: float,
     pause: float,
-    seen: list[dict[str, Any]] | None = None,
+    seen: list[dict[str, Any] | None] | None = None,
 ) -> Held:
     """Take the lease at ``key``, waiting at most ``wait`` seconds of ``clock`` for a holder; ``expiry()`` is the absolute expiry of each attempt.
 
     A held lease is polled every ``poll`` seconds. An expired one is taken over at the exact version read. A takeover that another run's conditional write
     beat is tried again after ``pause`` seconds, as often as the wait allows: that run may release the lease at once, and a fixed number of tries would
     leave this run waiting on a free lease. The wait bounds every pause and poll; the store bounds each call. At the end of the wait ``LeaseBusy`` names the
-    holder last read. ``seen``, when given, collects every lease document read, so a caller whose store call ends at its deadline can still name it."""
+    holder last read. A lost takeover reads the lease again, in what is left of the store's window, so the refusal names the winner and not the expired
+    holder whose version it replaced. ``seen``, when given, collects every lease document read, so a caller whose store call ends at its deadline can still
+    name it; a lost takeover adds None first, because until the winner is read the holder is unknown."""
     end = clock() + wait
     while True:
         expires = expiry()
@@ -86,6 +88,11 @@ def acquire(
             if version is not None:
                 return Held(key, mine["token"], version, mine)
             delay = pause
+            if seen is not None:
+                seen.append(None)
+            found = store.read(key)
+            if found is not None and seen is not None:
+                seen.append(found[0])
         if clock() < end:
             sleep(min(delay, max(end - clock(), 0.0)))
         if clock() >= end:
