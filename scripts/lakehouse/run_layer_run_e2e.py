@@ -2250,6 +2250,25 @@ def case_lease_three_model_sets_contend_and_publish_in_turn(case: Case) -> None:
     require("publish lease is held" not in err.getvalue(), err.getvalue())
 
 
+def case_lease_a_fixture_publish_on_a_remote_catalog_is_refused(case: Case) -> None:
+    """A fixture run without a local warehouse has no S3 client (only a real run gets one), so it could hold no lease: its publish and its maintenance fail
+    by name before any step, and no lease object is written."""
+    fixture = ["--mode", "publish_fixture"]
+    warehouse = case.root / "local_warehouse"
+    warehouse.mkdir()
+    require(case.chain("silver", extra=[*fixture, "--local-warehouse", str(warehouse)]) == [0] * 7, case.err)
+    for phase in ("pin", "build", "validate", "export"):
+        require(case.phase("gold", phase, extra=fixture) == 0, (phase, case.err))
+    with short_lease_wait():
+        require(case.phase("gold", "publish", extra=fixture) != 0, f"a fixture publish on a remote catalog ran without a lease: {PUBLISH_CALLS}")
+    require("gold_e2e publish lease" in case.err and "S3 client" in case.err, f"the refusal names the target and the missing client: {case.err}")
+    require(steps_of(GOLD_RUN) == [], f"no publish step ran without a lease: {PUBLISH_CALLS}")
+    with short_lease_wait():
+        require(case.phase("gold", "maintain", extra=fixture) != 0 and "gold_e2e publish lease" in case.err, f"maintenance without a lease: {case.err}")
+    require("maintenance" not in kinds(), "maintenance did not run without a lease")
+    require(not [key for kind, key, _ in LOCKS[0].calls if kind == "put"], f"no lease object was written: {LOCKS[0].calls}")
+
+
 HOLDER_SCRIPT = """
 import os, signal, sys, time
 from pathlib import Path
@@ -2436,6 +2455,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: gold maintenance takes the gold lease": case_lease_gold_maintenance_takes_the_gold_lease,
     "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
+    "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,
 }
 
 

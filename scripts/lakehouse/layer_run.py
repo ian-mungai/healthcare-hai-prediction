@@ -43,10 +43,10 @@ dbt files once to ``metadata/dbt/<layer>/<run>/`` for the catalog (best effort).
 One publish of a target runs at a time. ``publish`` holds the target's lease from before the candidates step until after the record step, and ``maintain``
 holds the gold lease while it runs (``publish_lease``). The target is the namespace that the layer's contract gives the run's mode, so an E2E namespace never
 blocks the real one. A task with an S3 client keeps the lease in the object ``lakehouse/publish_locks/<namespace>.json`` of its bucket, which expires at the
-task deadline plus the time the driver needs to stop the phase. A local warehouse holds an exclusive file lock in the warehouse folder instead. A held lease is
-waited for until shortly before the task deadline, because the model sets of one features run share the features target and take turns; then the phase
-fails naming the holder's run and expiry. Before each step the run checks
-that it still holds the lease.
+task deadline plus the time the driver needs to stop the phase. A local warehouse holds an exclusive file lock in the warehouse folder instead. A run that
+has neither (a publish fixture on a remote catalog) is refused before any step. A held lease is waited for until shortly before the task deadline, because
+the model sets of one features run share the features target and take turns; then the phase fails naming the holder's run and expiry. Before each step the
+run checks that it still holds the lease.
 
 ``maintain`` is the last gold phase, on every gold run: Iceberg snapshot expiry and orphan-file removal on gold (``scripts.lakehouse.gold_maintenance``)
 under the chain rule, so it reads no reader record. It keeps the newest ``retain_sets`` committed sets, branch and tag heads, snapshots newer than the
@@ -982,9 +982,9 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
     With an S3 client the lease is the object ``lakehouse/publish_locks/<namespace>.json`` in the run's bucket (``object_lease``). It expires at the task's
     absolute deadline plus ``STEP_GRACE_SECONDS`` and ``LEASE_STOP_MARGIN_SECONDS``: the driver has stopped every process of the phase by then, so an expired
     holder writes nothing more and is taken over at the exact version read. A local warehouse uses ``local_lease``. A publish fixture on a remote catalog has
-    no S3 client and takes no lease. A held lease is waited for until ``LEASE_WAIT_RESERVE_SECONDS`` before the task deadline; the failure names the
-    holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that fails is reported on standard error and leaves
-    the block's own result: the lease then ends at its expiry."""
+    no S3 client (only a real run gets one), so it could hold no lease: it is refused by name. A held lease is waited for until ``LEASE_WAIT_RESERVE_SECONDS``
+    before the task deadline; the failure names the holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that
+    fails is reported on standard error and leaves the block's own result: the lease then ends at its expiry."""
     name = lease_name(job)
     left = task_seconds_left(job)
     if left <= 0:
@@ -995,8 +995,7 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
             yield lambda before: None
         return
     if client is None:
-        yield lambda before: None
-        return
+        raise StepError(f"the {name} publish lease needs an S3 client or a local warehouse: a {job.mode} run on a remote catalog starts no step without it")
     from scripts.lakehouse.catalog_setup_state import MAX_TAKEOVERS, CatalogState, Deadline, StateError
 
     store = CatalogState(lambda service, seconds: client, bucket, deadline=Deadline.after(left))
