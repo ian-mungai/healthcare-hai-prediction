@@ -679,7 +679,7 @@ def build(job: Job) -> None:
 
 def push_dbt_results(job: Job) -> None:
     """Hand the dbt run of the build to the exit push; a missing file adds nothing and nothing here can fail the job."""
-    layer_metrics.dbt_file(job.folder / "target" / "run_results.json")
+    layer_metrics.dbt_file(job.folder / DBT_TARGET.get(job.layer, Path("target")) / "run_results.json")
 
 
 def push_quality_results(job: Job) -> None:

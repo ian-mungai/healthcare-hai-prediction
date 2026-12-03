@@ -2855,6 +2855,12 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
             tables=sorted(differing),
             details=differing,
         )
+        report.case(
+            "E06b",
+            "A8",
+            "the table comparison reports two tables with the same row count and row hashes but different rows, and not two equal tables",
+            rebuild_cases.synthetic_collision_found(),
+        )
     finally:
         other.close()
         this.close()

@@ -880,6 +880,26 @@ def layer_run_hands_its_dbt_and_quality_results_to_the_exit_push(root: Path) -> 
     }
 
 
+def layer_run_reads_the_dbt_results_where_each_layer_build_writes_them(root: Path) -> dict[str, bool]:
+    """The features build writes its dbt artifacts to features_work/build/target, silver and gold to target (review features_materialize r1)."""
+    from scripts.lakehouse import layer_run
+
+    counted: dict[str, float | None] = {}
+    with tempfile.TemporaryDirectory(prefix="layer_run_metrics_") as scratch:
+        for layer, target, models in (("features", "features_work/build/target", 3), ("silver", "target", 2)):
+            job = layer_run.Job(layer=layer, run=f"{layer}_0a1b2c3d", mode="real", code=Path(scratch) / layer / "code")
+            (job.folder / target).mkdir(parents=True)
+            results = [{"unique_id": f"model.hai.m{number}", "status": "success"} for number in range(models)]
+            (job.folder / target / "run_results.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+            metrics_push.drain()
+            layer_run.push_dbt_results(job)
+            counted[layer] = pending().get(("hai_dbt_models", (("status", "success"),)))
+    return {
+        "a features build's dbt run under features_work/build/target is counted": counted["features"] == 3,
+        "a silver build's dbt run under target is still counted": counted["silver"] == 2,
+    }
+
+
 def layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command(root: Path) -> dict[str, bool]:
     """A failed dbt test or quality gate writes its result file and then exits non-zero, so ``run_module`` raises before a call that follows it can read the
     file (review round 2, finding 5). The case runs the real ``build`` and ``validate`` with the child command replaced by one that writes a result file with
@@ -1037,6 +1057,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "push_quality_results_become_counts_by_kind": quality_results_become_counts_by_kind,
     "push_unreadable_dbt_and_quality_files_add_nothing": unreadable_dbt_and_quality_files_add_nothing,
     "push_layer_run_hands_its_dbt_and_quality_results_to_the_exit_push": layer_run_hands_its_dbt_and_quality_results_to_the_exit_push,
+    "push_layer_run_reads_the_dbt_results_where_each_layer_build_writes_them": layer_run_reads_the_dbt_results_where_each_layer_build_writes_them,
     "push_layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command": layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command,
     "push_openmetadata_ingest_counts_entities_and_failures_by_source": openmetadata_ingest_counts_entities_and_failures_by_source,
     "push_run_workflow_records_its_status_before_it_can_raise": run_workflow_records_its_status_before_it_can_raise,
