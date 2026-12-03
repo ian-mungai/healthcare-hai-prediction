@@ -232,7 +232,7 @@ class Observer:
         left = self.byte_cap - self.charged
         if left <= 0:
             raise ContractFailure("byte_cap_exceeded")
-        wanted, got = min(size, left), 0
+        wanted, got, ended = min(size, left), 0, False
         parts: list[bytes] = []
         while got < wanted:
             asked = min(TIMEOUT_RESERVE, wanted - got)
@@ -246,9 +246,11 @@ class Observer:
             parts.append(part)
             got += len(part)
             if len(part) < asked:
+                ended = True
                 break
         body = b"".join(parts)
-        if not body:
+        # A short part is the end of the body: the request is over, so its slot is returned before the caller parses what it read.
+        if ended or not body:
             self.finished(self.current())
         if size > left and len(body) >= left:
             raise ContractFailure("byte_cap_exceeded")
@@ -373,15 +375,21 @@ def body_open(response: Any) -> bool:
 
 
 def observed_connection(observer: Observer, original: Callable[..., Any]) -> Callable[..., Any]:
-    """A connection factory whose connections report each request they send. The request's slot is returned when its response body is read to the end or
-    the response is closed. ``getresponse`` hands the stream to the response, and ``http.client`` closes the connection inside it for a ``Connection: close``
-    answer, so a connection that closes while its response's body can still be unread leaves the slot to that response."""
+    """A connection factory whose connections report each request they send. The request's slot is returned when its response body is read to the end, the
+    response is closed or the connection cannot be made. ``getresponse`` hands the stream to the response, and ``http.client`` closes the connection inside it
+    for a ``Connection: close`` answer: that close leaves the slot to the response. The caller's own close of the connection ends the request, so it also
+    closes a response whose body is still unread (an error answer the transport did not read), which returns the slot before any wait for a retry."""
 
     def connect(netloc: str, timeout: float) -> Any:
         # The slot is taken before the connection is made, so a wait for it never counts against the request's own clock.
         observer.take(netloc.split(":")[0])
-        connection = original(netloc, timeout)
-        send, close, answer, generation = connection.request, getattr(connection, "close", None), getattr(connection, "getresponse", None), observer.current()
+        generation = observer.current()
+        try:
+            connection = original(netloc, timeout)
+        except BaseException:
+            observer.finished(generation)
+            raise
+        send, close, answer = connection.request, getattr(connection, "close", None), getattr(connection, "getresponse", None)
         # The response this connection handed its stream to; None while ``getresponse`` runs, empty before it and after it failed.
         handed: list[Any] = []
 
@@ -390,12 +398,18 @@ def observed_connection(observer: Observer, original: Callable[..., Any]) -> Cal
             return send(*arguments, **options)
 
         def closing() -> None:
+            # ``getresponse`` is still running (``handed`` holds None): this is its own close of a ``Connection: close`` answer, and the slot stays.
+            handing = bool(handed) and handed[0] is None
             try:
                 if close is not None:
                     close()
             finally:
-                if not handed or (handed[0] is not None and not body_open(handed[0])):
-                    observer.finished(generation)
+                try:
+                    if not handing and handed and body_open(handed[0]):
+                        handed[0].close()
+                finally:
+                    if not handing:
+                        observer.finished(generation)
 
         connection.request = request
         if answer is not None:

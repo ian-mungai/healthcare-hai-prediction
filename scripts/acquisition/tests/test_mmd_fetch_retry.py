@@ -26,6 +26,14 @@ Failure modes written before the code (fresh ingestion a043fc2a paused MMD after
 19. An answer with a length header that ends before that length (``http.client`` returns the short body without an error) is accepted as a whole JSON list.
 20. The response and its metadata are two writes, so a stop between them leaves a half pair, and the next run refuses the unit for good instead of treating
     the half pair as absent and asking again.
+21. A saved response under a redownload boundary is removed or written through a symlinked folder, so a file outside the state root is deleted before the
+    write refuses the path.
+22. Two writers of the same response, both after a miss, publish file by file, so the saved pair holds one writer's body and the other's metadata.
+23. A writer that missed before a peer saved the response replaces the saved response, so a reader that already used it later reads another answer.
+24. A 503 answer with ``Connection: close`` that the transport never reads stays open after the connection's close, so its host slot stays held through the
+    wait before the next try and a peer process waits for it.
+25. The slot of a request is returned only when its response is closed, not when its body was read to the end, so a peer waits while the answer is parsed.
+26. A connection that fails to be made keeps the slot it took through the wait before the next try.
 
 The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
 """
@@ -35,6 +43,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 import socket
 import threading
 import time
@@ -863,42 +872,291 @@ def test_a_short_body_with_a_length_header_is_refused_as_cut_and_retried(tmp_pat
     check(not (tmp_path / "failed").exists() or not list((tmp_path / "failed").iterdir()), "nothing was saved for the short answers")
 
 
-class Stop(Exception):
-    """The process stops between the writes of one cache pair."""
+def answer_of(body: bytes, url: str = URL.format(year=2012)) -> tuple[bytes, dict]:
+    """A whole MMD answer as ``request_once`` returns it."""
+    return body, {
+        "url": url,
+        "status": 200,
+        "content_type": "application/json",
+        "retrieved_at_utc": "2026-12-03T00:00:00+00:00",
+        "sha256": mmd_world.digest(body),
+        "bytes": len(body),
+    }
 
 
-def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    world, flaky, waits = world_with(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(collector, "https_connection", flaky.connect)
-    answers = iter([b"[1]", b"[2]", b"[3]"])
-    monkeypatch.setattr(Cms, "answer", lambda self, method, target: next(answers))
+def on_each_write(monkeypatch: pytest.MonkeyPatch, before: Any) -> None:
+    """Run BEFORE ahead of each file system write that a writer thread or process makes: a writer of a saved response makes its writes through these calls,
+    whatever its layout."""
+
+    def wrapped(real: Any) -> Any:
+        def write(*arguments: Any, **options: Any) -> Any:
+            before()
+            return real(*arguments, **options)
+
+        return write
+
+    monkeypatch.setattr(os, "link", wrapped(os.link))
+    monkeypatch.setattr(os, "rename", wrapped(os.rename))
+    monkeypatch.setattr(os, "replace", wrapped(os.replace))
+    monkeypatch.setattr(Path, "write_bytes", wrapped(Path.write_bytes))
+    monkeypatch.setattr(Path, "unlink", wrapped(Path.unlink))
+
+
+class Turns:
+    """Two writer threads, ``writer_a`` and ``writer_b``, make their file system writes in the order ORDER names (``a`` or ``b`` per write). A writer that
+    has ended is skipped; after the order, ``writer_a`` writes to its end and then ``writer_b``, so every run of one order makes the same writes."""
+
+    def __init__(self, order: str) -> None:
+        self.order, self.ended, self.condition = list(order), set[str](), threading.Condition()
+
+    def next_writer(self) -> str:
+        while self.order and self.order[0] in self.ended:
+            self.order.pop(0)
+        if self.order:
+            return self.order[0]
+        return "b" if "a" in self.ended else "a"
+
+    def before_write(self) -> None:
+        me = threading.current_thread().name.removeprefix("writer_")
+        if me not in {"a", "b"}:
+            return
+        with self.condition:
+            check(self.condition.wait_for(lambda: self.next_writer() == me, timeout=5), f"writer {me} waited for its turn: {self.order}")
+            if self.order:
+                self.order.pop(0)
+            self.condition.notify_all()
+
+    def end(self, me: str) -> None:
+        with self.condition:
+            self.ended.add(me)
+            self.condition.notify_all()
+
+
+def two_writers(folder: Path, order: str, answers: dict[str, tuple[bytes, dict]], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
+    """Run two fetches of one response whose file system writes follow ORDER; return each fetch's result and what a reader then reads (a failure as its
+    type and text)."""
+    url, turns, both_asked, results = URL.format(year=2012), Turns(order), threading.Barrier(2, timeout=5), dict[str, Any]()
+
+    def request(*_: Any) -> tuple[bytes, dict]:
+        both_asked.wait()
+        return answers[threading.current_thread().name]
+
+    def writer(me: str) -> None:
+        try:
+            results[me] = collector.fetch(folder, "main", url, True)
+        except Exception as error:
+            results[me] = f"{type(error).__name__}: {error}"
+        finally:
+            turns.end(me)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(collector, "request_once", request)
+        on_each_write(patched, turns.before_write)
+        threads = [threading.Thread(target=writer, args=(me,), name=f"writer_{me}") for me in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        check(not any(thread.is_alive() for thread in threads), f"order {order}: a writer did not end")
+    try:
+        saved: Any = collector.fetch(folder, "main", url, False)
+    except Exception as error:
+        saved = f"{type(error).__name__}: {error}"
+    return results["a"], results["b"], saved
+
+
+def test_two_writers_of_one_response_at_once_save_one_whole_answer_in_every_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two fetches of the same response both miss and ask the publisher, which answers each with another body. Each order of their file system writes (the
+    first ten writes in every order, then each writer to its end) leaves one saved answer: both fetches return it and a reader without the network reads it."""
+    answers = {"writer_a": answer_of(b"[1]"), "writer_b": answer_of(b"[2]")}
+    failures: list[str] = []
+    for number in range(2**10):
+        order = format(number, "010b").replace("0", "a").replace("1", "b")
+        first, second, saved = two_writers(tmp_path / order / "transport", order, answers, monkeypatch)
+        if not (first == second == saved and saved in answers.values()):
+            failures.append(f"{order}: a {first!r:.60} b {second!r:.60} saved {saved!r:.60}")
+    check(not failures, f"{len(failures)} orders left no single whole answer, first: {failures[:3]}")
+
+
+def test_a_writer_that_missed_before_a_peer_saved_the_response_keeps_the_peer_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A late fetch misses and waits on the publisher while a peer fetch saves the response. The late fetch then returns the saved answer and leaves it in
+    place: a reader that used it reads the same answer afterwards."""
     folder, url = tmp_path / "transport", URL.format(year=2012)
-    body_path, meta_path = folder / "main.json", folder / "main_metadata.json"
-    real_write, stopped = collector.write_once, []
+    late_asked, peer_saved = threading.Event(), threading.Event()
 
-    def stop_at_metadata(path: Path, content: bytes) -> None:
-        if path.name.endswith("_metadata.json"):
-            stopped.append(path.name)
-            raise Stop
-        real_write(path, content)
+    def request(*_: Any) -> tuple[bytes, dict]:
+        if threading.current_thread().name == "late":
+            late_asked.set()
+            check(peer_saved.wait(timeout=5), "the peer never saved its answer")
+            return answer_of(b"[2]")
+        return answer_of(b"[1]")
 
-    monkeypatch.setattr(collector, "write_once", stop_at_metadata)
-    with pytest.raises(Stop):
+    monkeypatch.setattr(collector, "request_once", request)
+    late: dict[str, Any] = {}
+    thread = threading.Thread(target=lambda: late.update(result=collector.fetch(folder, "main", url, True)), name="late")
+    thread.start()
+    check(late_asked.wait(timeout=5), "the late fetch never asked")
+    peer = collector.fetch(folder, "main", url, True)
+    used = collector.fetch(folder, "main", url, False)
+    peer_saved.set()
+    thread.join(timeout=10)
+    check(peer == used == answer_of(b"[1]"), f"the peer's answer is saved: {peer!r} {used!r}")
+    check(late.get("result") == peer, f"the late fetch returns the saved answer: {late.get('result')!r}")
+    check(collector.fetch(folder, "main", url, False) == used, "the saved answer was not replaced")
+
+
+def stop_before_write(folder: Path, url: str, answer: tuple[bytes, dict], stop_at: int) -> None:
+    """In a forked child: fetch ANSWER into FOLDER and end the process (exit 71) before its STOP_AT-th file system write; exit 70 when it saved the answer
+    first, 72 on any failure."""
+    written = [0]
+
+    def before() -> None:
+        written[0] += 1
+        if written[0] == stop_at:
+            os._exit(71)
+
+    patches = pytest.MonkeyPatch()
+    patches.setattr(collector, "request_once", lambda *_: answer)
+    on_each_write(patches, before)
+    try:
         collector.fetch(folder, "main", url, True)
-    check(stopped == ["main_metadata.json"] and body_path.read_bytes() == b"[1]" and not meta_path.exists(), f"the stop left a half pair: {stopped}")
-    monkeypatch.setattr(collector, "write_once", real_write)
-    # A reader without the network finds no saved response: the half pair is absent, not a saved answer and not a unit that waits for a review.
-    with pytest.raises(Exception, match="Missing response; --fetch is required"):
-        collector.fetch(folder, "main", url, False)
-    # The next run asks again and saves the new answer as a whole pair, although the half pair's body differs from it.
-    body, meta = collector.fetch(folder, "main", url, True)
-    check(body == b"[2]" and body_path.read_bytes() == b"[2]" and flaky.calls == 2, f"the new answer: {body!r} {flaky.calls}")
-    check(json.loads(meta_path.read_bytes()) == meta and meta["sha256"] == mmd_world.digest(b"[2]"), "the metadata names the saved body")
-    # The other half: metadata without its body is absent too.
-    body_path.unlink()
-    with pytest.raises(Exception, match="Missing response; --fetch is required"):
-        collector.fetch(folder, "main", url, False)
-    body, meta = collector.fetch(folder, "main", url, True)
-    check(body == b"[3]" and json.loads(meta_path.read_bytes())["sha256"] == mmd_world.digest(b"[3]"), f"asked again: {body!r}")
-    # A whole pair is read back with no request.
-    check(collector.fetch(folder, "main", url, False) == (b"[3]", meta) and flaky.calls == 3, f"the saved pair is read: {flaky.calls}")
+    except BaseException:
+        os._exit(72)
+    os._exit(70)
+
+
+def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tmp_path: Path) -> None:
+    """A fetch process stops (``os._exit``) before each of its file system writes in turn, from an empty folder and from the two half pairs that the old
+    two-file layout can leave. After each stop a reader without the network reads either nothing (``Missing response``) or the whole answer, and the next
+    fetch saves or reads one whole answer that a reader then reads."""
+    url = URL.format(year=2012)
+    body, meta = answer_of(b"[1]")
+    starts = {"absent": {}, "body_only": {"main.json": b"[0]"}, "metadata_only": {"main_metadata.json": s3_store.encoded_json(meta)}}
+    stops = 0
+    for start, files in starts.items():
+        for stop_at in range(1, 9):
+            folder = tmp_path / f"{start}_{stop_at}" / "transport"
+            folder.mkdir(parents=True)
+            for name, content in files.items():
+                (folder / name).write_bytes(content)
+            child = os.fork()
+            if child == 0:
+                stop_before_write(folder, url, (body, meta), stop_at)
+            _, status = os.waitpid(child, 0)
+            code = os.waitstatus_to_exitcode(status)
+            check(code in {70, 71}, f"{start} stop {stop_at}: the fetch process ended with {code}")
+            stops += code == 71
+            try:
+                seen = collector.fetch(folder, "main", url, False)
+            except ValueError as error:
+                check("Missing response; --fetch is required" in str(error), f"{start} stop {stop_at}: the reader refused a half answer: {error}")
+            else:
+                check(seen == (body, meta), f"{start} stop {stop_at}: the reader read another answer: {seen!r}")
+            with pytest.MonkeyPatch.context() as patches:
+                patches.setattr(collector, "request_once", lambda *_: (body, meta))
+                check(collector.fetch(folder, "main", url, True) == (body, meta), f"{start} stop {stop_at}: the next fetch saved another answer")
+            check(collector.fetch(folder, "main", url, False) == (body, meta), f"{start} stop {stop_at}: the saved answer is not read back")
+    check(stops >= 3 * 3, f"the stops reached the writes of each start: {stops}")
+
+
+def test_a_symlinked_transport_folder_is_refused_before_anything_outside_the_state_root_is_touched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under a redownload boundary, a transport folder reached through a symlink is refused by name before any removal or write: a half pair outside the
+    state root stays as it was and nothing is added there. A plain folder under the same boundary still saves its answer."""
+    root, outside = tmp_path / "state", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "main.json").write_bytes(b"local evidence")
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    url = URL.format(year=2012)
+    monkeypatch.setattr(collector, "request_once", lambda *_: answer_of(b"[1]"))
+    with redownload_controls.active(redownload_controls.Boundary(root, root, "unit", 10**6)):
+        with pytest.raises(ValueError, match="Symlink in redownload staging path"):
+            collector.fetch(root / "link", "main", url, True)
+        check(sorted(path.name for path in outside.iterdir()) == ["main.json"], f"outside the root: {sorted(outside.iterdir())}")
+        check((outside / "main.json").read_bytes() == b"local evidence", "the outside file is unchanged")
+        check(collector.fetch(root / "plain", "main", url, True) == answer_of(b"[1]"), "a plain folder under the boundary saves its answer")
+    check(collector.fetch(root / "plain", "main", url, False) == answer_of(b"[1]"), "and reads it back")
+
+
+def slot_is_free(slots: Path, host: str) -> bool:
+    """Whether a peer process (its own slot handle over the same folder, cap 1) can take the host's one slot now."""
+    peer = lane_shared.HostSlots(slots, {host: 1}, 0)
+    try:
+        peer.take(host)
+    except lane_shared.SlotTimeout:
+        return False
+    peer.release()
+    return True
+
+
+class RecordedConnection(WireConnection):
+    """A ``WireConnection`` that keeps each real ``http.client`` response it hands out, so a case can see whether its stream was closed."""
+
+    def __init__(self, raw: bytes, timeout: float, replies: list[http.client.HTTPResponse]) -> None:
+        super().__init__(raw, lambda: None, timeout)
+        self.replies = replies
+
+    def getresponse(self) -> http.client.HTTPResponse:
+        response = super().getresponse()
+        self.replies.append(response)
+        return response
+
+
+def test_a_census_unavailable_answer_that_closes_its_connection_frees_the_slot_and_its_stream_before_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Census transport raises on a 503 without reading its body and closes only the connection. The answer says ``Connection: close``, so
+    ``getresponse`` handed the stream to the response: at each wait before the next try the response is closed and a peer process can take the host's one
+    slot."""
+    from scripts.acquisition import census_acs_api_transport as census
+
+    slots, replies, seen = tmp_path / "slots", list[http.client.HTTPResponse](), list[tuple[bool, bool]]()
+    unavailable = CLOSE_ANSWER.replace(b"200 OK", b"503 Service Unavailable")
+    monkeypatch.setattr(census, "https_connection", lambda netloc, timeout: RecordedConnection(unavailable, timeout, replies))
+    monkeypatch.setattr(census.api_keys, "checked_read", lambda *_arguments, **_options: "A" * 16)
+
+    def wait(seconds: float) -> None:
+        seen.append((replies[-1].isclosed(), slot_is_free(slots, "api.census.gov")))
+
+    def request(plan: dict, batch: dict, client: Any) -> bytes:
+        return census.request_json("https://api.census.gov/data/example", {}, client)
+
+    observer = mode.Observer(10**6, lane_shared.HostSlots(slots, {"api.census.gov": 1}, 5))
+    with mode.observing(observer), pytest.raises(census.RetryableRequest):
+        census.fetch({"request_spacing_seconds": 0}, {"id": "b1"}, tmp_path / "census", True, cast(Any, object()), request, wait)
+    check(len(replies) == 3 and seen == [(True, True), (True, True)], f"(stream closed, slot free) at each wait: {seen}")
+
+
+def test_the_slot_returns_when_the_body_is_read_to_its_end_before_the_answer_is_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A whole answer (``Connection: close``, a length header) is read to its end; while the collector parses it a peer process can take the host's one
+    slot. During the body read the slot is still taken."""
+    slots, during_body, at_parse = tmp_path / "slots", list[bool](), list[bool]()
+    monkeypatch.setattr(
+        collector, "https_connection", lambda netloc, timeout: WireConnection(CLOSE_ANSWER, lambda: during_body.append(slot_is_free(slots, netloc)), timeout)
+    )
+
+    def parse(payload: bytes) -> Any:
+        at_parse.append(slot_is_free(slots, "data.cms.gov"))
+        return json.loads(payload)
+
+    monkeypatch.setattr(collector, "json", SimpleNamespace(loads=parse, dumps=json.dumps))
+    observer = mode.Observer(10**6, lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 5))
+    with mode.observing(observer):
+        body, _ = collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(body == b"[]" and during_body and not any(during_body), f"the slot is taken while the body is read: {during_body}")
+    check(at_parse == [True], f"the slot is free once the body was read to its end: {at_parse}")
+
+
+def test_a_connection_that_fails_to_be_made_frees_its_slot_before_the_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connection factory fails on each try (as a refused TLS setup does): at each wait before the next try a peer process can take the host's slot."""
+    slots, free_at_wait = tmp_path / "slots", list[bool]()
+
+    def refused(netloc: str, timeout: float) -> Any:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(collector, "https_connection", refused)
+    monkeypatch.setattr(collector, "SLEEP", lambda seconds: free_at_wait.append(slot_is_free(slots, "data.cms.gov")))
+    observer = mode.Observer(10**6, lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 5))
+    with mode.observing(observer), pytest.raises(ConnectionRefusedError):
+        collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+    check(free_at_wait == [True, True], f"the slot is free at each wait: {free_at_wait}")

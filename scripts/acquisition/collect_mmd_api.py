@@ -1,14 +1,17 @@
 """Acquire approved MMD condition-years and reuse immutable, verified S3 storage."""
 
 import argparse
+import errno
 import http.client
 import json
 import logging
+import os
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 from urllib.parse import urlsplit
 
 from scripts.acquisition import rate_limit
@@ -65,16 +68,15 @@ RETRIED_ANSWER_ERRORS = (http.client.IncompleteRead, http.client.BadStatusLine, 
 def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, dict]:
     """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times.
 
-    A saved response is a pair: the body, then its metadata, which names the body's hash and is written last, so the metadata publishes the pair. Only a
-    pair whose two files exist is read back. A stop between the two writes leaves a half pair, which no reader accepts: it counts as absent, and its file is
-    removed before the response is asked for again and saved as a new pair.
+    A saved response is one record: the folder ``<name>_response`` with the body and its metadata, which names the body's hash. The record is staged whole in
+    a temporary folder and published with one rename that never replaces a record, so a reader sees a whole record or none, and the first record saved for
+    a key stays: a writer whose rename finds one returns it. A pair of ``<name>.json`` and ``<name>_metadata.json`` that an earlier layout saved is still read
+    when both files exist; a half pair is absent and stays as it is, so no file is ever removed. Under a redownload boundary the record's paths are checked
+    before anything is staged.
     """
-    body_path, meta_path = root / f"{name}.json", root / f"{name}_metadata.json"
-    if meta_path.exists() and body_path.exists():
-        meta = read_json(meta_path)
-        body = body_path.read_bytes()
-        require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
-        return body, meta
+    body_path, meta_path, record = root / f"{name}.json", root / f"{name}_metadata.json", root / f"{name}_response"
+    if (saved := read_saved(body_path, meta_path, record, url)) is not None:
+        return saved
     require(allow_network, "Missing response; --fetch is required")
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == "data.cms.gov" and parsed.path == "/data-api/v1/mmd-tool/", "Unapproved API endpoint")
@@ -93,12 +95,44 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
             except controls.BudgetExceeded:
                 raise_ended(failure)
             SLEEP(2 ** (attempt + 1))
-    # The metadata goes first, so a stop between the removals leaves no metadata that names a body it does not have.
-    for path in (meta_path, body_path):
-        path.unlink(missing_ok=True)
-    write_once(body_path, body)
-    write_once(meta_path, encoded_json(meta))
+    publish_record(record, body, encoded_json(meta))
+    saved = read_saved(body_path, meta_path, record, url)
+    require(saved is not None, "Saved transport missing after publication")
+    return cast(tuple[bytes, dict], saved)
+
+
+# The two files of a saved response record.
+RECORD_BODY, RECORD_METADATA = "body.json", "metadata.json"
+
+
+def read_saved(body_path: Path, meta_path: Path, record: Path, url: str) -> tuple[bytes, dict] | None:
+    """The saved response of a key, or None: an earlier layout's whole pair first (it was saved before any record), then the record."""
+    if body_path.exists() and meta_path.exists():
+        body, meta = body_path.read_bytes(), read_json(meta_path)
+    elif record.exists():
+        body, meta = (record / RECORD_BODY).read_bytes(), read_json(record / RECORD_METADATA)
+    else:
+        return None
+    require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
     return body, meta
+
+
+def publish_record(record: Path, body: bytes, metadata: bytes) -> None:
+    """Stage BODY and METADATA in a temporary folder beside RECORD and publish it with one rename. A record that exists is never replaced: the rename of a
+    folder onto a folder that holds files fails, and the staged folder is removed. The bytes are charged to a redownload boundary as ``write_once`` does."""
+    for path, content in ((record / RECORD_BODY, body), (record / RECORD_METADATA, metadata)):
+        controls.writing(path, len(content))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=record.parent, prefix=f".{record.name}.") as temporary:
+        staged = Path(temporary) / "record"
+        staged.mkdir()
+        (staged / RECORD_BODY).write_bytes(body)
+        (staged / RECORD_METADATA).write_bytes(metadata)
+        try:
+            os.rename(staged, record)
+        except OSError as error:
+            if error.errno not in {errno.EEXIST, errno.ENOTEMPTY} or not record.is_dir():
+                raise
 
 
 def ended(failure: Exception) -> Exception:
