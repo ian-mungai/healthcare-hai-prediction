@@ -245,6 +245,30 @@ def case_a_sibling_commit_does_not_excuse_a_different_table_state() -> dict[str,
     }
 
 
+def case_a_rerun_accepts_a_new_metadata_file_only_where_its_run_branch_is_left() -> dict[str, bool]:
+    """The commit left the run branch of fct_visit and another writer moved it: fct_visit has a new metadata file while main stays at the committed
+    snapshot. The rerun accepts that and keeps the stored snapshot. A new metadata file of dim_site, whose run branch is gone, is still refused."""
+    store = new_store()
+    spark = committed_catalog()
+    branch = publish.branch_name(PLAN.branch_prefix, RUN)
+    spark.tables["hai_lakehouse.gold.fct_visit"]["refs"][branch] = SNAPSHOT_SET["fct_visit"]
+    publish.write_committed_snapshot(context(spark, store), SNAPSHOT_SET)
+    path = store.root / publish.committed_name(RUN)
+    kept = path.read_bytes()
+    spark.tables["hai_lakehouse.gold.fct_visit"]["refs"][branch] = 4242
+    spark.tables["hai_lakehouse.gold.fct_visit"]["file"] = metadata_file("gold", "fct_visit", 99)
+    answer: dict[str, Any] = {}
+    message = refused(lambda: answer.update(ensure_snapshot(spark, store)))
+    accepted = message is None and answer.get("created") is False and path.read_bytes() == kept
+    spark.tables["hai_lakehouse.gold.dim_site"]["file"] = metadata_file("gold", "dim_site", 77)
+    other = refused(partial(ensure_snapshot, spark, store))
+    return {
+        "a new metadata file of a table whose run branch is left is accepted and the snapshot kept": accepted,
+        "a new metadata file of a table without its run branch is still refused": other is not None and "never replaced" in other,
+        "the stored snapshot is unchanged": path.read_bytes() == kept,
+    }
+
+
 def case_a_stored_snapshot_of_another_shape_is_refused_even_when_only_the_ledger_differs() -> dict[str, bool]:
     store = new_store()
     spark = committed_catalog()
@@ -426,6 +450,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
         case_a_different_snapshot_of_the_run_is_refused_and_kept,
         case_a_rerun_after_a_later_commit_writes_nothing,
         case_a_rerun_after_an_interruption_writes_the_missing_snapshot,
+        case_a_rerun_accepts_a_new_metadata_file_only_where_its_run_branch_is_left,
         case_a_rerun_of_a_run_after_a_sibling_commit_leaves_its_snapshot_unchanged,
         case_a_sibling_commit_does_not_excuse_a_different_table_state,
         case_a_stored_ledger_with_this_run_and_other_runs_is_accepted,

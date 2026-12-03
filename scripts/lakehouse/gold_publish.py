@@ -27,7 +27,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -379,13 +379,23 @@ class Context:
 
 
 def table_refs(ctx: Context, name: str) -> dict[str, int]:
-    """Branch and tag heads of a table by name."""
-    rows = ctx.sql(REFS, table=ctx.fq(name)).collect()
+    """Branch and tag heads of a table by name. A failed read is refused with the table and the exception's class only, like ``table_metadata``: the
+    exception stays chained, so its message (which can hold a catalog response body) stays out of the refusal that the command line prints."""
+    table = ctx.fq(name)
+    try:
+        rows = ctx.sql(REFS, table=table).collect()
+    except Exception as error:
+        raise PublishError(f"{name}: reading the table refs failed ({error_kind(error)})") from error
     return {str(row[0]): int(row[2]) for row in rows}
 
 
 def table_exists(ctx: Context, name: str) -> bool:
-    return bool(ctx.spark.catalog.tableExists(ctx.fq(name)))
+    """Whether the table exists. A failed lookup is refused like a failed read of its refs (``table_refs``)."""
+    table = ctx.fq(name)
+    try:
+        return bool(ctx.spark.catalog.tableExists(table))
+    except Exception as error:
+        raise PublishError(f"{name}: checking that the table exists failed ({error_kind(error)})") from error
 
 
 def main_head(ctx: Context, name: str) -> int | None:
@@ -833,10 +843,14 @@ def committed_document(ctx: Context, snapshot_set: Mapping[str, int]) -> dict[st
     }
 
 
-def same_run_state(stored: bytes, document: Mapping[str, Any], runs_table: str) -> bool:
+def same_run_state(stored: bytes, document: Mapping[str, Any], runs_table: str, *, moved_files: Collection[str] = ()) -> bool:
     """True when a stored snapshot is this run's state: its JSON content (not its bytes) equals the regenerated document except the ledger entry
     (``publish_runs``). A later run that shares the ledger advances that entry, so it may hold other runs' rows and a newer file, but it must keep its shape and
-    contain this run's own row with the same snapshot set. Any other field that differs makes it a different snapshot."""
+    contain this run's own row with the same snapshot set. Any other field that differs makes it a different snapshot.
+
+    The metadata file of a table in ``moved_files`` may differ too, as long as both name one and main is at the same snapshot. The rerun of a committed run
+    names the tables whose run branch the commit left there: another writer that moves such a branch writes a new metadata file of the table and leaves main
+    alone. The stored file is the one written when main reached the committed snapshot, so it stays the recovery point. Any other table's file must match."""
     try:
         old = json.loads(stored)
     except ValueError:
@@ -849,16 +863,22 @@ def same_run_state(stored: bytes, document: Mapping[str, Any], runs_table: str) 
     rows = ledger.get("runs")
     if not isinstance(rows, dict) or rows.get(document["run_id"]) != document["snapshot_set"]:
         return False
-    return {**old, "tables": {name: entry for name, entry in old["tables"].items() if name != runs_table}} == {
+
+    def kept(name: str, entry: Any) -> Any:
+        if name in moved_files and isinstance(entry, dict) and isinstance(entry.get("metadata_file"), str) and entry["metadata_file"]:
+            return {**entry, "metadata_file": True}
+        return entry
+
+    return {**old, "tables": {name: kept(name, entry) for name, entry in old["tables"].items() if name != runs_table}} == {
         **document,
-        "tables": {name: entry for name, entry in document["tables"].items() if name != runs_table},
+        "tables": {name: kept(name, entry) for name, entry in document["tables"].items() if name != runs_table},
     }
 
 
-def write_committed_snapshot(ctx: Context, snapshot_set: Mapping[str, int]) -> dict[str, Any]:
+def write_committed_snapshot(ctx: Context, snapshot_set: Mapping[str, int], *, moved_files: Collection[str] = ()) -> dict[str, Any]:
     """Create ``catalog_committed_<run>.json`` once and read it back. An object that exists is left alone when its content is this run's state (the ledger entry
-    may have moved on because a later run advanced the shared ``publish_runs``, but it must still hold this run's row); one that differs in anything else stops
-    the step, and nothing is ever replaced."""
+    may have moved on because a later run advanced the shared ``publish_runs``, but it must still hold this run's row; so may the metadata file of a table
+    in ``moved_files``, see ``same_run_state``); one that differs in anything else stops the step, and nothing is ever replaced."""
     if ctx.store is None:
         raise PublishError("no backup location is configured")
     document = committed_document(ctx, snapshot_set)
@@ -869,17 +889,18 @@ def write_committed_snapshot(ctx: Context, snapshot_set: Mapping[str, int]) -> d
     stored = ctx.store.get(name)
     if created and stored != data:
         raise PublishError("the recovery snapshot read back differs from what was written")
-    if not created and stored != data and not same_run_state(stored, document, ctx.plan.runs_table):
+    if not created and stored != data and not same_run_state(stored, document, ctx.plan.runs_table, moved_files=moved_files):
         raise PublishError("a different recovery snapshot of this run already exists and is never replaced")
     return {"name": name, "snapshot_sha256": sha256_bytes(stored), "created": created}
 
 
 def ensure_committed_snapshot(ctx: Context, snapshot_set: Mapping[str, int]) -> dict[str, Any]:
     """The rerun of a committed run: write the snapshot when ``main`` of every table is still this run's set, leave an identical one alone, refuse another.
-    When a later commit moved ``main``, this run's state is no longer the catalog's, so nothing is written."""
+    When a later commit moved ``main``, this run's state is no longer the catalog's, so nothing is written. A table whose run branch the commit left may have
+    a newer metadata file than the stored snapshot (``same_run_state``)."""
     if any(main_head(ctx, name) != snapshot_set[name] for name in snapshot_set):
         return {"name": committed_name(ctx.run_id), "skipped": "main moved after this run"}
-    return write_committed_snapshot(ctx, snapshot_set)
+    return write_committed_snapshot(ctx, snapshot_set, moved_files=frozenset(branches_left(ctx, snapshot_set)))
 
 
 def runs_view(ctx: Context, row: Mapping[str, Any]) -> str:
@@ -1051,7 +1072,9 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     A table that still has to move needs its run branch at the candidate and its recorded base among the candidate's ancestors, checked before any table
     moves. A table whose main already holds its candidate (an earlier attempt's swap applied though the attempt failed) is accepted whatever its branch now
     holds. The run's branch of a table is removed only while it is at the candidate (``remove_run_branch``); a branch that another writer moved, or
-    whose removal failed, is left and named in ``branches_left``. A rerun of a committed run names every run branch still present and changes no ref.
+    whose removal failed, is left and named in ``branches_left``. A removal that failed and whose branch could not be read back either is named in
+    ``branches_unknown``; the run row is still written, because every main is right by then. A rerun of a committed run names every run branch still
+    present and changes no ref.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)
@@ -1115,8 +1138,15 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         if main_head(ctx, name) != candidate:
             raise PublishError(f"{name}: main is not at the reconciled candidate after its commit")
     left: dict[str, int] = {}
+    unknown: dict[str, str] = {}
     for name, candidate in snapshot_set.items():
-        branch_head = remove_run_branch(ctx, name, candidate)
+        try:
+            branch_head = remove_run_branch(ctx, name, candidate)
+        except PublishError as error:
+            # main is at the candidate, so the clean-up's failure is reported and the run row is still written
+            unknown[name] = str(error)
+            sys.stderr.write(f"gold publish: {name}: the run branch {ctx.branch} may be left; its clean-up failed: {error}\n")
+            continue
         if branch_head is not None:
             left[name] = branch_head
     ctx.faults.hit("commit:before_publish_runs")
@@ -1134,6 +1164,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         "record_sha256": sha,
         "recovery_snapshot": recovery,
         "branches_left": left,
+        "branches_unknown": unknown,
         "mirror": mirror_after_commit(ctx),
     }
 
