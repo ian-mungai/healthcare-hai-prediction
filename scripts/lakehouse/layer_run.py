@@ -951,8 +951,9 @@ def local_lease(warehouse: Path, name: str, run: str, *, wait: float) -> Iterato
     last descriptor of the locked file closes, so it needs no expiry. Every module that ``run_module`` starts inherits the descriptor (``HELD_LOCKS``): a
     driver that is killed while a module runs leaves the lock held until that module has ended too. The driver never unlocks the file explicitly, because
     that would end the lock for its modules as well; it closes its own descriptor. A module's own children (the Spark JVM of a publish step) do not inherit
-    it. The JVM exits when its module's end closes its standard input, so only a module that is itself killed mid-write leaves that short window. A held
-    lock is waited for at most ``wait`` seconds; the failure names the run that the holder wrote into the file."""
+    it: when both the driver and its module are killed, such a writer can outlive the lock and still write. That limit is accepted for local warehouses
+    only; an ECS task uses the S3 lease, whose expiry covers the task deadline plus the grace, and a stopped task stops all its processes. A held lock is
+    waited for at most ``wait`` seconds; the failure names the run that the holder wrote into the file."""
     import fcntl
 
     warehouse.mkdir(parents=True, exist_ok=True)
