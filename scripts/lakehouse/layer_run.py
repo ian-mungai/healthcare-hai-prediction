@@ -132,6 +132,7 @@ LEASE_ATTEMPT_SECONDS = 10.0
 # compares it share one clock and the margin needs no allowance for skew.
 LEASE_STOP_MARGIN_SECONDS = 120.0
 LOCAL_LEASE_FILE = ".publish_lock_{name}"  # in a local warehouse: the file whose exclusive flock is the lease of one publish target
+HELD_LOCKS: list[int] = []  # the descriptors of the local leases this driver holds; every module it starts inherits them (local_lease)
 BUCKET_FILE = Path("/workspace/infra/deployment.auto.tfvars.json")  # the path gold_publish.build_store reads for the backup bucket
 UPLOAD_PREFIX = "lakehouse/layer_runs"
 JOBS_FILE = Path(__file__).resolve().parents[2] / "config/orchestration/ecs_broker_jobs.json"  # the deadline of each job
@@ -294,6 +295,7 @@ def run_module(job: Job, module: str, arguments: Sequence[str | Path], environme
             cwd=job.code,
             env=child,
             timeout=STEP_SECONDS + STEP_GRACE_SECONDS,
+            pass_fds=HELD_LOCKS,
         )
     except TimeoutExpired:
         expired.set()
@@ -946,7 +948,11 @@ def lease_name(job: Job) -> str:
 @contextmanager
 def local_lease(warehouse: Path, name: str, run: str, *, wait: float) -> Iterator[None]:
     """Hold the lease of one publish target of a local warehouse: an exclusive ``flock`` of one file in the warehouse folder. The kernel ends it when the
-    process ends, so it needs no expiry. A held lock is waited for at most ``wait`` seconds; the failure names the run that the holder wrote into the file."""
+    last descriptor of the locked file closes, so it needs no expiry. Every module that ``run_module`` starts inherits the descriptor (``HELD_LOCKS``): a
+    driver that is killed while a module runs leaves the lock held until that module has ended too. The driver never unlocks the file explicitly, because
+    that would end the lock for its modules as well; it closes its own descriptor. A module's own children (the Spark JVM of a publish step) do not inherit
+    it. The JVM exits when its module's end closes its standard input, so only a module that is itself killed mid-write leaves that short window. A held
+    lock is waited for at most ``wait`` seconds; the failure names the run that the holder wrote into the file."""
     import fcntl
 
     warehouse.mkdir(parents=True, exist_ok=True)
@@ -964,14 +970,15 @@ def local_lease(warehouse: Path, name: str, run: str, *, wait: float) -> Iterato
                         f"the {name} publish lock of the local warehouse is held by run {holder}; this run waited {wait:g} s and starts no publish step"
                     ) from None
                 time.sleep(min(LEASE_POLL_SECONDS, max(end - time.monotonic(), 0.01)))
+        handle.seek(0)
+        handle.truncate()
+        handle.write(run)
+        handle.flush()
+        HELD_LOCKS.append(handle.fileno())
         try:
-            handle.seek(0)
-            handle.truncate()
-            handle.write(run)
-            handle.flush()
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            HELD_LOCKS.remove(handle.fileno())
 
 
 def utc_text(seconds: float) -> str:

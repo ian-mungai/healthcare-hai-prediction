@@ -300,10 +300,12 @@ def start(
     piped_input: bool = False,
     errors: str = "strict",
     keep_newlines: bool = False,
+    pass_fds: Sequence[int] = (),
 ) -> subprocess.Popen[Any]:
     """Start a resolved program with closed stdin (a pipe from the caller when ``piped_input`` is set: a lister's input) and captured text output, in a
     new session or in a new process group. ``errors`` is how undecodable output bytes are decoded ("replace" keeps a diagnostic readable). With
-    ``keep_newlines`` the output is read as bytes, so a bare carriage return stays in the text that the caller decodes (text mode turns it into a line end)."""
+    ``keep_newlines`` the output is read as bytes, so a bare carriage return stays in the text that the caller decodes (text mode turns it into a line end).
+    ``pass_fds`` are the open descriptors the program keeps; every other one is closed in it."""
     return subprocess.Popen(  # noqa: S603 - the only process launcher: full path, list arguments, no shell, stdin closed or piped, own session or group
         list(argv),
         cwd=cwd,
@@ -315,6 +317,7 @@ def start(
         errors=None if keep_newlines else errors,
         start_new_session=new_session,
         process_group=None if new_session else 0,
+        pass_fds=tuple(pass_fds),
     )
 
 
@@ -940,6 +943,7 @@ def run_command(
     errors: str = "strict",
     keep_newlines: bool = False,
     input_text: str | None = None,
+    pass_fds: Sequence[int] = (),
 ) -> CompletedProcess[str]:
     """Run ``program`` with ``args`` and return its exit code and captured text output.
 
@@ -970,6 +974,8 @@ def run_command(
     input_text : str or None
         Text sent once to the program's standard input (UTF-8, with ``errors``). The default is none: standard input is closed. A job of a ``LaunchPool``
         cannot use it: a retry cannot resume the writes, so the call raises ``ValueError``.
+    pass_fds : Sequence[int]
+        Open descriptors the program inherits, such as a locked file whose lock must last as long as the program. The default is none.
 
     Returns
     -------
@@ -1013,6 +1019,7 @@ def run_command(
                 piped_input=input_text is not None,
                 errors=errors,
                 keep_newlines=keep_newlines,
+                pass_fds=pass_fds,
             )
         stdout, stderr = communicate(
             process, timeout, cancellation, input_text.encode("utf-8", errors) if input_text is not None and keep_newlines else input_text

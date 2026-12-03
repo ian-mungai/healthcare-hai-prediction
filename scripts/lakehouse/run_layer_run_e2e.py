@@ -2439,6 +2439,72 @@ def case_lease_local_warehouse_lock_holds_until_its_process_dies(case: Case) -> 
     require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup", "commit"], PUBLISH_CALLS)
 
 
+KILLED_DRIVER_MODULE = """
+import os, signal, sys, threading, time
+from pathlib import Path
+from scripts import process
+from scripts.lakehouse import layer_run
+os.environ.pop(process.SESSION_VARIABLE, None)  # a task's driver is no launch of run_command: its modules start in their own sessions
+code, warehouse = Path(sys.argv[1]), Path(sys.argv[2])
+job = layer_run.Job("gold", sys.argv[3], "publish_fixture", code, warehouse)
+
+def kill_the_driver_once_its_child_runs():
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not (code / "child_running").is_file():
+        time.sleep(0.02)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+threading.Thread(target=kill_the_driver_once_its_child_runs, daemon=True).start()
+with layer_run.local_lease(warehouse, "gold_e2e", job.run, wait=5.0):
+    layer_run.run_module(job, "lease_child", [])
+"""
+LEASE_CHILD_MODULE = """
+import os, time
+from pathlib import Path
+Path("child_running").write_text(str(os.getpid()))
+end = time.monotonic() + 30
+while time.monotonic() < end and not Path("child_may_end").is_file():
+    time.sleep(0.02)
+Path("child_ended").touch()
+"""
+
+
+def case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends(case: Case) -> None:
+    """Review round 5, finding 1: the driver is killed while a publish module it started still runs. That module can still write, so the warehouse lock
+    stays held until it has ended; only then can another driver take it."""
+    code, warehouse = case.root / "lease_code", case.root / "local_warehouse"
+    code.mkdir()
+    (code / "lease_child.py").write_text(LEASE_CHILD_MODULE)
+    (code / "lease_driver.py").write_text(KILLED_DRIVER_MODULE)
+    environment = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    ended: list[Any] = []
+    arguments = ["-m", "lease_driver", str(code), str(warehouse), GOLD_OTHER]
+    driver = threading.Thread(target=lambda: ended.append(run_command(sys.executable, arguments, cwd=code, env=environment, timeout=60)))
+    driver.start()
+    child = 0
+    try:
+        driver.join(60)
+        require(bool(ended) and ended[0].returncode == -9, f"the driver was killed while its child ran: {ended}")
+        child = int((code / "child_running").read_text())
+        require(not (code / "child_ended").exists(), "the child still runs after the driver was killed")
+        try:
+            with layer_run.local_lease(warehouse, "gold_e2e", GOLD_RUN, wait=0):
+                taken = True
+        except StepError as error:
+            taken = False
+            require(GOLD_OTHER in str(error), f"the refusal names the killed driver's run: {error}")
+        require(not taken, "another driver took the warehouse lock while the killed driver's child could still write")
+        (code / "child_may_end").touch()
+        with layer_run.local_lease(warehouse, "gold_e2e", GOLD_RUN, wait=20):
+            require((code / "child_ended").exists(), "the lock was free only once the child had ended")
+    finally:
+        (code / "child_may_end").touch()
+        driver.join(60)
+        if child and not (code / "child_ended").exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, 9)  # the child this case started, should it still run after a failed assertion
+
+
 CASES: dict[str, Callable[[Case], None]] = {
     "silver chain publishes once, uploads under its run prefix": case_silver_chain,
     "gold and features chains follow silver, features uploads its evidence": case_gold_and_features_chain,
@@ -2586,6 +2652,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: a stalled S3 call ends at the acquisition deadline": case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline,
     "publish lease: lost takeovers of a free lease retry until the deadline": case_lease_lost_takeovers_retry_until_the_deadline,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
+    "publish lease: a killed driver's lock holds until its child ends": case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends,
     "publish lease: a fixture publish on a remote catalog is refused by name": case_lease_a_fixture_publish_on_a_remote_catalog_is_refused,
 }
 
