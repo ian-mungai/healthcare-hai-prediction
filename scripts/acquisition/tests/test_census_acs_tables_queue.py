@@ -26,6 +26,9 @@ FLAG = "browser_export_moved_to_census_api"
 # SHA-256 of the 1,867 queue entries the tracked queue held, in order, before the 16 manual ACS units left it (canonical JSON, sorted keys).
 UNCHANGED_UNITS_SHA256 = "c1c87002edaf489203fc847dacf8318f99f29cd5227d97bbc7f1a41a0858f487"
 MINI = {"subject": {"S1701": [2012, 2013]}, "profile": {"DP03": [2012]}}
+# SHA-256 of the JSON list of the eight snapshot IDs that ``move_socrata_export`` moved off Socrata's retired export route, sorted. It is pinned here apart
+# from the queue's own record of the move, so a rollback of one moved address that also edits that record still fails the guard below.
+SODA3_MOVED_SHA256 = "77d81a6618efe0cfb2315f23f5f050cf4b38ce7276e715ec40f447d353ef4ff6"
 
 
 def units_digest(units: list[dict]) -> str:
@@ -86,13 +89,32 @@ def before_the_move(unit: dict, soda3_moved: frozenset[str] = frozenset()) -> di
     return unit | {"disposition": "direct_download", "route": "publisher_url", "mode": "file", "bytes": size}
 
 
-def test_the_other_1867_units_are_byte_equal_to_the_entries_the_queue_held_before_but_for_the_move_of_the_hospital_archives() -> None:
-    queue = tracked()
-    moved = frozenset(queue["derived_from"]["socrata_soda3_export"]["moved"])
-    others = [before_the_move(u, moved) for u in queue["queue"] if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
+def check_other_units(queue: dict) -> None:
+    """The guard below: every unit other than the swapped ones is the entry the queue held before, but for the reviewed moves."""
+    record = queue["derived_from"]["socrata_soda3_export"]["moved"]
+    pinned = len(record) == 8 and hashlib.sha256(json.dumps(sorted(record)).encode()).hexdigest() == SODA3_MOVED_SHA256
+    check(pinned, f"the queue's record of the SODA3 move differs from the eight pinned units: {record}")
+    others = [before_the_move(u, frozenset(record)) for u in queue["queue"] if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
     check(len(others) == 1867 and units_digest(others) == UNCHANGED_UNITS_SHA256, "an entry other than the swapped ones changed")
     swap = queue["derived_from"]["acs_api_swap"]
     check(swap["kept_units_sha256"] == UNCHANGED_UNITS_SHA256 and swap["dropped"] == 16 and swap["added"] == 173, f"swap record: {swap}")
+
+
+def test_the_other_1867_units_are_byte_equal_to_the_entries_the_queue_held_before_but_for_the_move_of_the_hospital_archives() -> None:
+    check_other_units(tracked())
+
+
+@pytest.mark.parametrize("rollback", ["address_and_record", "address_only"])
+def test_the_guard_catches_one_moved_unit_put_back_on_the_retired_socrata_route(rollback: str) -> None:
+    """A rollback of one moved address, with or without its entry in the queue's own record of the move, must fail the guard."""
+    queue = tracked()
+    unit = next(item for item in queue["queue"] if "/views/swc5-untb/" in item["url"])
+    unit["url"] = "https://data.cdc.gov/api/views/swc5-untb/rows.csv?accessType=DOWNLOAD"
+    if rollback == "address_and_record":
+        record = queue["derived_from"]["socrata_soda3_export"]
+        record["moved"] = [name for name in record["moved"] if name != unit["snapshot_id"]]
+    with pytest.raises(AssertionError, match="SODA3"):
+        check_other_units(queue)
 
 
 def acs_source(extra_manual: int = 2, file_units: int = 2) -> tuple[bytes, str]:
