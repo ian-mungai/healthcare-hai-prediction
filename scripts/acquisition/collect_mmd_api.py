@@ -63,15 +63,19 @@ RETRIED_ANSWER_ERRORS = (http.client.IncompleteRead, http.client.BadStatusLine, 
 
 
 def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, dict]:
-    """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times."""
+    """Capture a bounded CMS response, preserving completed requests on retry. A stall, a dropped connection or a 5xx is tried at most three times.
+
+    A saved response is a pair: the body, then its metadata, which names the body's hash and is written last, so the metadata publishes the pair. Only a
+    pair whose two files exist is read back. A stop between the two writes leaves a half pair, which no reader accepts: it counts as absent, and its file is
+    removed before the response is asked for again and saved as a new pair.
+    """
     body_path, meta_path = root / f"{name}.json", root / f"{name}_metadata.json"
-    if meta_path.exists():
+    if meta_path.exists() and body_path.exists():
         meta = read_json(meta_path)
         body = body_path.read_bytes()
         require(meta["url"] == url and meta["sha256"] == digest(body) and meta["bytes"] == len(body), "Saved transport differs")
         return body, meta
     require(allow_network, "Missing response; --fetch is required")
-    require(not body_path.exists(), "Unreceipted response requires provenance review")
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == "data.cms.gov" and parsed.path == "/data-api/v1/mmd-tool/", "Unapproved API endpoint")
     require_approved(url)
@@ -89,6 +93,9 @@ def fetch(root: Path, name: str, url: str, allow_network: bool) -> tuple[bytes, 
             except controls.BudgetExceeded:
                 raise_ended(failure)
             SLEEP(2 ** (attempt + 1))
+    # The metadata goes first, so a stop between the removals leaves no metadata that names a body it does not have.
+    for path in (meta_path, body_path):
+        path.unlink(missing_ok=True)
     write_once(body_path, body)
     write_once(meta_path, encoded_json(meta))
     return body, meta
@@ -126,6 +133,10 @@ def request_once(url: str, target: str, last: bool) -> tuple[bytes, dict]:
         content_type = response.getheader("Content-Type", "")
         require(response.status == 200 and "application/json" in content_type, f"MMD response status/type failed: {response.status}")
         body = controls.read(response, 16 * 1024**2 + 1)
+        # ``http.client`` returns a body that ends before its length header says without an error, and keeps the missing count: that body was cut.
+        missing = getattr(response, "length", None)
+        if isinstance(missing, int) and missing > 0 and len(body) <= 16 * 1024**2:
+            raise http.client.IncompleteRead(body, missing)
         require(0 < len(body) <= 16 * 1024**2 and isinstance(json.loads(body), list), "Invalid or oversized MMD response")
         meta = {
             "url": url,

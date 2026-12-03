@@ -21,6 +21,11 @@ Failure modes written before the code (fresh ingestion a043fc2a paused MMD after
 15. A connection reset in the middle of a body read charges nothing, although it cut the read as a timeout does.
 16. A cut in the framing of a chunked answer (the separator after a whole chunk) records the framing byte as body, so a retry that fits is refused.
 17. A file read cut in a later part loses the body bytes of the earlier parts from its partial file and its byte count.
+18. An answer with ``Connection: close`` returns its host slot when ``getresponse`` hands the connection to the response, before its body is read, so a peer
+    process opens one more request to the capped host than the cap allows.
+19. An answer with a length header that ends before that length (``http.client`` returns the short body without an error) is accepted as a whole JSON list.
+20. The response and its metadata are two writes, so a stop between them leaves a half pair, and the next run refuses the unit for good instead of treating
+    the half pair as absent and asking again.
 
 The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
 """
@@ -47,7 +52,7 @@ from scripts.acquisition.tests import test_capture_mode as capture_cases
 from scripts.acquisition.tests.mmd_world import API_MEASURE, Cms, Connection, Response, World
 from tests.support import check
 
-STALL, UNAVAILABLE, LIMITED, CUT, REAL_CUT, HOLD, REAL_STALL, IMPROPER, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT = (
+STALL, UNAVAILABLE, LIMITED, CUT, REAL_CUT, HOLD, REAL_STALL, IMPROPER, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT, REAL_SHORT = (
     "stall",
     "503",
     "429",
@@ -60,6 +65,7 @@ STALL, UNAVAILABLE, LIMITED, CUT, REAL_CUT, HOLD, REAL_STALL, IMPROPER, REAL_OK,
     "real_reset",
     "real_big",
     "real_framing_cut",
+    "real_short",
 )
 # A chunked answer that stops inside its first chunk: the real parser reports the 5 bytes in the cause of an IncompleteRead whose own bytes are empty.
 CUT_ANSWER = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\na\r\n[{"a"'
@@ -143,7 +149,7 @@ class ScriptedConnection(Connection):
             check(self.flaky.gate.wait(timeout=30), "the held request was never released")
         if behavior == IMPROPER:
             raise http.client.CannotSendRequest("Request-sent")
-        if behavior in {REAL_CUT, REAL_STALL, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT}:
+        if behavior in {REAL_CUT, REAL_STALL, REAL_OK, REAL_RESET, REAL_BIG, REAL_FRAMING_CUT, REAL_SHORT}:
             raw = {
                 REAL_CUT: CUT_ANSWER,
                 REAL_STALL: STALL_ANSWER,
@@ -151,6 +157,7 @@ class ScriptedConnection(Connection):
                 REAL_RESET: STALL_ANSWER,
                 REAL_BIG: BIG_ANSWER,
                 REAL_FRAMING_CUT: FRAMING_CUT_ANSWER,
+                REAL_SHORT: SHORT_ANSWER,
             }[behavior]
             file = {REAL_STALL: StallingFile, REAL_RESET: ResettingFile}.get(behavior, io.BytesIO)
             response: Any = http.client.HTTPResponse(cast(socket.socket, FakeSocket(raw, file)))
@@ -759,3 +766,139 @@ def test_a_file_read_cut_inside_one_long_chunk_keeps_the_body_bytes_of_its_whole
         )
     check(found.byte_count == RESERVE, f"the downloader counts the one whole part: {found.byte_count}")
     check(found.path.read_bytes() == FILE_BODY[:RESERVE], f"the partial file keeps that part's body bytes: {len(found.path.read_bytes())}")
+
+
+# Round 7 (board card N7T-U): the slot of a Connection: close answer, a short body with a length header and the pair of cache files.
+
+# A whole answer that closes its connection: ``getresponse`` hands the connection to the response and closes the connection before the body is read.
+CLOSE_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n[]"
+# An answer whose length header names 10 body bytes and that ends after 2: the 2 bytes are a whole JSON list.
+SHORT_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n[]"
+
+
+class ProbedFile(io.BytesIO):
+    """The read side of a socket whose every body read first runs PROBE (``http.client`` reads the status line and headers with ``readline``)."""
+
+    def __init__(self, data: bytes, probe: Any) -> None:
+        super().__init__(data)
+        self.probe = probe
+
+    def read(self, size: int | None = -1) -> bytes:
+        self.probe()
+        return super().read(size)
+
+
+class Wire:
+    """The socket of a real ``http.client.HTTPConnection``: it takes the request bytes and answers with RAW."""
+
+    def __init__(self, raw: bytes, probe: Any) -> None:
+        self.raw, self.probe = raw, probe
+
+    def sendall(self, data: bytes) -> None:
+        return None
+
+    def makefile(self, mode: str) -> io.BytesIO:
+        return ProbedFile(self.raw, self.probe)
+
+    def close(self) -> None:
+        return None
+
+
+class WireConnection(http.client.HTTPConnection):
+    """A real ``http.client`` connection over a ``Wire``: its ``getresponse`` closes the connection itself when the answer says ``Connection: close``."""
+
+    def __init__(self, raw: bytes, probe: Any, timeout: float) -> None:
+        super().__init__("data.cms.gov", timeout=timeout)
+        self.raw, self.probe = raw, probe
+
+    def connect(self) -> None:
+        self.sock = Wire(self.raw, self.probe)
+
+
+def test_the_slot_of_a_connection_close_answer_is_held_until_its_body_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A peer process (its own slot handle over the same folder, cap 1) tries the host's one slot at each body read: it must find it taken. After the fetch
+    the slot is free again, so the hold ends with the response."""
+    slots = tmp_path / "slots"
+    free_during_body: list[bool] = []
+
+    def peer_tries_the_slot() -> None:
+        peer = lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 0)
+        try:
+            peer.take("data.cms.gov")
+        except lane_shared.SlotTimeout:
+            free_during_body.append(False)
+            return
+        peer.release()
+        free_during_body.append(True)
+
+    monkeypatch.setattr(collector, "https_connection", lambda netloc, timeout: WireConnection(CLOSE_ANSWER, peer_tries_the_slot, timeout))
+    monkeypatch.setattr(collector, "SLEEP", lambda seconds: None, raising=False)
+    observer = mode.Observer(10**6, lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 5))
+    with mode.observing(observer):
+        body, meta = collector.fetch(tmp_path / "fetch", "main", URL.format(year=2012), True)
+        after = lane_shared.HostSlots(slots, {"data.cms.gov": 1}, 0)
+        after.take("data.cms.gov")
+        after.release()
+    check(body == b"[]" and meta["bytes"] == 2, f"the answer: {body!r}")
+    check(free_during_body and not any(free_during_body), f"the slot stays taken while the body is read: {free_during_body}")
+
+
+def test_a_short_body_with_a_length_header_is_refused_as_cut_and_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_SHORT])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[1]")
+    observer = mode.Observer(10**9)
+    with mode.observing(observer):
+        body, meta = collector.fetch(tmp_path / "retried", "main", URL.format(year=2012), True)
+    check(body == b"[1]" and meta["bytes"] == 3, f"the second try's whole answer is kept, not the short one: {body!r}")
+    check(flaky.calls == 2 and waits == [2], f"one more try after a wait of 2 s: {flaky.calls} {waits}")
+    # Owner rule 16: the short try's body bytes count as they arrived, and no read was cut by an error, so no reserve is charged.
+    check(observer.bytes == 2 + 3 and observer.charged == 2 + 3, f"body bytes only: {observer.bytes} {observer.charged}")
+    always = Flaky([REAL_SHORT] * 50)
+    monkeypatch.setattr(collector, "https_connection", always.connect)
+    waits.clear()
+    with pytest.raises(collector.MmdTransportError, match="IncompleteRead"):
+        collector.fetch(tmp_path / "failed", "main", URL.format(year=2012), True)
+    check(always.calls == 3 and waits == [2, 4], f"three tries, then the protocol failure: {always.calls} {waits}")
+    check(not (tmp_path / "failed").exists() or not list((tmp_path / "failed").iterdir()), "nothing was saved for the short answers")
+
+
+class Stop(Exception):
+    """The process stops between the writes of one cache pair."""
+
+
+def test_an_interrupted_cache_write_leaves_no_half_pair_that_a_reader_accepts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, waits = world_with(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(collector, "https_connection", flaky.connect)
+    answers = iter([b"[1]", b"[2]", b"[3]"])
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: next(answers))
+    folder, url = tmp_path / "transport", URL.format(year=2012)
+    body_path, meta_path = folder / "main.json", folder / "main_metadata.json"
+    real_write, stopped = collector.write_once, []
+
+    def stop_at_metadata(path: Path, content: bytes) -> None:
+        if path.name.endswith("_metadata.json"):
+            stopped.append(path.name)
+            raise Stop
+        real_write(path, content)
+
+    monkeypatch.setattr(collector, "write_once", stop_at_metadata)
+    with pytest.raises(Stop):
+        collector.fetch(folder, "main", url, True)
+    check(stopped == ["main_metadata.json"] and body_path.read_bytes() == b"[1]" and not meta_path.exists(), f"the stop left a half pair: {stopped}")
+    monkeypatch.setattr(collector, "write_once", real_write)
+    # A reader without the network finds no saved response: the half pair is absent, not a saved answer and not a unit that waits for a review.
+    with pytest.raises(Exception, match="Missing response; --fetch is required"):
+        collector.fetch(folder, "main", url, False)
+    # The next run asks again and saves the new answer as a whole pair, although the half pair's body differs from it.
+    body, meta = collector.fetch(folder, "main", url, True)
+    check(body == b"[2]" and body_path.read_bytes() == b"[2]" and flaky.calls == 2, f"the new answer: {body!r} {flaky.calls}")
+    check(json.loads(meta_path.read_bytes()) == meta and meta["sha256"] == mmd_world.digest(b"[2]"), "the metadata names the saved body")
+    # The other half: metadata without its body is absent too.
+    body_path.unlink()
+    with pytest.raises(Exception, match="Missing response; --fetch is required"):
+        collector.fetch(folder, "main", url, False)
+    body, meta = collector.fetch(folder, "main", url, True)
+    check(body == b"[3]" and json.loads(meta_path.read_bytes())["sha256"] == mmd_world.digest(b"[3]"), f"asked again: {body!r}")
+    # A whole pair is read back with no request.
+    check(collector.fetch(folder, "main", url, False) == (b"[3]", meta) and flaky.calls == 3, f"the saved pair is read: {flaky.calls}")
