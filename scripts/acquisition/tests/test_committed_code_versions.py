@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from functools import cache
 from pathlib import Path
 from types import ModuleType
@@ -139,7 +140,8 @@ def test_every_collector_entry_is_checked_against_its_list() -> None:
     checked = {entry for _, entry in ENTRIES.values()} | {contract.CODE_ENTRY for contract in CONTRACTS}
     bound: set[str] = set()
     for path in sorted((REPO_ROOT / "scripts/acquisition").glob("*.py")):
-        if path.stem.endswith(("_contract", "_e2e")):
+        # The relist generator computes every closure to write the lists; it binds no collector to one.
+        if path.stem.endswith(("_contract", "_e2e")) or path.stem == "relist_code_versions":
             continue
         if binding_names(path.read_text(encoding="utf-8")):
             bound.add(f"scripts.acquisition.{path.stem}")
@@ -166,3 +168,31 @@ def test_every_version_map_at_the_last_commit_is_still_listed_unchanged(tmp_path
         if len(new) < len(old):
             changed.append(f"{name} dropped versions {len(new) + 1} to {len(old)}")
     check(not changed, "Accepted fingerprint maps changed or were dropped: " + ", ".join(changed))
+
+
+def test_the_relist_generator_rebuilds_the_committed_lists_and_a_rerun_changes_nothing(tmp_path: Path) -> None:
+    """The committed generator (scripts/acquisition/relist_code_versions.py) covers every committed list. On a copy of the lists without their trailing
+    versions that hold a closure on disk, it writes each list back byte for byte, and a second run and a check run change nothing."""
+    from scripts.acquisition import relist_code_versions as generator
+
+    present = {path.name.removesuffix("_code_versions.json") for path in VERSIONS.glob("*_code_versions.json")}
+    check({stem for stem, _ in generator.ENTRIES} == present, f"the generator's lists: {sorted({stem for stem, _ in generator.ENTRIES} ^ present)}")
+    closures = [entry_hashes(entry) for _, entry in generator.ENTRIES]
+    copy = tmp_path / "config/acquisition"
+    copy.mkdir(parents=True)
+    stripped = 0
+    for path in sorted(VERSIONS.glob("*_code_versions.json")):
+        document, normalized = json.loads(path.read_text(encoding="utf-8")), read_code_versions(path)["versions"]
+        while normalized and normalized[-1]["code_sha256"] in closures:
+            normalized.pop()
+            document["versions"].pop()
+            stripped += 1
+        (copy / path.name).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    check(stripped >= len(present), f"each list ends with the closures on disk: {stripped} versions stripped from {len(present)} lists")
+    changed = generator.relist(REPO_ROOT, tmp_path, write=True)
+    check(len(changed) == stripped, f"one version per stripped closure: {changed}")
+    for path in sorted(VERSIONS.glob("*_code_versions.json")):
+        check((copy / path.name).read_bytes() == path.read_bytes(), f"{path.name} is not rebuilt byte for byte")
+    before = {path.name: path.read_bytes() for path in copy.iterdir()}
+    check(generator.relist(REPO_ROOT, tmp_path, write=True) == [] and generator.relist(REPO_ROOT, tmp_path, write=False) == [], "a rerun adds nothing")
+    check({path.name: path.read_bytes() for path in copy.iterdir()} == before, "a rerun left every list as it was")
