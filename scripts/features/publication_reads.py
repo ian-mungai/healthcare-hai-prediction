@@ -1,10 +1,10 @@
 """Read the features publication consistently: pick the committed row, verify every table head, open the catalog (design p3c sections 3.3 and 3.5).
 
-The Feast offline store reads the current ``main`` of a table when it loads it (design fact F1), and a publisher can fast-forward some tables and stop
-before it writes its ``publish_runs`` row. So an unchanged ``publish_runs`` head does not prove that the tables match it. Every reader of the features
-namespace (``feast_job``, ``historical``) selects one row R, loads each table R names fresh from the catalog and requires its ``main`` snapshot to equal
-R's, before it reads and again after it has fully consumed its result (``consistent_read``). ``main`` only moves forward, so equal heads before and after
-mean every table stayed at R during the read.
+The Feast offline store reads the current ``main`` of a table when it loads it (design fact F1), and a publisher can move ``main`` of some tables (one
+compare-and-swap commit each) and stop before it writes its ``publish_runs`` row. So an unchanged ``publish_runs`` head does not prove that the tables
+match it. Every reader of the features namespace (``feast_job``, ``historical``) selects one row R, loads each table R names fresh from the catalog and
+requires its ``main`` snapshot to equal R's, before it reads and again after it has fully consumed its result (``consistent_read``). ``main`` only moves
+forward, so equal heads before and after mean every table stayed at R during the read.
 
 This module imports neither Feast nor PyIceberg at load time (``open_catalog`` imports PyIceberg when it is called), so the host checks run in ``.venv``.
 It records and raises names, counts, hashes and snapshot IDs only, never row values, tokens or secrets.

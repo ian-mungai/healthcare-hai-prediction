@@ -5,7 +5,8 @@ calls (``committed_document``, ``write_committed_snapshot`` and ``ensure_committ
 (``FolderStore`` and ``S3Store``). The stand-in session answers the four statements those functions send (table existence, refs, metadata log and the run
 row) from a dictionary, so each case sets the catalog state exactly: ``main`` of each table, the newest metadata file and the ``publish_runs`` rows. The cases
 show what is written, when it is refused and that the snapshot is the one ``catalog_restore`` reads and resolves to the committed set. The order inside
-``commit_publish`` (fast-forward, run row, snapshot, ``commit.json``) needs Spark: ``run_gold_publish_cases`` covers it (its ``recovery_snapshot`` case).
+``commit_publish`` (compare-and-swap commit of main, run row, snapshot, ``commit.json``) needs Spark: ``run_gold_publish_cases`` covers it (its
+``recovery_snapshot`` case).
 """
 
 from __future__ import annotations

@@ -9,7 +9,8 @@ Modes:
 - ``writer_setup``: the ``gold_writer`` and ``silver_writer`` set-up requests against a recording stand-in for Polaris. No Docker, no catalog.
 - ``runner``: the driver's own start-up, clean-up and final-report cases, against a stand-in for the launcher client. No launcher, no Docker.
 - ``local_iceberg``: the project's Spark image on a local file-based Iceberg catalog proves a branch per table, ``MERGE INTO`` on a branch,
-  candidates invisible on ``main``, the fast-forward and a read-back.
+  candidates invisible on ``main``, Iceberg's fast-forward and a read-back (the ``iceberg_check`` control; the publisher moves ``main`` by a
+  compare-and-swap commit instead, which the case suite covers).
 - ``suite``: only the case suite of ``publish_offline`` (the Spark image, a local catalog).
 - ``publish_offline``: the whole sequence on a local catalog. A fixture sealed copy of every contract table is made by the pinned DuckDB image
   (``dim_release`` with null, empty and populated ``DATE[]`` and ``VARCHAR[]`` lists), exported by the consumer in the quality image (a replaced copy
