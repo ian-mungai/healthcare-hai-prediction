@@ -984,8 +984,13 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
     absolute deadline plus ``STEP_GRACE_SECONDS`` and ``LEASE_STOP_MARGIN_SECONDS``: the driver has stopped every process of the phase by then, so an expired
     holder writes nothing more and is taken over at the exact version read. A local warehouse uses ``local_lease``. A publish fixture on a remote catalog has
     no S3 client (only a real run gets one), so it could hold no lease: it is refused by name. A held lease is waited for until ``LEASE_WAIT_RESERVE_SECONDS``
-    before the task deadline; the failure names the holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that
-    fails is reported on standard error and leaves the block's own result: the lease then ends at its expiry."""
+    before the task deadline; the failure names the holder's run and its expiry.
+
+    The check is called right before each write step, so once it has passed a write may be under way. The lease is released when the block passes, and
+    when it fails before any write step started (a refusal of its inputs, or a lease lost before the first step). A block that fails after a write step
+    started (the task deadline, a failed step or check) keeps the lease until its expiry, which covers the stop of every process of the phase and a request
+    one of them had already sent; standard error names the lease and its expiry. A release that fails is reported on standard error and leaves the block's
+    own result: the lease then ends at its expiry."""
     name = lease_name(job)
     left = task_seconds_left(job)
     if left <= 0:
@@ -1018,6 +1023,8 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
     except StateError as error:
         raise StepError(f"the {name} publish lease could not be taken: {error}") from None
 
+    writing: list[str] = []  # the write step the run started last, once a check has passed
+
     def check(before: str) -> None:
         try:
             mine, found = object_lease.holds(store, held)
@@ -1025,16 +1032,28 @@ def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str]
             raise StepError(f"the {name} publish lease could not be read before {before}: {error}") from None
         if not mine:
             raise StepError(f"this run no longer holds the {name} publish lease (now {holder_text(found)}); it stops before {before}")
+        writing[:] = [before]
 
-    try:
-        yield check
-    finally:
+    def release() -> None:
         try:
             released = object_lease.release(store, held, window=store.own_window())
         except StateError:
             released = False
         if not released:
             sys.stderr.write(f"layer_run: the {name} publish lease was not released; it ends by itself at {held.document['expires_utc']}\n")
+
+    try:
+        yield check
+    except BaseException as failure:
+        if writing:
+            sys.stderr.write(
+                f"layer_run: the {name} publish lease stays held until it ends by itself at {held.document['expires_utc']}: the phase failed during "
+                f"{writing[0]} ({type(failure).__name__}), so a catalog write that step sent may still land\n"
+            )
+        else:
+            release()
+        raise
+    release()
 
 
 def run_publish(job: Job, arguments: Sequence[str | Path]) -> None:

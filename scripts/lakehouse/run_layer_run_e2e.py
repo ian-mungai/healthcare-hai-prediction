@@ -2087,7 +2087,7 @@ def case_lease_two_runs_that_read_one_expired_lease_one_wins(case: Case) -> None
     require(outcomes.get(GOLD_RUN) == "won" and outcomes.get(GOLD_OTHER, "").startswith("refused"), f"exactly one run holds the lease: {outcomes}")
 
 
-def case_lease_is_released_after_success_and_after_a_failing_step(case: Case) -> None:
+def case_lease_released_after_success_kept_after_a_failing_write_step(case: Case) -> None:
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case)
     require(case.phase("gold", "publish") == 0, case.err)
@@ -2097,8 +2097,26 @@ def case_lease_is_released_after_success_and_after_a_failing_step(case: Case) ->
     DEFECTS.add("reconcile_fingerprint")
     with short_lease_wait():
         require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) != 0 and "fingerprint" in case.err, case.err)
-    require((lease_document("gold") or {}).get("expires_at") == 0, f"a failed step releases the lease: {lease_document('gold')}")
+    kept = lease_document("gold") or {}
+    require(kept.get("run_id") == GOLD_OTHER and float(kept.get("expires_at", 0)) > time.time(), f"a failed write step keeps the lease to its expiry: {kept}")
+    require("gold publish lease stays held" in case.err and kept.get("expires_utc", "?") in case.err, f"the log names the kept lease: {case.err}")
     require(not any(run == GOLD_OTHER for run in (row["run_id"] for row in model("publish_runs.json", []))), "the failed run wrote no row")
+
+
+def case_lease_an_alarm_during_a_write_step_keeps_the_lease(case: Case) -> None:
+    """Review round 5, finding 2: the task deadline passes while a write step runs. A catalog write that step sent can still land, so the lease stays held
+    until its own expiry (the task deadline plus the stop margin) and the log names it; a refusal before any write step releases it (see the input check
+    under the lease)."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    AFTER_STEP[(GOLD_RUN, "reconcile")] = functools.partial(time.sleep, 10)  # the reconcile step still runs when the task deadline passes
+    with mock.patch.object(layer_run, "kill_descendants", lambda: None), mock.patch.dict(os.environ, launch_deadline(3)):
+        code = case.phase("gold", "publish")
+    require(code != 0 and "task deadline passed" in case.err, case.err)
+    require(steps_of(GOLD_RUN) == ["candidates", "reconcile"], f"no step ran after the alarm: {PUBLISH_CALLS}")
+    kept = lease_document("gold") or {}
+    require(kept.get("run_id") == GOLD_RUN and float(kept.get("expires_at", 0)) > time.time(), f"the alarm left the lease held to its expiry: {kept}")
+    require("gold publish lease stays held" in case.err and kept.get("expires_utc", "?") in case.err, f"the log names the kept lease: {case.err}")
 
 
 def case_lease_a_failed_release_hides_no_result(case: Case) -> None:
@@ -2113,13 +2131,18 @@ def case_lease_a_failed_release_hides_no_result(case: Case) -> None:
     require("lease" in case.err and "not released" in case.err, f"the failed release is reported: {case.err}")
     LOCKS[0].fail_put = False
     gold_up_to_publish(case, "b", GOLD_OTHER)
-    DEFECTS.add("reconcile_fingerprint")
-    AFTER_STEP[(GOLD_OTHER, "reconcile")] = refuse_writes
+    STAGED_VERSION[0] = "2"  # a refusal before any write step, which releases the lease
+    real_check = layer_run.check_input_objects
+
+    def refuse_writes_then_check(job: Job, bucket: str, client: Any) -> None:
+        refuse_writes()
+        real_check(job, bucket, client)
+
     plant_lease("gold", "gold_deadbeef", time.time() - 1)
     case.err = ""
-    with short_lease_wait():
+    with short_lease_wait(), mock.patch.object(layer_run, "check_input_objects", refuse_writes_then_check):
         require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) != 0, case.err)
-    require("fingerprint" in case.err and "not released" in case.err, f"the step's own failure stays the result: {case.err}")
+    require("staged input object changed" in case.err and "not released" in case.err, f"the refusal stays the result: {case.err}")
 
 
 def case_lease_keys_of_other_layers_and_namespaces_block_nothing(case: Case) -> None:
@@ -2479,7 +2502,8 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: the wait for a held lease ends at the task deadline": case_lease_wait_ends_at_the_task_deadline,
     "publish lease: three model sets contend for the features lease and publish in turn": case_lease_three_model_sets_contend_and_publish_in_turn,
     "publish lease: of two runs that read one expired lease, exactly one wins": case_lease_two_runs_that_read_one_expired_lease_one_wins,
-    "publish lease: released after a passing publish and after a failing step": case_lease_is_released_after_success_and_after_a_failing_step,
+    "publish lease: released after a passing publish, kept after a failing write step": case_lease_released_after_success_kept_after_a_failing_write_step,
+    "publish lease: an alarm during a write step keeps the lease to its expiry": case_lease_an_alarm_during_a_write_step_keeps_the_lease,
     "publish lease: a failed release hides no result": case_lease_a_failed_release_hides_no_result,
     "publish lease: other layers and E2E namespaces have their own keys": case_lease_keys_of_other_layers_and_namespaces_block_nothing,
     "publish lease: a lease lost between steps stops the run before the commit": case_lease_lost_between_steps_stops_before_the_commit,
