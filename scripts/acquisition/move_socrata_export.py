@@ -42,13 +42,14 @@ FROM, TO = "https://<host>/api/views/<id>/rows.csv?accessType=DOWNLOAD", "https:
 def soda3_url(url: str) -> str | None:
     """The SODA3 export address for an address on the retired route, or None for any other address.
 
-    Only the exact retired query ``accessType=DOWNLOAD`` moves. An address on the retired path with no query, another query or a fragment is refused, and the
-    refusal names no part of the address."""
+    Only the exact retired query ``accessType=DOWNLOAD`` moves, compared as written after the first ``?``: address parsing drops a tab or line break, so it is
+    not trusted for the query. An address on the retired path with no query, another query, such a character or a fragment is refused, and the refusal names
+    no part of the address."""
     parts = urlsplit(url)
     match = RETIRED.fullmatch(parts.path)
     if match is None:
         return None
-    if parts.query != RETIRED_QUERY_TEXT or parts.fragment or "#" in url:
+    if url.partition("?")[2] != RETIRED_QUERY_TEXT:
         raise ValueError(f"An address on the retired route has a query other than {RETIRED_QUERY_TEXT}, so the SODA3 export has no equal for it")
     return urlunsplit((parts.scheme, parts.netloc, f"/api/v3/views/{match['dataset']}/export.csv", "", ""))
 

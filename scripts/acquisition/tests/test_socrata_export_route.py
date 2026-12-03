@@ -104,7 +104,20 @@ def test_the_move_refuses_a_retired_unit_with_a_query_the_soda3_export_has_no_eq
         move.move(*planted("anag-cw7u", "accessType=DOWNLOAD&%24limit=5"))
 
 
-@pytest.mark.parametrize("suffix", ["", "?", "?&", "?accessType=DOWNLOAD&&", "?accessType=DOWNLOAD#part", "?accessType=DOWNLOAD&key=REVIEW_SAMPLE"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "",
+        "?",
+        "?&",
+        "?accessType=DOWNLOAD&&",
+        "?accessType=DOWNLOAD#part",
+        "?accessType=DOWNLOAD&key=REVIEW_SAMPLE",
+        "?accessType=DOWN\tLOAD",
+        "?accessType=DOWNLOAD\n",
+        "?accessType=DOWNLOAD\r",
+    ],
+)
 def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_its_refusal(suffix: str) -> None:
     """Only ``?accessType=DOWNLOAD`` is the retired route's query. Any other query, none, or a fragment is refused, and the refusal echoes no part of it."""
     address = f"https://data.cdc.gov/api/views/swc5-untb/rows.csv{suffix}"
