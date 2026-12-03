@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from scripts.acquisition.batch import validate_batch
-from scripts.acquisition.capture import prepare_capture, receipt_validator, validate_receipt
+from scripts.acquisition.capture import on_retired_route, prepare_capture, receipt_validator, validate_receipt
 from scripts.acquisition.collection_layout import load_routes
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json
@@ -169,6 +169,8 @@ def route_plan(source: dict, route: dict, rules: dict, stored: list[dict]) -> di
         blockers.append("discovery_index_not_an_artifact")
     if route.get("status") in FAILURES:
         blockers.append("publisher_access_unresolved")
+    if on_retired_route(route["url"]):
+        blockers.append("publisher_route_retired_http_410")
     if kind is None:
         blockers.append("unimplemented_or_ambiguous_format")
     if kind == "html":

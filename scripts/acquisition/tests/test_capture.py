@@ -224,6 +224,20 @@ def test_file_index_is_not_treated_as_a_download(setup_capture: tuple, tmp_path:
         run_capture(setup_capture, tmp_path)
 
 
+def test_a_saved_plan_on_socratas_retired_export_is_refused_before_any_request(setup_capture: tuple, tmp_path: Path) -> None:
+    """Socrata answers ``/api/views/<id>/rows.csv`` with HTTP 410: a saved plan or batch job on that route is refused before any download or output."""
+    source, plan, validator = setup_capture
+    source["file_routes"][0]["url"] = "https://example.org/api/views/abcd-1234/rows.csv?accessType=DOWNLOAD"
+    opener = Opener(Response(b"id\n1\n"))
+    with pytest.raises(transport.CaptureError, match="retired") as refused:
+        captures.capture(plan, tmp_path, {"sources": [source]}, validator, None, opener)
+    check(opener.requests == [] and not list(tmp_path.iterdir()), f"no request and no output: {opener.requests}, {list(tmp_path.iterdir())}")
+    check("abcd-1234" not in str(refused.value) and "example.org" not in str(refused.value), f"the refusal names no address: {refused.value}")
+    source["file_routes"][0]["url"] = "https://example.org/api/v3/views/abcd-1234/export.csv"
+    _, receipt, _ = run_capture(setup_capture, tmp_path, Response(b"id\n1\n"))
+    check(receipt["snapshot_status"] == "acquired_unvalidated", f"the SODA3 export of the same dataset is captured: {receipt['snapshot_status']}")
+
+
 def test_export_records_selections(setup_capture: tuple, tmp_path: Path) -> None:
     setup_capture[0]["file_routes"][0]["route_type"] = "permitted_export"
     with pytest.raises(transport.CaptureError, match="export selections"):

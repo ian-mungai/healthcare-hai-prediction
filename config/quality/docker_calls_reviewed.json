@@ -11,13 +11,13 @@
       "dependencies": {
         "scripts/acquisition/bls_api_contract.py": "sha256:1d1be8604c55376d8ca6a69d44659ca61179a498a28930f50a2bfbb2d1d4b008",
         "scripts/acquisition/bls_api_transport.py": "sha256:ab20cccad03c6543176f66af6018fcd5c80e51bd29bf84569b5d928463aabf76",
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/collect_mmd_api.py": "sha256:47191bbc038be4dccecda828c72601b31a8e929f08a78d56579a35b4e5e7dcf3",
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
         "scripts/acquisition/collector_state.py": "sha256:dabbfb897f76f1f9e44999e145cf584ad57755ccc09b46a8345a45523d95fb0b",
         "scripts/acquisition/legacy_versions.py": "sha256:ca66d0226179136947759508e1a887b8a02fad73b88d6e7c342c340de85fca99",
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901"
       },
@@ -34,7 +34,7 @@
       "occurrences": 1,
       "file_sha256": "c81862d8eed2b2b443db45085a520c2b6a5f69c787a697500d8e296ff9381fb4",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/census_acs_api_contract.py": "sha256:909ad5114f5eed432bc3cb5281a8cc392bad05b997950a203834b1e0cf31a556",
         "scripts/acquisition/census_acs_api_transport.py": "sha256:03e0760d4ae9f4059fffa2b929c9ae0a1b11729c24ec2e44c17e91018c6b62d4",
         "scripts/acquisition/collect_mmd_api.py": "sha256:47191bbc038be4dccecda828c72601b31a8e929f08a78d56579a35b4e5e7dcf3",
@@ -42,7 +42,7 @@
         "scripts/acquisition/data_paths.py": "sha256:2113d95ad89c04c2d62ab988e4cafb5421d982ce8160918a8ced4529a5fa3b42",
         "scripts/acquisition/legacy_versions.py": "sha256:ca66d0226179136947759508e1a887b8a02fad73b88d6e7c342c340de85fca99",
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901"
       },
@@ -59,7 +59,7 @@
       "occurrences": 1,
       "file_sha256": "72777806719494b2aef64daed5eb4b57ad9593a22dcf2b131e0c52e20202d83b",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/collect_census_acs_api.py": "sha256:c81862d8eed2b2b443db45085a520c2b6a5f69c787a697500d8e296ff9381fb4",
         "scripts/acquisition/collect_mmd_api.py": "sha256:47191bbc038be4dccecda828c72601b31a8e929f08a78d56579a35b4e5e7dcf3",
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
@@ -69,7 +69,7 @@
         "scripts/acquisition/hud_api_transport.py": "sha256:b3c64bcdeb49742eb6a745dd7038c49397a34b3e2468338038135449ffa90f0a",
         "scripts/acquisition/legacy_versions.py": "sha256:ca66d0226179136947759508e1a887b8a02fad73b88d6e7c342c340de85fca99",
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901"
       },
@@ -80,14 +80,14 @@
     },
     {
       "path": "scripts/acquisition/redownload.py",
-      "line": 1286,
+      "line": 1256,
       "code_sha256": "1f9cde2b11b126d85b0a497a720ed502098d56b9be95ecc5ee818a47b3260b0d",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "05492571fa38c124a342b28b6d8c5b6184c369cac6cc8107c81bcbbf2533b00d",
+      "file_sha256": "6275c01013269ae52981dc46caed277401235bb5c9e04062ab1ba941f9a8c1a4",
       "dependencies": {
         "scripts/acquisition/bls_api_transport.py": "sha256:ab20cccad03c6543176f66af6018fcd5c80e51bd29bf84569b5d928463aabf76",
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/collect_bls_api.py": "sha256:07244f038c32d9da6dd8f5b8c32b1b185b86c3e7425c131da1ee4722cb207ec4",
         "scripts/acquisition/collect_mmd_api.py": "sha256:47191bbc038be4dccecda828c72601b31a8e929f08a78d56579a35b4e5e7dcf3",
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
@@ -101,9 +101,9 @@
         "scripts/acquisition/redownload_controls.py": "sha256:97a2b284d4483404d909be8771b788b62fe1ac16784b9ef9b36e257fb93d9da7",
         "scripts/acquisition/redownload_route.py": "sha256:bc6a54b06acb716d5f7688b51b983146400c3297516843220cbf333532648440",
         "scripts/acquisition/restored_outcomes.py": "sha256:41b8e7dd7e9c2caae5eb7ae77b775085d3c1edac2c0f985cf74f1af7f8297fb9",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/storage_controls.py": "sha256:698c09072db754f14088edfe7a9287e2524488c00b37a9831c60c0c06400241c",
+        "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
         "scripts/acquisition/store_onc_mu.py": "sha256:f15198e842566749b6f6a5ce2806bbe89a223c551fd0de3aece73df54e9c1cea",
         "scripts/acquisition/stored_mirror.py": "sha256:c45a6af50dec64510c600b8ad3698dd4a0555a74a9a569ab5b986abe70c6782f",
         "scripts/acquisition/task_role.py": "sha256:25f872fcac24cb2949cc8aecf830b02928f0e2fea4508c06270888c8cb70e145",
@@ -118,14 +118,14 @@
     },
     {
       "path": "scripts/acquisition/redownload.py",
-      "line": 128,
+      "line": 127,
       "code_sha256": "465341b9818d9470082c277fe541dde751a8de546e5d0df64cc7b3e909e87322",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "05492571fa38c124a342b28b6d8c5b6184c369cac6cc8107c81bcbbf2533b00d",
+      "file_sha256": "6275c01013269ae52981dc46caed277401235bb5c9e04062ab1ba941f9a8c1a4",
       "dependencies": {
         "scripts/acquisition/bls_api_transport.py": "sha256:ab20cccad03c6543176f66af6018fcd5c80e51bd29bf84569b5d928463aabf76",
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/collect_bls_api.py": "sha256:07244f038c32d9da6dd8f5b8c32b1b185b86c3e7425c131da1ee4722cb207ec4",
         "scripts/acquisition/collect_mmd_api.py": "sha256:47191bbc038be4dccecda828c72601b31a8e929f08a78d56579a35b4e5e7dcf3",
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
@@ -139,9 +139,9 @@
         "scripts/acquisition/redownload_controls.py": "sha256:97a2b284d4483404d909be8771b788b62fe1ac16784b9ef9b36e257fb93d9da7",
         "scripts/acquisition/redownload_route.py": "sha256:bc6a54b06acb716d5f7688b51b983146400c3297516843220cbf333532648440",
         "scripts/acquisition/restored_outcomes.py": "sha256:41b8e7dd7e9c2caae5eb7ae77b775085d3c1edac2c0f985cf74f1af7f8297fb9",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/storage_controls.py": "sha256:698c09072db754f14088edfe7a9287e2524488c00b37a9831c60c0c06400241c",
+        "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
         "scripts/acquisition/store_onc_mu.py": "sha256:f15198e842566749b6f6a5ce2806bbe89a223c551fd0de3aece73df54e9c1cea",
         "scripts/acquisition/stored_mirror.py": "sha256:c45a6af50dec64510c600b8ad3698dd4a0555a74a9a569ab5b986abe70c6782f",
         "scripts/acquisition/task_role.py": "sha256:25f872fcac24cb2949cc8aecf830b02928f0e2fea4508c06270888c8cb70e145",
@@ -162,7 +162,7 @@
       "occurrences": 7,
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -185,7 +185,7 @@
       "occurrences": 2,
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -203,7 +203,7 @@
       "occurrences": 1,
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -220,7 +220,7 @@
       "occurrences": 2,
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -238,7 +238,7 @@
       "occurrences": 1,
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
       },
@@ -253,10 +253,10 @@
       "code_sha256": "962a22937797ee9ea7002ee945cfd503ef912f7f9cbba903504e74f093ef4686",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+      "file_sha256": "382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
       "dependencies": {
         "scripts/acquisition/archive_review.py": "sha256:59a6b2660eb64c96c8003b6dc47b7a3535bc32b07627e99001aaca35157cb6f8",
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
         "scripts/acquisition/dataset_layout.py": "sha256:f4f2ab6d2a81e9ee387633bf37a4b5b566332e5302df9363a3094f9f8d96d4a8",
@@ -265,7 +265,7 @@
         "scripts/acquisition/redownload_controls.py": "sha256:97a2b284d4483404d909be8771b788b62fe1ac16784b9ef9b36e257fb93d9da7",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/storage_controls.py": "sha256:698c09072db754f14088edfe7a9287e2524488c00b37a9831c60c0c06400241c",
+        "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/infrastructure/render_project_config.py": "sha256:7b090250b0e9c9398ecc14fe53823ebc9a05f5621ba258688c169693e94d7901",
         "scripts/process.py": "sha256:76e7835001333d679a6f1e0d9090f0c6b92a5141395470bed9d91114d80788c7"
@@ -286,7 +286,7 @@
         "scripts/acquisition/census_acs_api_contract.py": "sha256:909ad5114f5eed432bc3cb5281a8cc392bad05b997950a203834b1e0cf31a556",
         "scripts/acquisition/census_acs_detailed_contract.py": "sha256:eb6ee929260b10495216d941b9af5947eb0f91ea96c667407e4cba3784500052",
         "scripts/acquisition/legacy_versions.py": "sha256:ca66d0226179136947759508e1a887b8a02fad73b88d6e7c342c340de85fca99",
-        "scripts/acquisition/redownload.py": "sha256:05492571fa38c124a342b28b6d8c5b6184c369cac6cc8107c81bcbbf2533b00d",
+        "scripts/acquisition/redownload.py": "sha256:6275c01013269ae52981dc46caed277401235bb5c9e04062ab1ba941f9a8c1a4",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94"
       },
       "reason": "imports a plan module named in the PLANNED table; the plan loaders read and validate plans and start no process",
@@ -303,7 +303,7 @@
       "file_sha256": "20be4b858bbcbc9ad8a6e9b24aa685d0cb7251f3f51b96d31db99f45aa79a9be",
       "dependencies": {
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "tests/support.py": "sha256:d94c83009e222255d9076939b6826d80dcf6face84d56e9efdcd86fb14bbd11f"
       },
@@ -672,11 +672,11 @@
     {
       "code_sha256": "cea51af81ad31da866b00bfa3d89cd75975f39dad3cced550e5d8fc50b4f6260",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -702,11 +702,11 @@
     {
       "code_sha256": "b864f3eac42ef73c72e3e0a2693616c4b4965a9e11d784251ad1bc15cb756e0a",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -732,11 +732,11 @@
     {
       "code_sha256": "fd1f9e336ab11fac06944ba4d1b2926ff6077564d1b64804113bfc1eaadd9e6e",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -762,11 +762,11 @@
     {
       "code_sha256": "648c46d344dc7a53a19a1563eb241b65ff4cbece6eb3c67ccb0b94ed5e8fc269",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -793,11 +793,11 @@
     {
       "code_sha256": "95dd581b1eaada383ceeffdc273e23526918dd2308cb1f85cd35d115bd67c150",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -823,11 +823,11 @@
     {
       "code_sha256": "a26b388ab5da803e661e88dde435cb482811e34de84e93aad8ab2d9b78c39c2c",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -853,11 +853,11 @@
     {
       "code_sha256": "827292aec5c6ad85c5b6770761c279227f39da26427fe83eb757e8ae3b0ad333",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -883,11 +883,11 @@
     {
       "code_sha256": "e26a81d7996aee1bd619aa4e37f515f2a90fe5515a37805a095ebc461e4a40cb",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -913,11 +913,11 @@
     {
       "code_sha256": "229b8e273a73ec9df34e47d7e1cf66f576ae2c45ad99218e4510784c6e783acf",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -943,11 +943,11 @@
     {
       "code_sha256": "1a42ce7ff4f4bdfc54c3ac1538a16e4a99b723b8b51256f5e554ab4a5015d166",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -973,11 +973,11 @@
     {
       "code_sha256": "3b0686cb047227ddc9ba07aa8916b6dad462b0667235ee062f014d31858cc96b",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1003,11 +1003,11 @@
     {
       "code_sha256": "f2c881f3a19770199bd02753e2fc0e98faec063f2559bea3a238dc7bbcbd9d36",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1033,11 +1033,11 @@
     {
       "code_sha256": "a1d3de85faf84095a1a10d81d60068e637acb23bcf82237617c6159261c4a9cf",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1063,11 +1063,11 @@
     {
       "code_sha256": "84d911b519c6ff4a31c00c3221389fcc6b5d5756f2f39b5b89a9715dc8aeaa14",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1093,11 +1093,11 @@
     {
       "code_sha256": "ce026e5bea9a46c073de33729f1b2c41b307e48317673a09d4513b9a265626d1",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1123,11 +1123,11 @@
     {
       "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1155,11 +1155,11 @@
     {
       "code_sha256": "6dd021ab58597f33e292f66b3a0076b6d54d8565d2c0bfa5aaecfa2e4f8961b6",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1185,11 +1185,11 @@
     {
       "code_sha256": "50ff933cd99a83b74ed4a247f6e52cb7173ff88d0c99e34db877ce0e5fcca602",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1215,11 +1215,11 @@
     {
       "code_sha256": "4dd27b23892f8634c026aa81d2f2f090761c80451c40b896358d88ae650129bd",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1245,11 +1245,11 @@
     {
       "code_sha256": "c3f9ba562c1caf375fa46d0673969769db48769524adfba2404e2903dbc76003",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1275,11 +1275,11 @@
     {
       "code_sha256": "f70c6ad0b46a8e06984ed714f73a2574f12863da6f819efc30fd34bd7de7f264",
       "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:e86c7ed23cee4b9c00968413fb06de9388da2b8bbd730fb041b41abadf5533aa",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/acquisition/single_copy.py": "sha256:1d725bd840efe76d518cb279c3adf8aa36d6c26fcec74b915b03342dca960fb8",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/tests/test_capture.py": "sha256:88ae075bd853a07fda3ebb8c954a2a2c4540cb1624adfc66861009192c2014f8",
+        "scripts/acquisition/tests/test_capture.py": "sha256:6a4f2e4ba74f26f683a17b8482bbfe3767ec632f125535e2b4d6ad5df932f598",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:90a0e0287a45a6e8dc35b09c84a03937d84f0f57776fd937c3b24ef074a0cb0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/lakehouse/bronze.py": "sha256:0a93816e0df8487e26326b22586dccb997e716fc7867d4dfe634a4c4f40818b1",
@@ -1379,7 +1379,7 @@
       "dependencies": {
         "orchestration/training_contract.py": "sha256:fd63c7d43831b50d10d184bd3e6ba8321a706721b530cd2112ae557c2e104c85",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/aws_tasks.py": "sha256:dca6fa6f95196303006a408722814d0f2437db4a7b79789ac92b03ad61d7d824",
         "scripts/infrastructure/host_launch_settle.py": "sha256:936fc6dfcd5e12d3385608b2e5d16f33e44e0a1f21629ca36260168356e6ccda",
         "scripts/infrastructure/render_platform_config.py": "sha256:1736306042554829ee1f7555e3ada20c7e1c1280700216af321f274bf43ab4e8",
@@ -1582,7 +1582,7 @@
       "file_sha256": "21a321a8331ecfd274b80423407117f35658fad5efbb153a4880fdc4b469cf16",
       "dependencies": {
         "orchestration/ecs_preflight.py": "sha256:f18b1ffe791ba46c40f1954b36902009a2f6791d4ff0d06a062a86c77ff02b8c",
-        "scripts/acquisition/s3_store.py": "sha256:c81168f2bcebc216ace0c6c26e646c4f51799c268bdf5202d9dff9c03bb713fa",
+        "scripts/acquisition/s3_store.py": "sha256:382d8855de30a032230d8eb2828cbe542f33ba2ddd939d761530a0acfde6fbec",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
         "scripts/infrastructure/host_session.py": "sha256:36dd05200b564c102ad45d9b08b228a88380fa5096c79c9582e34d35f45307ba",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7b3526a3ea78ffb4bc77e11c8ef67784396524e0cba1bbb072d7d673c5ed2893",

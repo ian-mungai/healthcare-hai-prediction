@@ -20,11 +20,11 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from scripts.acquisition import redownload
 from scripts.acquisition.capture import artifact_record, base_receipt, validate_receipt
 from scripts.acquisition.collection_layout import load_routes
 from scripts.acquisition.history_routes import lineage_bindings
 from scripts.acquisition.source_registry import canonical_hash
+from scripts.acquisition.storage_controls import route_id_of
 from scripts.acquisition.transport import Download
 
 # What a manual unit of a mode without a reviewed receipt template says about itself. A unit that carries a receipt template (the CMS hospital archives)
@@ -140,7 +140,7 @@ def capture_local(
     )
     receipt["lineage"]["extraction_or_query"] = json.dumps(
         {
-            "route_id": redownload.route_id_of(dict(unit), registry),
+            "route_id": route_id_of(dict(unit), registry),
             "mode": unit["mode"],
             "scope": plan["scope"],
             "requests": [],
