@@ -1,0 +1,100 @@
+"""A lease held in one S3 object that only conditional writes change: the lock of the catalog setup per principal and the publish lock per layer.
+
+The object is created with ``IfNoneMatch="*"`` while it is absent. A lease whose expiry has passed, or that was released, is replaced only with ``IfMatch`` on
+the version that was read, so of two runs that read the same expired lease one wins. Release writes the expiry as zero at the version this run holds; the
+object is never deleted, because a delete has no version condition on a general-purpose bucket. The caller sets the expiry so that a holder whose lease has
+expired can no longer change anything, and the store bounds each call (``catalog_setup_state.CatalogState`` is the store of both users).
+
+The document holds the caller's fields (a run ID, a layer, a role), a random token and the expiry as epoch seconds and as UTC text. It never holds a secret.
+"""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+Clock = Callable[[], float]
+
+
+class Store(Protocol):
+    """The conditional object writes a lease needs; each returns the new version, or None when the condition refused the write."""
+
+    def create(self, key: str, document: dict[str, Any]) -> str | None: ...
+
+    def read(self, key: str) -> tuple[dict[str, Any], str] | None: ...
+
+    def replace(self, key: str, document: dict[str, Any], version: str, *, window: Any = None) -> str | None: ...
+
+
+class LeaseBusy(Exception):
+    """Another holder kept the lease for the whole wait. ``holder`` is its document as last read, or None when it could not be read."""
+
+    def __init__(self, holder: dict[str, Any] | None) -> None:
+        super().__init__("the lease is held")
+        self.holder = holder
+
+
+@dataclass(frozen=True)
+class Held:
+    """The lease this run holds: its key, its token and the version of the object this run wrote."""
+
+    key: str
+    token: str
+    version: str
+    document: dict[str, Any]
+
+
+def utc(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def acquire(
+    store: Store,
+    key: str,
+    fields: dict[str, Any],
+    *,
+    expiry: Clock,
+    wait: float,
+    clock: Clock,
+    sleep: Callable[[float], None],
+    poll: float,
+    max_takeovers: int,
+) -> Held:
+    """Take the lease at ``key``, waiting at most ``wait`` seconds of ``clock`` for a holder; ``expiry()`` is the absolute expiry of each attempt.
+
+    A held lease is polled every ``poll`` seconds. An expired one is taken over at the exact version read, at most ``max_takeovers`` times; after that the
+    run waits like for any other holder. At the end of the wait ``LeaseBusy`` names the holder."""
+    end = clock() + wait
+    takeovers = 0
+    while True:
+        expires = expiry()
+        mine = {**fields, "token": secrets.token_hex(16), "expires_at": expires, "expires_utc": utc(expires)}
+        version = store.create(key, mine)
+        if version is not None:
+            return Held(key, mine["token"], version, mine)
+        found = store.read(key)
+        if found is not None and found[0].get("expires_at", float("inf")) <= clock() and takeovers < max_takeovers:
+            takeovers += 1
+            version = store.replace(key, mine, found[1])
+            if version is not None:
+                return Held(key, mine["token"], version, mine)
+            continue
+        if clock() < end:
+            sleep(min(poll, max(end - clock(), 0.0)))
+        if clock() >= end:
+            raise LeaseBusy(None if found is None else found[0])
+
+
+def holds(store: Store, held: Held) -> tuple[bool, dict[str, Any] | None]:
+    """Whether the object still carries this run's token, and the document read (None when the object is gone)."""
+    found = store.read(held.key)
+    return (found is not None and found[0].get("token") == held.token), (None if found is None else found[0])
+
+
+def release(store: Store, held: Held, *, window: Any = None) -> bool:
+    """Write the expiry as zero at the version this run holds. False when another run has replaced the lease since; the caller decides what a store error
+    means, because a lease that cannot be released still expires by itself."""
+    return store.replace(held.key, {"token": held.token, "expires_at": 0, "released": True}, held.version, window=window) is not None

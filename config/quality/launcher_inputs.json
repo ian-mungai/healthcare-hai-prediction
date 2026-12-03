@@ -1920,6 +1920,7 @@
     "scripts/lakehouse/memory_budget_cli.py",
     "scripts/lakehouse/mmd_conditions.py",
     "scripts/lakehouse/namespace_binding.py",
+    "scripts/lakehouse/object_lease.py",
     "scripts/lakehouse/ownership_release_periods.py",
     "scripts/lakehouse/package_fixture.py",
     "scripts/lakehouse/period_receipts.py",

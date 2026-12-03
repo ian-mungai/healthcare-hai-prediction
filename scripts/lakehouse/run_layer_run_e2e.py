@@ -24,6 +24,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator, Sequence
@@ -39,7 +40,7 @@ import duckdb
 
 from orchestration.training_contract import MODEL_NAMES
 from scripts.features import feature_sets, features_input, features_publish
-from scripts.lakehouse import code_archive, layer_run, pins
+from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, pins
 from scripts.lakehouse.layer_run import Job, StepError
 from scripts.process import run_command
 
@@ -69,6 +70,12 @@ MEMORY_SCRIPT: list[tuple[int, int] | bytes | str] = []
 DENIED = "denied"
 MEMORY_LAST: list[bytes] = []  # raw bytes the stand-in writes into memory.stat as its last act, with no pause after them
 QUALITY_CALLS: list[tuple[str, str, tuple[str, ...]]] = []  # each quality module a case ran: the module, the run's layer and the suite folders it was given
+LOCKS: list[catalog_setup_stand_in.FakeS3] = []  # the bucket of the publish lease objects: conditional writes with IfNoneMatch and IfMatch
+LEASE_PREFIX = "lakehouse/publish_locks/"
+PUBLISH_CALLS: list[tuple[str, str]] = []  # each publish module step a stand-in ran: the run and the step
+AFTER_STEP: dict[tuple[str, str], Callable[[], None]] = {}  # an action a case runs when the stand-in step of a run has ended
+MAINTAIN_LEASES: list[dict[str, Any] | None] = []  # the gold lease object as each stand-in maintenance found it
+BEFORE_ROW: dict[str, Callable[[], None]] = {}  # an action a case runs in a run's commit after its table writes and before its publish_runs row
 
 
 def require(condition: bool, evidence: object = "") -> None:
@@ -441,9 +448,13 @@ def layer_step(job: Job, module: str, name: str, step: str, arguments: Sequence[
         (folder / job.input_name).mkdir(exist_ok=True)
         (folder / job.input_name / "manifest.json").write_text(json.dumps({"run_id": job.run}) + "\n")
     elif step == "record":
+        PUBLISH_CALLS.append((job.run, step))
         Path(option(arguments, "--record")).write_text(json.dumps({"run_id": job.run}) + "\n")
     else:
+        PUBLISH_CALLS.append((job.run, step))
         publish_step(job, module, step, arguments, publish)
+    if (job.run, step) in AFTER_STEP:
+        AFTER_STEP.pop((job.run, step))()
 
 
 def maintain_step(job: Job, arguments: Sequence[str | Path]) -> None:
@@ -451,6 +462,7 @@ def maintain_step(job: Job, arguments: Sequence[str | Path]) -> None:
     require(job.layer == "gold", "only gold runs maintenance")
     require(option(arguments, "--protection") == "chain" and "--protected" not in [str(item) for item in arguments], arguments)
     require(option(arguments, "--run") == job.run and option(arguments, "--publish-dir") == str(job.publish_folder), arguments)
+    MAINTAIN_LEASES.append(lease_document("gold"))
     shared_write("maintenance", run=job.run, mode=option(arguments, "--mode"))
 
 
@@ -539,7 +551,10 @@ def commit(job: Job, publish: Path, namespace: str) -> None:
             shared_write("table", table=f"{namespace}.{name}", action=action)
             bucket_write(f"lakehouse/{namespace}/{name}/data/{job.run}.parquet")
     (CATALOG[0] / "tables.json").write_text(json.dumps(tables, sort_keys=True))
+    if job.run in BEFORE_ROW:
+        BEFORE_ROW.pop(job.run)()
     if not committed:
+        runs = model("publish_runs.json", [])
         (CATALOG[0] / "publish_runs.json").write_text(json.dumps([*runs, {"layer": job.layer, "run_id": job.run}]))
         shared_write("publish_runs", layer=job.layer, run=job.run)
         bucket_write(f"lakehouse/{namespace}/publish_runs/data/{job.run}.parquet")
@@ -635,7 +650,11 @@ class FakeS3:
 
     exceptions = SimpleNamespace()
 
-    def put_object(self, Bucket: str, Key: str, Body: bytes | str, IfNoneMatch: str = "") -> dict[str, Any]:
+    def put_object(self, Bucket: str, Key: str, Body: bytes | str, IfNoneMatch: str = "", **conditions: str) -> dict[str, Any]:
+        if Key.startswith(LEASE_PREFIX):
+            require(Bucket == BUCKET, Bucket)
+            return LOCKS[0].put_object(Key=Key, Body=Body, **({"IfNoneMatch": IfNoneMatch} if IfNoneMatch else {}), **conditions)
+        require(not conditions, f"only a lease object is written with a version condition: {Key}")
         if Key.startswith("metadata/dbt/"):
             require(Bucket == BUCKET and IfNoneMatch == "*" and len(Key.split("/")) == 5, f"a dbt copy is a write-once put of one layer run: {Key}")
             if Key in DBT_COPIES:
@@ -672,6 +691,9 @@ class FakeS3:
         return found
 
     def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        if Key.startswith(LEASE_PREFIX):
+            require(Bucket == BUCKET, Bucket)
+            return LOCKS[0].get_object(Key=Key)
         if Key in DBT_COPIES:
             return {"Body": io.BytesIO(DBT_COPIES[Key])}
         if Key in STATE:
@@ -744,6 +766,11 @@ class Case:
         STORED.clear()
         STATE.clear()
         DBT_COPIES.clear()
+        LOCKS[:] = [catalog_setup_stand_in.FakeS3()]
+        PUBLISH_CALLS.clear()
+        AFTER_STEP.clear()
+        BEFORE_ROW.clear()
+        MAINTAIN_LEASES.clear()
         reset_input_versions()
         CODE_RUN_EXPECTED[0] = CODE_RUN
         STAGED_VERSION[0] = "1"
@@ -1211,10 +1238,10 @@ def case_features_feast_phase_retry_runs_under_the_role_grants(case: Case) -> No
 
     real_put, real_get = FakeS3.put_object, FakeS3.get_object
 
-    def put(self: FakeS3, Bucket: str, Key: str, Body: Any, IfNoneMatch: str = "") -> dict[str, Any]:
+    def put(self: FakeS3, Bucket: str, Key: str, Body: Any, IfNoneMatch: str = "", **conditions: str) -> dict[str, Any]:
         if Key in records and not allowed("s3:PutObject", Key):
             raise self.ClientError("AccessDenied")
-        return real_put(self, Bucket, Key, Body, IfNoneMatch)
+        return real_put(self, Bucket, Key, Body, IfNoneMatch, **conditions)
 
     def get(self: FakeS3, Bucket: str, Key: str) -> dict[str, Any]:
         if Key in records and not allowed("s3:GetObject", Key):
@@ -1918,6 +1945,255 @@ def case_phase_not_in_layer(case: Case) -> None:
     require(case.phase("silver", "maintain") != 0 and case.phase("features", "maintain") != 0, case.err)
 
 
+GOLD_OTHER = "gold_5e6f7a8b"  # a second gold run of the same layer and namespace
+LEASE_WAIT = 0.6  # the bounded wait of the lease in the cases, in seconds
+HELD_FIELDS = {"layer": "gold", "token": "f" * 32}
+
+
+def lease_key(name: str) -> str:
+    return f"{LEASE_PREFIX}{name}.json"
+
+
+def lease_document(name: str) -> dict[str, Any] | None:
+    found = LOCKS[0].objects.get(lease_key(name))
+    return None if found is None else json.loads(found[0])
+
+
+def plant_lease(name: str, run: str, expires_at: float) -> None:
+    """A lease object as another run left it: held until ``expires_at`` (a past time is a crashed holder)."""
+    document = {**HELD_FIELDS, "run_id": run, "expires_at": expires_at, "expires_utc": datetime.fromtimestamp(expires_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    LOCKS[0].put_object(Key=lease_key(name), Body=json.dumps(document).encode())
+
+
+def short_lease_wait() -> Any:
+    return mock.patch.object(layer_run, "PUBLISH_LEASE_WAIT_SECONDS", LEASE_WAIT, create=True)
+
+
+def gold_up_to_publish(case: Case, label: str = "w", run: str = GOLD_RUN) -> None:
+    for phase in ("pin", "build", "validate", "export"):
+        require(case.phase("gold", phase, label=label, run=run) == 0, (run, phase, case.err))
+
+
+def steps_of(run: str) -> list[str]:
+    return [step for owner, step in PUBLISH_CALLS if owner == run]
+
+
+def case_lease_a_second_run_of_the_layer_waits_then_fails_by_name(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    until = time.time() + 3600
+    plant_lease("gold", GOLD_RUN, until)
+    started = time.monotonic()
+    with short_lease_wait():
+        code = case.phase("gold", "publish", label="b", run=GOLD_OTHER)
+    waited = time.monotonic() - started
+    require(code != 0 and "step publish" in case.err, case.err)
+    expiry = (lease_document("gold") or {}).get("expires_utc", "?")
+    require(GOLD_RUN in case.err and expiry in case.err, f"the failure names the holder and its expiry: {case.err}")
+    require(LEASE_WAIT <= waited < LEASE_WAIT + 10, f"the run waited the bounded time and no longer: {waited:.2f} s")
+    require(steps_of(GOLD_OTHER) == [], f"no publish step of the waiting run started: {PUBLISH_CALLS}")
+    require((lease_document("gold") or {}).get("run_id") == GOLD_RUN, "the holder's lease is untouched")
+
+
+def case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    deadline = time.time() + 1000
+    held: list[dict[str, Any] | None] = []
+    AFTER_STEP[(GOLD_RUN, "candidates")] = lambda: held.append(lease_document("gold"))
+    with mock.patch.dict(os.environ, launch_deadline(1000)), short_lease_wait():
+        require(case.phase("gold", "publish") == 0, case.err)
+    lease = held[0] or {}
+    margin = layer_run.STEP_GRACE_SECONDS + getattr(layer_run, "LEASE_STOP_MARGIN_SECONDS", 0)
+    require(lease.get("run_id") == GOLD_RUN and lease.get("layer") == "gold", f"the expired lease was taken over by this run: {lease}")
+    require(abs(float(lease.get("expires_at", 0)) - (deadline + margin)) < 3, f"the lease ends at the task deadline plus the stop margin: {lease}, {deadline}")
+    require(set(lease) >= {"run_id", "layer", "token", "expires_at", "expires_utc"}, lease)
+    takeover = [conditions for kind, key, conditions in LOCKS[0].calls if kind == "put" and key == lease_key("gold") and "IfMatch" in conditions]
+    require(len(takeover) >= 1, f"the takeover replaced the lease at the version read: {LOCKS[0].calls}")
+
+
+def case_lease_two_runs_that_read_one_expired_lease_one_wins(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "a", GOLD_RUN)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    both_read = threading.Barrier(2, timeout=10)
+    reads = [0]
+    original = LOCKS[0].get_object
+
+    def get_object(**kwargs: Any) -> dict[str, Any]:
+        found = original(**kwargs)
+        reads[0] += 1
+        if reads[0] <= 2:
+            both_read.wait()  # both runs hold the same expired version before either replaces it
+        return found
+
+    outcomes: dict[str, str] = {}
+
+    def take(label: str, run: str) -> None:
+        job = Job("gold", run, "real", case.work("gold", label) / "code", code_run=CODE_RUN)
+        try:
+            with layer_run.publish_lease(job, BUCKET, FakeS3()):
+                outcomes[run] = "won"
+                time.sleep(LEASE_WAIT * 3)
+        except StepError as error:
+            outcomes[run] = f"refused: {error}"
+
+    with short_lease_wait(), mock.patch.object(LOCKS[0], "get_object", get_object):
+        threads = [threading.Thread(target=take, args=item) for item in (("a", GOLD_RUN), ("b", GOLD_OTHER))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+    require(sorted(value == "won" for value in outcomes.values()) == [False, True], f"exactly one run holds the lease: {outcomes}")
+
+
+def case_lease_is_released_after_success_and_after_a_failing_step(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    require(case.phase("gold", "publish") == 0, case.err)
+    released = lease_document("gold") or {}
+    require(released.get("expires_at") == 0, f"a passing publish releases its lease: {released}")
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    DEFECTS.add("reconcile_fingerprint")
+    with short_lease_wait():
+        require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) != 0 and "fingerprint" in case.err, case.err)
+    require((lease_document("gold") or {}).get("expires_at") == 0, f"a failed step releases the lease: {lease_document('gold')}")
+    require(not any(run == GOLD_OTHER for run in (row["run_id"] for row in model("publish_runs.json", []))), "the failed run wrote no row")
+
+
+def case_lease_a_failed_release_hides_no_result(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+
+    def refuse_writes() -> None:
+        LOCKS[0].fail_put = True
+
+    AFTER_STEP[(GOLD_RUN, "commit")] = refuse_writes
+    require(case.phase("gold", "publish") == 0 and "publish acceptance passed" in case.out, case.err)
+    require("lease" in case.err and "not released" in case.err, f"the failed release is reported: {case.err}")
+    LOCKS[0].fail_put = False
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    DEFECTS.add("reconcile_fingerprint")
+    AFTER_STEP[(GOLD_OTHER, "reconcile")] = refuse_writes
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    case.err = ""
+    with short_lease_wait():
+        require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) != 0, case.err)
+    require("fingerprint" in case.err and "not released" in case.err, f"the step's own failure stays the result: {case.err}")
+
+
+def case_lease_keys_of_other_layers_and_namespaces_block_nothing(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    for name in ("silver", "features", "gold_e2e", "silver_e2e", "features_e2e"):
+        plant_lease(name, "silver_99999999", time.time() + 3600)
+    held: list[dict[str, Any] | None] = []
+    AFTER_STEP[(GOLD_RUN, "candidates")] = lambda: held.append(lease_document("gold"))
+    started = time.monotonic()
+    with short_lease_wait():
+        require(case.phase("gold", "publish") == 0, case.err)
+    require(time.monotonic() - started < LEASE_WAIT, "the gold run did not wait for another key")
+    require(bool(held) and (held[0] or {}).get("run_id") == GOLD_RUN, f"the gold run held the gold key: {held}")
+    require(all((lease_document(name) or {}).get("run_id") == "silver_99999999" for name in ("silver", "gold_e2e")), "other keys are untouched")
+
+
+def case_lease_lost_between_steps_stops_before_the_commit(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+
+    def replace_token() -> None:
+        stored = lease_document("gold") or {}
+        LOCKS[0].put_object(Key=lease_key("gold"), Body=json.dumps({**stored, "token": "0" * 32, "run_id": GOLD_OTHER}).encode())
+
+    AFTER_STEP[(GOLD_RUN, "backup")] = replace_token
+    require(case.phase("gold", "publish") != 0, case.err)
+    require("lease" in case.err and GOLD_OTHER in case.err, f"the run names the lost lease and its new holder: {case.err}")
+    require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup"], f"the run stopped before the commit step: {PUBLISH_CALLS}")
+    require(not any(row["run_id"] == GOLD_RUN for row in model("publish_runs.json", [])), "no row was written")
+    require((lease_document("gold") or {}).get("token") == "0" * 32, "a run that lost the lease does not release the new holder's lease")
+
+
+def case_lease_gold_maintenance_takes_the_gold_lease(case: Case) -> None:
+    require(case.chain("silver") == [0] * 7, case.err)
+    codes = [case.phase("gold", phase) for phase in layer_run.PHASES["gold"][:-1]]
+    require(codes == [0] * 6, (codes, case.err))
+    plant_lease("gold", GOLD_OTHER, time.time() + 3600)
+    with short_lease_wait():
+        require(case.phase("gold", "maintain") != 0 and GOLD_OTHER in case.err, case.err)
+    require("maintenance" not in kinds(), "maintenance did not run beside a held gold lease")
+    plant_lease("gold", GOLD_OTHER, time.time() - 1)
+    require(case.phase("gold", "maintain") == 0, case.err)
+    require(kinds().count("maintenance") == 1, kinds())
+    seen = MAINTAIN_LEASES
+    require(bool(seen) and (seen[0] or {}).get("run_id") == GOLD_RUN, f"maintenance ran under this run's gold lease: {seen}")
+    require((lease_document("gold") or {}).get("expires_at") == 0, "maintenance released the lease")
+
+
+def case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit(case: Case) -> None:
+    """Review round 4, R1: run A has passed its final checks and pauses before its row; run B of the same layer must not publish in that window."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "a", GOLD_RUN)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    inside: list[int] = []
+
+    def second_run() -> None:
+        with short_lease_wait():
+            inside.append(case.phase("gold", "publish", label="b", run=GOLD_OTHER))
+
+    BEFORE_ROW[GOLD_RUN] = second_run
+    require(case.phase("gold", "publish", label="a", run=GOLD_RUN) == 0, case.err)
+    require(bool(inside) and inside[0] != 0 and GOLD_RUN in case.err, f"run B was refused while A held the lease: {inside}, {case.err}")
+    require(steps_of(GOLD_OTHER) == [], f"run B started no publish step inside A's commit: {PUBLISH_CALLS}")
+    require(case.phase("gold", "publish", label="b", run=GOLD_OTHER) == 0, case.err)
+    gold_rows = [row["run_id"] for row in model("publish_runs.json", []) if row["layer"] == "gold"]
+    require(gold_rows == [GOLD_RUN, GOLD_OTHER], f"the ledger names the runs in commit order: {gold_rows}")
+
+
+HOLDER_SCRIPT = """
+import os, signal, sys, time
+from pathlib import Path
+from scripts.lakehouse import layer_run
+with layer_run.local_lease(Path(sys.argv[1]), sys.argv[2], sys.argv[3], wait=5.0):
+    time.sleep(float(sys.argv[4]))
+    os.kill(os.getpid(), signal.SIGKILL)
+"""
+HOLD_SECONDS = 6.0  # how long the holder process keeps the lock before it is killed with the lock still taken
+
+
+def case_lease_local_warehouse_lock_holds_until_its_process_dies(case: Case) -> None:
+    warehouse = case.root / "local_warehouse"
+    warehouse.mkdir()
+    fixture = ["--mode", "publish_fixture", "--local-warehouse", str(warehouse)]
+    require(case.chain("silver", extra=fixture) == [0] * 7, case.err)
+    for phase in ("pin", "build", "validate", "export"):
+        require(case.phase("gold", phase, extra=fixture) == 0, (phase, case.err))
+    repository = Path(__file__).resolve().parents[2]
+    ended: list[Any] = []
+    arguments = ["-c", HOLDER_SCRIPT, str(warehouse), "gold_e2e", GOLD_OTHER, str(HOLD_SECONDS)]
+    holder = threading.Thread(target=lambda: ended.append(run_command(sys.executable, arguments, cwd=repository, timeout=60)))
+    holder.start()
+    lock_file = warehouse / layer_run.LOCAL_LEASE_FILE.format(name="gold_e2e")
+    try:
+        until = time.monotonic() + 30
+        while time.monotonic() < until and not (lock_file.is_file() and lock_file.read_text() == GOLD_OTHER):
+            time.sleep(0.05)
+        require(lock_file.is_file() and lock_file.read_text() == GOLD_OTHER, "the holder process took the lock")
+        with layer_run.local_lease(case.root / "other_warehouse", "gold_e2e", GOLD_RUN, wait=0):
+            pass  # another warehouse's lock of the same target is taken at once
+        with short_lease_wait():
+            require(case.phase("gold", "publish", extra=fixture) != 0 and GOLD_OTHER in case.err, case.err)
+        require(steps_of(GOLD_RUN) == [], f"no publish step ran beside the holder: {PUBLISH_CALLS}")
+    finally:
+        holder.join(60)
+    require(bool(ended) and ended[0].returncode == -9, f"the holder was killed with its lock taken: {ended}")
+    require(lock_file.read_text() == GOLD_OTHER, "the killed holder left its name in the file")
+    with short_lease_wait():
+        require(case.phase("gold", "publish", extra=fixture) == 0, f"the killed holder's lock was freed by the kernel: {case.err}")
+    require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup", "commit"], PUBLISH_CALLS)
+
+
 CASES: dict[str, Callable[[Case], None]] = {
     "silver chain publishes once, uploads under its run prefix": case_silver_chain,
     "gold and features chains follow silver, features uploads its evidence": case_gold_and_features_chain,
@@ -2047,6 +2323,18 @@ CASES: dict[str, Callable[[Case], None]] = {
     "reload: a refused reload fails the phase": case_a_refused_reload_fails_the_phase,
     "reload: a dry run loads nothing": case_a_dry_reload_loads_nothing,
     "reload: only the features task takes a reload launch": case_a_reload_launch_names_the_features_task_only,
+    "publish lease: a second run of the layer waits, then fails naming the holder": case_lease_a_second_run_of_the_layer_waits_then_fails_by_name,
+    "publish lease: an expired lease is taken over and ends at the task deadline plus the stop margin": (
+        case_lease_of_a_crashed_run_is_taken_over_and_ends_at_the_task_deadline
+    ),
+    "publish lease: of two runs that read one expired lease, exactly one wins": case_lease_two_runs_that_read_one_expired_lease_one_wins,
+    "publish lease: released after a passing publish and after a failing step": case_lease_is_released_after_success_and_after_a_failing_step,
+    "publish lease: a failed release hides no result": case_lease_a_failed_release_hides_no_result,
+    "publish lease: other layers and E2E namespaces have their own keys": case_lease_keys_of_other_layers_and_namespaces_block_nothing,
+    "publish lease: a lease lost between steps stops the run before the commit": case_lease_lost_between_steps_stops_before_the_commit,
+    "publish lease: gold maintenance takes the gold lease": case_lease_gold_maintenance_takes_the_gold_lease,
+    "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
+    "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
 }
 
 

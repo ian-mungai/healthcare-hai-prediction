@@ -40,6 +40,12 @@ and ``feast`` run only for a run that passed them. Any failed check exits 1 and 
 commit is already done and a Feast failure must not lose its evidence. ``feast`` then adds the records of its own two steps. ``upload`` also copies the run's
 dbt files once to ``metadata/dbt/<layer>/<run>/`` for the catalog (best effort).
 
+One publish of a target runs at a time. ``publish`` holds the target's lease from before the candidates step until after the record step, and ``maintain``
+holds the gold lease while it runs (``publish_lease``). The target is the namespace that the layer's contract gives the run's mode, so an E2E namespace never
+blocks the real one. A task with an S3 client keeps the lease in the object ``lakehouse/publish_locks/<namespace>.json`` of its bucket, which expires at the
+task deadline plus the time the driver needs to stop the phase. A local warehouse holds an exclusive file lock in the warehouse folder instead. A held lease is
+waited for a bounded time, then the phase fails naming the holder's run and expiry. Before each step the run checks that it still holds the lease.
+
 ``maintain`` is the last gold phase, on every gold run: Iceberg snapshot expiry and orphan-file removal on gold (``scripts.lakehouse.gold_maintenance``)
 under the chain rule, so it reads no reader record. It keeps the newest ``retain_sets`` committed sets, branch and tag heads, snapshots newer than the
 cutoff and orphans younger than a day.
@@ -74,7 +80,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -86,7 +92,7 @@ from orchestration.training_contract import CODE_RUN
 from scripts import phase_failure, resource_peaks
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
-from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, pins, provenance, task_capacity, version_listing
+from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, pins, provenance, task_capacity, version_listing
 from scripts.lakehouse.gold_publish_record import RUN_ID, SHA256, PublishError, accept_consumer
 from scripts.process import TimeoutExpired, run_command
 
@@ -107,6 +113,15 @@ LINEAGE_PHASES = (
 )  # the phases that send lineage events: a START after the pin, the per-table events after the upload and a FAIL after either failed
 STEP_SECONDS = 4 * 3600
 STEP_GRACE_SECONDS = 60  # the process runner stops a module this long after the timer of run_module should have
+LEASE_PREFIX = "lakehouse/publish_locks"  # one publish lease object per publish target: <prefix>/<namespace>.json in the run's bucket
+PUBLISH_LEASE_WAIT_SECONDS = 1800.0  # the longest a publish or maintain phase waits for a held lease of its target, never past its task deadline
+LEASE_POLL_SECONDS = 5.0  # how often a waiting run reads a held lease again
+# Past the task deadline (plus STEP_GRACE_SECONDS for the process runner's backstop), the driver stops every process of the phase. The listing of those
+# processes takes at most 10 s (descendants), and a request that a stopped child had already sent can still be applied by the service while the client
+# waits for its reply, which botocore gives up after 60 s (its default read timeout). 120 s holds both with 50 s to spare, so a lease that has expired
+# belongs to a run that writes nothing more.
+LEASE_STOP_MARGIN_SECONDS = 120.0
+LOCAL_LEASE_FILE = ".publish_lock_{name}"  # in a local warehouse: the file whose exclusive flock is the lease of one publish target
 BUCKET_FILE = Path("/workspace/infra/deployment.auto.tfvars.json")  # the path gold_publish.build_store reads for the backup bucket
 UPLOAD_PREFIX = "lakehouse/layer_runs"
 JOBS_FILE = Path(__file__).resolve().parents[2] / "config/orchestration/ecs_broker_jobs.json"  # the deadline of each job
@@ -913,6 +928,110 @@ def accept_commit(job: Job) -> None:
         raise StepError("publish acceptance failed: " + "; ".join(problems))
 
 
+def lease_name(job: Job) -> str:
+    """The publish target of the run, which names its lease: the namespace that the layer's contract gives the run's mode (an E2E namespace has its own)."""
+    return str(publish_contract(job).namespaces[job.mode])
+
+
+@contextmanager
+def local_lease(warehouse: Path, name: str, run: str, *, wait: float) -> Iterator[None]:
+    """Hold the lease of one publish target of a local warehouse: an exclusive ``flock`` of one file in the warehouse folder. The kernel ends it when the
+    process ends, so it needs no expiry. A held lock is waited for at most ``wait`` seconds; the failure names the run that the holder wrote into the file."""
+    import fcntl
+
+    warehouse.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + wait
+    with (warehouse / LOCAL_LEASE_FILE.format(name=name)).open("a+") as handle:
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    handle.seek(0)
+                    holder = handle.read().strip()[:80] or "unknown"
+                    raise StepError(
+                        f"the {name} publish lock of the local warehouse is held by run {holder}; this run waited {wait:g} s and starts no publish step"
+                    ) from None
+                time.sleep(min(LEASE_POLL_SECONDS, max(end - time.monotonic(), 0.01)))
+        try:
+            handle.seek(0)
+            handle.truncate()
+            handle.write(run)
+            handle.flush()
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def holder_text(document: dict[str, Any] | None) -> str:
+    if document is None:
+        return "no lease object"
+    return f"run {document.get('run_id', 'unknown')} until {document.get('expires_utc', 'an unknown time')}"
+
+
+@contextmanager
+def publish_lease(job: Job, bucket: str, client: Any) -> Iterator[Callable[[str], None]]:
+    """Hold the single-writer lease of the run's publish target for the whole block, and yield the check that the run still holds it.
+
+    With an S3 client the lease is the object ``lakehouse/publish_locks/<namespace>.json`` in the run's bucket (``object_lease``). It expires at the task's
+    absolute deadline plus ``STEP_GRACE_SECONDS`` and ``LEASE_STOP_MARGIN_SECONDS``: the driver has stopped every process of the phase by then, so an expired
+    holder writes nothing more and is taken over at the exact version read. A local warehouse uses ``local_lease``. A publish fixture on a remote catalog has
+    no S3 client and takes no lease. A held lease is waited for at most ``PUBLISH_LEASE_WAIT_SECONDS`` and never past the task deadline; the failure names the
+    holder's run and its expiry. The lease is released when the block ends, passed or failed. A release that fails is reported on standard error and leaves
+    the block's own result: the lease then ends at its expiry."""
+    name = lease_name(job)
+    left = task_seconds_left(job)
+    if left <= 0:
+        raise StepError("the task deadline has passed")
+    wait = min(PUBLISH_LEASE_WAIT_SECONDS, left)
+    if job.local is not None:
+        with local_lease(job.local, name, job.run, wait=wait):
+            yield lambda before: None
+        return
+    if client is None:
+        yield lambda before: None
+        return
+    from scripts.lakehouse.catalog_setup_state import MAX_TAKEOVERS, CatalogState, Deadline, StateError
+
+    store = CatalogState(lambda service, seconds: client, bucket, deadline=Deadline.after(left))
+    expires = time.time() + left + STEP_GRACE_SECONDS + LEASE_STOP_MARGIN_SECONDS
+    try:
+        held = object_lease.acquire(
+            store,
+            f"{LEASE_PREFIX}/{name}.json",
+            {"run_id": job.run, "layer": job.layer, "namespace": name},
+            expiry=lambda: expires,
+            wait=wait,
+            clock=time.time,
+            sleep=time.sleep,
+            poll=LEASE_POLL_SECONDS,
+            max_takeovers=MAX_TAKEOVERS,
+        )
+    except object_lease.LeaseBusy as busy:
+        raise StepError(f"the {name} publish lease is held by {holder_text(busy.holder)}; this run waited {wait:g} s and starts no publish step") from None
+    except StateError as error:
+        raise StepError(f"the {name} publish lease could not be taken: {error}") from None
+
+    def check(before: str) -> None:
+        try:
+            mine, found = object_lease.holds(store, held)
+        except StateError as error:
+            raise StepError(f"the {name} publish lease could not be read before {before}: {error}") from None
+        if not mine:
+            raise StepError(f"this run no longer holds the {name} publish lease (now {holder_text(found)}); it stops before {before}")
+
+    try:
+        yield check
+    finally:
+        try:
+            released = object_lease.release(store, held, window=store.own_window())
+        except StateError:
+            released = False
+        if not released:
+            sys.stderr.write(f"layer_run: the {name} publish lease was not released; it ends by itself at {held.document['expires_utc']}\n")
+
+
 def run_publish(job: Job, arguments: Sequence[str | Path]) -> None:
     if job.layer == "silver":
         run_module(job, "scripts.lakehouse.silver_publish", arguments)
@@ -933,25 +1052,39 @@ def publish(job: Job, bucket: str, client: Any = None) -> None:
         check_input_versions(job, bucket, client)
         check_input_objects(job, bucket, client)
     pin_flags: list[str | Path] = ["--base-pin", job.folder / job.pin_name] if job.model_set else []
-    for step in ("candidates", "reconcile", "backup", "commit"):
-        step_flags = pin_flags if step in ("candidates", "commit") else []
-        run_publish(
-            job,
-            [step, *common, "--sealed-sha256", sha, "--accepted-result-sha256", accepted, "--publish-dir", job.publish_folder, *step_flags, *job.local_flags],
-        )
-        if step == "reconcile":
-            accept_reconcile(job)
-        if step == "backup" and client is not None:
-            check_stored_backup(job, bucket, client)
-        if step == "commit":
-            accept_commit(job)
-            layer_metrics.publish_folder(job.publish_folder)
-            if client is not None:
-                check_stored_committed_snapshot(job, bucket, client)
-    if job.layer in RECORD_FILE:
-        run_publish(
-            job, ["record", *common, "--publish-dir", job.publish_folder, "--record", job.folder / RECORD_FILE[job.layer], *pin_flags, *job.local_flags]
-        )
+    with publish_lease(job, bucket, client) as still_held:
+        for step in ("candidates", "reconcile", "backup", "commit"):
+            still_held(f"the {step} step")
+            step_flags = pin_flags if step in ("candidates", "commit") else []
+            run_publish(
+                job,
+                [
+                    step,
+                    *common,
+                    "--sealed-sha256",
+                    sha,
+                    "--accepted-result-sha256",
+                    accepted,
+                    "--publish-dir",
+                    job.publish_folder,
+                    *step_flags,
+                    *job.local_flags,
+                ],
+            )
+            if step == "reconcile":
+                accept_reconcile(job)
+            if step == "backup" and client is not None:
+                check_stored_backup(job, bucket, client)
+            if step == "commit":
+                accept_commit(job)
+                layer_metrics.publish_folder(job.publish_folder)
+                if client is not None:
+                    check_stored_committed_snapshot(job, bucket, client)
+        if job.layer in RECORD_FILE:
+            still_held("the record step")
+            run_publish(
+                job, ["record", *common, "--publish-dir", job.publish_folder, "--record", job.folder / RECORD_FILE[job.layer], *pin_flags, *job.local_flags]
+            )
     sys.stdout.write(f"publish acceptance passed for {job.layer} run {job.run}\n")
 
 
@@ -1092,11 +1225,14 @@ def put_once(client: Any, bucket: str, key: str, body: bytes, name: str) -> bool
     return True
 
 
-def maintain(job: Job) -> None:
-    """Gold only, after the upload: expire and remove orphans under the chain rule, bound to this gold run."""
+def maintain(job: Job, bucket: str = "", client: Any = None) -> None:
+    """Gold only, after the upload: expire and remove orphans under the chain rule, bound to this gold run, under the gold publish lease, so no gold publish
+    runs beside it."""
     accepted_publish(job)
     arguments: list[str | Path] = ["--run", job.run, "--mode", job.mode, "--protection", "chain", "--publish-dir", job.publish_folder, *job.local_flags]
-    run_module(job, "scripts.lakehouse.gold_maintenance", arguments)
+    with publish_lease(job, bucket, client) as still_held:
+        still_held("maintenance")
+        run_module(job, "scripts.lakehouse.gold_maintenance", arguments)
 
 
 def feast(job: Job, bucket: str, client: Any) -> None:
@@ -1433,8 +1569,10 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
         feast(job, args.bucket, s3_client())
     elif phase == "publish":
         publish(job, args.bucket, s3_client() if job.mode == "real" and job.local is None else None)
+    elif phase == "maintain":
+        maintain(job, args.bucket, s3_client() if job.mode == "real" and job.local is None else None)
     else:
-        {"build": build, "validate": validate, "verify": verify, "export": export, "maintain": maintain}[phase](job)
+        {"build": build, "validate": validate, "verify": verify, "export": export}[phase](job)
 
 
 def startup(job: Job, phase: str, derived: bool = True) -> None:
@@ -1532,7 +1670,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if dry:
             mark_dry(job)
             job = replace(job, dry_run=True)
-        if args.phase in ("publish", "upload", "feast") and not args.bucket and args.mode == "real" and not dry:
+        if args.phase in ("publish", "upload", "feast", "maintain") and not args.bucket and args.mode == "real" and not dry:
             raise StepError("DATA_BUCKET_NAME (or --bucket) is not set")
         if not args.code_run_id or not re.fullmatch(CODE_RUN, args.code_run_id):
             raise StepError(
