@@ -132,6 +132,46 @@ def test_the_eight_units_capture_through_the_soda3_export_and_store_the_file_bro
     check(mode.verify_records(storage(world.bucket), ROOT) == [], "the evidence check passes")
 
 
+def display_rows(source: str) -> tuple[list[str], list[list[str]], list[list[str]]]:
+    """The recorded header and two synthetic rows of SOURCE, as the old rows.csv wrote them and as the SODA3 export.csv writes them (project rule 25):
+    thousands separators, a comma inside a text field and an empty field."""
+    header = json.loads(HEADERS.read_text(encoding="utf-8"))["headers"][source]
+    old = [[str(position) for position in range(len(header))] for _ in range(2)]
+    old[0][0], old[1][-1] = "1463", ""
+    new = [list(row) for row in old]
+    new[0][0], new[1][0] = "1,463", "12, MAIN ST"
+    old[1][0] = "12, MAIN ST"
+    return header, old, new
+
+
+def csv_text(header: list[str], rows: list[list[str]], quoted: bool) -> bytes:
+    """A CSV body: every field quoted as the SODA3 export writes it, or quoted only where a field needs it, as the old rows.csv did."""
+
+    def field(value: str) -> str:
+        return '"' + value.replace('"', '""') + '"' if quoted or "," in value else value
+
+    return "".join(",".join(field(value) for value in line) + "\n" for line in [header, *rows]).encode()
+
+
+@pytest.mark.parametrize("source", ["PLACES", "HHS"])
+def test_bronze_reads_the_quoted_export_with_the_columns_of_the_old_rows_csv(tmp_path: Path, source: str) -> None:
+    table = bronze_table(BRONZE_TABLE[source])
+    header, old_rows, new_rows = display_rows(source)
+    read = {}
+    for name, rows, quoted in (("old", old_rows, False), ("new", new_rows, True)):
+        path, lines = tmp_path / f"{name}.csv", tmp_path / f"{name}.jsonl"
+        path.write_bytes(csv_text(header, rows, quoted))
+        found = bronze.read_csv(path, lines, table["encodings"], table)
+        read[name] = (
+            found["headers"],
+            bronze.column_names(found["headers"]),
+            found["rows"],
+            [json.loads(line)["v"] for line in lines.read_text().splitlines()],
+        )
+    check(read["new"][:3] == read["old"][:3] == (header, bronze.column_names(header), 2), f"{source}: the same header, bronze columns and row count")
+    check(read["new"][3] == new_rows and read["old"][3] == old_rows, f"{source}: bronze keeps each published text without its quotes: {read['new'][3][0][:3]}")
+
+
 def test_the_storage_command_stores_a_soda3_capture_that_it_checks_against_the_default_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``s3_store`` passes the default registry, as its command line does. The capture names a frozen queue route, which the approved queue resolves."""
     receipt = SocrataWorld(tmp_path).local_receipt("swc5-untb", monkeypatch)
