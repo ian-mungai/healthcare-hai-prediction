@@ -12,9 +12,27 @@
 with
 
 staged as (
-    -- Each weekly number typed once (grouped_number), so the checks below reuse it.
+    -- Each weekly number typed once (grouped_number), so the checks below reuse it. The columns are named, not selected with *, so the bronze
+    -- consumer analysis still finds the column list this model reads.
     select
-        *,
+        _member_sha256,
+        _row_number,
+        hospital_pk,
+        collection_week,
+        state,
+        ccn,
+        hospital_name,
+        address,
+        city,
+        zip,
+        hospital_subtype,
+        fips_code,
+        is_metro_micro,
+        is_corrected,
+        hhs_ids,
+        {%- for column in hhs_numeric_columns() %}
+        {{ column }},
+        {%- endfor %}
         {%- for column in hhs_numeric_columns() %}
         {{ grouped_number(column) }} as {{ column }}_number{% if not loop.last %},{% endif %}
         {%- endfor %}
