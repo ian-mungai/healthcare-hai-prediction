@@ -170,9 +170,11 @@ def test_every_version_map_at_the_last_commit_is_still_listed_unchanged(tmp_path
     check(not changed, "Accepted fingerprint maps changed or were dropped: " + ", ".join(changed))
 
 
-# A fixed historical relist: commit 42c96e7 appended one version per collector entry module to the lists of its parent, by hand, before the generator was
-# committed. The case rebuilds that commit from its own tree, so a later relist of the current lists never changes what the case compares.
-SNAPSHOT = "42c96e7aca40841c827f23ce5ff006f3920a21ed"
+# A fixed historical relist: commit 5bd59a9 appended one version per collector entry module to the lists of its parent, by hand, before the generator was
+# committed. The case rebuilds that commit from its own tree, so a later relist of the current lists never changes what the case compares. The commit must
+# be an ancestor of the tested commit, or a clone of the tested history has no such object: 42c96e7, the same change before the round 8 rebase, is on no
+# pushed branch, so hosted CI could not read it.
+SNAPSHOT = "5bd59a91d0d46f7b0095afc5381d14e65691f5e8"
 
 
 def unpack(revision: str, folder: str, into: Path) -> None:
@@ -185,8 +187,8 @@ def unpack(revision: str, folder: str, into: Path) -> None:
 
 
 def test_the_relist_generator_rebuilds_the_committed_lists_and_a_rerun_changes_nothing(tmp_path: Path) -> None:
-    """The committed generator (scripts/acquisition/relist_code_versions.py) covers every committed list. Over the code of commit 42c96e7 and the lists of
-    its parent, it writes each list of 42c96e7 byte for byte, and a second run and a check run change nothing."""
+    """The committed generator (scripts/acquisition/relist_code_versions.py) covers every committed list. Over the code of commit SNAPSHOT and the lists of
+    its parent, it writes each list of SNAPSHOT byte for byte, and a second run and a check run change nothing."""
     from scripts.acquisition import relist_code_versions as generator
 
     present = {path.name.removesuffix("_code_versions.json") for path in VERSIONS.glob("*_code_versions.json")}
