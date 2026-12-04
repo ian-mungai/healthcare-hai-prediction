@@ -27,6 +27,9 @@ from scripts.ingestion import registry, scope
 
 ROOT = registry.ROOT
 LINKED_FOLDERS = ("baseline_run", "bootstrap_seed")
+# The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock): copied as real
+# files, so the code binding (I6) finds them inside the tree.
+NAMED_FILES = ("config/acquisition/baseline_run/queue.json", "config/acquisition/baseline_run/queue.lock.json")
 COPIED = ("scripts", "config/ingestion", "config/lakehouse", "config/acquisition")
 # What the dbt parse of a tree reads: its dbt project and the locked package archive, which may not be reached through a link.
 PARSE_FOLDERS = ("dbt", "data/analytics/dbt/package_archive")
@@ -56,7 +59,7 @@ class Mutation:
 
 
 def copy_tree(destination: Path) -> Path:
-    """The inputs the check reads as real files, except the two large folders no code closure names, which are linked file by file."""
+    """The inputs the check reads as real files, except the two large folders, which are linked file by file apart from the few files a closure names."""
     for folder in COPIED:
         shutil.copytree(ROOT / folder, destination / folder, ignore=shutil.ignore_patterns("__pycache__", *LINKED_FOLDERS))
     for folder in PARSE_FOLDERS:
@@ -66,7 +69,10 @@ def copy_tree(destination: Path) -> Path:
             if source.is_file():
                 target = destination / source.relative_to(ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                os.symlink(source, target)
+                if source.relative_to(ROOT).as_posix() in NAMED_FILES:
+                    shutil.copyfile(source, target)
+                else:
+                    os.symlink(source, target)
     return destination
 
 
