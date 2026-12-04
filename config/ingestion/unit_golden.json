@@ -1,10 +1,10 @@
 {
   "counts": {
-    "file": 666,
+    "file": 665,
     "manual": 94,
     "plan_mode": 1290,
-    "receipt_bearing": 1867,
-    "units": 2050
+    "receipt_bearing": 1866,
+    "units": 2049
   },
   "kind": "unit_golden",
   "schema_version": 1,
@@ -9806,12 +9806,6 @@
       "kind": "unit_key",
       "receipt": true,
       "unit": "d008588a875d6e6b499d2134ff0495223777ba0141a8b067f112c785b6ca96ce"
-    },
-    {
-      "class": "file",
-      "kind": "unit_key",
-      "receipt": true,
-      "unit": "d00a57fa6b9822dac368ed757824aba330f7a0b840d82b6dbed8ad127023bfd9"
     },
     {
       "class": "plan_mode",

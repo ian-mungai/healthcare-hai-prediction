@@ -1,17 +1,17 @@
 {
  "budgets": {
-  "acquisition_units": 2050,
+  "acquisition_units": 2049,
   "bls_calls": 260,
   "bls_minimum_windows": 1,
   "bls_rolling_24h_limit": 450,
   "byte_cap": 137438953472,
-  "max_primary_attempts": 4100,
-  "pages_recorded": 2050,
-  "recorded_bytes": 25134141128,
+  "max_primary_attempts": 4098,
+  "pages_recorded": 2049,
+  "recorded_bytes": 25134140702,
   "units_by_route": {
    "manual_browser_download": 94,
    "publisher_api": 1297,
-   "publisher_url": 659
+   "publisher_url": 658
   }
  },
  "derived_from": {
@@ -64,6 +64,28 @@
    "data/redownload_checks/20261111_run3_scope_v2/exclusions.json": "1d2ac92554cd59edd3e6c3f5a666b110764d9eb972363510f29c252288f28368"
   },
   "path": "data/redownload_checks/20261111_run3_scope_v2/queue.json",
+  "retired_units": {
+   "rule": "retire each named unit from the fresh-capture queue with its recorded reason; its stored copy stays the latest (rule 26 (owner Dec 4 2026))",
+   "units": [
+    {
+     "index": 298,
+     "reason": "Since Dec 3 2026 the Census web firewall answers the ACS 2020 prototype README.txt with a 247-byte HTML 'Request Rejected' page (reproduced from the Mac on Dec 4 2026) while its sibling ACS2020_Table_Shells.csv still downloads; the stored Sep 24 2026 copy stays the latest and no dbt model reads the 2020 prototype folder.",
+     "unit": {
+      "bytes": 426,
+      "disposition": "direct_download",
+      "flags": [],
+      "mode": "file",
+      "pages": 1,
+      "receipt": "data/historical_acquisition/acs_history/jobs/ACS_history_2596685d18d55709/captures/ACS/ACS__20260924T174922Z__9b86e6e61dd14780b970e560a0671e93/receipt.json",
+      "receipt_sha256": "e748277a21024376e8c35785cb702a9eee59a5f26475829c241f91837f898e9c",
+      "route": "publisher_url",
+      "snapshot_id": "ACS__20260924T174922Z__9b86e6e61dd14780b970e560a0671e93",
+      "source_id": "ACS",
+      "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2020/prototype/README.txt"
+     }
+    }
+   ]
+  },
   "rule": "keep disposition in api, direct_download, approved_manual; drop mode reference_download (owner, Nov 12 2026: the documents are not seeded or captured)",
   "sha256": "c1b0e0032d9417fd9e008b07dfa701169fc9063702dc95792a7009373344fd42",
   "socrata_soda3_export": {
@@ -85,9 +107,9 @@
  "dispositions": {
   "api": 1297,
   "approved_manual": 94,
-  "direct_download": 659
+  "direct_download": 658
  },
- "entries": 2050,
+ "entries": 2049,
  "execution_status": "frozen_offline_no_requests_made",
  "kind": "bootstrap_capture_queue",
  "loaded_files_no_unit_covers": [
@@ -4016,19 +4038,6 @@
    "snapshot_id": "ACS__20260924T174918Z__cf6864b8693d4d4b83ac23603836e3e5",
    "source_id": "ACS",
    "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2020/prototype/Geos20205YR.csv"
-  },
-  {
-   "bytes": 426,
-   "disposition": "direct_download",
-   "flags": [],
-   "mode": "file",
-   "pages": 1,
-   "receipt": "data/historical_acquisition/acs_history/jobs/ACS_history_2596685d18d55709/captures/ACS/ACS__20260924T174922Z__9b86e6e61dd14780b970e560a0671e93/receipt.json",
-   "receipt_sha256": "e748277a21024376e8c35785cb702a9eee59a5f26475829c241f91837f898e9c",
-   "route": "publisher_url",
-   "snapshot_id": "ACS__20260924T174922Z__9b86e6e61dd14780b970e560a0671e93",
-   "source_id": "ACS",
-   "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2020/prototype/README.txt"
   },
   {
    "bytes": 4701944,

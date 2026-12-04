@@ -29,6 +29,9 @@ MINI = {"subject": {"S1701": [2012, 2013]}, "profile": {"DP03": [2012]}}
 # SHA-256 of the JSON list of the eight snapshot IDs that ``move_socrata_export`` moved off Socrata's retired export route, sorted. It is pinned here apart
 # from the queue's own record of the move, so a rollback of one moved address that also edits that record still fails the guard below.
 SODA3_MOVED_SHA256 = "77d81a6618efe0cfb2315f23f5f050cf4b38ce7276e715ec40f447d353ef4ff6"
+# SHA-256 of the JSON list of the snapshot IDs that ``retire_queue_units`` took out of the queue, sorted: the ACS 2020 prototype README (project standard
+# rule 26). Pinned apart from the queue's own record for the same reason.
+RETIRED_SHA256 = "a75cb97dd5234d50865191c11ea3c838a217b26c168c7362777fb3fd9cd6426c"
 
 
 def units_digest(units: list[dict]) -> str:
@@ -60,7 +63,7 @@ def expected_unit(batch: dict) -> dict:
 def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after_the_acs_file_units() -> None:
     queue = tracked()
     units = [u for u in queue["queue"] if u["mode"] != "ahrq_compendium"]
-    check(len(queue["queue"]) == 2050 and queue["entries"] == 2050 and len(units) == 2040, f"{len(queue['queue'])} units")
+    check(len(queue["queue"]) == 2049 and queue["entries"] == 2049 and len(units) == 2039, f"{len(queue['queue'])} units")
     check(not [u for u in units if u["source_id"] == "ACS" and u["disposition"] == "approved_manual"], "a manual ACS unit is left")
     api = [i for i, u in enumerate(units) if u["mode"] == "census_acs_tables"]
     check(len(api) == 173 and api == list(range(api[0], api[0] + 173)), "the 173 units are not one block")
@@ -70,9 +73,9 @@ def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after
     manual = Counter(u["mode"] for u in queue["queue"] if u["disposition"] == "approved_manual")
     check(manual == {"hud_xlsx": 44, "wonder_export": 6, "ahrq_compendium": 10, "hospital_archive": 34}, f"the manual set is {dict(manual)}")
     budgets = queue["budgets"]
-    check(budgets["acquisition_units"] == 2050 and budgets["max_primary_attempts"] == 4100 and budgets["pages_recorded"] == 2050, f"budgets: {budgets}")
-    check(budgets["units_by_route"] == {"manual_browser_download": 94, "publisher_api": 1297, "publisher_url": 659}, f"routes: {budgets['units_by_route']}")
-    check(queue["dispositions"] == {"api": 1297, "approved_manual": 94, "direct_download": 659}, f"dispositions: {queue['dispositions']}")
+    check(budgets["acquisition_units"] == 2049 and budgets["max_primary_attempts"] == 4098 and budgets["pages_recorded"] == 2049, f"budgets: {budgets}")
+    check(budgets["units_by_route"] == {"manual_browser_download": 94, "publisher_api": 1297, "publisher_url": 658}, f"routes: {budgets['units_by_route']}")
+    check(queue["dispositions"] == {"api": 1297, "approved_manual": 94, "direct_download": 658}, f"dispositions: {queue['dispositions']}")
     check(check_run.queue_problems(ROOT) == [], f"queue problems: {check_run.queue_problems(ROOT)}")
 
 
@@ -89,12 +92,26 @@ def before_the_move(unit: dict, soda3_moved: frozenset[str] = frozenset()) -> di
     return unit | {"disposition": "direct_download", "route": "publisher_url", "mode": "file", "bytes": size}
 
 
+def with_retired_units(queue: dict) -> list[dict]:
+    """The queue's units with each unit that ``retire_queue_units`` took out back at its recorded place (project standard rule 26)."""
+    retired = queue["derived_from"].get("retired_units", {}).get("units", [])
+    names = sorted(item["unit"]["snapshot_id"] for item in retired)
+    check(
+        hashlib.sha256(json.dumps(names).encode()).hexdigest() == RETIRED_SHA256,
+        f"the queue's record of the retired units differs from the pinned ones: {names}",
+    )
+    units = list(queue["queue"])
+    for item in retired:
+        units.insert(item["index"], item["unit"])
+    return units
+
+
 def check_other_units(queue: dict) -> None:
-    """The guard below: every unit other than the swapped ones is the entry the queue held before, but for the reviewed moves."""
+    """The guard below: every unit other than the swapped ones is the entry the queue held before, but for the reviewed moves and retirements."""
     record = queue["derived_from"]["socrata_soda3_export"]["moved"]
     pinned = len(record) == 8 and hashlib.sha256(json.dumps(sorted(record)).encode()).hexdigest() == SODA3_MOVED_SHA256
     check(pinned, f"the queue's record of the SODA3 move differs from the eight pinned units: {record}")
-    others = [before_the_move(u, frozenset(record)) for u in queue["queue"] if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
+    others = [before_the_move(u, frozenset(record)) for u in with_retired_units(queue) if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
     check(len(others) == 1867 and units_digest(others) == UNCHANGED_UNITS_SHA256, "an entry other than the swapped ones changed")
     swap = queue["derived_from"]["acs_api_swap"]
     check(swap["kept_units_sha256"] == UNCHANGED_UNITS_SHA256 and swap["dropped"] == 16 and swap["added"] == 173, f"swap record: {swap}")
@@ -102,6 +119,20 @@ def check_other_units(queue: dict) -> None:
 
 def test_the_other_1867_units_are_byte_equal_to_the_entries_the_queue_held_before_but_for_the_move_of_the_hospital_archives() -> None:
     check_other_units(tracked())
+
+
+@pytest.mark.parametrize("change", ["unit_removed_without_record", "record_lists_another_unit", "recorded_entry_edited"])
+def test_the_guard_catches_a_retirement_the_record_does_not_hold_exactly(change: str) -> None:
+    """A unit taken out without a record, a record of another unit and a recorded entry that differs from the one the queue held must fail the guard."""
+    queue = tracked()
+    if change == "unit_removed_without_record":
+        queue["queue"] = [unit for unit in queue["queue"] if not unit["url"].endswith("/2020/prototype/ACS2020_Table_Shells.csv")]
+    elif change == "record_lists_another_unit":
+        queue["derived_from"]["retired_units"]["units"][0]["unit"]["snapshot_id"] = "ACS__20260101T000000Z__00000000000000000000000000000000"
+    else:
+        queue["derived_from"]["retired_units"]["units"][0]["unit"]["bytes"] = 427
+    with pytest.raises(AssertionError):
+        check_other_units(queue)
 
 
 @pytest.mark.parametrize("rollback", ["address_and_record", "address_only"])
@@ -199,7 +230,7 @@ def test_the_queue_flag_has_no_date_and_does_not_look_like_a_secret_or_a_moved_m
 def test_the_tracked_specs_for_the_173_units_come_from_the_plan_and_hold_no_bucket_key_or_path() -> None:
     document = json.loads((ROOT / "capture_specs.json").read_text(encoding="utf-8"))
     batches = {contract.queue_snapshot_id(b): b for b in plan_units()}
-    check(document["units"] == 2050 and len(document["specs"]) == 2050, "spec count")
+    check(document["units"] == 2049 and len(document["specs"]) == 2049, "spec count")
     for snapshot, batch in batches.items():
         expected = {"mode": "census_acs_tables", "plan_item": batch["id"], "stored_data_files": [batch["file_name"]]}
         check(document["specs"][snapshot] == expected, f"spec of {snapshot}")

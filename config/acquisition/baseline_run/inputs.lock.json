@@ -1,10 +1,10 @@
 {
-  "bundle_sha256": "d9f270f0d167308c319f5957550c787519ea7cc490aeb1553b6349ba59dec5fb",
+  "bundle_sha256": "bf0b9ec5da253ba1a63f0cffabfe910062dc35e4e5ed61d88600ef1502d88001",
   "files": [
     {
-      "bytes": 5610912,
+      "bytes": 5608748,
       "path": "capture_specs.json",
-      "sha256": "09db27917e5ecd2077a3e605c128b911e0eed647415196c13e0cbd001388bed9"
+      "sha256": "4eff06cb6430b79556709974ec4f5223d24cb75d11a6f573738395a11b9167b4"
     },
     {
       "bytes": 5183,
@@ -109,17 +109,17 @@
     {
       "bytes": 1155,
       "path": "publisher_hosts_scope.json",
-      "sha256": "483390f6c4bf37196ba67e5213141c543580a6dff3b132a343826d1d3e99f313"
+      "sha256": "9c73527c78e977c93b61b8e47d453082605d8bcd2eaa7c798132b0858bf16ea4"
     },
     {
-      "bytes": 1412938,
+      "bytes": 1413555,
       "path": "queue.json",
-      "sha256": "95c9ee7ed9741d3367d7d48240365da38ea0346db621dbfea965336f4f7abe5c"
+      "sha256": "e256b17de89c6711177b6f47d0915e187c5a5558ef765a5ec4f18af51bea800d"
     },
     {
       "bytes": 108,
       "path": "queue.lock.json",
-      "sha256": "c48a64284fcc3968bd3ceaa2c5abf376fadfb097a012570ee6838ed7ac4dd096"
+      "sha256": "25576b02bde719afdc8ff61ed567b3f1b354bb15cbf4734005337859756de4c6"
     },
     {
       "bytes": 2752,
