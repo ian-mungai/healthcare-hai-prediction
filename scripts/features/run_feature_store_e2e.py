@@ -2154,6 +2154,7 @@ def runs_column_cases(report: Report) -> None:
                 accept_reconcile=ok,
                 accept_commit=ok,
                 run_publish=recorder,
+                publish_lease=lambda job, bucket, client: contextlib.nullcontext(lambda before: None),  # the case checks step arguments, not the lease
             ),
             mock.patch.object(layer_run.Job, "folder", Path("/nonexistent/run")),
         ):
