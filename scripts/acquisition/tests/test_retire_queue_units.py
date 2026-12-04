@@ -143,3 +143,25 @@ def test_the_step_refuses_a_retirement_it_cannot_bind(change: str) -> None:
         retirements[RETIRED] = "another reason"
     with pytest.raises(ValueError):
         step.retire(queue_bytes, specs_bytes, retirements)
+
+
+def test_a_rerun_after_the_queue_was_written_but_not_the_specifications_still_drops_the_readme_specification() -> None:
+    """The step writes the queue before the specifications. If it stops between the two writes, the rerun finds the retirement recorded in the queue but
+    the README's specification still present: it must still drop that specification, so the queue and the specifications name the same units."""
+    from scripts.acquisition import retire_queue_units as step
+
+    queue_bytes, specs_bytes = tracked_bytes()
+    _, before_specs = before_the_step(queue_bytes, specs_bytes, README_SPEC)
+    after_queue, after_specs = step.retire(queue_bytes, before_specs)
+    check(after_queue == queue_bytes, "the recorded queue stays as it is")
+    check(json.loads(after_specs)["specs"] == json.loads(specs_bytes)["specs"], "the README's specification is dropped on the rerun")
+
+
+def test_the_step_refuses_specifications_that_name_other_units_than_the_queue() -> None:
+    from scripts.acquisition import retire_queue_units as step
+
+    queue_bytes, specs_bytes = tracked_bytes()
+    specs = json.loads(specs_bytes)
+    specs["specs"]["ACS__20260101T000000Z__00000000000000000000000000000000"] = README_SPEC
+    with pytest.raises(ValueError, match="specification"):
+        step.retire(queue_bytes, step.encode(specs))

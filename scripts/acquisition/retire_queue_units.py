@@ -40,7 +40,8 @@ def retire(queue_bytes: bytes, specs_bytes: bytes, retirements: Mapping[str, str
     """The queue and the capture specification without the units of RETIREMENTS, and the retirement recorded.
 
     A unit already retired must be in the record with the same reason, so a second run gives the same bytes. A named unit that is neither in the queue nor
-    in the record, and a recorded unit that RETIREMENTS no longer names, are refused. Every other unit and specification is unchanged.
+    in the record, a recorded unit that RETIREMENTS no longer names, and a specification that names other units than the queue are refused. A rerun after
+    an interrupted write drops a recorded unit's leftover specification. Every other unit and specification is unchanged.
     """
     queue, specs = json.loads(queue_bytes), json.loads(specs_bytes)
     record = queue["derived_from"].get(KEY, {"rule": RULE, "units": []})
@@ -52,6 +53,8 @@ def retire(queue_bytes: bytes, specs_bytes: bytes, retirements: Mapping[str, str
         if snapshot_id in recorded:
             if recorded[snapshot_id]["reason"] != reason:
                 raise ValueError(f"Unit {snapshot_id} is recorded as retired with another reason")
+            # A run that stopped after writing the queue but before the specifications leaves the retired unit's specification behind.
+            specs["specs"].pop(snapshot_id, None)
             continue
         index = next((position for position, unit in enumerate(queue["queue"]) if unit["snapshot_id"] == snapshot_id), None)
         if index is None:
@@ -68,6 +71,8 @@ def retire(queue_bytes: bytes, specs_bytes: bytes, retirements: Mapping[str, str
             counts[unit["disposition"]] = counts.get(unit["disposition"], 0) + 1
         queue["dispositions"] = dict(sorted(counts.items()))
         queue["derived_from"] = {**queue["derived_from"], KEY: {"rule": RULE, "units": record["units"]}}
+    if set(specs["specs"]) != {unit["snapshot_id"] for unit in queue["queue"]}:
+        raise ValueError("The capture specification names other units than the queue")
     new_queue = encode(queue)
     specs["specs"] = dict(sorted(specs["specs"].items()))
     specs["units"] = len(specs["specs"])
