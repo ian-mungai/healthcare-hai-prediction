@@ -58,3 +58,14 @@
 {%- set value = "nullif(trim(" ~ column ~ "), '')" -%}
 case when regexp_full_match({{ value }}, '-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?') then {{ value }}::double end
 {%- endmacro %}
+
+{% macro grouped_number(column) %}
+{#- A trimmed value that is a plain number (exactly as strict_number) or a number whose whole part is grouped in thousands, as the SODA3
+    export.csv writes numbers ("1,463", "-999,999"; project standard rule 25), as a double; blank and anything else give null. A grouping must be
+    well formed: 1 to 3 digits, then groups of exactly 3, then an optional fraction, so "12,34", "1,2,3" and "1,4630" give null. -#}
+{%- set value = "nullif(trim(" ~ column ~ "), '')" -%}
+case
+    when regexp_full_match({{ value }}, '-?([0-9]{1,3}(,[0-9]{3})+([.][0-9]*)?|([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?)')
+        then replace({{ value }}, ',', '')::double
+end
+{%- endmacro %}

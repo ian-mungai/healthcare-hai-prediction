@@ -12,6 +12,9 @@ Cases (Phase 6, silver slice 3; owner decision "PLACES same-edition disagreement
   ``lint`` target) are built from staged rows that carry each publisher's suppression: PLACES footnoted blanks, WONDER tokens, Medicare inpatient provider
   blanks, HSA ``*`` cells and whole rows, Geographic Variation ``*`` and ``NA`` and HHS ``-999999``. The test passes on them and reports each regression
   (a fill with its marker cleared, a null suppression list, a missing silver row).
+* SODA3 export.csv display format (owner decision of Dec 4 2026; project standard rule 25): the HHS and PLACES exports write numbers with thousands
+  separators (``1,463``, ``-999,999``). Silver types a well-formed grouped number as its plain number, treats ``-999,999`` as the HHS suppression, types
+  old-format rows exactly as before and never types a malformed group (``12,34``, ``1,2,3``). The real cast, kept-value and never-fill tests agree.
 """
 
 from __future__ import annotations
@@ -47,6 +50,8 @@ SILVER_MODELS = (
     "int_hhs_capacity_weeks",
 )
 NEVER_FILL_TEST = "assert_suppressed_values_stay_missing"
+NULLED_TEST = "assert_hhs_nulled_values_kept"
+HHS_CAST_TEST = "assert_hhs_onc_values_cast"
 GRAIN_TEST = "assert_county_health_grain"
 CAST_TEST = "assert_county_health_values_cast"
 CREATE_SQL = "create table {table} ({columns})"
@@ -66,7 +71,11 @@ def compile_real(folder: Path) -> Path:
     environment = {**feature_columns.tool_environment(ROOT), "JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB"}
     arguments = ["-c", DBT_CODE, "compile", "--project-dir", "dbt", "--profiles-dir", "dbt", "--target", "lint", "--target-path", str(folder / "target")]
     done = run_command(
-        str(TOOL_PYTHON), [*arguments, "--select", *SILVER_MODELS, NEVER_FILL_TEST, GRAIN_TEST, CAST_TEST], cwd=ROOT, env=environment, timeout=600
+        str(TOOL_PYTHON),
+        [*arguments, "--select", *SILVER_MODELS, NEVER_FILL_TEST, GRAIN_TEST, CAST_TEST, NULLED_TEST, HHS_CAST_TEST],
+        cwd=ROOT,
+        env=environment,
+        timeout=600,
     )
     if done.returncode != 0:
         raise RuntimeError(f"dbt compile exited {done.returncode}: {(done.stdout + done.stderr)[-400:]}")
@@ -79,7 +88,7 @@ def create(connection: Any, table: str, columns: Sequence[str], rows: list[tuple
         connection.executemany(INSERT_SQL.format(table=table, marks=", ".join("?" for _ in columns)), rows)
 
 
-def staged_tables(connection: Any, places_rows: list[tuple[Any, ...]] | None = None) -> None:
+def staged_tables(connection: Any, places_rows: list[tuple[Any, ...]] | None = None, hhs_rows: list[tuple[Any, ...]] | None = None) -> None:
     """The staged publisher rows, each source with the suppression state its publisher uses (blank with a footnote, a token, a mark, -999999)."""
     connection.execute("create table geography_file_periods (member_sha256 varchar, bronze_table varchar, vintage varchar, period_start date, period_end date)")
     connection.executemany(
@@ -174,7 +183,9 @@ def staged_tables(connection: Any, places_rows: list[tuple[Any, ...]] | None = N
         connection,
         "stg_hhs_capacity_csv",
         (*hhs, *hhs_numeric),
-        [
+        hhs_rows
+        if hhs_rows is not None
+        else [
             ("f_hhs", "1", "h1", "2022/01/07", "GA", "110001", "H", "a", "c", "30000", "S", "13001", "true", "false", "x", *("5" for _ in hhs_numeric)),
             (
                 "f_hhs",
@@ -226,10 +237,10 @@ NEVER_FILL_REGRESSIONS = {
 }
 
 
-def built(duckdb: Any, compiled: Path, places_rows: list[tuple[Any, ...]] | None = None) -> Any:
+def built(duckdb: Any, compiled: Path, places_rows: list[tuple[Any, ...]] | None = None, hhs_rows: list[tuple[Any, ...]] | None = None) -> Any:
     """A database with the staged rows and the real silver models built from them."""
     connection = duckdb.connect()
-    staged_tables(connection, places_rows)
+    staged_tables(connection, places_rows, hhs_rows)
     for model in SILVER_MODELS:
         sql = (compiled / f"models/silver/intermediate/{model}.sql").read_text()
         connection.execute(f"create table {model} as {sql}")
@@ -348,6 +359,119 @@ def cast_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None
     )
 
 
+# Published HHS texts in the first numeric column, one row each, and what silver must make of each: (typed value, suppressed, negative, kept as rejected).
+HHS_DISPLAY = {
+    "1,463": (1463.0, False, False, False),
+    "1463": (1463.0, False, False, False),
+    "1,234,567.5": (1234567.5, False, False, False),
+    "88.6": (88.6, False, False, False),
+    "0": (0.0, False, False, False),
+    "-999,999": (None, True, False, False),
+    "-999999": (None, True, False, False),
+    "-1,234": (None, False, True, True),
+    "12,34": (None, False, False, True),
+    "1,2,3": (None, False, False, True),
+    "1,4630": (None, False, False, True),
+    ",463": (None, False, False, True),
+}
+HHS_MALFORMED = 4
+HHS_SELECT = (
+    "select {first}, list_contains(suppressed_fields, '{first}'), list_contains(negative_fields, '{first}'), "
+    "json_extract_string(nulled_values_published, '$.{first}'), {second}, len(suppressed_fields), len(negative_fields) "
+    "from int_hhs_capacity_weeks order by source_row_number::integer"
+)
+
+
+def hhs_row(number: int, value: str, numeric: Sequence[str]) -> tuple[Any, ...]:
+    fixed = ("f_hhs", str(number), f"h{number}", "2022/01/07", "GA", f"{110000 + number}", "H", "a", "c", "30000", "S", "13001", "true", "false", "x")
+    return (*fixed, value, *("1,000" if number % 2 else "1000" for _ in numeric[1:]))
+
+
+def onc_tables(connection: Any) -> None:
+    """The empty ONC staging tables that the HHS and ONC cast test also reads."""
+    chpl = ("meets_criteria_for_promoting_interoperability_of_ehrs", "start_date", "end_date", "year")
+    create(connection, "stg_onc_pi_chpl_linkage_csv", chpl, [])
+    create(connection, "stg_onc_pi_attestations_csv", ("program_year", "attestation_year", "attestation_month"), [])
+
+
+def hhs_display_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None:
+    numeric = macro_list("hhs_columns.sql", "hhs_numeric_columns")
+    first, texts = numeric[0], list(HHS_DISPLAY)
+    connection = built(duckdb, compiled, hhs_rows=[hhs_row(number, text, numeric) for number, text in enumerate(texts, 1)])
+    try:
+        onc_tables(connection)
+        rows = run(connection, HHS_SELECT.format(first=first, second=numeric[1]))
+        nulled = run(connection, (compiled / f"tests/{NULLED_TEST}.sql").read_text())
+        uncast = [row for row in run(connection, (compiled / f"tests/{HHS_CAST_TEST}.sql").read_text()) if row[0] == "hhs"]
+        filled = [row for row in run(connection, (compiled / f"tests/{NEVER_FILL_TEST}.sql").read_text()) if row[0] == "hhs_capacity"]
+    finally:
+        connection.close()
+    for text, row in zip(texts, rows, strict=True):
+        typed, suppressed, negative, kept = HHS_DISPLAY[text]
+        wanted = (typed, suppressed, negative, text if kept else None, 1000.0, int(suppressed), int(negative))
+        record(
+            "S4", f"HHS {text!r}: typed {typed}, suppressed {suppressed}, negative {negative}, kept as rejected {kept}", row == wanted, row=row, wanted=wanted
+        )
+    record("S4", "HHS display-format rows: the kept-value test reports nothing", not nulled, found=nulled[:3])
+    record(
+        "S4",
+        f"HHS display-format rows: the cast test reports only the {HHS_MALFORMED} malformed groups",
+        uncast == [("hhs", first, HHS_MALFORMED)],
+        found=uncast,
+    )
+    record("S4", "HHS display-format rows: the never-fill test reports nothing", not filled, found=filled[:3])
+
+
+# PLACES county rows as the old rows.csv wrote them and as the SODA3 export.csv writes them (data value, low limit, high limit, population).
+PLACES_FORMATS = (
+    (("10.5", "9", "12", "1000"), ("10.5", "9", "12", "1,000")),
+    (("1234.5", "1000.1", "1500.0", "16945"), ("1,234.5", "1,000.1", "1,500.0", "16,945")),
+    (("", "", "", "500"), ("", "", "", "500")),
+)
+
+
+def places_display_row(number: int, county: str, value: tuple[str, ...]) -> tuple[Any, ...]:
+    footnote = "x" if value[0] == "" else None
+    return ("f_places", str(number), county, "GA", f"C{county}", "DIABETES", "AgeAdjPrv", value[0], footnote, "2022", value[1], value[2], value[3])
+
+
+def places_display_cases(duckdb: Any, compiled: Path, record: Callable[..., bool]) -> None:
+    select = "select county_fips, data_value, low_confidence_limit, high_confidence_limit, total_population from int_places_county_values order by county_fips"
+    typed, reported = [], []
+    for index in (0, 1):
+        rows = [places_display_row(number, f"1300{number}", pair[index]) for number, pair in enumerate(PLACES_FORMATS, 1)]
+        connection = built(duckdb, compiled, rows)
+        try:
+            typed.append(run(connection, select))
+            reported.append(
+                [row for test in (CAST_TEST, NEVER_FILL_TEST) for row in run(connection, (compiled / f"tests/{test}.sql").read_text()) if row[0] == "places"]
+            )
+        finally:
+            connection.close()
+    record(
+        "S4",
+        "PLACES export.csv rows type to the same values as the old rows.csv rows",
+        typed[0] == typed[1] and typed[1][1][1] == 1234.5,
+        old=typed[0],
+        new=typed[1],
+    )
+    record("S4", "PLACES old and export.csv rows: the cast and never-fill tests report nothing", reported == [[], []], found=reported)
+    row = places_display_row(1, "13001", ("12,34", "1,2,3", "1,0000", "1000"))
+    connection = built(duckdb, compiled, [row])
+    try:
+        values = run(connection, select)
+        found = [row for row in run(connection, (compiled / f"tests/{CAST_TEST}.sql").read_text()) if row[0] == "places"]
+    finally:
+        connection.close()
+    record(
+        "S4",
+        "PLACES malformed groups stay untyped and the cast test reports the row",
+        values == [("13001", None, None, None, 1000.0)] and {item[1] for item in found} == {"f_places:1"},
+        values=values,
+        found=found,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path)
@@ -361,7 +485,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="silver_cleaning_compile_") as folder:
         compiled = compile_real(Path(folder))
-        for group in (places_cases, cast_cases, never_fill_cases):
+        for group in (places_cases, cast_cases, never_fill_cases, hhs_display_cases, places_display_cases):
             try:
                 group(duckdb, compiled, record)
             except Exception as error:  # a case that cannot run is a failure with its cause

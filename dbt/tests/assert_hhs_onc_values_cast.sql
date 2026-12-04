@@ -7,7 +7,7 @@ with
 hhs_counts as (
     select
         {%- for column in hhs_numeric_columns() %}
-        count(*) filter (where trim({{ column }}) <> '' and ({{ strict_number(column) }}) is null) as {{ column }},
+        count(*) filter (where trim({{ column }}) <> '' and ({{ grouped_number(column) }}) is null) as {{ column }},
         {%- endfor %}
         count(*) filter (where trim(collection_week) <> '' and ({{ slash_date('collection_week') }}) is null) as collection_week,
         count(*) filter (where trim(is_metro_micro) <> '' and ({{ true_false('is_metro_micro') }}) is null) as is_metro_micro,

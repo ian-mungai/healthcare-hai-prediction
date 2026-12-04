@@ -119,10 +119,15 @@
 ]) }}
 {% endmacro %}
 
-{% macro hhs_number(column) %}
-{#- A plain number of 0 or more; -999999 (suppressed), any other negative value and anything that is not a plain number
-    are null [375]. -#}
-case when ({{ strict_number(column) }}) >= 0 then {{ strict_number(column) }} end
+{% macro hhs_number(number) %}
+{#- NUMBER is a published value typed once with grouped_number (a plain number, its thousands grouped or not). The value when it is 0 or more;
+    -999999 (suppressed), any other negative value and anything that is not such a number are null [375]. -#}
+case when {{ number }} >= 0 then {{ number }} end
+{%- endmacro %}
+
+{% macro hhs_suppressed(column) %}
+{#- True for the published suppression of a count of 1 to 3: -999999 in the old rows.csv, -999,999 in the SODA3 export.csv [375]. -#}
+(trim({{ column }}) in ('-999999', '-999,999'))
 {%- endmacro %}
 
 {% macro slash_date(column) %}

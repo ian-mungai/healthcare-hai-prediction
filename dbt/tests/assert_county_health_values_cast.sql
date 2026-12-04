@@ -28,7 +28,7 @@ select
     'places' as checked_source,
     member_sha256 || ':' || source_row_number as row_id
 from places_values
-where nullif(trim(value_published), '') is not null and trim(value_published) <> '*' and {{ strict_number('value_published') }} is null
+where nullif(trim(value_published), '') is not null and trim(value_published) <> '*' and {{ grouped_number('value_published') }} is null
 union all
 select
     'geographic_variation' as checked_source,

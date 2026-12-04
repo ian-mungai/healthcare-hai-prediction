@@ -1,14 +1,25 @@
 -- One row per HHS hospital (hospital_pk) and collection week, with every weekly number typed. A count of 1 to 3 is published
--- as -999999: it is null and its column is listed in suppressed_fields. The CCN follows the B5a rule; a hospital without
+-- as -999999 (-999,999 in the SODA3 export.csv, which groups thousands; project standard rule 25): it is null and its column is listed in
+-- suppressed_fields. The CCN follows the B5a rule; a hospital without
 -- one keeps its hospital_pk and gets a CCN only from the reviewed matches seed (ccn_source, failure modes 681 to 683).
 -- Any other negative value, which a count or occupancy cannot be, is null and its column is
 -- listed in negative_fields. is_corrected and the coverage counts are kept; nothing is filtered (failure modes 375 to 379).
--- nulled_values_published keeps the published text of every value hhs_number makes null other than -999999, as a JSON
+-- nulled_values_published keeps the published text of every value hhs_number makes null other than the suppression, as a JSON
 -- object from field name to text ('{}' when none), so no rejected value is lost (failure mode 793).
 -- The geocoded point is left out; the ZIP and county code give the place.
 {{ config(materialized='table') }}
 
 with
+
+staged as (
+    -- Each weekly number typed once (grouped_number), so the checks below reuse it.
+    select
+        *,
+        {%- for column in hhs_numeric_columns() %}
+        {{ grouped_number(column) }} as {{ column }}_number{% if not loop.last %},{% endif %}
+        {%- endfor %}
+    from {{ ref('stg_hhs_capacity_csv') }}
+),
 
 weeks as (
     select
@@ -29,16 +40,16 @@ weeks as (
         {{ true_false('is_corrected') }} as is_corrected,
         nullif(trim(hhs_ids), '') as hhs_ids,
         {%- for column in hhs_numeric_columns() %}
-        {{ hhs_number(column) }} as {{ column }},
+        {{ hhs_number(column ~ '_number') }} as {{ column }},
         {%- endfor %}
         list_sort(list_distinct([
             {%- for column in hhs_numeric_columns() %}
-            case when trim({{ column }}) = '-999999' then '{{ column }}' end{% if not loop.last %},{% endif %}
+            case when {{ hhs_suppressed(column) }} then '{{ column }}' end{% if not loop.last %},{% endif %}
             {%- endfor %}
         ])) as suppressed_fields,
         list_sort(list_distinct([
             {%- for column in hhs_numeric_columns() %}
-            case when trim({{ column }}) <> '-999999' and ({{ strict_number(column) }}) < 0 then '{{ column }}' end{% if not loop.last %},{% endif %}
+            case when not {{ hhs_suppressed(column) }} and {{ column }}_number < 0 then '{{ column }}' end{% if not loop.last %},{% endif %}
             {%- endfor %}
         ])) as negative_fields,
         to_json(map_from_entries(list_filter([
@@ -46,13 +57,13 @@ weeks as (
             {
                 'field': '{{ column }}',
                 'published': case
-                    when nullif(trim({{ column }}), '') is not null and trim({{ column }}) <> '-999999' and ({{ hhs_number(column) }}) is null
+                    when nullif(trim({{ column }}), '') is not null and not {{ hhs_suppressed(column) }} and ({{ hhs_number(column ~ '_number') }}) is null
                         then {{ column }}
                 end
             }{% if not loop.last %},{% endif %}
             {%- endfor %}
         ], entry -> entry.published is not null)))::varchar as nulled_values_published
-    from {{ ref('stg_hhs_capacity_csv') }}
+    from staged
 ),
 
 joined as (

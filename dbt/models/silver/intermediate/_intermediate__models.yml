@@ -688,8 +688,9 @@ models:
   - name: int_hhs_capacity_weeks
     description: >
       One row per HHS hospital (hospital_pk) and collection week, 2019-12-29 to 2024-04-21, with every weekly number typed.
-      A count of 1 to 3 is published as -999999: it is null and its column is listed in suppressed_fields; any other
-      negative value is null and listed in negative_fields. A five-digit CCN is padded to six characters and a six-character alphanumeric CCN is uppercased.
+      A count of 1 to 3 is published as -999999 (-999,999 in the SODA3 export.csv): it is null and its column is listed in suppressed_fields; any other
+      negative value is null and listed in negative_fields. A number with thousands separators ("1,463") is typed as its plain number; a malformed
+      grouping ("12,34") is not a number. A five-digit CCN is padded to six characters and a six-character alphanumeric CCN is uppercased.
       Any other CCN is null. A hospital without one keeps its hospital_pk and gets a CCN only from hhs_reviewed_ccn_matches. is_corrected and the coverage counts are kept.
     meta:
       classification: Public
@@ -701,7 +702,7 @@ models:
         description: First day of the collection week.
         data_tests: [not_null]
       - name: suppressed_fields
-        description: The numeric columns published as -999999 (a count of 1 to 3) in this row, sorted.
+        description: The numeric columns published as -999999 or -999,999 (a count of 1 to 3) in this row, sorted.
       - name: negative_fields
         description: The numeric columns published with another negative value in this row, sorted; their values are null.
       - name: ccn_source
@@ -712,8 +713,8 @@ models:
                 values: [published, reviewed_match]
       - name: nulled_values_published
         description: >
-          JSON object from field name to the published text of every value hhs_number made null other than the -999999
-          suppression mark (for example -9); '{}' when none.
+          JSON object from field name to the published text of every value hhs_number made null other than the -999999 or -999,999
+          suppression mark (for example -9 or 12,34); '{}' when none.
 
   - name: int_onc_chpl_linkage_rows
     description: >
@@ -1154,6 +1155,7 @@ models:
       PLACES county values per release, data year, measure and value type, 2020 to 2025 releases. is_all_states marks the
       measure-years that cover all 50 states and DC, the only ones the project uses. The 2020 release's rows take the code
       PLACES publishes for the same state and county name in its other releases; rows with neither are not typed.
+      Values and limits with thousands separators ("1,234.5", as the SODA3 export.csv writes them) are typed as their plain number.
       PLACES controls C203 to C243, conditional; C242.02 held for definition.
     meta:
       classification: Public

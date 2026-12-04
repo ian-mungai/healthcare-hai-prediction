@@ -3,7 +3,7 @@
 -- itself publishes for the same state and county name in its other releases (county_source). Rows with neither, such as
 -- the national rows, are not typed. is_all_states is true only where the release's county rows for that measure, value
 -- type and year cover all 50 states and DC. Releases and value types are never mixed (failure modes 449 to 452 and 623
--- to 625).
+-- to 625). The SODA3 export.csv groups thousands ("1,234.5"): values and limits are typed with grouped_number (project standard rule 25).
 -- Same-edition disagreement (owner decision of Nov 9 2026; project standard rule 13): rows of one edition, county, data year, measure and value type
 -- are compared as typed numbers (10.0 and 10.00 are equal, -0.0 and 0.0 are equal; no text cast) and by explicit states
 -- (a number; missing for NULL, a blank or a footnoted blank; suppressed for the literal '*'). When
@@ -47,9 +47,9 @@ typed as (
         try_cast(trim(stg.year) as integer) as data_year,
         coalesce({{ county_fips('stg.locationid') }}, names.county_fips) as county_fips,
         case when regexp_full_match(trim(stg.locationid), '[0-9]{5}') then 'published' else 'places_name_crosswalk' end as county_source,
-        {{ strict_number('stg.data_value') }} as data_value,
-        {{ strict_number('stg.low_confidence_limit') }} as low_confidence_limit,
-        {{ strict_number('stg.high_confidence_limit') }} as high_confidence_limit,
+        {{ grouped_number('stg.data_value') }} as data_value,
+        {{ grouped_number('stg.low_confidence_limit') }} as low_confidence_limit,
+        {{ grouped_number('stg.high_confidence_limit') }} as high_confidence_limit,
         {{ strict_number("replace(stg.totalpopulation, ',', '')") }} as total_population
     from {{ ref('stg_places') }} as stg
     left join periods on stg._member_sha256 = periods.member_sha256

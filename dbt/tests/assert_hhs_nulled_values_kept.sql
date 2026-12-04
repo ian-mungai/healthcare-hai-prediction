@@ -1,6 +1,7 @@
 -- Fails for each HHS numeric field or row whose typed values or kept rejected texts differ from what the published text
 -- requires (silver section 5; failure mode 793). For all 114 fields the expected typed value is the plain number of the
--- published text when it is 0 or more, else null; a non-blank published value other than -999999 whose expected value is
+-- published text when it is 0 or more, else null; a number whose whole part is grouped in thousands ("1,463", as the SODA3 export.csv
+-- writes it) is that plain number. A non-blank published value other than -999999 or -999,999 whose expected value is
 -- null must appear in nulled_values_published under its field with the untrimmed published text; the object holds
 -- exactly those fields and is the text {} when there are none. Each kept value must be a JSON string: a number that converts
 -- to the same text (-9 for "-9") is a different JSON value and fails (round 2 finding 2).
@@ -40,9 +41,12 @@ expected as (
         published_{{ loop.index }},
         case
             when
-                regexp_full_match(trim(published_{{ loop.index }}), '-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?')
-                and try_cast(trim(published_{{ loop.index }}) as double) >= 0
-                then try_cast(trim(published_{{ loop.index }}) as double)
+                (
+                    regexp_full_match(trim(published_{{ loop.index }}), '-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?')
+                    or regexp_full_match(trim(published_{{ loop.index }}), '-?[0-9]{1,3}(,[0-9]{3})+(\.[0-9]*)?')
+                )
+                and try_cast(replace(trim(published_{{ loop.index }}), ',', '') as double) >= 0
+                then try_cast(replace(trim(published_{{ loop.index }}), ',', '') as double)
         end as expected_{{ loop.index }}{% if not loop.last %},{% endif %}
         {%- endfor %}
     from paired
@@ -54,7 +58,7 @@ flagged as (
         {%- for column in hhs_numeric_columns() %}
         coalesce(
             nullif(trim(published_{{ loop.index }}), '') is not null
-            and trim(published_{{ loop.index }}) <> '-999999'
+            and trim(published_{{ loop.index }}) not in ('-999999', '-999,999')
             and expected_{{ loop.index }} is null,
             false
         ) as is_nulled_{{ loop.index }},

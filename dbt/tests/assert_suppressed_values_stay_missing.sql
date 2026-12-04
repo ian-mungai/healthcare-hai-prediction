@@ -2,7 +2,7 @@
 -- staged publisher cell, never from a silver marker, so a fill that also clears its marker is still found. Silver fills only what an authoritative source or a
 -- reviewed rule gives and never imputes an estimate. Sources: PLACES blanks and footnoted blanks (rows with a locationid and rows whose county silver
 -- takes from the name crosswalk), WONDER marks, Medicare inpatient provider blanks, HSA '*' cells and whole rows, Geographic Variation '*' and 'NA',
--- and HHS -999999 (which must also be listed in suppressed_fields).
+-- and HHS -999999 or -999,999 (which must also be listed in suppressed_fields).
 -- The county codes by state and county name that silver uses for rows without a locationid (a pair with two codes is dropped).
 with crosswalk as (
     select
@@ -24,7 +24,7 @@ left join {{ ref('int_places_county_values') }} as silver
     on staged._member_sha256 = silver.member_sha256 and staged._row_number = silver.source_row_number
 where
     (regexp_full_match(trim(staged.locationid), '[0-9]{5}') or crosswalk.state_abbr is not null)
-    and ({{ strict_number('staged.' ~ column) }}) is null
+    and ({{ grouped_number('staged.' ~ column) }}) is null
     and (silver.member_sha256 is null or silver.{{ column }} is not null)
 union all
 {%- endfor %}
@@ -124,6 +124,6 @@ from {{ ref('stg_hhs_capacity_csv') }} as staged
 left join {{ ref('int_hhs_capacity_weeks') }} as silver
     on staged._member_sha256 = silver.member_sha256 and staged._row_number = silver.source_row_number
 where
-    trim(staged.{{ column }}) = '-999999'
+    {{ hhs_suppressed('staged.' ~ column) }}
     and (silver.member_sha256 is null or silver.{{ column }} is not null or not coalesce(list_contains(silver.suppressed_fields, '{{ column }}'), false))
 {%- endfor %}
