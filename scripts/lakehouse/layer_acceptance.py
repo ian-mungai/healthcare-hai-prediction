@@ -18,12 +18,13 @@ set and namespace equals the contract. The task is this run's real task: its def
 same digest and the input run, the started record names the described task and the end record is ``succeeded``. The export is this run's: the run ID, the
 sealed identity and the consumer result, manifest and candidate hashes agree. The rows and content fingerprints, the commit record that follows the backup and
 the reconcile and names every snapshot ID, the pinned table set (H3) and the input listing before and after (H2) are checked. The listing digest is computed
-again in the way the driver computes it and compared with the pin. Every object version the task added lies under a prefix the layer writer role may write, or
-under the run-owned prefixes of another run that holds a claim record (listed as ``other_runs_writes``, not as ``out_of_scope``). A gold report also needs the
-passed silver report and its records, and a features report the passed gold report and its records: a producer is accepted when its report passed and covers
-the records read here. The features pin must be complete and equal the commit of the gold run (H3). The input check of features cannot read the gold
-``publish_runs`` row, because this command reads saved files, so it reads the commit record that the gold report covers. A features
-report also requires the two Feast records to name this run's publication: the snapshot set that Feast applied and the one it loaded into the online store.
+again in the way the driver computes it and compared with the pin. Every object version the task added lies under a prefix the layer writer role may write, is
+the publish lease object of the layer's real namespace, or lies under the run-owned prefixes of another run that holds a claim record (listed as
+``other_runs_writes``, not as ``out_of_scope``). A gold report also needs the passed silver report and its records, and a features report the passed gold
+report and its records: a producer is accepted when its report passed and covers the records read here. The features pin must be complete and equal the
+commit of the gold run (H3). The input check of features cannot read the gold ``publish_runs`` row, because this command reads saved files, so it reads the
+commit record that the gold report covers. A features report also requires the two Feast records to name this run's publication: the snapshot set that Feast
+applied and the one it loaded into the online store.
 
 The report runs on the host, so the host check holds what is true while the host runs: the group desired capacity is at most 1, no task of the job family is
 left running and the group's one instance is the only active container instance. The host stop is proven by ``host_session stop`` (``host_off_verified``).
@@ -74,6 +75,8 @@ WRITE_PREFIXES = {
     "gold": ("lakehouse/gold/", "lakehouse/catalog_backups/", "metadata/dbt/"),
     "features": ("lakehouse/features/", "lakehouse/feast/registry.pb"),
 }
+# The folder of the publish lease objects, as scripts/lakehouse/layer_run.py LEASE_PREFIX states it; Airflow mounts this module without layer_run.
+LEASE_PREFIX = "lakehouse/publish_locks"
 PIN_FILE = {"silver": "pins.json", "gold": "silver_pins.json", "features": "gold_pins.json"}
 FEATURES_RECORD, FEAST_APPLY, FEAST_LOAD = "features_snapshot.json", "feast_apply.json", "feast_materialize.json"
 RUN_ID = re.compile(RUN_ID_PATTERN)
@@ -262,10 +265,13 @@ def other_runs_key(key: str, claimed: Mapping[str, set[str]]) -> bool:
 
 
 def listing_checks(
-    layer: str, run: str, records: Records, arguments: argparse.Namespace, recorded: Any
+    layer: str, run: str, namespace: str, records: Records, arguments: argparse.Namespace, recorded: Any
 ) -> tuple[dict[str, bool], dict[str, Any], dict[str, Any]]:
     """H2 and the write scope from two listings of ``lakehouse/`` (and ``metadata/dbt/`` for gold): one before the task and one after. Returns the checks, the
     keys added outside the run's scope and the keys that another run wrote to its own prefixes (each ``OUT_OF_SCOPE_KEYS`` at most, with their count).
+
+    The scope holds the one publish lease object of the layer's real ``namespace`` (``layer_run.publish_lease``), which the layer writer role may write. Any
+    other key under the lease folder, another layer's lease too, is outside it.
 
     Another run's write is a key under the run's own ``lakehouse/run_stage/<run>/`` or ``lakehouse/launch_records/<run>/`` prefix or its family index key, and
     only while one of the two listings holds that run's claim record. It is named and does not fail the check. Every other key outside the scope fails it."""
@@ -280,12 +286,13 @@ def listing_checks(
     # The run's own uploads, and the launch records and family index key that the direct ECS launch writes for it (config/orchestration/ecs_launch.json).
     allowed = (*WRITE_PREFIXES[layer], f"lakehouse/layer_runs/{layer}/{run}/", f"lakehouse/launch_records/{run}/")
     family = f"lakehouse/launch_records/families/{layer}/{run}.json"  # the write-once family index key of the run's claim
+    lease = f"{LEASE_PREFIX}/{namespace}.json"
     seen_before = {(key, version) for key, version, _, _ in before} | set(before_deleted)
     seen_after = {(key, version) for key, version, _, _ in after} | set(after_deleted)
     added = [key for key, _ in seen_after - seen_before]
     claimed = other_runs_claims((before, after))
     claimed.pop(run, None)
-    unscoped = sorted({key for key in added if not (key.startswith(allowed) or key == family)})
+    unscoped = sorted({key for key in added if not (key.startswith(allowed) or key in (family, lease))})
     others = [key for key in unscoped if other_runs_key(key, claimed)]
     outside = [key for key in unscoped if not other_runs_key(key, claimed)]
     checks = {
@@ -606,7 +613,7 @@ def evidence_checks(
         input_run = str(pinned.get("source_run_id"))
     if layer == "features":
         checks |= features_checks(records, run, namespace, folder, snapshot_set)
-    return checks, summary, {"identity": identity, "input_run": input_run}
+    return checks, summary, {"identity": identity, "input_run": input_run, "namespace": namespace}
 
 
 def host_problems(status: Any) -> list[str]:
@@ -693,7 +700,7 @@ def report(arguments: argparse.Namespace) -> dict[str, Any]:
         "every container of the task exited 0 and the task stopped": not task_problems(layer, described),
     }
     checks |= evidence
-    listed, out_of_scope, other_runs = listing_checks(layer, run, records, arguments, found["identity"].get("input_listing"))
+    listed, out_of_scope, other_runs = listing_checks(layer, run, found["namespace"], records, arguments, found["identity"].get("input_listing"))
     checks |= listed
     running = records.load(arguments.running_tasks, "running_tasks")
     checks["no task of the job is left running"] = running.get("taskArns") == []

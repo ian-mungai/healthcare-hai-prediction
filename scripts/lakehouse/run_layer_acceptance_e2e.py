@@ -1005,6 +1005,42 @@ def host_twin_cases(work: Path) -> dict[str, bool]:
     return checks
 
 
+def lease_key(layer: str, mode: str = "real") -> str:
+    """The publish lease object that the layer driver writes for the layer (``layer_run.publish_lease``): its prefix and the contract's namespace."""
+    namespace = json.loads((ROOT / acceptance.CONTRACT[layer]).read_text(encoding="utf-8"))["publish"]["namespaces"][mode]
+    return f"{layer_run.LEASE_PREFIX}/{namespace}.json"
+
+
+def lease_cases(work: Path) -> dict[str, bool]:
+    """The publish lease of the layer's real namespace is in the run's write scope, as the layer writer role allows it. Another layer's lease, the
+    fixture namespace's lease and any other key under the lease folder still fail the scope check and are named out of scope."""
+    checks: dict[str, bool] = {}
+    for layer in acceptance.LAYERS:
+        own = lease_key(layer)
+        env, _ = scenario(work, layer, "lease own")
+        add_versions(env, [own])
+        code, failed, _ = accept(env)
+        checks[f"{layer}: a run that wrote its own lease {own} passes every check ({failed})"] = code == 0 and not failed
+        planted = [
+            *(lease_key(other) for other in acceptance.LAYERS if other != layer),
+            lease_key(layer, "publish_fixture"),
+            f"{layer_run.LEASE_PREFIX}/other.json",
+            f"{own}.x",
+            f"{layer_run.LEASE_PREFIX}/{layer}/{layer}.json",
+            f"{layer_run.LEASE_PREFIX}x/{own.rsplit('/', 1)[1]}",
+        ]
+        for key in planted:
+            env, _ = scenario(work, layer, f"lease planted {key}")
+            add_versions(env, [own, key])
+            code, failed, _ = accept(env)
+            written = env.root / "qualification.json"
+            named = json.loads(written.read_text()).get("out_of_scope", {}) if written.is_file() else {}
+            checks[f"{layer}: planted lease key {key} beside its own lease fails the scope check and is the only key out of scope"] = (
+                code == 1 and failed == [NAMES["scope"]] and named.get("keys") == [key]
+            )
+    return checks
+
+
 OTHER_RUN_JOB = "ingestion"
 OTHER_RUN_ID = "silver_c0ffee01"
 OTHER_RUN_ATTRIBUTED = 10  # the Nov 11 shape: 4 staged inputs, 5 launch records with the claim and 1 family index key
@@ -1342,6 +1378,7 @@ def static_cases() -> dict[str, bool]:
         "the write prefixes equal the layer writer roles": all(
             set(acceptance.WRITE_PREFIXES[layer]) - {"metadata/dbt/", "lakehouse/feast/registry.pb"} == prefixes[layer] for layer in acceptance.LAYERS
         ),
+        "the lease folder equals the layer driver's": acceptance.LEASE_PREFIX == layer_run.LEASE_PREFIX,
         "the features role may also write the Feast registry": 'job_layer_run_registry_key   = "lakehouse/feast/registry.pb"' in writer,
         "the gold role may also write the fixed dbt keys, and each layer only its own dbt prefix": (
             '"${local.bronze_bucket_arn}/metadata/dbt/${name}" if each.key == "gold"' in writer
@@ -1382,6 +1419,7 @@ def main() -> int:
             results["guard"] = group("guard", guard_cases, work)
             results["host twin"] = group("host twin", host_twin_cases, work)
             results["other runs"] = group("other runs", other_run_cases, work)
+            results["publish lease"] = group("publish lease", lease_cases, work)
             results["archive"] = group("archive", archive_cases, work)
             results["commands"] = command_cases(work)
     finally:
