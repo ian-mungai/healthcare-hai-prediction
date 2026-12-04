@@ -155,6 +155,8 @@ def csv_text(header: list[str], rows: list[list[str]], quoted: bool) -> bytes:
 
 @pytest.mark.parametrize("source", ["PLACES", "HHS"])
 def test_bronze_reads_the_quoted_export_with_the_columns_of_the_old_rows_csv(tmp_path: Path, source: str) -> None:
+    """Compatibility check, not a regression case: bronze needed no change for the SODA3 export, so this passes on the base too (66f60fb). It
+    shows that bronze's strict CSV reader gives the quoted export.csv the header, bronze columns, row count and unquoted texts of the old rows.csv."""
     table = bronze_table(BRONZE_TABLE[source])
     header, old_rows, new_rows = display_rows(source)
     read = {}
