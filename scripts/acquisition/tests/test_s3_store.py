@@ -671,6 +671,40 @@ def test_only_the_hhs_export_unit_at_its_dataset_path_stores_a_file_above_512_mi
     check(not client.calls, "a refused file sends no storage call")
 
 
+def sparse_audit_body(folder: Path, size: int) -> tuple[Path, str]:
+    """A partial response body of SIZE bytes as the transport keeps it under audit/request_*/attempt_*, and its SHA-256."""
+    path = folder / "body.csv"
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    return path, storage.fingerprint(path)[0]
+
+
+def test_the_hhs_export_unit_stores_an_audit_body_above_512_mib_at_its_own_audit_path(tmp_path: Path) -> None:
+    """Project rule 25 gives the HHS unit 1 GiB for its own transport-audit files too: an interrupted first attempt keeps a partial body that large."""
+    path, digest = sparse_audit_body(tmp_path, ABOVE_512_MIB)
+    client = FakeS3()
+    record, created = storage.store_file(client, path, f"hhs/hospital_capacity/audit/run01/{digest}/body.csv", unit=HHS_EXPORT)
+    check(created and record["sha256"] == digest and record["byte_count"] == ABOVE_512_MIB, f"the audit body is stored: {record}")
+
+
+@pytest.mark.parametrize(
+    "unit,audit,size",
+    [
+        pytest.param(PLACES_EXPORT, "hhs/hospital_capacity/audit", ABOVE_512_MIB, id="another_unit_at_the_hhs_audit_path"),
+        pytest.param(PLACES_EXPORT, "cdc/places/audit", ABOVE_512_MIB, id="another_unit_at_its_own_audit_path"),
+        pytest.param(None, "hhs/hospital_capacity/audit", ABOVE_512_MIB, id="no_unit_at_the_hhs_audit_path"),
+        pytest.param(HHS_EXPORT, "cdc/places/audit", ABOVE_512_MIB, id="the_hhs_unit_at_another_audit_path"),
+        pytest.param(HHS_EXPORT, "hhs/hospital_capacity/audit", 1024**3 + 1, id="the_hhs_unit_above_1_gib"),
+    ],
+)
+def test_every_other_audit_body_above_512_mib_is_refused(tmp_path: Path, unit: str | None, audit: str, size: int) -> None:
+    path, digest = sparse_audit_body(tmp_path, size)
+    client = FakeS3()
+    with pytest.raises(storage.CaptureError, match="single-file storage is bounded"):
+        storage.store_file(client, path, f"{audit}/run01/{digest}/body.csv", unit=unit)
+    check(not client.calls, "a refused file sends no storage call")
+
+
 @pytest.mark.parametrize("value", ["..", "", "../escape", "has space", "a/b"])
 def test_key_components_are_bounded(value: str) -> None:
     with pytest.raises(storage.CaptureError):

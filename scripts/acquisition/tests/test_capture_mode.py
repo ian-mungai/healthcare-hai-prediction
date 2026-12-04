@@ -5,16 +5,19 @@ from __future__ import annotations
 import copy
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
 import threading
 import time
+import urllib.request
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from email.message import Message
 from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
@@ -50,7 +53,7 @@ from scripts.acquisition.run_onc_mu_e2e import body as onc_body
 from scripts.acquisition.run_onc_mu_e2e import locked as onc_locked
 from scripts.acquisition.s3_store import encoded_json
 from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, read_json
-from scripts.acquisition.tests.test_task_owners import ACCOUNT, BUCKET, TaskS3, Web, opener, storage
+from scripts.acquisition.tests.test_task_owners import ACCOUNT, BUCKET, Answer, Publisher, TaskS3, Web, opener, storage
 from tests.support import check
 
 ROOT = "raw/"
@@ -946,6 +949,50 @@ def test_the_hhs_export_unit_stores_a_file_above_512_mib(tmp_path: Path, large_e
     check(len(result["units"]["completed"]) == 1 and result["units"]["failed"] == [], f"the HHS export completes above 512 MiB: {result['units']}")
     sizes = [len(world.bucket.objects[key][1]) for key in world.bucket.names(HHS_DATASET)]
     check(sizes == [len(large_export)], f"its one data object holds every byte: {sizes}")
+
+
+class DroppedOnce(io.BytesIO):
+    """A response body whose connection drops once AFTER bytes have been read, as an interrupted download does."""
+
+    def __init__(self, body: bytes, after: int) -> None:
+        super().__init__(body)
+        self.after = after
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.tell() >= self.after:
+            raise http.client.IncompleteRead(b"", len(self.getbuffer()) - self.tell())
+        return super().read(size)
+
+
+class DropsFirstAttempt(Publisher):
+    """The publisher stand-in, except that the first request for URL is cut off after AFTER bytes."""
+
+    def __init__(self, web: Web, url: str, after: int) -> None:
+        super().__init__(web)
+        self.url, self.after, self.dropped = url, after, False
+
+    def https_open(self, request: Any) -> Any:
+        if request.full_url != self.url or self.dropped:
+            return super().https_open(request)
+        self.dropped = True
+        reply = self.web.open(request, 5)
+        headers = Message()
+        for name, value in reply.headers.items():
+            headers[name] = value
+        return Answer(DroppedOnce(reply.read(), self.after), headers, request.full_url, reply.status)
+
+
+def test_the_hhs_export_unit_completes_after_a_first_attempt_cut_off_above_512_mib(tmp_path: Path) -> None:
+    """The interrupted attempt keeps a partial body above 512 MiB under audit/request_*/attempt_*; rule 25's 1 GiB bound covers that audit file too."""
+    body = export_body(514 * 2**20)
+    world = export_world(tmp_path, HHS_EXPORT, body)
+    publisher = DropsFirstAttempt(world.site, world.units[0]["url"], 512 * 2**20 + 1)
+    result = world.run(opener=transport.ReviewedTransport(urllib.request.ProxyHandler({}), publisher))
+    check(publisher.dropped and world.site.requests == 2, f"the first attempt is cut off and the retry is sent: {world.site.requests} requests")
+    check(len(result["units"]["completed"]) == 1 and result["units"]["failed"] == [], f"the unit completes: {result['units']}")
+    check([len(world.bucket.objects[key][1]) for key in world.bucket.names(HHS_DATASET)] == [len(body)], "its one data object holds every byte")
+    audit = sorted(len(world.bucket.objects[key][1]) for key in world.bucket.names(f"{ROOT}hhs/hospital_capacity/audit/"))
+    check(audit and 512 * 2**20 < audit[-1] < len(body) and audit[-1] <= 2**30, f"the partial body above 512 MiB, and within 1 GiB, is stored: {audit[-3:]}")
 
 
 def test_another_socrata_unit_never_stores_a_file_above_512_mib_even_when_its_download_bound_allows_it(tmp_path: Path, large_export: bytes) -> None:

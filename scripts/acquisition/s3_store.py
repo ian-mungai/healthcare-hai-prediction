@@ -30,9 +30,11 @@ from scripts.process import SubprocessError, TimeoutExpired
 
 FILE_BOUND = 512 * 1024**2
 # Project rule 25 (owner, Dec 4 2026): the one HHS unit's SODA3 export.csv (686 MiB measured on Dec 4 2026, still growing) may store up to 1 GiB, only at its
-# own dataset path. Every other unit, path and category keeps FILE_BOUND.
+# own dataset path and at its own transport-audit path, where an interrupted attempt keeps a partial body up to its 1 GiB download cap. Every other unit,
+# path and category keeps FILE_BOUND.
 LARGE_FILE_UNIT = "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5"
 LARGE_FILE_DATASET = ("hhs", "hospital_capacity", "datasets", "hhs")
+LARGE_FILE_AUDIT = ("hhs", "hospital_capacity", "audit")
 LARGE_FILE_BOUND = 1024**3
 
 
@@ -43,8 +45,9 @@ def unit_file_bound(unit: str | None) -> int:
 
 def file_bound(unit: str | None, parts: tuple[str, ...]) -> int:
     """The single-file storage bound of a key with path PARTS (below the capture root), stored for queue unit UNIT: the larger bound only for the named HHS
-    unit at its own dataset path."""
-    return unit_file_bound(unit) if parts[: len(LARGE_FILE_DATASET)] == LARGE_FILE_DATASET else FILE_BOUND
+    unit at its own dataset path or its own transport-audit path."""
+    own = parts[: len(LARGE_FILE_DATASET)] == LARGE_FILE_DATASET or parts[: len(LARGE_FILE_AUDIT)] == LARGE_FILE_AUDIT
+    return unit_file_bound(unit) if own else FILE_BOUND
 
 
 class StorageError(CaptureError):
@@ -586,7 +589,7 @@ def upload_snapshot(
                     verify_version(client, key, candidate["version_id"], digest, path.stat().st_size)
                     record, created = candidate, False
                 else:
-                    record, created = store_file(client, path, key, unit=unit if role == "data" else None)
+                    record, created = store_file(client, path, key, unit=unit if role in {"data", "transport_audit"} else None)
                 collection_objects[key] = record
                 if role in {"data", "api_page"} and not evidence_only:
                     shared[reuse_key] = record
