@@ -22,6 +22,7 @@ from typing import Any
 
 from scripts.acquisition.build_bootstrap_queue import budgets_without, queue_lock, rewrite_hosts
 from scripts.acquisition.build_bootstrap_queue import encode_queue as encode
+from scripts.ingestion.scope import write_atomically
 
 ROOT = Path("config/acquisition/baseline_run")
 KEY = "retired_units"
@@ -88,10 +89,11 @@ def main() -> None:
     queue, specs = retire((args.root / "queue.json").read_bytes(), (args.root / "capture_specs.json").read_bytes())
     approved = json.loads((args.root / "publisher_hosts_scope.json").read_text(encoding="utf-8"))
     hosts = rewrite_hosts(approved, queue)
-    (args.root / "queue.json").write_bytes(queue)
-    (args.root / "capture_specs.json").write_bytes(specs)
-    (args.root / "queue.lock.json").write_bytes(queue_lock(queue))
-    (args.root / "publisher_hosts_scope.json").write_bytes(hosts)
+    # Queue first, then the files bound to it; each file is replaced whole, so a stop leaves every file parseable and a rerun finishes the step.
+    write_atomically(args.root / "queue.json", queue)
+    write_atomically(args.root / "capture_specs.json", specs)
+    write_atomically(args.root / "queue.lock.json", queue_lock(queue))
+    write_atomically(args.root / "publisher_hosts_scope.json", hosts)
     record = json.loads(queue)["derived_from"].get(KEY, {})
     sys.stdout.write(json.dumps({"queue_sha256": hashlib.sha256(queue).hexdigest(), "retired": len(record.get("units", []))}) + "\n")
 

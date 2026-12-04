@@ -165,3 +165,56 @@ def test_the_step_refuses_specifications_that_name_other_units_than_the_queue() 
     specs["specs"]["ACS__20260101T000000Z__00000000000000000000000000000000"] = README_SPEC
     with pytest.raises(ValueError, match="specification"):
         step.retire(queue_bytes, step.encode(specs))
+
+
+@pytest.mark.parametrize("stop_at", ["queue.json", "capture_specs.json", "queue.lock.json", "publisher_hosts_scope.json"])
+def test_a_stop_during_any_write_leaves_whole_files_and_the_rerun_gives_the_tracked_bundle(
+    stop_at: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step stops while it writes STOP_AT: a direct write leaves half the new bytes on disk, and a write through a temporary file stops before the
+    temporary file replaces STOP_AT. Every file must still parse afterwards, and a rerun must give the tracked bundle."""
+    import os
+    import shutil
+    import sys
+
+    from scripts.acquisition import retire_queue_units as step
+
+    names = ["queue.json", "capture_specs.json", "queue.lock.json", "publisher_hosts_scope.json"]
+    for name in names:
+        shutil.copyfile(BASELINE / name, tmp_path / name)
+    queue_bytes, specs_bytes = tracked_bytes()
+    before_queue, before_specs = before_the_step(queue_bytes, specs_bytes, README_SPEC)
+    (tmp_path / "queue.json").write_bytes(before_queue)
+    (tmp_path / "capture_specs.json").write_bytes(before_specs)
+
+    class Stopped(BaseException):
+        """The process dies here."""
+
+    real_write_bytes, real_replace = Path.write_bytes, os.replace
+
+    def write_bytes(self: Path, data: bytes) -> int:
+        if self.name == stop_at:
+            real_write_bytes(self, data[: len(data) // 2])
+            raise Stopped
+        return real_write_bytes(self, data)
+
+    def replace(source: str | Path, target: str | Path) -> None:
+        if Path(target).name == stop_at:
+            raise Stopped
+        real_replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "argv", ["retire_queue_units", "--root", str(tmp_path)])
+        patch.setattr(Path, "write_bytes", write_bytes)
+        patch.setattr(os, "replace", replace)
+        with pytest.raises(Stopped):
+            step.main()
+    for name in names:
+        json.loads((tmp_path / name).read_bytes())
+    check(sorted(path.name for path in tmp_path.iterdir()) == sorted(names), f"no temporary file stays: {sorted(tmp_path.iterdir())}")
+    monkeypatch.setattr(sys, "argv", ["retire_queue_units", "--root", str(tmp_path)])
+    step.main()
+    check((tmp_path / "queue.json").read_bytes() == queue_bytes, "the rerun gives the tracked queue")
+    check((tmp_path / "capture_specs.json").read_bytes() == specs_bytes, "the rerun gives the tracked specifications")
+    for name in ("queue.lock.json", "publisher_hosts_scope.json"):
+        check((tmp_path / name).read_bytes() == (BASELINE / name).read_bytes(), f"the rerun gives the tracked {name}")
