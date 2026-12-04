@@ -52,7 +52,7 @@ class Settings:
 @dataclass(frozen=True)
 class Process:
     """One capture process: its name, sources and sub-lane (index, count) when its source is split, whether the pool hands it out, its active units and their
-    recorded bytes, and the unit with the largest staging need."""
+    planned bytes (``capture_mode.staged_bytes``), and the unit with the largest staging need."""
 
     name: str
     sources: tuple[str, ...]
@@ -99,10 +99,10 @@ def file_name(source: str) -> str:
 
 
 def staging_need(unit: Mapping[str, Any], spec: Mapping[str, Any] | None) -> int:
-    """The free space a unit needs before it starts (the admission of ``capture_mode.attempt``): twice its recorded bytes, the expansion of an archive that
-    is stored by member and the headroom."""
+    """The free space a unit needs before it starts (the admission of ``capture_mode.attempt``): twice its planned bytes (``capture_mode.staged_bytes``), the
+    expansion of an archive that is stored by member and the headroom."""
     expansion = TREE_BYTES if spec and spec.get("archive_members") else 0
-    return 2 * unit["bytes"] + expansion + HEADROOM
+    return 2 * capture_mode.staged_bytes(unit) + expansion + HEADROOM
 
 
 def plan(units: Sequence[dict], settings: Settings, specs: Mapping[str, Any] | None = None, complete: frozenset[str] = frozenset()) -> list[Process]:
@@ -118,7 +118,7 @@ def plan(units: Sequence[dict], settings: Settings, specs: Mapping[str, Any] | N
         chosen = capture_mode.selected(units, frozenset(group), part)
         needs = [(staging_need(unit, (specs or {}).get(unit["snapshot_id"])), unit["snapshot_id"]) for unit in chosen if unit["snapshot_id"] not in complete]
         need, snapshot = max(needs, key=lambda item: item[0], default=(0, ""))
-        return Process(name, group, part, pooled, len(chosen), sum(unit["bytes"] for unit in chosen), need, snapshot)
+        return Process(name, group, part, pooled, len(chosen), sum(capture_mode.staged_bytes(unit) for unit in chosen), need, snapshot)
 
     for source, parts in settings.split.items():
         if source in sources and source not in manual:

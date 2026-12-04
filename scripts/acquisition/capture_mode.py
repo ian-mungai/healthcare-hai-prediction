@@ -67,7 +67,7 @@ from scripts.acquisition import ingestion_intent as intents
 from scripts.acquisition.capture import capture, receipt_validator
 from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.mapped_archives import TREE_BYTES, expand_tree, stored_member_names
-from scripts.acquisition.s3_store import StorageError, encoded_json, upload_snapshot
+from scripts.acquisition.s3_store import FILE_BOUND, StorageError, encoded_json, unit_file_bound, upload_snapshot
 from scripts.acquisition.source_registry import RegistryError, canonical_hash, load_registry, read_json, require
 from scripts.acquisition.storage_controls import queue_approved_registry, route_id_of
 from scripts.acquisition.transport import CaptureError, StopAtRateLimit, canonical_url
@@ -1400,6 +1400,12 @@ def release_bindings(unit: Mapping[str, Any], spec: Mapping[str, Any], registry:
         raise SpecError("The release binding is unknown or the source is not held") from None
 
 
+def staged_bytes(unit: Mapping[str, Any]) -> int:
+    """The size a unit is planned at before it starts (byte cap, disk and download time): its recorded bytes, or the 1 GiB file bound of the one named HHS
+    unit (project rule 25), whose recorded bytes are older than its growing export."""
+    return max(unit["bytes"], unit_file_bound(unit["snapshot_id"])) if unit_file_bound(unit["snapshot_id"]) > FILE_BOUND else unit["bytes"]
+
+
 def download_seconds(expected_bytes: int) -> float:
     """The time one file download may take in all: the expected size at the slowest accepted rate, within 300 seconds and the 3,600 that ``Limits`` allows."""
     return min(3600.0, max(300.0, expected_bytes / MIN_DOWNLOAD_RATE))
@@ -1422,7 +1428,9 @@ def capture_file(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: 
         from scripts.acquisition.history_redirects import install_redirect
 
         install_redirect(unit["url"], spec["reviewed_unsigned_redirect"])
-    limits = StopAtRateLimit(attempts=MAX_ATTEMPTS, max_seconds=download_seconds(unit["bytes"]), max_bytes=min(4 * 2**30, max(2 * unit["bytes"], 2**20)))
+    bound = unit_file_bound(unit["snapshot_id"])
+    size = bound if bound > FILE_BOUND else min(4 * 2**30, max(2 * unit["bytes"], 2**20))
+    limits = StopAtRateLimit(attempts=MAX_ATTEMPTS, max_seconds=download_seconds(staged_bytes(unit)), max_bytes=size)
     return capture(plan, folder, registry, validator_of(run), limits, opener)
 
 
@@ -1511,11 +1519,11 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
     folder.mkdir(parents=True)
     try:
         handler = redownload.handler_mode(unit)
-        if state["bytes_downloaded"] + unit["bytes"] > run.byte_cap:
+        if state["bytes_downloaded"] + staged_bytes(unit) > run.byte_cap:
             raise ContractFailure("byte_cap_exceeded")
         # An archive that is stored member by member is expanded beside its stored copy, within the shared bound of the expansion.
         expansion = TREE_BYTES if spec.get("archive_members") else 0
-        if manual_units.admitted_free(run.scratch, run.disk_share) <= 2 * unit["bytes"] + expansion + 2**30:
+        if manual_units.admitted_free(run.scratch, run.disk_share) <= 2 * staged_bytes(unit) + expansion + 2**30:
             raise ContractFailure("not_enough_disk_space")
         registry = registry_of(run, unit)
         adapter = {**ADAPTERS, **run.adapters}.get(handler)
@@ -1540,7 +1548,7 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
             return Result(key, unit, "refused", refusal.reason)
         if snapshot_id != receipt["snapshot_id"]:
             receipt_path.write_bytes(encoded_json(receipt | {"snapshot_id": snapshot_id}))
-        stored = upload_snapshot(receipt_path, [], run.storage, {}, registry, validator_of(run), archive_mapping=mapping)
+        stored = upload_snapshot(receipt_path, [], run.storage, {}, registry, validator_of(run), archive_mapping=mapping, unit=unit["snapshot_id"])
         receipt_object, manifests, data, other = stored_objects(read_json(Path(stored["reconciliation_path"])))
         route = load_routes(registry)[unit["source_id"]]
         body = records.build(

@@ -31,6 +31,7 @@ from scripts.acquisition import (
     collect_hud_api,
     collect_mmd_api,
     collection_layout,
+    lane_plan,
     mapped_archives,
     redownload_controls,
     s3_store,
@@ -910,6 +911,72 @@ def test_a_small_unit_keeps_the_default_download_time_bound(tmp_path: Path, monk
     world = slow_world(tmp_path, monkeypatch, 100)
     result = world.run()
     check([item["reason"] for item in result["units"]["failed"]] == ["TimeoutError"], f"a 100-byte file stops after 300 seconds: {result['units']}")
+
+
+BASELINE = REPO_ROOT / "config/acquisition/baseline_run"
+HHS_EXPORT = "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5"
+PLACES_EXPORT = "PLACES__20260924T060646Z__476f8feb513347bb9521180d1b0226f5"
+HHS_DATASET = f"{ROOT}hhs/hospital_capacity/datasets/hhs/"
+
+
+def export_body(size: int) -> bytes:
+    """A SODA3 export.csv body of at least SIZE bytes: every field quoted and numbers with thousands separators, as the publisher sends it."""
+    header, row = b'"hospital_pk","collection_week","total_beds_7_day_avg"\n', b'"010001","2020/08/02","1,463"\n'
+    return header + row * -(-(size - len(header)) // len(row))
+
+
+def export_world(folder: Path, snapshot: str, body: bytes) -> World:
+    """A world of one real frozen Socrata queue unit and its reviewed capture specification, whose publisher serves BODY."""
+    world = World(folder, ["a.csv"])
+    world.units = [next(dict(item) for item in read_json(BASELINE / "queue.json")["queue"] if item["snapshot_id"] == snapshot)]
+    world.bodies.clear()
+    world.bodies[world.units[0]["url"]] = body
+    world.write_inputs({snapshot: read_json(BASELINE / "capture_specs.json")["specs"][snapshot]})
+    return world
+
+
+@pytest.fixture(scope="module")
+def large_export() -> bytes:
+    return export_body(512 * 2**20 + 1)
+
+
+def test_the_hhs_export_unit_stores_a_file_above_512_mib(tmp_path: Path, large_export: bytes) -> None:
+    world = export_world(tmp_path, HHS_EXPORT, large_export)
+    result = world.run()
+    check(len(result["units"]["completed"]) == 1 and result["units"]["failed"] == [], f"the HHS export completes above 512 MiB: {result['units']}")
+    sizes = [len(world.bucket.objects[key][1]) for key in world.bucket.names(HHS_DATASET)]
+    check(sizes == [len(large_export)], f"its one data object holds every byte: {sizes}")
+
+
+def test_another_socrata_unit_never_stores_a_file_above_512_mib_even_when_its_download_bound_allows_it(tmp_path: Path, large_export: bytes) -> None:
+    world = export_world(tmp_path, PLACES_EXPORT, large_export)
+    world.units[0]["bytes"] = 400_000_000
+    world.write_inputs(read_json(world.folder / "capture_specs.json")["specs"])
+    result = world.run()
+    check(result["units"]["completed"] == [] and world.records() == {}, f"the PLACES unit does not complete: {result['units']}")
+    check("bounded to 512 MiB" in result["units"]["failed"][0]["detail"], f"the storage bound refuses it: {result['units']['failed']}")
+    check(not [key for key in world.bucket.names() if kind_of(key) == "data"], "no data object is stored")
+
+
+def test_the_hhs_export_unit_gets_the_size_and_time_bounds_of_a_1_gib_file_whatever_its_recorded_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = export_world(tmp_path, HHS_EXPORT, export_body(2 * 2**20))
+    world.units[0]["bytes"] = 100
+    world.write_inputs(read_json(world.folder / "capture_specs.json")["specs"])
+    monkeypatch.setattr(transport, "time", SlowClock(250))
+    result = world.run()
+    check(len(result["units"]["completed"]) == 1, f"an export grown past its recorded bytes downloads in full and in time: {result['units']}")
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [("byte_cap", 481_497_539 + 2**20, "byte_cap_exceeded"), ("disk_share", 2 * 481_497_539 + 2**30 + 2**20, "not_enough_disk_space")],
+)
+def test_the_hhs_export_unit_is_admitted_only_with_room_for_a_1_gib_file(tmp_path: Path, field: str, value: int, reason: str) -> None:
+    world = export_world(tmp_path, HHS_EXPORT, export_body(1000))
+    result = world.run(**{field: value})
+    check(world.site.requests == 0 and [item["reason"] for item in result["units"]["failed"]] == [reason], f"room for 481 MB is not enough: {result['units']}")
+    unit, spec = world.units[0], read_json(world.folder / "capture_specs.json")["specs"][HHS_EXPORT]
+    check(lane_plan.staging_need(unit, spec) == 3 * 2**30, f"the lane plan stages the same 1 GiB bound: {lane_plan.staging_need(unit, spec)}")
 
 
 def nested_archive(first: bytes, second: bytes) -> bytes:

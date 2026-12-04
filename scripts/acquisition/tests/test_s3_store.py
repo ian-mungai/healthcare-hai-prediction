@@ -645,6 +645,32 @@ def test_unapproved_keys_cannot_upload(tmp_path: Path, key: str) -> None:
         storage.store_file(FakeS3(), path, key)
 
 
+HHS_EXPORT = "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5"
+PLACES_EXPORT = "PLACES__20260924T060646Z__476f8feb513347bb9521180d1b0226f5"
+ABOVE_512_MIB = 512 * 1024**2 + 1
+
+
+@pytest.mark.parametrize(
+    "unit,dataset,size",
+    [
+        pytest.param(PLACES_EXPORT, "hhs/hospital_capacity/datasets/hhs", ABOVE_512_MIB, id="another_unit_at_the_hhs_dataset_path"),
+        pytest.param(None, "hhs/hospital_capacity/datasets/hhs", ABOVE_512_MIB, id="no_unit_at_the_hhs_dataset_path"),
+        pytest.param(HHS_EXPORT, "hhs/hospital_capacity/datasets/hhs_capacity", ABOVE_512_MIB, id="the_hhs_unit_at_another_dataset_path"),
+        pytest.param(HHS_EXPORT, "hhs/hospital_capacity/references", ABOVE_512_MIB, id="the_hhs_unit_outside_the_datasets_category"),
+        pytest.param(HHS_EXPORT, "hhs/hospital_capacity/datasets/hhs", 1024**3 + 1, id="the_hhs_unit_above_1_gib"),
+    ],
+)
+def test_only_the_hhs_export_unit_at_its_dataset_path_stores_a_file_above_512_mib(tmp_path: Path, unit: str | None, dataset: str, size: int) -> None:
+    path = tmp_path / "data.csv"
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    digest, _ = storage.fingerprint(path)
+    client = FakeS3()
+    with pytest.raises(storage.CaptureError, match="single-file storage is bounded"):
+        storage.store_file(client, path, f"{dataset}/release_date=2026-12-04/{digest}/data.csv", unit=unit)
+    check(not client.calls, "a refused file sends no storage call")
+
+
 @pytest.mark.parametrize("value", ["..", "", "../escape", "has space", "a/b"])
 def test_key_components_are_bounded(value: str) -> None:
     with pytest.raises(storage.CaptureError):

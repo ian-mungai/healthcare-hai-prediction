@@ -28,6 +28,24 @@ from scripts.acquisition.transport import CaptureError, inspect_payload, validat
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 from scripts.process import SubprocessError, TimeoutExpired
 
+FILE_BOUND = 512 * 1024**2
+# Project rule 25 (owner, Dec 4 2026): the one HHS unit's SODA3 export.csv (686 MiB measured on Dec 4 2026, still growing) may store up to 1 GiB, only at its
+# own dataset path. Every other unit, path and category keeps FILE_BOUND.
+LARGE_FILE_UNIT = "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5"
+LARGE_FILE_DATASET = ("hhs", "hospital_capacity", "datasets", "hhs")
+LARGE_FILE_BOUND = 1024**3
+
+
+def unit_file_bound(unit: str | None) -> int:
+    """The largest single file that the queue unit with snapshot ID UNIT may download and store: 1 GiB for the named HHS unit, else 512 MiB."""
+    return LARGE_FILE_BOUND if unit == LARGE_FILE_UNIT else FILE_BOUND
+
+
+def file_bound(unit: str | None, parts: tuple[str, ...]) -> int:
+    """The single-file storage bound of a key with path PARTS (below the capture root), stored for queue unit UNIT: the larger bound only for the named HHS
+    unit at its own dataset path."""
+    return unit_file_bound(unit) if parts[: len(LARGE_FILE_DATASET)] == LARGE_FILE_DATASET else FILE_BOUND
+
 
 class StorageError(CaptureError):
     """A sanitized AWS operation failure without provider response bodies."""
@@ -190,8 +208,9 @@ def verify_version(client: AwsCli, key: str, version: Any, digest: str, size: in
             raise CaptureError("S3 checksum or encryption differs from the approved stored object.")
 
 
-def store_file(client: AwsCli, path: Path, key: str, *, manifest: bool = False) -> tuple[dict, bool]:
-    """Create or verify one content-addressed object and return its version record and creation flag."""
+def store_file(client: AwsCli, path: Path, key: str, *, manifest: bool = False, unit: str | None = None) -> tuple[dict, bool]:
+    """Create or verify one content-addressed object and return its version record and creation flag. UNIT is the snapshot ID of the queue unit that the
+    file belongs to, which only the named HHS unit uses (``file_bound``)."""
     root = capture_root()
     if root and not key.startswith(root):
         raise CaptureError(f"Object key is outside {root} on this route.")
@@ -205,8 +224,9 @@ def store_file(client: AwsCli, path: Path, key: str, *, manifest: bool = False) 
     if key.lower().endswith(".zip") or is_zip_container(path):
         raise CaptureError("ZIP containers must remain local; upload verified extracted contents only.")
     digest, size = fingerprint(path)
-    if digest not in parts or size > 512 * 1024**2:
-        raise CaptureError("Object keys must contain the actual SHA-256; single-file storage is bounded to 512 MiB.")
+    bound = file_bound(unit, parts)
+    if digest not in parts or size > bound:
+        raise CaptureError(f"Object keys must contain the actual SHA-256; single-file storage is bounded to {bound // 1024**2} MiB.")
     policy = client.storage_policy
     if manifest and parts[2] not in {"manifests", "audit"}:
         raise CaptureError("A manifest must retain its approved manifest or evidence-only audit category.")
@@ -424,6 +444,7 @@ def upload_snapshot(
     shared: dict | None = None,
     progress: Any = None,
     archive_mapping: dict | None = None,
+    unit: str | None = None,
 ) -> dict:
     """Store a validated capture without clearing access, quality or model holds.
 
@@ -447,6 +468,8 @@ def upload_snapshot(
         Receives bounded dataset progress counters.
     archive_mapping : dict or None
         Explicit checksum-bound mapping of every archive leaf.
+    unit : str or None
+        Snapshot ID of the queue unit that the capture belongs to; it sets the single-file bound of its data objects (``file_bound``).
 
     Returns
     -------
@@ -563,7 +586,7 @@ def upload_snapshot(
                     verify_version(client, key, candidate["version_id"], digest, path.stat().st_size)
                     record, created = candidate, False
                 else:
-                    record, created = store_file(client, path, key)
+                    record, created = store_file(client, path, key, unit=unit if role == "data" else None)
                 collection_objects[key] = record
                 if role in {"data", "api_page"} and not evidence_only:
                     shared[reuse_key] = record
