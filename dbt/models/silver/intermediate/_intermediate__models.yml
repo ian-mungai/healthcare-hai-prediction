@@ -1155,7 +1155,8 @@ models:
       PLACES county values per release, data year, measure and value type, 2020 to 2025 releases. is_all_states marks the
       measure-years that cover all 50 states and DC, the only ones the project uses. The 2020 release's rows take the code
       PLACES publishes for the same state and county name in its other releases; rows with neither are not typed.
-      Values and limits with thousands separators ("1,234.5", as the SODA3 export.csv writes them) are typed as their plain number.
+      Values, limits and total population with thousands separators ("1,234.5", as the SODA3 export.csv writes them) are typed as their plain
+      number; a comma that is not a thousands separator ("12,34", "1,2,3", ",463") leaves the field untyped.
       PLACES controls C203 to C243, conditional; C242.02 held for definition.
     meta:
       classification: Public

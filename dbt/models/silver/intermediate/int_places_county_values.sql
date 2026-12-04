@@ -50,7 +50,7 @@ typed as (
         {{ grouped_number('stg.data_value') }} as data_value,
         {{ grouped_number('stg.low_confidence_limit') }} as low_confidence_limit,
         {{ grouped_number('stg.high_confidence_limit') }} as high_confidence_limit,
-        {{ strict_number("replace(stg.totalpopulation, ',', '')") }} as total_population
+        {{ grouped_number('stg.totalpopulation') }} as total_population
     from {{ ref('stg_places') }} as stg
     left join periods on stg._member_sha256 = periods.member_sha256
     left join names

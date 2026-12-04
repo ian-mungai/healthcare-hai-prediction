@@ -428,6 +428,8 @@ PLACES_FORMATS = (
     (("1234.5", "1000.1", "1500.0", "16945"), ("1,234.5", "1,000.1", "1,500.0", "16,945")),
     (("", "", "", "500"), ("", "", "", "500")),
 )
+# Population texts whose comma is not a thousands separator: replacing every comma would type them as 1234, 123 and 463.
+PLACES_MALFORMED_POPULATIONS = ("12,34", "1,2,3", ",463")
 
 
 def places_display_row(number: int, county: str, value: tuple[str, ...]) -> tuple[Any, ...]:
@@ -469,6 +471,19 @@ def places_display_cases(duckdb: Any, compiled: Path, record: Callable[..., bool
         values == [("13001", None, None, None, 1000.0)] and {item[1] for item in found} == {"f_places:1"},
         values=values,
         found=found,
+    )
+    populations = [*PLACES_MALFORMED_POPULATIONS, "1,463"]
+    connection = built(duckdb, compiled, [places_display_row(number, f"1300{number}", ("10.5", "9", "12", text)) for number, text in enumerate(populations, 1)])
+    try:
+        typed_populations = [row[-1] for row in run(connection, select)]
+    finally:
+        connection.close()
+    record(
+        "S4",
+        f"PLACES malformed population groups {PLACES_MALFORMED_POPULATIONS} stay untyped and a well-formed '1,463' types",
+        typed_populations == [None] * len(PLACES_MALFORMED_POPULATIONS) + [1463.0],
+        populations=populations,
+        typed=typed_populations,
     )
 
 
