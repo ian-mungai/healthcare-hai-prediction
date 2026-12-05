@@ -52,7 +52,7 @@ run "drift_definition_shape" {
       aws_ecs_task_definition.host["drift"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["drift"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["drift"].network_mode == "bridge" &&
       aws_ecs_task_definition.host["drift"].runtime_platform[0].cpu_architecture == "ARM64" && aws_ecs_task_definition.host["drift"].runtime_platform[0].operating_system_family == "LINUX" &&
-      aws_ecs_task_definition.host["drift"].cpu == "2048" && aws_ecs_task_definition.host["drift"].memory == "1152" &&
+      aws_ecs_task_definition.host["drift"].cpu == "2048" && aws_ecs_task_definition.host["drift"].memory == "3072" &&
       aws_ecs_task_definition.host["drift"].skip_destroy && !aws_ecs_task_definition.host["drift"].enable_fault_injection
     )
     error_message = "The drift task is one ARM64 Linux host definition with its own role, the execution role and its reservation of the host."

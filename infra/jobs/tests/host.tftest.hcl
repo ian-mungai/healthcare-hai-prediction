@@ -124,7 +124,7 @@ run "flag_on_plans_the_ten_host_definitions_the_six_model_sets_and_the_training_
   assert {
     condition = alltrue([for family, size in {
       silver   = [3072, 23552], gold = [3072, 23552], features = [3072, 23552], bronze = [3072, 23552], train = [3072, 21120],
-      metadata = [1024, 1472], bronze_stage = [512, 2048], drift = [2048, 1152], promote = [1024, 4096], serve = [1024, 192]
+      metadata = [1024, 1472], bronze_stage = [512, 2048], drift = [2048, 3072], promote = [1024, 4096], serve = [1024, 192]
       } : (
       aws_ecs_task_definition.host[family].cpu == tostring(size[0]) && aws_ecs_task_definition.host[family].memory == tostring(size[1])
     )])
