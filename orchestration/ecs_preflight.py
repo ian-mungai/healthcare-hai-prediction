@@ -101,6 +101,9 @@ ENGINE_JOBS = frozenset({"silver", "gold", "features", "bronze", "train", "promo
 ENGINE_FLOOR_MIB = 2048
 HEADROOM_FLOOR_MIB = 1024
 HEADROOM_PERCENT = 6
+SIBLING_RESERVE_MIB = 256
+# The layer jobs run a guard container beside each phase (infra/jobs/layers.tf), so their engines also leave the guard its reserve.
+GUARDED_JOBS = frozenset({"silver", "gold", "features"})
 GATE = "@gate"
 CHAIN = "chain"
 CHAIN_LAYERS = ("silver", "gold", "features")
@@ -628,12 +631,14 @@ def load_tables(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
                 f"{HOST_FILE.name}: the {job} row says {reserved[0]} units and {reserved[1]} MiB, but a family {rule} "
                 f"{JOB_ROOM_CPU_UNITS} units and {JOB_ROOM_MEMORY_MIB} MiB (the job room)"
             )
-        if need.get("like", job) in ENGINE_JOBS:
-            engines = reserved[1] - max(HEADROOM_FLOOR_MIB, reserved[1] * HEADROOM_PERCENT // 100)
+        base = need.get("like", job)
+        if base in ENGINE_JOBS:
+            guard = SIBLING_RESERVE_MIB if base in GUARDED_JOBS else 0
+            engines = reserved[1] - max(HEADROOM_FLOOR_MIB, reserved[1] * HEADROOM_PERCENT // 100) - guard
             if engines < ENGINE_FLOOR_MIB:
                 raise LaunchRefused(
-                    f"{HOST_FILE.name}: the {job} row reserves {reserved[1]} MiB, which leaves its engines {engines} MiB after the headroom, below the engine "
-                    f"floor of {ENGINE_FLOOR_MIB} MiB (scripts/lakehouse/task_capacity.py)"
+                    f"{HOST_FILE.name}: the {job} row reserves {reserved[1]} MiB, which leaves its engines {engines} MiB after the headroom and any guard, "
+                    f"below the engine floor of {ENGINE_FLOOR_MIB} MiB (scripts/lakehouse/task_capacity.py)"
                 )
         if "containers" not in need and "log_container" not in need:
             continue

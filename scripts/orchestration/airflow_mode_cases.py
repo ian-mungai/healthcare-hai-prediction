@@ -2391,12 +2391,19 @@ def every_reservation_leaves_its_engines_room() -> None:
 def host_table_refuses_a_row_below_the_engine_floor() -> None:
     """The loader refuses a family whose phases derive their engine limits (``task_capacity``) when its reservation leaves the engines less than the floor,
     so a row like the drift row of Dec 4 2026 (1,152 MiB, every drift phase refused in the live run) never reaches a task definition. A family whose phases
-    derive no limits (serve, metadata, the publisher and the bronze stage job) keeps its small size."""
+    derive no limits (serve, metadata, the publisher and the bronze stage job) keeps its small size. A layer family (silver, gold, features and the model
+    sets) also leaves room for its guard container, so 3,072 MiB is refused there and 3,328 MiB is the smallest size accepted."""
     preflight = importlib.import_module("orchestration.ecs_preflight")
     capacity = importlib.import_module("scripts.lakehouse.task_capacity")
-    copied = (preflight.ENGINE_FLOOR_MIB, preflight.HEADROOM_FLOOR_MIB, preflight.HEADROOM_PERCENT)
+    copied = (preflight.ENGINE_FLOOR_MIB, preflight.HEADROOM_FLOOR_MIB, preflight.HEADROOM_PERCENT, preflight.SIBLING_RESERVE_MIB)
     require(
-        copied == (capacity.ENGINE_FLOOR // capacity.MIB, capacity.HEADROOM_FLOOR // capacity.MIB, capacity.HEADROOM_PERCENT),
+        copied
+        == (
+            capacity.ENGINE_FLOOR // capacity.MIB,
+            capacity.HEADROOM_FLOOR // capacity.MIB,
+            capacity.HEADROOM_PERCENT,
+            capacity.SIBLING_RESERVE // capacity.MIB,
+        ),
         f"the engine floor that ecs_preflight copies {copied} differs from task_capacity",
     )
     floor_mib = (capacity.ENGINE_FLOOR + capacity.HEADROOM_FLOOR) // capacity.MIB
@@ -2405,7 +2412,9 @@ def host_table_refuses_a_row_below_the_engine_floor() -> None:
         shutil.copytree(ROOT / "config" / "orchestration", root / "config" / "orchestration")
         host_file = root / preflight.HOST_FILE
         original = json.loads(host_file.read_text())
-        for family, mib in (("drift", 1152), ("promote", floor_mib - 64), ("train_m1", floor_mib - 64), ("features_m1", floor_mib - 64)):
+        guarded_mib = floor_mib + capacity.SIBLING_RESERVE // capacity.MIB
+        refused = (("drift", 1152), ("promote", floor_mib - 64), ("train_m1", floor_mib - 64), ("features_m1", guarded_mib - 64))
+        for family, mib in refused:
             changed = json.loads(json.dumps(original))
             changed["jobs"][family]["memory_mib"] = mib
             host_file.write_text(json.dumps(changed))
@@ -2417,7 +2426,12 @@ def host_table_refuses_a_row_below_the_engine_floor() -> None:
                     f"the refusal of the {family} row does not name the family and the engine floor: {refusal}",
                 )
             else:
-                raise AssertionError(f"the loader accepted {mib} MiB for {family}, below the engine floor of {floor_mib} MiB")
+                raise AssertionError(f"the loader accepted {mib} MiB for {family}, which leaves its engines less than the floor")
+        for family, mib in (("drift", floor_mib), ("promote", floor_mib), ("features_m1", guarded_mib)):
+            changed = json.loads(json.dumps(original))
+            changed["jobs"][family]["memory_mib"] = mib
+            host_file.write_text(json.dumps(changed))
+            preflight.load_tables(root)
         host_file.write_text(json.dumps(original))
         preflight.load_tables(root)
 
