@@ -2310,7 +2310,7 @@ TRAINING_FAMILIES = {model: "train" if model == "m3" else f"train_{model}" for m
 # metadata; promote keeps 4096 MiB (its phases derive their limits, and the engine floor needs 3072 MiB); the publisher and the bronze stage job have no
 # measured host peak, so they keep their sizes.
 OWN_SIZES = {
-    "drift": {"cpu_units": 2048, "memory_mib": 1152, "scratch_gib": 30},
+    "drift": {"cpu_units": 2048, "memory_mib": 3072, "scratch_gib": 30},
     "promote": {"cpu_units": 1024, "memory_mib": 4096, "scratch_gib": 21},
     "serve": {"cpu_units": 1024, "memory_mib": 192, "scratch_gib": 21},
     "metadata": {"cpu_units": 1024, "memory_mib": 1472, "scratch_gib": 1},
@@ -2382,9 +2382,44 @@ def every_reservation_leaves_its_engines_room() -> None:
         derived(family, 1, "features_build")
     derived("bronze", 0, "default")
     derived("promote", 0, "default")
+    derived("drift", 0, "default")
     for model, family in TRAINING_FAMILIES.items():
         threads = derived(family, 0, "training").threads
         require(threads == host["jobs"][family]["cpu_units"] // 1024, f"{model} does not get one training thread for each CPU of {family} cpu_units")
+
+
+def host_table_refuses_a_row_below_the_engine_floor() -> None:
+    """The loader refuses a family whose phases derive their engine limits (``task_capacity``) when its reservation leaves the engines less than the floor,
+    so a row like the drift row of Dec 4 2026 (1,152 MiB, every drift phase refused in the live run) never reaches a task definition. A family whose phases
+    derive no limits (serve, metadata, the publisher and the bronze stage job) keeps its small size."""
+    preflight = importlib.import_module("orchestration.ecs_preflight")
+    capacity = importlib.import_module("scripts.lakehouse.task_capacity")
+    copied = (preflight.ENGINE_FLOOR_MIB, preflight.HEADROOM_FLOOR_MIB, preflight.HEADROOM_PERCENT)
+    require(
+        copied == (capacity.ENGINE_FLOOR // capacity.MIB, capacity.HEADROOM_FLOOR // capacity.MIB, capacity.HEADROOM_PERCENT),
+        f"the engine floor that ecs_preflight copies {copied} differs from task_capacity",
+    )
+    floor_mib = (capacity.ENGINE_FLOOR + capacity.HEADROOM_FLOOR) // capacity.MIB
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        shutil.copytree(ROOT / "config" / "orchestration", root / "config" / "orchestration")
+        host_file = root / preflight.HOST_FILE
+        original = json.loads(host_file.read_text())
+        for family, mib in (("drift", 1152), ("promote", floor_mib - 64), ("train_m1", floor_mib - 64), ("features_m1", floor_mib - 64)):
+            changed = json.loads(json.dumps(original))
+            changed["jobs"][family]["memory_mib"] = mib
+            host_file.write_text(json.dumps(changed))
+            try:
+                preflight.load_tables(root)
+            except preflight.LaunchRefused as refusal:
+                require(
+                    family in str(refusal) and "engine" in str(refusal),
+                    f"the refusal of the {family} row does not name the family and the engine floor: {refusal}",
+                )
+            else:
+                raise AssertionError(f"the loader accepted {mib} MiB for {family}, below the engine floor of {floor_mib} MiB")
+        host_file.write_text(json.dumps(original))
+        preflight.load_tables(root)
 
 
 # How long one set's job ran on the host, in minutes: the gaps between the task start times of the one-at-a-time run 20261113T192848Z-* (describe.json of
@@ -4304,6 +4339,7 @@ CASES: dict[str, Callable[[], None]] = {
     "model_jobs_weigh_their_pool_slots": model_jobs_weigh_their_pool_slots,
     "every_reservation_keeps_the_80_percent_margin": every_reservation_keeps_the_80_percent_margin,
     "every_reservation_leaves_its_engines_room": every_reservation_leaves_its_engines_room,
+    "host_table_refuses_a_row_below_the_engine_floor": host_table_refuses_a_row_below_the_engine_floor,
     "trainings_launch_in_their_own_families": trainings_launch_in_their_own_families,
     "a_failed_training_launch_fails_the_run": a_failed_training_launch_fails_the_run,
     "training_launches_take_the_pool": training_launches_take_the_pool,
