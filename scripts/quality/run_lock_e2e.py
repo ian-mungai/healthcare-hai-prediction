@@ -484,6 +484,10 @@ def wheelhouse_install() -> Problems:
     return problems
 
 
+# The one save predicate: a cache miss of the restore step, on a push or on the nightly run on main.
+SAVE_CONDITION = "${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}"
+
+
 def workflow_cache_problems(text: str) -> Problems:
     """The Python caches of the workflow hold only the wheel folder and are saved only on a push or the nightly run on main; no pull request trigger.
 
@@ -509,7 +513,7 @@ def workflow_cache_problems(text: str) -> Problems:
             problems.append(f"{name}: a Python cache must hold only ~/hai_wheelhouse, not {step['with'].get('path')!r}")
         if str(step["uses"]).startswith("actions/cache/save"):
             condition = str(step.get("if", ""))
-            if "github.event_name == 'push'" not in condition or "github.event_name == 'schedule'" not in condition or "cache-hit" not in condition:
+            if condition != SAVE_CONDITION:
                 problems.append(f"{name}: the save must be limited to a push or the nightly run on main and to a cache miss: {condition!r}")
         elif str(step["uses"]).startswith("actions/cache@"):
             problems.append(f"{name}: a cache that is restored and saved in one step cannot be limited to trusted events")

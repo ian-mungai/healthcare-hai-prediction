@@ -2047,10 +2047,12 @@ def workflow_trigger_problems(text: str) -> list[str]:
         )
     concurrency = document.get("concurrency") or {}
     if (
-        concurrency.get("group") != "${{ github.workflow }}-${{ github.ref }}"
+        concurrency.get("group") != "${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}"
         or concurrency.get("cancel-in-progress") != "${{ github.ref != 'refs/heads/main' }}"
     ):
-        problems.append(f"one concurrency group per ref that cancels the run in progress on a work branch and never a run on main: {concurrency!r}")
+        problems.append(
+            f"one concurrency group per work-branch ref that cancels its run in progress, and a group of its own for every run on main: {concurrency!r}"
+        )
     refs = {
         str(step["with"]["ref"])
         for job in jobs.values()

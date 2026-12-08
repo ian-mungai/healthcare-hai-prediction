@@ -17,8 +17,9 @@ permissions:
 env:
   CI_SCOPE: full
 
+# A newer push cancels the run in progress on its own work branch; every run on main (nightly, manual) has a group of its own, so none is cancelled or replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Every checkout uses the pushed commit (github.sha). Every run is a full run: no job selects groups from a range.
