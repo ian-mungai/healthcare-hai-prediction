@@ -537,16 +537,29 @@ def run_plan(context: Any, record: Mapping[str, Any], config: Mapping[str, Any],
         mediation_result = job_inputs.read_json(mediation_path, "mediation_changed")
         spec = child_spec(context, manifest, "rq3_mediation", {"status": "fitted", **mediation_result["mediators"]}, [(mediation_path, "result")])
         # Metrics hold numbers only, so the exposures a mediator dropped as over half missing are named in the parameters of the child run.
-        named = {
-            f"rq3_mediation.{name}.dropped_exposures": json.dumps(item["dropped_exposures"])
-            for name, item in mediation_result["mediators"].items()
-            if "dropped_exposures" in item
-        }
+        # A parameter holds at most 6,000 characters, so the list is a count and bounded JSON chunks; the result artifact keeps the whole list.
+        named: dict[str, str] = {}
+        for name, item in mediation_result["mediators"].items():
+            if "dropped_exposures" in item:
+                named |= dropped_exposure_parameters(f"rq3_mediation.{name}.dropped_exposures", item["dropped_exposures"])
         children.append(replace(spec, params={**spec.params, **named}))
     children.append(child_spec(context, manifest, "hac_validation", hac_result, [(hac_path, "result")]))
     snapshots = {table: str(snapshot) for table, snapshot in manifest["snapshot_set"].items()}
     experiment = job_inputs.read_json(job_inputs.ROOT / "data_contracts/training/model_contract.json", "model_contract")["experiments"][hai_type]
     return run_tracking.TypePlan(hai_type, experiment, bundle_hash, parent, children, metafile, Path(baseline["matrix_path"]), snapshots)
+
+
+MAX_PARAMETER_CHARACTERS = 5000  # under the 6,000-character MLflow parameter limit, which counts the whole value
+
+
+def dropped_exposure_parameters(prefix: str, references: Sequence[str]) -> dict[str, str]:
+    """Return the count and the in-order JSON list chunks of a dropped-exposure list, each chunk a valid list under the parameter limit."""
+    chunks: list[list[str]] = []
+    for reference in references:
+        if not chunks or len(json.dumps([*chunks[-1], reference])) > MAX_PARAMETER_CHARACTERS:
+            chunks.append([])
+        chunks[-1].append(reference)
+    return {f"{prefix}_count": str(len(references)), **{f"{prefix}.{index}": json.dumps(chunk) for index, chunk in enumerate(chunks)}}
 
 
 def run_log_run(context: Any, record: Mapping[str, Any]) -> None:

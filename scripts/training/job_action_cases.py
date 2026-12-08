@@ -2525,9 +2525,38 @@ def log_run_cases(cases: Any, folder: Path) -> None:
         child = next(item for item in fixture.tracking.active().values() if item["tags"].get("step_key") == "rq3_mediation")
         for name in result["mediators"]:
             require(
-                child["params"].get(f"rq3_mediation.{name}.dropped_exposures") == named, f"{name}: the dropped names are not a parameter: {child['params']}"
+                child["params"].get(f"rq3_mediation.{name}.dropped_exposures_count") == "1"
+                and child["params"].get(f"rq3_mediation.{name}.dropped_exposures.0") == named,
+                f"{name}: the dropped names are not a parameter: {sorted(child['params'])}",
             )
         require(not any("dropped" in key for key in child["metrics"]), "a dropped exposure name became a metric")
+
+    def mediation_many_dropped_exposures_are_bounded_parameters() -> None:
+        """A long dropped list is logged as a count and bounded JSON chunks that rebuild it in order; the result artifact keeps the whole list."""
+        fixture = staged(folder / "mediation_many_dropped")
+        path = fixture.folder / f"in/mediation/mediation_{HAI_TYPE}.json"
+        result = json.loads(path.read_text())
+        many = [f"feature_matrix_hospital_process:synthetic_process_measure_{index:03d}_with_a_long_name" for index in range(120)]
+        require(len(json.dumps(many)) > 6000, "the fixture list is not over the parameter limit")
+        for item in result["mediators"].values():
+            item["dropped_exposures"] = many
+        path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        done = fixture.folder / "in/mediation/mediation.done.json"
+        marked = json.loads(done.read_text())
+        marked["outputs"][path.name] = file_sha256(path)
+        done.write_text(json.dumps(marked, indent=2, sort_keys=True) + "\n")
+        code, _, error = run_action(fixture, "log_run")
+        require(code == 0, f"log_run failed: {error}")
+        child = next(item for item in fixture.tracking.active().values() if item["tags"].get("step_key") == "rq3_mediation")
+        for name in result["mediators"]:
+            prefix = f"rq3_mediation.{name}.dropped_exposures"
+            require(child["params"].get(f"{prefix}_count") == str(len(many)), f"{name}: the count is not a parameter: {sorted(child['params'])}")
+            chunks = [child["params"][key] for key in sorted(child["params"], key=lambda key: key.rsplit(".", 1)[-1].zfill(6)) if key.startswith(prefix + ".")]
+            require(len(chunks) > 1 and f"{prefix}.0" in child["params"], f"{name}: the list was not split: {sorted(child['params'])}")
+            require(all(len(value) <= 6000 and isinstance(json.loads(value), list) for value in chunks), f"{name}: a chunk is over the limit or not a list")
+            require(prefix not in child["params"], f"{name}: the unbounded parameter is still logged")
+            require([entry for value in chunks for entry in json.loads(value)] == many, f"{name}: the chunks do not rebuild the list in order")
+        require(all(len(value) <= 6000 for value in child["params"].values()), "a parameter is over the MLflow limit")
 
     def uploads_only_the_saved_model() -> None:
         """A candidate saved by the job's own writer, over the repository's whole ``scripts`` tree, logs under 100 files and no code: the model API image
@@ -2861,6 +2890,7 @@ def log_run_cases(cases: Any, folder: Path) -> None:
 
     cases.check("job_log_run_logs_runs_tags_metrics_artifacts_and_metafile", logged)
     cases.check("job_log_run_names_dropped_mediation_exposures_as_parameters", mediation_dropped_exposures_are_parameters)
+    cases.check("job_log_run_bounds_many_dropped_mediation_exposures", mediation_many_dropped_exposures_are_bounded_parameters)
     cases.check("job_log_run_uploads_the_saved_model_without_code", uploads_only_the_saved_model)
     cases.check("job_log_run_nothing_fitted_fails_after_the_records_are_saved", nothing_fitted_fails_after_the_records_are_saved)
     cases.check("job_log_run_a_fitted_run_passes_with_its_status", fitted_run_passes_with_its_status)

@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from scripts.training.models.common import Dataset, Deadline, Feature, ModelError, NotEstimable, seed_for
-from scripts.training.models.preprocessing import FeatureBatch, FoldPreprocessor
+from scripts.training.models.preprocessing import FeatureBatch, FoldPreprocessor, missing_masks, select_by_missing
 from scripts.training.research_tests import hospital_resamples
 
 MEDIATORS = ("PSI_90", "PSI_13")
@@ -144,19 +144,17 @@ def analyze_mediation(
         mediator = np.asarray([aligned[name][row["spine_key"]] for row in selected], dtype=np.float64)
         batch = FeatureBatch.from_records(selected, features)
         outcome = np.asarray([row[data.label] for row in selected], dtype=np.float64)
-        dropped: list[str] = []
+        # The analysis plan's half-missing rule drops a process exposure on the aligned sample, as in the main models; nothing is imputed for it.
+        # It is recorded before any fit so that a control that cannot be estimated still reports which exposures were over half missing.
+        exposures = tuple(catalog[reference] for reference in process_references)
+        survivors, _ = select_by_missing(missing_masks(batch, exposures), exposures)
+        kept = tuple(reference for reference in process_references if reference in survivors)
+        dropped = [reference for reference in process_references if reference not in survivors]
+        fitted = tuple(feature for feature in features if feature.reference not in dropped)
         try:
-            encoding = FoldPreprocessor(features, forced=covariate_references).fit(batch)
-            # The analysis plan's half-missing rule drops a process exposure here, as in the main models; nothing is imputed for it.
-            dropped = [reference for reference in process_references if reference not in encoding.kept_references_]
-            if dropped:
-                kept = tuple(reference for reference in process_references if reference not in dropped)
-                if not kept:
-                    raise NotEstimable("no process exposure survives the half-missing threshold in the mediation sample: " + ", ".join(dropped))
-                fitted = tuple(feature for feature in features if feature.reference not in dropped)
-                encoding = FoldPreprocessor(fitted, forced=covariate_references).fit(batch)
-            else:
-                kept, fitted = process_references, features
+            if not kept:
+                raise NotEstimable("no process exposure survives the half-missing threshold in the mediation sample: " + ", ".join(dropped))
+            encoding = FoldPreprocessor(fitted, forced=covariate_references).fit(batch)
             batch = batch.encode_categories(encoding.categories_)
             effects = _products(batch, fitted, kept, covariate_references, outcome, mediator, None, encoding)
         except (NotEstimable, np.linalg.LinAlgError) as error:
