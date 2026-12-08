@@ -535,7 +535,14 @@ def run_plan(context: Any, record: Mapping[str, Any], config: Mapping[str, Any],
     if "mediation" in folders:
         mediation_path = folders["mediation"] / f"mediation_{hai_type}.json"
         mediation_result = job_inputs.read_json(mediation_path, "mediation_changed")
-        children.append(child_spec(context, manifest, "rq3_mediation", {"status": "fitted", **mediation_result["mediators"]}, [(mediation_path, "result")]))
+        spec = child_spec(context, manifest, "rq3_mediation", {"status": "fitted", **mediation_result["mediators"]}, [(mediation_path, "result")])
+        # Metrics hold numbers only, so the exposures a mediator dropped as over half missing are named in the parameters of the child run.
+        named = {
+            f"rq3_mediation.{name}.dropped_exposures": json.dumps(item["dropped_exposures"])
+            for name, item in mediation_result["mediators"].items()
+            if "dropped_exposures" in item
+        }
+        children.append(replace(spec, params={**spec.params, **named}))
     children.append(child_spec(context, manifest, "hac_validation", hac_result, [(hac_path, "result")]))
     snapshots = {table: str(snapshot) for table, snapshot in manifest["snapshot_set"].items()}
     experiment = job_inputs.read_json(job_inputs.ROOT / "data_contracts/training/model_contract.json", "model_contract")["experiments"][hai_type]

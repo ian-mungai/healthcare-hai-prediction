@@ -2508,6 +2508,27 @@ def log_run_cases(cases: Any, folder: Path) -> None:
         require(output_of(fixture, "log_run.json") == {"runs": {HAI_TYPE: run_id}} and json.loads(out)["resumed"] is False, "log_run.json differs")
         verify_done(fixture.out, "log_run", DIGEST)
 
+    def mediation_dropped_exposures_are_parameters() -> None:
+        """A process exposure over half missing leaves the mediation not estimable and is named in the parameters of the child run, not in its metrics."""
+
+        def sparse(rows: list[dict[str, Any]]) -> None:
+            for index, row in enumerate(rows):
+                row["process"] = row["process"] if index % 5 == 0 else None
+
+        fixture = staged(folder / "mediation_dropped", adjust=sparse)
+        result = json.loads((fixture.folder / f"in/mediation/mediation_{HAI_TYPE}.json").read_text())
+        named = json.dumps([REFERENCES[0]])
+        for name, item in result["mediators"].items():
+            require(item["status"] == "not_estimable" and item["dropped_exposures"] == [REFERENCES[0]], f"{name}: {item}")
+        code, _, error = run_action(fixture, "log_run")
+        require(code == 0, f"log_run failed: {error}")
+        child = next(item for item in fixture.tracking.active().values() if item["tags"].get("step_key") == "rq3_mediation")
+        for name in result["mediators"]:
+            require(
+                child["params"].get(f"rq3_mediation.{name}.dropped_exposures") == named, f"{name}: the dropped names are not a parameter: {child['params']}"
+            )
+        require(not any("dropped" in key for key in child["metrics"]), "a dropped exposure name became a metric")
+
     def uploads_only_the_saved_model() -> None:
         """A candidate saved by the job's own writer, over the repository's whole ``scripts`` tree, logs under 100 files and no code: the model API image
         holds the model code, so nothing reads a copy from the run."""
@@ -2839,6 +2860,7 @@ def log_run_cases(cases: Any, folder: Path) -> None:
             require(steps[-1] == ("promotion_check" if model in training_contract.PROMOTION_MODELS else "log_run"), f"{model}: the last action is {steps[-1]}")
 
     cases.check("job_log_run_logs_runs_tags_metrics_artifacts_and_metafile", logged)
+    cases.check("job_log_run_names_dropped_mediation_exposures_as_parameters", mediation_dropped_exposures_are_parameters)
     cases.check("job_log_run_uploads_the_saved_model_without_code", uploads_only_the_saved_model)
     cases.check("job_log_run_nothing_fitted_fails_after_the_records_are_saved", nothing_fitted_fails_after_the_records_are_saved)
     cases.check("job_log_run_a_fitted_run_passes_with_its_status", fitted_run_passes_with_its_status)

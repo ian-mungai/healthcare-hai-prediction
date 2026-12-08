@@ -3342,6 +3342,57 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 )
                 require(result["bootstrap"]["draws_with_dropped_covariate_columns"] == 0, "process column was counted as a dropped covariate")
 
+    def mediation_half_missing_exposures() -> None:
+        sparse = Feature("synthetic:sparse_exposure", "number")
+        other = Feature("synthetic:other_sparse_exposure", "number")
+        rows = tuple(
+            dict(
+                row,
+                sparse_exposure=row["extra"] if index % 5 == 0 else None,
+                other_sparse_exposure=row["cmi"] if index % 4 == 0 else None,
+            )
+            for index, row in enumerate(req.data.rows)
+        )
+        data = replace(req.data, rows=rows, features=(*req.data.features, sparse, other))
+        mediator_rows = tuple(
+            {
+                "spine_key": row["spine_key"],
+                "measure": name,
+                "value_number": row["process"] * 0.8 + row["extra"] * 0.2,
+                "period_end": date(row["window_year"] - 1, 12, 31),
+                "alignment_status": "aligned",
+            }
+            for row in rows
+            for name in mediation.MEDIATORS
+        )
+
+        def run(processes: tuple[str, ...]) -> Any:
+            return mediation.analyze_mediation(data, mediator_rows, processes, (req.cmi_reference,), req.config, Deadline.after(30))
+
+        kept_only = run(req.process_references)
+        mixed = run((*req.process_references, sparse.reference))
+        for name, result in mixed["mediators"].items():
+            require(result["status"] == "fitted", f"{name}: the kept exposure was not estimated: {result}")
+            require(result["dropped_exposures"] == [sparse.reference], f"{name}: the dropped exposure is not recorded by reference: {result}")
+            require(set(result["effects"]) == {"process"}, f"{name}: effects name a dropped exposure: {sorted(result['effects'])}")
+            expected = kept_only["mediators"][name]
+            require(
+                result["effects"] == expected["effects"] and result["bootstrap"] == expected["bootstrap"],
+                f"{name}: a dropped exposure changed the effects or the bootstrap of the kept ones",
+            )
+            require(
+                (result["included_rows"], result["excluded_rows"]) == (expected["included_rows"], expected["excluded_rows"]),
+                f"{name}: a dropped exposure changed the row counts",
+            )
+            require(expected["dropped_exposures"] == [], f"{name}: nothing was dropped yet a name is recorded")
+        require(json.dumps(run((*req.process_references, sparse.reference)), sort_keys=True) == json.dumps(mixed, sort_keys=True), "a rerun changed the result")
+        every = run((sparse.reference, other.reference))
+        for name, result in every["mediators"].items():
+            require(result["status"] == "not_estimable" and result["dropped_exposures"] == [sparse.reference, other.reference], f"{name}: {result}")
+            require("no process exposure" in result["reason"] and "half-missing" in result["reason"], f"{name}: the reason is not named: {result['reason']}")
+            require("effects" not in result and result["included_rows"] > 0, f"{name}: a not estimable result kept effects or lost its rows: {result}")
+        require(json.dumps(run((sparse.reference, other.reference)), sort_keys=True) == json.dumps(every, sort_keys=True), "a rerun changed the refusal")
+
     def mediation_frozen_indicator_aliases() -> None:
         rows = tuple(dict(row, cmi=None, extra=None) if index < 4 else row for index, row in enumerate(req.data.rows))
         data = replace(req.data, rows=rows)
@@ -3720,6 +3771,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("nullable_ownership_stub", nullable_ownership_stub),
         ("mediation_rare_covariate_levels", mediation_rare_covariate_levels),
         ("mediation_missing_process_level", mediation_missing_process_level),
+        ("mediation_half_missing_exposures", mediation_half_missing_exposures),
         ("mediation_frozen_indicator_aliases", mediation_frozen_indicator_aliases),
         ("approved_nested_policy", approved_nested_policy),
         ("ownership_fixed_part_policy", ownership_fixed_part_policy),

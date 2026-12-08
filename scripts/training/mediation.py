@@ -144,12 +144,29 @@ def analyze_mediation(
         mediator = np.asarray([aligned[name][row["spine_key"]] for row in selected], dtype=np.float64)
         batch = FeatureBatch.from_records(selected, features)
         outcome = np.asarray([row[data.label] for row in selected], dtype=np.float64)
+        dropped: list[str] = []
         try:
             encoding = FoldPreprocessor(features, forced=covariate_references).fit(batch)
+            # The analysis plan's half-missing rule drops a process exposure here, as in the main models; nothing is imputed for it.
+            dropped = [reference for reference in process_references if reference not in encoding.kept_references_]
+            if dropped:
+                kept = tuple(reference for reference in process_references if reference not in dropped)
+                if not kept:
+                    raise NotEstimable("no process exposure survives the half-missing threshold in the mediation sample: " + ", ".join(dropped))
+                fitted = tuple(feature for feature in features if feature.reference not in dropped)
+                encoding = FoldPreprocessor(fitted, forced=covariate_references).fit(batch)
+            else:
+                kept, fitted = process_references, features
             batch = batch.encode_categories(encoding.categories_)
-            effects = _products(batch, features, process_references, covariate_references, outcome, mediator, None, encoding)
+            effects = _products(batch, fitted, kept, covariate_references, outcome, mediator, None, encoding)
         except (NotEstimable, np.linalg.LinAlgError) as error:
-            results[name] = {"status": "not_estimable", "reason": str(error), "included_rows": len(selected), "excluded_rows": excluded}
+            results[name] = {
+                "status": "not_estimable",
+                "reason": str(error),
+                "dropped_exposures": dropped,
+                "included_rows": len(selected),
+                "excluded_rows": excluded,
+            }
             continue
         seed = seed_for(config["master_seed"], data.hai_type, "mediation_" + name)
         bootstraps: dict[str, list[float]] = {key: [] for key in effects}
@@ -161,9 +178,7 @@ def analyze_mediation(
             sample = batch.subset(positions)
             dropped_columns: list[str] = []
             try:
-                replicate = _products(
-                    sample, features, process_references, covariate_references, outcome[positions], mediator[positions], positions, encoding, dropped_columns
-                )
+                replicate = _products(sample, fitted, kept, covariate_references, outcome[positions], mediator[positions], positions, encoding, dropped_columns)
                 if set(replicate) != set(effects):
                     raise NotEstimable("bootstrap process contrast identity changed")
             except (NotEstimable, np.linalg.LinAlgError):
@@ -185,6 +200,7 @@ def analyze_mediation(
             "effect_unit": "original_numeric_exposure_unit_or_categorical_contrast",
             "included_rows": len(selected),
             "excluded_rows": excluded,
+            "dropped_exposures": dropped,
             "invalid_mediator_rows": missing[name],
             "effects": effects,
             "bootstrap": {
