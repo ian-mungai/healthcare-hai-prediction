@@ -24,10 +24,10 @@ dollar='$'
 # --- the Redis server of the hosted runner (owner decision D18) ---------------------------------------------------------------------------------------
 # redis_acl_cases.sh starts a real redis-server, and the hosted runner image has none. The core job of the workflow installs the exact package of the Ubuntu 24.04 archive for the
 # part that runs terraform_checks only, and the step fails when that version is not in the archive. Source of the version: packages.ubuntu.com, noble and noble-updates,
-# redis-server 5:7.0.15-1ubuntu0.24.04.5 (published 2026-10-06), whose redis-tools dependency is the same version. A newer upload makes the step fail until the pin is moved.
+# redis-server 5:7.0.15-1ubuntu0.24.04.6 (security and updates pockets, published 2026-12-06 and 2026-12-07), whose redis-tools dependency is the same version. A newer upload makes the step fail until the pin is moved.
 workflow=.github/workflows/ci.yml
 group=scripts/ci/groups/terraform_checks.sh
-redis_version='5:7.0.15-1ubuntu0.24.04.5'
+redis_version='5:7.0.15-1ubuntu0.24.04.6'
 redis_step() { awk '/^      - name: Install the pinned Redis server$/ {on = 1; print; next} on && /^      - / {exit} on && /^  [a-z_]+:$/ {exit} on {print}' "$workflow" 2> /dev/null || true; }
 install_line() { redis_step | grep -E '^\s+sudo apt-get install' || true; }
 
