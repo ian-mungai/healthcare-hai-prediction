@@ -2029,18 +2029,28 @@ def expanded_job_names(jobs: dict[str, Any]) -> list[str]:
 
 
 def workflow_trigger_problems(text: str) -> list[str]:
-    """What is wrong with the triggers, the concurrency, the checkouts and the job list of ``.github/workflows/ci.yml`` (check first, every run full)."""
+    """What is wrong with the triggers (push, nightly on main, manual), the concurrency, the checkouts and the job list of ``.github/workflows/ci.yml``."""
     document = load_yaml(text)
     if not isinstance(document, dict):
         return ["the workflow is not a mapping"]
     triggers = document.get("on", document.get(True)) or {}
     jobs = document.get("jobs", {})
     problems = []
-    if triggers.get("push") != {"branches-ignore": ["main"]} or "workflow_dispatch" not in triggers or set(triggers) != {"push", "workflow_dispatch"}:
-        problems.append(f"the triggers must be a push to every branch but main and workflow_dispatch: {triggers!r}")
+    if (
+        triggers.get("push") != {"branches-ignore": ["main"]}
+        or "workflow_dispatch" not in triggers
+        or triggers.get("schedule") != [{"cron": "0 10 * * *"}]
+        or set(triggers) != {"push", "schedule", "workflow_dispatch"}
+    ):
+        problems.append(
+            f"the triggers must be a push to every branch but main, a nightly schedule at 10:00 UTC (it runs on main) and workflow_dispatch: {triggers!r}"
+        )
     concurrency = document.get("concurrency") or {}
-    if concurrency.get("group") != "${{ github.workflow }}-${{ github.ref }}" or concurrency.get("cancel-in-progress") is not True:
-        problems.append(f"one concurrency group per branch that cancels the run in progress: {concurrency!r}")
+    if (
+        concurrency.get("group") != "${{ github.workflow }}-${{ github.ref }}"
+        or concurrency.get("cancel-in-progress") != "${{ github.ref != 'refs/heads/main' }}"
+    ):
+        problems.append(f"one concurrency group per ref that cancels the run in progress on a work branch and never a run on main: {concurrency!r}")
     refs = {
         str(step["with"]["ref"])
         for job in jobs.values()
@@ -2063,9 +2073,9 @@ def workflow_trigger_problems(text: str) -> list[str]:
 
 
 def workflow_trigger_cases() -> list[dict[str, Any]]:
-    """The workflow runs on a push to any branch but main, in full, with CI Checks and its job list matching it."""
+    """The workflow runs on a push to any branch but main and nightly on main, in full, with CI Checks and its job list matching it."""
     problems = workflow_trigger_problems((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    return [{"case": "ci_workflow_triggers_are_push_to_branches_but_main_and_dispatch", "passed": not problems, "problems": problems}]
+    return [{"case": "ci_workflow_triggers_are_push_to_branches_but_main_nightly_and_dispatch", "passed": not problems, "problems": problems}]
 
 
 def ci_script() -> str:

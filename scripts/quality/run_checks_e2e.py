@@ -5569,7 +5569,7 @@ def workflow_range_case(
         context.update({f"steps.range.outputs.{line.split('=', 1)[0]}": line.split("=", 1)[1] for line in output.read_text().splitlines() if "=" in line})
     conditions = " ".join(str(steps[name].get("if", "")) for name in (FIND_STEP, RANGE_STEP))
     checks = {
-        "no_other_trigger": sorted(workflow.get(True) or workflow.get("on") or {}) == ["push", "workflow_dispatch"],
+        "no_other_trigger": sorted(workflow.get(True) or workflow.get("on") or {}) == ["push", "schedule", "workflow_dispatch"],
         "runs_for_every_event": "github.event_name" not in conditions and "github.event.before" not in conditions,
         "check_has_the_expected_result": code == want_exit and want_marker in log,
     }
@@ -5599,6 +5599,7 @@ def run_workflow_range_case() -> tuple[bool, str]:
             workflow_range_case(repo, "manual_run_checks_the_whole_branch", "workflow_dispatch", push_a, 1, mark),
             workflow_range_case(repo, "push_b_after_push_a_still_checks_push_a", "push", push_b, 1, mark),
             workflow_range_case(repo, "clean_branch_passes", "push", clean, 0),
+            workflow_range_case(repo, "nightly_run_on_main_has_an_empty_range", "schedule", git(repo, "rev-parse", "main").strip(), 0),
         ]
         git(repo, "checkout", "-q", "--detach", clean)
         write(repo, {api: "VALUE = 1\n"})

@@ -1,10 +1,13 @@
 name: CI
 
 # Check first: a push to any branch except main runs every group in full on the pushed commit, and main moves to that commit only after the run is green.
-# There are no pull requests. A newer push to the same branch cancels the run in progress.
+# A schedule also runs every group in full on main every night at 10:00 UTC (a scheduled run uses the default branch), and workflow_dispatch runs it by hand.
+# There are no pull requests. A newer push to the same branch cancels the run in progress; a run on main (scheduled or manual) is never cancelled.
 on:
   push:
     branches-ignore: [main]
+  schedule:
+    - cron: "0 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,7 +19,7 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Every checkout uses the pushed commit (github.sha). Every run is a full run: no job selects groups from a range.
 # Timeouts are about twice the measured time of each job (config/quality/job_durations.json); scripts/quality/run_ci_groups_e2e.py compares them.
@@ -61,7 +64,7 @@ jobs:
       # The host Python environment (.venv) is always built fresh with the interpreter of the job (scripts/quality/hosted_python_env.sh) and installed from the hash-pinned host group
       # of uv.lock with --require-hashes --only-binary=:all:, so pip checks every wheel against the lock hashes itself. Only the downloaded wheel files are cached (~/hai_wheelhouse,
       # keyed on the Python version and the lock): a hit is the only install source (--no-index), a miss downloads the wheels, and no environment is ever restored. The cache is
-      # saved on every push run (a cache is readable only from the branch that saved it and from the default branch), right after the install. SQLFluff, import-linter and check-jsonschema have
+      # saved on every push run and on the nightly run on main (a cache is readable only from the branch that saved it and from the default branch, so the nightly save is the one every branch reads), right after the install. SQLFluff, import-linter and check-jsonschema have
       # their own groups and are not cached.
       # The native tools (gitleaks, TFLint, trivy, OSV-Scanner, zizmor, typos, uv and the rest) are downloaded from the pins of config/quality_tools.json on
       # every run and checked by SHA-256 before they are written to .tools/bin; nothing restored from a cache is trusted without that check.
@@ -140,7 +143,7 @@ jobs:
 
       - &save_env_cache
         name: Save the wheel cache
-        if: ${{ steps.python_env.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/hai_wheelhouse
@@ -301,7 +304,7 @@ jobs:
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
 
       - name: Save the wheel cache
-        if: ${{ steps.python_env.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/hai_wheelhouse
@@ -944,7 +947,7 @@ jobs:
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
 
       - name: Save the wheel cache
-        if: ${{ steps.python_env.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/hai_wheelhouse
@@ -1038,7 +1041,7 @@ jobs:
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
 
       - name: Save the wheel cache
-        if: ${{ steps.python_env.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/hai_wheelhouse

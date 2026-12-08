@@ -485,10 +485,10 @@ def wheelhouse_install() -> Problems:
 
 
 def workflow_cache_problems(text: str) -> Problems:
-    """The Python caches of the workflow hold only the wheel folder and are saved only on a push, and the workflow has no pull request trigger.
+    """The Python caches of the workflow hold only the wheel folder and are saved only on a push or the nightly run on main; no pull request trigger.
 
-    Trusted means a push by someone who can write to this repository: a pull request from a fork never runs this workflow, and a workflow that ran on
-    pull requests would need a same-repository condition on every save.
+    Trusted means a push by someone who can write to this repository, or the scheduled run on main: a pull request from a fork never runs this workflow,
+    and a workflow that ran on pull requests would need a same-repository condition on every save.
     """
     document = load_yaml(text)
     if not isinstance(document, dict):
@@ -509,8 +509,8 @@ def workflow_cache_problems(text: str) -> Problems:
             problems.append(f"{name}: a Python cache must hold only ~/hai_wheelhouse, not {step['with'].get('path')!r}")
         if str(step["uses"]).startswith("actions/cache/save"):
             condition = str(step.get("if", ""))
-            if "github.event_name == 'push'" not in condition or "cache-hit" not in condition:
-                problems.append(f"{name}: the save must be limited to a push and to a cache miss: {condition!r}")
+            if "github.event_name == 'push'" not in condition or "github.event_name == 'schedule'" not in condition or "cache-hit" not in condition:
+                problems.append(f"{name}: the save must be limited to a push or the nightly run on main and to a cache miss: {condition!r}")
         elif str(step["uses"]).startswith("actions/cache@"):
             problems.append(f"{name}: a cache that is restored and saved in one step cannot be limited to trusted events")
     return problems
