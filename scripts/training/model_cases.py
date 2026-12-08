@@ -3418,6 +3418,26 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 f"{name}: the over-half-missing exposure was not recorded before the covariate refusal: {result}",
             )
 
+    def mediation_names_the_covariate_when_no_exposure_survives() -> None:
+        sparse = Feature("synthetic:sparse_exposure", "number")
+        rows = tuple(dict(row, cmi=None, sparse_exposure=row["extra"] if index % 5 == 0 else None) for index, row in enumerate(req.data.rows))
+        data = replace(req.data, rows=rows, features=(*req.data.features, sparse))
+        mediator_rows = tuple(
+            {
+                "spine_key": row["spine_key"],
+                "measure": name,
+                "value_number": row["process"] * 0.8 + row["extra"] * 0.2,
+                "period_end": date(row["window_year"] - 1, 12, 31),
+                "alignment_status": "aligned",
+            }
+            for row in rows
+            for name in mediation.MEDIATORS
+        )
+        output = mediation.analyze_mediation(data, mediator_rows, (sparse.reference,), (req.cmi_reference,), req.config, Deadline.after(30))
+        for name, result in output["mediators"].items():
+            require(result["status"] == "not_estimable" and "forced covariate" in result["reason"], f"{name}: the covariate refusal is not named: {result}")
+            require(result["dropped_exposures"] == [sparse.reference], f"{name}: the dropped exposure was not recorded: {result}")
+
     def mediation_frozen_indicator_aliases() -> None:
         rows = tuple(dict(row, cmi=None, extra=None) if index < 4 else row for index, row in enumerate(req.data.rows))
         data = replace(req.data, rows=rows)
@@ -3798,6 +3818,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mediation_missing_process_level", mediation_missing_process_level),
         ("mediation_half_missing_exposures", mediation_half_missing_exposures),
         ("mediation_records_dropped_exposures_when_the_covariate_fails", mediation_records_dropped_exposures_when_the_covariate_fails),
+        ("mediation_names_the_covariate_when_no_exposure_survives", mediation_names_the_covariate_when_no_exposure_survives),
         ("mediation_frozen_indicator_aliases", mediation_frozen_indicator_aliases),
         ("approved_nested_policy", approved_nested_policy),
         ("ownership_fixed_part_policy", ownership_fixed_part_policy),

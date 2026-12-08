@@ -152,9 +152,10 @@ def analyze_mediation(
         dropped = [reference for reference in process_references if reference not in survivors]
         fitted = tuple(feature for feature in features if feature.reference not in dropped)
         try:
+            # The forced covariates are fitted first, so a control that cannot be estimated is named even when no exposure survives.
+            encoding = FoldPreprocessor(fitted, forced=covariate_references).fit(batch)
             if not kept:
                 raise NotEstimable("no process exposure survives the half-missing threshold in the mediation sample: " + ", ".join(dropped))
-            encoding = FoldPreprocessor(fitted, forced=covariate_references).fit(batch)
             batch = batch.encode_categories(encoding.categories_)
             effects = _products(batch, fitted, kept, covariate_references, outcome, mediator, None, encoding)
         except (NotEstimable, np.linalg.LinAlgError) as error:
