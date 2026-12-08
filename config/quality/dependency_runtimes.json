@@ -16,7 +16,7 @@
     "deptry": "tool: unused-dependencies check",
     "yamllint": "tool: YAML source checks through scripts/quality/lint_sources.py",
     "distlib": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)",
-    "filelock": "transitive: held on Linux at the lowest release that fixes the filelock advisories (pyproject.toml host group)",
+    "filelock": "transitive: held on Linux at filelock 4.3.3, a release that fixes the filelock advisories, so the resolver keeps neither filelock 3.32.6 nor the older virtualenv that needs it (pyproject.toml host group)",
     "markdown": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)",
     "python-discovery": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)"
   },

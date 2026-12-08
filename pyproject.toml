@@ -18,8 +18,8 @@ host = [
   # Held on Linux at the versions the host had before the Airflow 3.4.0 constraints: the resolver otherwise gives the host the newer versions that the image pins.
   "distlib==0.4.3; sys_platform == 'linux'",
   "duckdb==1.5.6",
-  # Held on Linux at the lowest release that fixes the filelock advisories: the resolver otherwise keeps filelock 3.32.6 and the older virtualenv that needs it.
-  "filelock==4.2.1; sys_platform == 'linux'",
+  # Held on Linux at filelock 4.3.3, a release that fixes the filelock advisories (fixed in 4.3.0): the resolver otherwise keeps filelock 3.32.6 and the older virtualenv that needs it.
+  "filelock==4.3.3; sys_platform == 'linux'",
   "jinja2==3.1.6",
   "jsonschema[format]==4.26.0",
   "markdown==3.10.3; sys_platform == 'linux'",
@@ -73,7 +73,7 @@ dvc = [
   "click-repl==0.4.1",
   "dpath==2.2.0",
   "entrypoints==0.4.2",
-  "filelock==4.2.4",
+  "filelock==4.3.3",
   "fsspec==2026.9.0",
   "kombu==5.6.2",
   "multidict==7.2.1",
@@ -157,7 +157,7 @@ drift = [
   "pandas<3; sys_platform == 'linux'",
   # Held at the version the former per-image lock fixed (Nov 3 2026). Delete a line to take the newest release at the next lock.
   "anyio==4.15.1; sys_platform == 'linux'",
-  "filelock==4.2.5; sys_platform == 'linux'",
+  "filelock==4.3.3; sys_platform == 'linux'",
   "fsspec==2026.9.0; sys_platform == 'linux'",
   "httptools==0.9.0; sys_platform == 'linux'",
   "msgspec==0.22.0; sys_platform == 'linux'",
