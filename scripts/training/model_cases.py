@@ -1323,6 +1323,13 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         rejects(lambda: compare(reduced, {**full, "training_rows": full["training_rows"] + 1}), rows)
         rejects(lambda: compare(reduced, {**full, "holdout": full["holdout"][1:]}), rows)
         rejects(lambda: compare(reduced, {**full, "holdout": [{**row, "observed": row["observed"] + 1} for row in full["holdout"]]}), rows)
+        swapped = [{**full["holdout"][0], "spine_key": "000000:1999"}, *full["holdout"][1:]]
+        require(len(swapped) == len(full["holdout"]), "the key case changed the row count")
+        rejects(lambda: compare(reduced, {**full, "holdout": swapped}), rows)
+        moved = {**reduced, "holdout": [{**reduced["holdout"][0], "ccn": "000000"}, *reduced["holdout"][1:]]}
+        rejects(lambda: compare(moved, full), "other hospital IDs")
+        moved = {**full, "holdout": [{**full["holdout"][0], "ccn": "000000"}, *full["holdout"][1:]]}
+        rejects(lambda: compare(reduced, moved), "other hospital IDs")
         tuning = "another tuning grid or other tuning folds"
         rejects(lambda: compare(reduced, {**full, "tuning_grid": {"alpha": [0.5], "l1_ratio": [0.5]}}), tuning)
         rejects(lambda: compare(reduced, {**full, "tuning_folds": full["tuning_folds"][1:]}), tuning)

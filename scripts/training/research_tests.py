@@ -316,6 +316,8 @@ def rq4_regularized_compare(reduced: Mapping[str, Any], full: Mapping[str, Any],
         or outcomes != [row["observed"] for row in full["holdout"]]
     ):
         raise ModelError("the two sides of the regularized RQ4 hold other training rows or other holdout windows")
+    if any(row["ccn"] != str(row["spine_key"]).split(":", 1)[0] for side in (reduced, full) for row in side["holdout"]):
+        raise ModelError("a side of the regularized RQ4 holds other hospital IDs than its holdout keys")
     if reduced["tuning_grid"] != full["tuning_grid"] or reduced["tuning_folds"] != full["tuning_folds"]:
         raise ModelError("the two sides of the regularized RQ4 used another tuning grid or other tuning folds")
     if not set(reduced["references"]).issubset(full["references"]):

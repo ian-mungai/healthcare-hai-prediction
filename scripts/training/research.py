@@ -6,6 +6,9 @@ refuses by name when one is missing (``research_models_missing``) or changed (``
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
 - runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,
   the regularized RQ4 on the two Elastic Net sides that the m2 run holds (``research_tests.rq4_regularized_compare``),
+  A run of m2 that finished before the regularized sides existed holds none of them: its ``rq4_regularized`` is recorded as ``not_run`` with the reason, and a
+  side file with only one of the two refuses with ``research_side_missing`` naming the missing side. Each comparison has its own bootstrap allowance, and an
+  expired allowance is the named ``deadline`` failure,
 - reads the verdict that each promotion-eligible run gave its own version under the owner's promotion rule and sets the ``challenger`` alias on the
   eligible version with the lowest holdout RMSE, one challenger per type.
 
@@ -28,19 +31,20 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from orchestration import training_contract
 from scripts.training import job_actions, job_inputs, promotion, registry, research_tests, run_tracking, training_metrics
-from scripts.training.job_failure import JobFailure
-from scripts.training.models.common import MODEL_SLOT, Deadline, ModelError, seed_for
+from scripts.training.job_failure import EXIT_DEADLINE, JobFailure
+from scripts.training.models.common import MODEL_SLOT, Deadline, DeadlineExceeded, ModelError, seed_for
 
 NEEDED = training_contract.PROMOTION_MODELS
 STEP = "research"
 SIDE = "bundle/rq4_side.json"
 HOLDOUT = "bundle/holdout_predictions.parquet"
+REGULARIZED = ("rq4_regularized_reduced", "rq4_regularized_full")
 
 
 def parameters_of(path: Path) -> dict[str, Any]:
@@ -132,17 +136,37 @@ def holdout_of(store: Any, parent: Any, model: str) -> tuple[tuple[tuple[str, fl
     return pairs, predictions
 
 
-def side_of(store: Any, parent: Any, name: str) -> Mapping[str, Any]:
-    """Download the RQ4 side file of a run and return the side it holds under ``name``."""
+def side_file(store: Any, parent: Any) -> Mapping[str, Any]:
+    """Download the RQ4 side file of a run and return its sides by name."""
     with tempfile.TemporaryDirectory(prefix="research_") as scratch:
         try:
-            document = json.loads(Path(store.download_artifacts(parent.info.run_id, SIDE, scratch)).read_bytes())
+            document: Mapping[str, Any] = json.loads(Path(store.download_artifacts(parent.info.run_id, SIDE, scratch)).read_bytes())
         except (OSError, ValueError) as error:
             raise JobFailure("research_side_missing", f"the run {parent.data.tags['run_id']} has no readable RQ4 side file: {type(error).__name__}") from None
+    return document
+
+
+def side_in(document: Mapping[str, Any], parent: Any, name: str) -> Mapping[str, Any]:
+    """Return the side a run's side file holds under ``name``, or refuse by name when it holds none."""
     if name not in document:
         raise JobFailure("research_side_missing", f"the RQ4 side file of the run {parent.data.tags['run_id']} holds no {name}")
     side: Mapping[str, Any] = document[name]
     return side
+
+
+def side_of(store: Any, parent: Any, name: str) -> Mapping[str, Any]:
+    """Download the RQ4 side file of a run and return the side it holds under ``name``."""
+    return side_in(side_file(store, parent), parent, name)
+
+
+def bounded(comparison: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Run one RQ4 comparison: an expired allowance is the named ``deadline`` failure and a refusal of the rows is ``research_rows_differ``."""
+    try:
+        return comparison()
+    except DeadlineExceeded:
+        raise JobFailure("deadline", "research used its model budget", EXIT_DEADLINE) from None
+    except ModelError as error:
+        raise JobFailure("research_rows_differ", str(error)) from None
 
 
 def candidate_of(store: Any, name: str, model: str, parent: Any) -> dict[str, Any]:
@@ -175,20 +199,19 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "joint_process": child_result(store, experiment_id, parents["m1"], "rq1_joint", "rq1_joint.joint_process."),
         "process_vs_intercept_cmi": child_result(store, experiment_id, parents["m2"], "rq1_joint", "rq1_joint.process_vs_intercept_cmi."),
     }
-    budget = Deadline.after(float(config["budgets"]["bootstrap_seconds"]))
+    allowance = float(config["budgets"]["bootstrap_seconds"])
     seed = seed_for(config["master_seed"], hai_type, "nested_bootstrap")
+    settings = config["bootstrap"]["nested_comparison"]
     reduced, full = side_of(store, parents["m1"], "rq4_reduced"), side_of(store, parents["m2"], "rq4_full")
-    try:
-        rq4 = research_tests.rq4_compare(reduced, full, config["bootstrap"]["nested_comparison"], seed, budget)
-    except ModelError as error:
-        raise JobFailure("research_rows_differ", str(error)) from None
-    regularized = {name: side_of(store, parents["m2"], f"rq4_regularized_{name}") for name in ("reduced", "full")}
-    try:
-        rq4_regularized = research_tests.rq4_regularized_compare(
-            regularized["reduced"], regularized["full"], config["bootstrap"]["nested_comparison"], seed, budget
+    rq4 = bounded(lambda: research_tests.rq4_compare(reduced, full, settings, seed, Deadline.after(allowance)))
+    held = side_file(store, parents["m2"])
+    if not any(name in held for name in REGULARIZED):
+        rq4_regularized: dict[str, Any] = {"status": "not_run", "reason": "the m2 run holds no regularized RQ4 sides, so it finished before they were added"}
+    else:
+        regularized = {name: side_in(held, parents["m2"], f"rq4_regularized_{name}") for name in ("reduced", "full")}
+        rq4_regularized = bounded(
+            lambda: research_tests.rq4_regularized_compare(regularized["reduced"], regularized["full"], settings, seed, Deadline.after(allowance))
         )
-    except ModelError as error:
-        raise JobFailure("research_rows_differ", str(error)) from None
     name = contract["registered_models"][hai_type]
     production = registry.champion(store, name)
     candidates = [candidate_of(store, name, model, parents[model]) for model in NEEDED]

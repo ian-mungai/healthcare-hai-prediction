@@ -15,7 +15,7 @@ from orchestration import training_contract
 from scripts.training import aws_run_cases, job, job_inputs, promote_receipt, research_tests, run_tracking
 from scripts.training.job_action_cases import BASE_RUN, BUNDLE, HAI_TYPE, LABEL, FileTracking, Fixture, Predictor, promoted, require, run_promotion, standins
 from scripts.training.job_cases import arguments_for, call, failure_of, listing, prepare
-from scripts.training.models.common import Deadline, seed_for
+from scripts.training.models.common import Deadline, DeadlineExceeded, seed_for
 from scripts.training.presigned_probe import ProbingClient
 
 RESEARCH_RUN = "research_1234abcd"
@@ -158,6 +158,73 @@ def research_cases(cases: Any, folder: Path) -> None:
         code, _, error, output = research(folder / "grid_research", fixtures["m2"])
         require(code == job.EXIT_FAILED and failure_of(error) == "research_rows_differ" and "tuning grid" in error, f"{code} {error}")
         require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
+
+    def strip_regularized_sides(tracking: FileTracking, *names: str) -> None:
+        """Drop the named sides from the m2 run's side file, the way a run finished before the regularized sides existed leaves it."""
+        run_id = next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == "m2")
+        side = tracking.root / run_id / "bundle/rq4_side.json"
+        document = json.loads(side.read_text())
+        for name in names:
+            del document[name]
+        side.write_text(json.dumps(document))
+
+    def records_a_legacy_run_without_regularized_sides_as_not_run() -> None:
+        tracking, fixtures = finished_models(folder / "legacy")
+        planned = json.loads((research(folder / "legacy_planned", fixtures["m2"])[3] / f"research_{HAI_TYPE}.json").read_text())["rq4"]
+        strip_regularized_sides(tracking, "rq4_regularized_reduced", "rq4_regularized_full")
+        first = research(folder / "legacy_research", fixtures["m2"], run="research_1234abe0")
+        require(first[0] == 0, f"a legacy m2 run stopped the research: {first[2]}")
+        document = json.loads((first[3] / f"research_{HAI_TYPE}.json").read_text())
+        require(document["rq4"] == planned, "the planned RQ4 result changed for a legacy run")
+        record = document["rq4_regularized"]
+        require(record["status"] == "not_run" and "regularized" in record["reason"], f"the legacy run's regularized result reads {record}")
+        second = research(folder / "legacy_again", fixtures["m2"], run="research_1234abe0")
+        require(
+            second[0] == 0 and (second[3] / f"research_{HAI_TYPE}.json").read_bytes() == (first[3] / f"research_{HAI_TYPE}.json").read_bytes(),
+            "a rerun differs",
+        )
+
+    def refuses_a_partial_regularized_pair() -> None:
+        for kept, lost in (("rq4_regularized_reduced", "rq4_regularized_full"), ("rq4_regularized_full", "rq4_regularized_reduced")):
+            tracking, fixtures = finished_models(folder / f"partial_{lost}")
+            strip_regularized_sides(tracking, lost)
+            code, _, error, output = research(folder / f"partial_{lost}_research", fixtures["m2"])
+            require(code == job.EXIT_FAILED and failure_of(error) == "research_side_missing" and lost in error, f"{kept} alone: {code} {error}")
+            require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
+
+    def refuses_other_hospital_ids_on_the_same_keys() -> None:
+        tracking, fixtures = finished_models(folder / "hospitals")
+        run_id = next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == "m2")
+        side = tracking.root / run_id / "bundle/rq4_side.json"
+        document = json.loads(side.read_text())
+        for row in document["rq4_regularized_reduced"]["holdout"]:
+            row["ccn"] = "000000"
+        side.write_text(json.dumps(document))
+        code, _, error, output = research(folder / "hospitals_research", fixtures["m2"])
+        require(code == job.EXIT_FAILED and failure_of(error) == "research_rows_differ" and "hospital IDs" in error, f"{code} {error}")
+        require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
+
+    def gives_the_regularized_bootstrap_its_own_allowance_and_names_an_expiry() -> None:
+        _, fixtures = finished_models(folder / "budget")
+        seen: list[Deadline] = []
+        planned, regularized = research_tests.rq4_compare, research_tests.rq4_regularized_compare
+
+        def planned_call(*args: Any) -> Any:
+            seen.append(args[4])
+            return planned(*args)
+
+        def regularized_call(*args: Any) -> Any:
+            seen.append(args[4])
+            return regularized(*args)
+
+        with mock.patch.object(research_tests, "rq4_compare", planned_call), mock.patch.object(research_tests, "rq4_regularized_compare", regularized_call):
+            code, _, error, _ = research(folder / "budget_research", fixtures["m2"])
+        require(code == 0 and len(seen) == 2 and seen[0] is not seen[1], f"the two bootstraps share one deadline: {code} {error} {seen}")
+        expired = mock.Mock(side_effect=DeadlineExceeded("operation deadline expired"))
+        with mock.patch.object(research_tests, "rq4_regularized_compare", expired):
+            code, _, error, output = research(folder / "expiry_research", fixtures["m2"], run="research_1234abe1")
+        require(code == job.EXIT_DEADLINE and failure_of(error) == "deadline", f"an expired regularized bootstrap reads {code} {error}")
+        require(listing(output) == [], f"an expired research wrote output: {listing(output)}")
 
     def keeps_the_whole_clipping_record() -> None:
         tracking, fixtures = finished_models(folder / "clipping")
@@ -359,6 +426,12 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_reads_run_artifacts_through_the_tracking_server", reads_run_artifacts_through_the_tracking_server)
     cases.check("research_records_a_labeled_regularized_rq4_beside_the_planned_one", records_a_labeled_regularized_rq4_beside_the_planned_one)
     cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
+    cases.check("research_records_a_legacy_run_without_regularized_sides_as_not_run", records_a_legacy_run_without_regularized_sides_as_not_run)
+    cases.check("research_refuses_a_partial_regularized_pair", refuses_a_partial_regularized_pair)
+    cases.check("research_refuses_other_hospital_ids_on_the_same_keys", refuses_other_hospital_ids_on_the_same_keys)
+    cases.check(
+        "research_gives_the_regularized_bootstrap_its_own_allowance_and_names_an_expiry", gives_the_regularized_bootstrap_its_own_allowance_and_names_an_expiry
+    )
     cases.check("research_keeps_the_whole_clipping_record", keeps_the_whole_clipping_record)
     cases.check("research_keeps_the_clipping_record_of_a_refused_comparison", keeps_the_clipping_record_of_a_refused_comparison)
     cases.check("research_records_a_later_attempt_and_refuses_attempt_one_spelled_out", records_the_research_attempt)
