@@ -1100,7 +1100,7 @@ def fit_cases(cases: Any, folder: Path) -> None:
         require(any(name.endswith("HandleBooster") for name in held), f"the trust check did not reach the object the saved state holds: {sorted(held)}")
 
     OWN_TESTS = {"m1": {"joint_process"}, "m2": {"process_vs_intercept_cmi"}, "m3": {"ownership"}, "m4": set(), "m5": {"spatial"}, "m6": {"hospital_effects"}}
-    OWN_SIDES = {"m1": {"rq4_reduced"}, "m2": {"rq4_full"}}
+    OWN_SIDES = {"m1": {"rq4_reduced"}, "m2": {"rq4_full", "rq4_regularized_reduced", "rq4_regularized_full"}}
 
     def one_model_per_run() -> None:
         for model in training_contract.MODELS:

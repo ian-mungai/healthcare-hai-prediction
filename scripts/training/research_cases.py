@@ -12,9 +12,10 @@ from typing import Any
 from unittest import mock
 
 from orchestration import training_contract
-from scripts.training import aws_run_cases, job, promote_receipt, run_tracking
+from scripts.training import aws_run_cases, job, job_inputs, promote_receipt, research_tests, run_tracking
 from scripts.training.job_action_cases import BASE_RUN, BUNDLE, HAI_TYPE, LABEL, FileTracking, Fixture, Predictor, promoted, require, run_promotion, standins
 from scripts.training.job_cases import arguments_for, call, failure_of, listing, prepare
+from scripts.training.models.common import Deadline, seed_for
 from scripts.training.presigned_probe import ProbingClient
 
 RESEARCH_RUN = "research_1234abcd"
@@ -95,6 +96,68 @@ def research_cases(cases: Any, folder: Path) -> None:
             len(logged) == 1 and logged[0]["tags"]["base_run"] == BASE_RUN and "rq4.f_statistic" in logged[0]["metrics"],
             "the research run is missing or incomplete",
         )
+
+    def records_a_labeled_regularized_rq4_beside_the_planned_one() -> None:
+        tracking, fixtures = finished_models(folder / "regularized")
+        first = research(folder / "regularized_research", fixtures["m2"])
+        require(first[0] == 0, f"research failed: {first[2]}")
+        document = json.loads((first[3] / f"research_{HAI_TYPE}.json").read_text())
+        planned, regularized = document["rq4"], document["rq4_regularized"]
+        planned_fields = ["bootstrap", "extra_degrees_of_freedom", "f_p_value", "f_statistic", "full_rmse", "holdout_rows", "interval"]
+        planned_fields += ["likelihood_ratio", "likelihood_ratio_p_value", "reduced_rmse", "rmse_improvement", "status", "training_rows"]
+        require(sorted(planned) == sorted(planned_fields), f"the planned RQ4 result changed its fields: {sorted(planned)}")
+        fit = {model: fixtures[model].folder / "in/fit" / BUNDLE for model in ("m1", "m2")}
+        reduced_side = json.loads((fit["m1"] / "rq4_side.json").read_text())["rq4_reduced"]
+        full_side = json.loads((fit["m2"] / "rq4_side.json").read_text())["rq4_full"]
+        config = job_inputs.config_of(job_inputs.ROOT)
+        settings = {"draws": planned["bootstrap"]["draws"], "confidence_level": planned["bootstrap"]["confidence_level"]}
+        seed = seed_for(config["master_seed"], HAI_TYPE, "nested_bootstrap")
+        with standins(fixtures["m2"]):
+            again = research_tests.rq4_compare(reduced_side, full_side, settings, seed, Deadline.after(60))
+        require(planned == again, f"the planned RQ4 result is not the unregularized comparison of the two sides: {planned} and {again}")
+        require(regularized["status"] == "fitted" and regularized["comparison"] == "regularized_nested", f"rq4_regularized: {regularized}")
+        require(
+            regularized["reduced_model"] == "elastic_net_cms_only" and regularized["full_model"] == "elastic_net_all_sources",
+            f"the regularized result is not labeled: {regularized}",
+        )
+        result = json.loads((fit["m2"] / "result.json").read_text())
+        require(regularized["full_rmse"] == result["holdout_metrics"]["m2_elastic_net"]["rmse"], "the regularized full side is not the m2 Elastic Net")
+        require(
+            regularized["rmse_improvement"] == regularized["reduced_rmse"] - regularized["full_rmse"] and len(regularized["interval"]) == 2,
+            f"improvement and interval: {regularized}",
+        )
+        require(regularized["bootstrap"] == planned["bootstrap"], "the regularized bootstrap uses other draws, confidence level or seed")
+        require(
+            regularized["holdout_rows"] == planned["holdout_rows"] and regularized["training_rows"] == planned["training_rows"],
+            "other rows than the planned test",
+        )
+        require(
+            regularized["reduced_selected"].keys() == {"alpha", "l1_ratio"} == regularized["full_selected"].keys() and regularized["tuning_grid"],
+            f"each side's tuning is missing: {regularized}",
+        )
+        logged = [run for run in tracking.active().values() if run["tags"].get("step_key") == "research"]
+        metrics = logged[0]["metrics"]
+        require(
+            "rq4_regularized.rmse_improvement" in metrics and "rq4.rmse_improvement" in metrics and "rq4_regularized.full_selected.alpha" in metrics,
+            f"the research run does not hold both labeled results: {sorted(name for name in metrics if name.startswith('rq4'))}",
+        )
+        second = research(folder / "regularized_again", fixtures["m2"])
+        require(second[0] == 0, f"the rerun failed: {second[2]}")
+        require(
+            (second[3] / f"research_{HAI_TYPE}.json").read_bytes() == (first[3] / f"research_{HAI_TYPE}.json").read_bytes(),
+            "a rerun gave another record",
+        )
+
+    def refuses_a_regularized_side_with_another_grid() -> None:
+        tracking, fixtures = finished_models(folder / "grid")
+        run_id = next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == "m2")
+        side = tracking.root / run_id / "bundle/rq4_side.json"
+        document = json.loads(side.read_text())
+        document["rq4_regularized_reduced"]["tuning_grid"] = {"alpha": [0.5], "l1_ratio": [0.5]}
+        side.write_text(json.dumps(document))
+        code, _, error, output = research(folder / "grid_research", fixtures["m2"])
+        require(code == job.EXIT_FAILED and failure_of(error) == "research_rows_differ" and "tuning grid" in error, f"{code} {error}")
+        require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
 
     def keeps_the_whole_clipping_record() -> None:
         tracking, fixtures = finished_models(folder / "clipping")
@@ -294,6 +357,8 @@ def research_cases(cases: Any, folder: Path) -> None:
 
     cases.check("research_compares_two_models_and_chooses_one_challenger_per_type", compares_and_chooses)
     cases.check("research_reads_run_artifacts_through_the_tracking_server", reads_run_artifacts_through_the_tracking_server)
+    cases.check("research_records_a_labeled_regularized_rq4_beside_the_planned_one", records_a_labeled_regularized_rq4_beside_the_planned_one)
+    cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
     cases.check("research_keeps_the_whole_clipping_record", keeps_the_whole_clipping_record)
     cases.check("research_keeps_the_clipping_record_of_a_refused_comparison", keeps_the_clipping_record_of_a_refused_comparison)
     cases.check("research_records_a_later_attempt_and_refuses_attempt_one_spelled_out", records_the_research_attempt)

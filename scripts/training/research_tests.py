@@ -298,6 +298,61 @@ def rq4_compare(reduced: Mapping[str, Any], full: Mapping[str, Any], settings: M
     }
 
 
+def rq4_regularized_compare(reduced: Mapping[str, Any], full: Mapping[str, Any], settings: Mapping[str, Any], seed: int, deadline: Deadline) -> dict[str, Any]:
+    """Compare the two Elastic Net sides of the regularized RQ4 result: the holdout RMSE of each, the improvement and its paired hospital bootstrap interval.
+
+    This result is separate from the planned unregularized comparison (``rq4_compare``) and carries its own label. The interval uses the same draws,
+    confidence level and seed rule. Both sides must hold the same training rows, holdout windows and outcomes, the same tuning grid and the same validation
+    folds, or the comparison refuses by name; the reduced references must be among the full references.
+    """
+    deadline.check()
+    if reduced.get("status") != "fitted" or full.get("status") != "fitted":
+        return {"status": "not_estimable", "reason": f"reduced side {_side_state(reduced)}, full side {_side_state(full)}"}
+    keys = [row["spine_key"] for row in reduced["holdout"]]
+    outcomes = [row["observed"] for row in reduced["holdout"]]
+    if (
+        reduced["training_rows"] != full["training_rows"]
+        or keys != [row["spine_key"] for row in full["holdout"]]
+        or outcomes != [row["observed"] for row in full["holdout"]]
+    ):
+        raise ModelError("the two sides of the regularized RQ4 hold other training rows or other holdout windows")
+    if reduced["tuning_grid"] != full["tuning_grid"] or reduced["tuning_folds"] != full["tuning_folds"]:
+        raise ModelError("the two sides of the regularized RQ4 used another tuning grid or other tuning folds")
+    if not set(reduced["references"]).issubset(full["references"]):
+        return {"status": "not_estimable", "reason": "the reduced references are not among the full references"}
+    observed = np.asarray(outcomes, dtype=np.float64)
+    left, right = (np.asarray([row["predicted"] for row in side["holdout"]], dtype=np.float64) for side in (reduced, full))
+    left_metrics, right_metrics = metrics(observed, left), metrics(observed, right)
+    interval = improvement_interval(
+        observed, left, right, tuple(row["ccn"] for row in reduced["holdout"]), settings["draws"], seed, settings["confidence_level"], deadline
+    )
+    return {
+        "status": "fitted",
+        "comparison": "regularized_nested",
+        "reduced_model": "elastic_net_cms_only",
+        "full_model": "elastic_net_all_sources",
+        "training_rows": reduced["training_rows"],
+        "holdout_rows": len(keys),
+        "reduced_references": list(reduced["references"]),
+        "full_references": list(full["references"]),
+        "reduced_selected": dict(reduced["selected_parameters"]),
+        "full_selected": dict(full["selected_parameters"]),
+        "reduced_grid_edge": reduced["grid_edge"],
+        "full_grid_edge": full["grid_edge"],
+        "tuning_grid": reduced["tuning_grid"],
+        "tuning_fold_count": len(reduced["tuning_folds"]),
+        "reduced_rmse": left_metrics["rmse"],
+        "full_rmse": right_metrics["rmse"],
+        "rmse_improvement": float(left_metrics["rmse"]) - float(right_metrics["rmse"]),
+        **interval,
+    }
+
+
+def _side_state(side: Mapping[str, Any]) -> str:
+    """A side's status with its reason, for a not-estimable record."""
+    return f"{side.get('status')}: {side['reason']}" if side.get("reason") else str(side.get("status"))
+
+
 MUNDLAK_MINIMUM_CLUSTERS = 50
 YEAR_EFFECT_PREFIX = "window_year__"
 

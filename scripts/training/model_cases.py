@@ -1265,6 +1265,72 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         with libraries():
             rejects(lambda: research_tests.nested_comparison(changed), "CMS-only")
 
+    def regularized_sides() -> dict[str, Any]:
+        with libraries():
+            fitted = suite.fit_model(req, "m2")
+        return {name: dict(side) for name, side in fitted.sides.items() if name.startswith("rq4_regularized")}
+
+    def rq4_regularized_sides_share_rows_folds_and_grid() -> None:
+        with libraries():
+            fitted = suite.fit_model(req, "m2")
+        sides = {name: side for name, side in fitted.sides.items() if name.startswith("rq4_regularized")}
+        require(set(sides) == {"rq4_regularized_reduced", "rq4_regularized_full"}, f"the m2 run holds the sides {sorted(fitted.sides)}")
+        reduced, full = sides["rq4_regularized_reduced"], sides["rq4_regularized_full"]
+        require(reduced["status"] == "fitted" and full["status"] == "fitted", f"a regularized side did not fit: {reduced.get('reason')} {full.get('reason')}")
+        training, holdout = req.data.split()
+        for side in (reduced, full):
+            require(side["training_rows"] == len(training.rows) and [row["spine_key"] for row in side["holdout"]] == list(holdout.keys), "side rows differ")
+            require(side["tuning_grid"] == req.config["slots"]["m2_elastic_net"]["grid"], f"the side tuned on {side['tuning_grid']}")
+        require(reduced["tuning_folds"] == full["tuning_folds"] and full["tuning_folds"], "the two sides tuned on other folds or none")
+        require(reduced["references"] == list(req.feature_lists["rq4_reduced"]), f"the reduced side fitted {reduced['references']}")
+        require(reduced["forced_unpenalized"] == [] and full["forced_unpenalized"] == [req.cmi_reference], "CMI must be forced on the full side only")
+        slot = fitted.slots["m2_elastic_net"]
+        require(full["selected_parameters"] == slot.details["selected_parameters"], "the full side is not the m2 fit")
+        require(
+            np.allclose([row["predicted"] for row in full["holdout"]], slot.predictions) and all(set(row) >= {"ccn", "observed"} for row in full["holdout"]),
+            "the full side holds other predictions than the m2 fit",
+        )
+
+    def rq4_regularized_comparison_refuses_mismatches() -> None:
+        sides = regularized_sides()
+        reduced, full = sides["rq4_regularized_reduced"], sides["rq4_regularized_full"]
+        settings = req.config["bootstrap"]["nested_comparison"]
+        seed = seed_for(req.config["master_seed"], req.data.hai_type, "nested_bootstrap")
+
+        def compare(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+            return research_tests.rq4_regularized_compare(left, right, settings, seed, Deadline.after(20))
+
+        record = compare(reduced, full)
+        require(record["status"] == "fitted" and record["comparison"] == "regularized_nested", f"the regularized comparison read {record}")
+        require(record["reduced_model"] == "elastic_net_cms_only" and record["full_model"] == "elastic_net_all_sources", "the result is not labeled")
+        require(np.isclose(record["rmse_improvement"], record["reduced_rmse"] - record["full_rmse"]), "the improvement is not reduced minus full")
+        paired = research_tests.improvement_interval(
+            np.asarray([row["observed"] for row in reduced["holdout"]]),
+            np.asarray([row["predicted"] for row in reduced["holdout"]]),
+            np.asarray([row["predicted"] for row in full["holdout"]]),
+            tuple(row["ccn"] for row in reduced["holdout"]),
+            settings["draws"],
+            seed,
+            settings["confidence_level"],
+            Deadline.after(20),
+        )
+        require(
+            record["interval"] == paired["interval"] and record["bootstrap"] == paired["bootstrap"],
+            "the interval is not the planned test's paired hospital bootstrap",
+        )
+        require(record["reduced_selected"] == reduced["selected_parameters"] and record["full_selected"] == full["selected_parameters"], "tuning not recorded")
+        rows = "other training rows or other holdout windows"
+        rejects(lambda: compare(reduced, {**full, "training_rows": full["training_rows"] + 1}), rows)
+        rejects(lambda: compare(reduced, {**full, "holdout": full["holdout"][1:]}), rows)
+        rejects(lambda: compare(reduced, {**full, "holdout": [{**row, "observed": row["observed"] + 1} for row in full["holdout"]]}), rows)
+        tuning = "another tuning grid or other tuning folds"
+        rejects(lambda: compare(reduced, {**full, "tuning_grid": {"alpha": [0.5], "l1_ratio": [0.5]}}), tuning)
+        rejects(lambda: compare(reduced, {**full, "tuning_folds": full["tuning_folds"][1:]}), tuning)
+        skipped = compare({"status": "not_estimable", "reason": "no fold"}, full)
+        require(skipped == {"status": "not_estimable", "reason": "reduced side not_estimable: no fold, full side fitted"}, f"unfitted side read {skipped}")
+        extra = compare(reduced, {**full, "references": [*reduced["references"][1:]]})
+        require(extra["status"] == "not_estimable" and "reduced" in extra["reason"], f"reduced list outside the full list read {extra}")
+
     def nested_no_gain() -> None:
         rng = np.random.default_rng(199)
         data = replace(
@@ -3856,6 +3922,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("nested_gain", nested_gain),
         ("invalid_nesting", nested_invalid),
         ("nested_no_gain", nested_no_gain),
+        ("rq4_regularized_sides_share_rows_folds_and_grid", rq4_regularized_sides_share_rows_folds_and_grid),
+        ("rq4_regularized_comparison_refuses_mismatches", rq4_regularized_comparison_refuses_mismatches),
         ("spatial_order_and_islands", spatial_order_and_islands),
         ("seeded_moran_pattern", moran_signal),
         ("exact_f_tail", exact_f_tail),

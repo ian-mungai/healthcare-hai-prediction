@@ -4,7 +4,8 @@ The action reads MLflow only. For each requested type it needs a finished run of
 refuses by name when one is missing (``research_models_missing``) or changed (``research_holdouts_differ``, ``research_rows_differ``). It then
 
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
-- runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``),
+- runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,
+  the regularized RQ4 on the two Elastic Net sides that the m2 run holds (``research_tests.rq4_regularized_compare``),
 - reads the verdict that each promotion-eligible run gave its own version under the owner's promotion rule and sets the ``challenger`` alias on the
   eligible version with the lowest holdout RMSE, one challenger per type.
 
@@ -181,6 +182,13 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         rq4 = research_tests.rq4_compare(reduced, full, config["bootstrap"]["nested_comparison"], seed, budget)
     except ModelError as error:
         raise JobFailure("research_rows_differ", str(error)) from None
+    regularized = {name: side_of(store, parents["m2"], f"rq4_regularized_{name}") for name in ("reduced", "full")}
+    try:
+        rq4_regularized = research_tests.rq4_regularized_compare(
+            regularized["reduced"], regularized["full"], config["bootstrap"]["nested_comparison"], seed, budget
+        )
+    except ModelError as error:
+        raise JobFailure("research_rows_differ", str(error)) from None
     name = contract["registered_models"][hai_type]
     production = registry.champion(store, name)
     candidates = [candidate_of(store, name, model, parents[model]) for model in NEEDED]
@@ -200,6 +208,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "features_runs": {model: parents[model].data.tags["features_run_id"] for model in NEEDED},
         "rq1": rq1,
         "rq4": rq4,
+        "rq4_regularized": rq4_regularized,
         "promotion": {
             "registered_model": name,
             "production_version": None if production is None else str(production.version),
@@ -216,6 +225,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
     numbers = (
         run_tracking.numbers("rq1", rq1)
         | run_tracking.numbers("rq4", rq4)
+        | run_tracking.numbers("rq4_regularized", rq4_regularized)
         | run_tracking.numbers("promotion", {item["model"]: item["rmse"] for item in candidates})
     )
     tags = {"run_id": run, "step_key": STEP, "hai_type": hai_type, "base_run": parameters["base_run"], "population": parameters["population"]}

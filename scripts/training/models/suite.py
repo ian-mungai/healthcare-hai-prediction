@@ -8,7 +8,7 @@ import itertools
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal
 
 import numpy as np
@@ -62,11 +62,20 @@ def time_folds(data: Dataset, minimum_years: int = MINIMUM_FITTING_YEARS) -> lis
     return [(np.flatnonzero(years < year), np.flatnonzero(years == year)) for year in sorted(set(years))[minimum_years:]]
 
 
+class UnforcedRequest(ModelRequest):
+    """A request whose Elastic Net forces no covariate: the reduced side of the regularized RQ4 comparison has no CMI to force."""
+
+    @classmethod
+    def of(cls, request: ModelRequest) -> UnforcedRequest:
+        """The same inputs as ``request``, with no forced covariate."""
+        return cls(**{field.name: getattr(request, field.name) for field in fields(ModelRequest)})
+
+
 def _pipeline(request: ModelRequest, slot: str, parameters: Mapping[str, Any], forest: bool, features: tuple[Feature, ...] | None = None) -> Any:
     features = request.features_for(slot) if features is None else features
     if slot == "m3_mixed":
         features = tuple(feature for feature in features if feature.name != "control_type_code")
-    forced = () if slot == "m1_ols" else (request.cmi_reference,)
+    forced = () if slot == "m1_ols" or isinstance(request, UnforcedRequest) else (request.cmi_reference,)
     if forced and not set(forced).issubset(feature.reference for feature in features):
         raise NotEstimable("forced covariate CMI is absent from the model specification")
     prepare = FoldPreprocessor(
@@ -375,6 +384,50 @@ def process_cmi_comparison(request: ModelRequest) -> dict[str, Any]:
         return _without_bounds("not_estimable", str(error))
 
 
+def regularized_side(request: ModelRequest, side: str, fitted: SlotResult | None = None) -> dict[str, Any]:
+    """One side of the regularized RQ4 comparison: an Elastic Net with the grid, folds and winsorizing of m2, with what the research job needs to compare it.
+
+    The full side is the m2 fit on the Elastic Net list with CMI forced in (pass it as ``fitted`` to reuse it). The reduced side tunes and fits the same
+    Elastic Net on the CMS-only list with no forced covariate, on the same training rows and holdout windows. The record states the rows, the grid, the
+    validation folds and the selected tuning of the side, so the comparison can refuse a pair that differs in any of them.
+    """
+    request.deadline.check()
+    slot = "m2_elastic_net"
+    full, reduced = request.feature_lists[slot], request.feature_lists["rq4_reduced"]
+    if not set(reduced).issubset(full) or request.cmi_reference not in full or request.cmi_reference in reduced:
+        raise ModelError("the full list must contain the reduced list and CMI, and the reduced list must not")
+    if side == "reduced":
+        fitted = fit_slot(replace(UnforcedRequest.of(request), feature_lists={**request.feature_lists, slot: reduced}), slot)
+    elif side == "full":
+        fitted = fitted if fitted is not None else fit_slot(request, slot)
+    else:
+        raise ModelError("unknown regularized RQ4 side")
+    if fitted.status != "fitted":
+        return {"status": "not_estimable", "reason": f"the {side} Elastic Net ended {fitted.status}: {fitted.reason}"}
+    training, holdout = request.data.split()
+    details = fitted.details
+    folds = next(
+        ([[fold["fitting_rows"], fold["validation_rows"]] for fold in option["folds"]] for option in details["tuning"] if option["status"] == "fitted"), []
+    )
+    return {
+        "status": "fitted",
+        "side": side,
+        "references": list(reduced if side == "reduced" else full),
+        "references_fitted": list(details["selected_references"]),
+        "forced_unpenalized": list(details["forced_unpenalized"]),
+        "training_rows": len(training.rows),
+        "holdout_rows": len(holdout.rows),
+        "selected_parameters": {name: float(details["selected_parameters"][name]) for name in sorted(details["selected_parameters"])},
+        "grid_edge": bool(details["grid_edge"]),
+        "tuning_grid": request.config["slots"][slot]["grid"],
+        "tuning_folds": folds,
+        "holdout": [
+            {"spine_key": key, "ccn": row["ccn"], "observed": float(observed), "predicted": float(value)}
+            for key, row, observed, value in zip(holdout.keys, holdout.rows, holdout.y, fitted.predictions, strict=True)
+        ],
+    }
+
+
 def validation_split(data: Dataset, last_year: int, years: Sequence[int]) -> tuple[Dataset, Dataset]:
     """Return the windows through last_year as training data and the named later windows as the rows to predict."""
     rows = data.rows
@@ -629,8 +682,8 @@ def fit_model(request: ModelRequest, model: str) -> ModelSuite:
     """Fit one model of the per-model design and run only the tests it owns.
 
     m1 runs the joint test of the process measures and fits the reduced side of RQ4. m2 compares an Elastic Net over the process measures and CMI with the
-    intercept and CMI model and fits the full side of RQ4. m3 reports its ownership test, m4 its SHAP values, m5 the RQ5 test and m6 the RQ6 test.
-    Every other slot stays ``not_run``.
+    intercept and CMI model, fits the full side of RQ4 and both sides of the regularized RQ4 comparison.
+    m3 reports its ownership test, m4 its SHAP values, m5 the RQ5 test and m6 the RQ6 test. Every other slot stays ``not_run``.
     """
     if model not in MODEL_SLOT:
         raise ModelError("unknown model")
@@ -662,6 +715,8 @@ def fit_model(request: ModelRequest, model: str) -> ModelSuite:
     elif model == "m2":
         research["process_vs_intercept_cmi"] = _optional_analysis(lambda: process_cmi_comparison(request))
         sides["rq4_full"] = _optional_analysis(lambda: research_tests.rq4_side(request, "full"))
+        sides["rq4_regularized_reduced"] = _optional_analysis(lambda: regularized_side(request, "reduced"))
+        sides["rq4_regularized_full"] = _optional_analysis(lambda: regularized_side(request, "full", fitted))
     elif model == "m3":
         research["ownership"] = {"status": fitted.status, "reason": fitted.reason, **fitted.details}
     elif model == "m4" and fitted.status == "fitted":
