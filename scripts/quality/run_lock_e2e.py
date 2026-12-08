@@ -505,7 +505,14 @@ def workflow_cache_problems(text: str) -> Problems:
             f"the workflow runs on {', '.join(pulls)}: a cache save on those events must be limited to pull requests from this repository, and none is"
         )
     steps = [(name, step) for name, job in document["jobs"].items() for step in job.get("steps", []) if str(step.get("uses", "")).startswith("actions/cache")]
-    python_steps = [(name, step) for name, step in steps if step.get("id") == "python_env" or "python-env" in str(step.get("with", {}).get("key", ""))]
+    # A wheelhouse cache is found by its id, its key or its path, so renaming the key cannot take a save out of the checks.
+    python_steps = [
+        (name, step)
+        for name, step in steps
+        if step.get("id") == "python_env"
+        or "python-env" in str(step.get("with", {}).get("key", ""))
+        or "hai_wheelhouse" in str(step.get("with", {}).get("path", ""))
+    ]
     if len(python_steps) < 20:
         problems.append(f"expected a restore and a save step in each of the jobs that install the shared dependencies, found {len(python_steps)}")
     for name, step in python_steps:
