@@ -8,6 +8,9 @@ task that holds only this one container, so the catalog is not on loopback: ``OM
 arrives in ``OM_INGESTION_TOKEN`` as a task secret. The token is never written to a file. Each source goes through ``openmetadata_ingest.main``, so its refusal
 of a profiling or sampling configuration, its variable check and its dbt download stay the ones of the catalog task. A dbt layer run without a
 ``manifest.json`` is skipped by that source (exit 3 there); the later sources still run and the task then ends with 3, so the task fails and its alert fires.
+The ``mlmodel_edges`` source draws the edges from the feature tables to the registered models. The ``lineage_check`` source, last, reads the catalog back
+(``openmetadata_lineage_check``): it fails the task by rule name when a layer lists no table or no sampled table has its edge, when no pipeline exists or when a
+registered model lacks its feature set edge, and it writes its report where the project user can read it.
 Exit codes: 0 done, 1 a source failed, 2 refused, 3 done but a dbt layer was skipped for want of its manifest.json.
 Output names variables and exception classes and never prints a value.
 """
@@ -22,18 +25,22 @@ import sys
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scripts import resource_peaks
 from scripts.infrastructure import openmetadata_chain as chain
 from scripts.infrastructure import openmetadata_ingest as ingest
 from scripts.infrastructure import startup_check
 
-MLMODEL_EDGES = "mlmodel_edges"  # the last source: the edges from the feature tables to the registered models that the mlflow source ingested
+MLMODEL_EDGES = "mlmodel_edges"  # the source that draws the edges from the feature tables to the registered models that the mlflow source ingested
+LINEAGE_CHECK = "lineage_check"  # the last source: reads the catalog back, fails the task by rule name
 RAW_FILES = "raw_files"  # the source that writes each bronze table's raw files onto the table (openmetadata_raw_files), after the Glue and dbt sources
 # The catalog is reached over the bridge at the host's address: an http URL whose host is a private IPv4 address, port 8585 and the path /api, and nothing else.
 API_ADDRESS = re.compile(r"http://([0-9]{1,3}(?:\.[0-9]{1,3}){3}):8585/api")
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+if TYPE_CHECKING:
+    from scripts.infrastructure.openmetadata_lineage_check import TimedHttp
 
 
 def catalog_address_is_valid(api: str) -> bool:
@@ -54,10 +61,10 @@ def main(
     env: Mapping[str, str] | None = None,
     workflow: Callable[[dict[str, Any]], None] | None = None,
     s3_client: Any = None,
-    http: Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, Any]] | None = None,
+    http: TimedHttp | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sources", nargs="+", choices=(*ingest.SOURCES, RAW_FILES, MLMODEL_EDGES))
+    parser.add_argument("sources", nargs="+", choices=(*ingest.SOURCES, RAW_FILES, MLMODEL_EDGES, LINEAGE_CHECK))
     parser.add_argument("--config-dir", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     options = parser.parse_args(argv)
@@ -78,9 +85,9 @@ def main(
     run = ingest.run_workflow if workflow is None else workflow
     layers: dict[str, str] = {}
     bronze: str | None = None
-    if "dbt" in options.sources or RAW_FILES in options.sources:
-        # The dbt source ingests the copies of the three layer runs of the chain that FEATURES_RUN records, and the raw files source writes the files of the
-        # bronze run that the chain's silver run was bound to. There is no latest and no fixed key to fall back to.
+    if "dbt" in options.sources or RAW_FILES in options.sources or LINEAGE_CHECK in options.sources:
+        # The dbt source ingests the copies of the three layer runs of the chain that FEATURES_RUN records, the raw files source writes the files of the
+        # bronze run that the chain's silver run was bound to and the lineage check reads back what that chain published. There is no latest and no fixed key.
         features_run = environment.get("FEATURES_RUN", "")
         if not chain.RUN_ID.fullmatch(features_run):
             sys.stderr.write("openmetadata_host_ingest: FEATURES_RUN must be the ID of the features run whose chain is ingested; there is no latest\n")
@@ -88,8 +95,11 @@ def main(
         client = s3_client
         if client is None:
             import boto3
+            from botocore.config import Config
 
-            client = boto3.client("s3", region_name=environment.get("AWS_REGION"))
+            client = boto3.client(
+                "s3", region_name=environment.get("AWS_REGION"), config=Config(connect_timeout=10, read_timeout=20, retries={"max_attempts": 2})
+            )
         try:
             layers = chain.layer_runs(client, environment.get("DATA_BUCKET_NAME", ""), features_run)
             if RAW_FILES in options.sources:
@@ -123,6 +133,14 @@ def main(
             from scripts.infrastructure import openmetadata_raw_files as raw_files
 
             code = mlmodel_edges.run(api, token, environment, raw_files.http_request if http is None else http)
+            if code:
+                return code
+            continue
+        if source == LINEAGE_CHECK:
+            from scripts.infrastructure import openmetadata_lineage_check as lineage_check
+            from scripts.infrastructure import openmetadata_raw_files as raw_files
+
+            code = lineage_check.run(api, token, environment, raw_files.http_request if http is None else http, client, layers)
             if code:
                 return code
             continue

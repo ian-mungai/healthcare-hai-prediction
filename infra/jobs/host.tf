@@ -203,7 +203,7 @@ locals {
       user                   = "10001:0" # group 0 reads the image's Python environment, which the airflow user's home folder keeps at mode 770 airflow:root; boto3 and the metadata command are there
       workingDirectory       = local.host_repo_mount
       entryPoint             = ["sh", "-c"]
-      command                = ["python -m scripts.infrastructure.openmetadata_host_ingest --config-dir ${local.host_repo_mount}/config/metadata/ingestion --work-dir /workspace glue dbt raw_files mlflow mlmodel_edges"]
+      command                = ["python -m scripts.infrastructure.openmetadata_host_ingest --config-dir ${local.host_repo_mount}/config/metadata/ingestion --work-dir /workspace glue dbt raw_files mlflow mlmodel_edges lineage_check"]
       stopTimeout            = 60
       linuxParameters        = { capabilities = { add = [], drop = ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

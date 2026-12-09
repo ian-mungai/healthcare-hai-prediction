@@ -211,11 +211,12 @@ def run_blocks(s3: Any, bucket: str, run: str) -> dict[str, str]:
     }
 
 
-def http_request(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, Any]:
-    """One bounded request. A status answer is returned with its JSON body (None when there is none); a refused connection or a timeout is raised as
+def http_request(method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float = TIMEOUT_SECONDS) -> tuple[int, Any]:
+    """One bounded request: ``timeout`` seconds is the socket's inactivity bound, not a total (a caller that needs a total runs the request in a worker, as the
+    lineage check does). A status answer is returned with its JSON body (None when there is none); a refused connection or a timeout is raised as
     ``WriteFailed`` by its class only."""
     parts = urllib.parse.urlsplit(url)
-    connection = http.client.HTTPConnection(parts.hostname or "", parts.port, timeout=TIMEOUT_SECONDS)
+    connection = http.client.HTTPConnection(parts.hostname or "", parts.port, timeout=max(0.001, timeout))
     try:
         connection.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body=body, headers=dict(headers))
         response = connection.getresponse()

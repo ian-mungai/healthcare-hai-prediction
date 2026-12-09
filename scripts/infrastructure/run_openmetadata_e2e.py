@@ -26,6 +26,7 @@ from unittest import mock
 
 from orchestration.training_contract import BASE_RUN, run_id_pattern
 from scripts.infrastructure.openmetadata_bootstrap import ADMIN_EMAIL
+from scripts.infrastructure.openmetadata_lineage_check_cases import CASES as LINEAGE_CHECK_CASES
 from scripts.infrastructure.openmetadata_mlmodel_cases import CASES as MLMODEL_CASES
 from scripts.process import run_command
 
@@ -238,11 +239,13 @@ def ingest_fails_when_the_workflow_fails_without_echoing_the_config() -> None:
 
 
 class FakeS3:
-    def __init__(self, keys: dict[str, bytes], page: int = 1000, deny: set[str] | None = None) -> None:
+    def __init__(self, keys: dict[str, bytes], page: int = 1000, deny: set[str] | None = None, deny_put: set[str] | None = None) -> None:
         self.keys = keys
         self.requested: list[str] = []
         self.page = page
         self.deny = deny or set()
+        self.deny_put = deny_put or set()  # keys whose put is refused with AccessDenied
+        self.puts: list[str] = []
         self.listings: list[str] = []
 
     def list_objects_v2(self, *, Bucket: str, Prefix: str = "", ContinuationToken: str | None = None, **_: Any) -> dict[str, Any]:
@@ -265,6 +268,15 @@ class FakeS3:
         if Key not in self.keys:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return {"LastModified": datetime(2026, 11, 1, tzinfo=UTC) + timedelta(seconds=sorted(self.keys).index(Key))}
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **_: Any) -> dict[str, Any]:
+        from botocore.exceptions import ClientError
+
+        if Key in self.deny_put:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}, "PutObject")
+        self.puts.append(f"{Bucket}/{Key}")
+        self.keys[Key] = Body
+        return {}
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         import io
@@ -550,7 +562,8 @@ class FakeCatalog:
         self.calls: list[tuple[str, str, dict[str, str], bytes | None]] = []
         self.fail_patch = False
 
-    def __call__(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, Any]:
+    def __call__(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float = 20.0) -> tuple[int, Any]:
+        del timeout  # the fake answers at once
         self.calls.append((method, url, dict(headers), body))
         path = url.split("/api/v1/tables/", 1)[1]
         if method == "GET":
@@ -1470,6 +1483,7 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
     allowed = [
         ("s3:GetObject", f"{bucket}/metadata/dbt/manifest.json", {}),
         ("s3:ListBucket", bucket, {"s3:prefix": ("metadata/dbt/",)}),
+        ("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
     ]
     refused = [
         ("s3:GetObject", f"{bucket}/lakehouse/silver/hospital/metadata/00001.metadata.json", {}),
@@ -1482,6 +1496,14 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
         ("s3:GetObject", f"{bucket}/drift/run/drift_hac.json", {}),
         ("s3:PutObject", f"{bucket}/metadata/dbt/manifest.json", {}),
         ("s3:PutObject", f"{bucket}/lakehouse/silver/hospital/metadata/new.json", {}),
+        ("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/other/report.json", {}),
+        ("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/lineage", {}),
+        ("s3:PutObject", f"{bucket}/lakehouse/layer_runs/silver/run/pins.json", {}),
+        ("s3:PutObjectAcl", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
+        ("s3:PutObjectTagging", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
+        ("s3:DeleteObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
+        ("s3:AbortMultipartUpload", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
         ("s3:DeleteObject", f"{bucket}/lakehouse/silver/hospital/metadata/00001.metadata.json", {}),
         ("s3:ListBucket", bucket, {"s3:prefix": ("lakehouse/silver/hospital/data/",)}),
         ("s3:ListBucket", bucket, {"s3:prefix": ("",)}),
@@ -1492,6 +1514,16 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
         require(decide([document], Request(action, resource, context)).allowed, f"should allow {action} {resource}")
     for action, resource, context in refused:
         require(not decide([document], Request(action, resource, context)).allowed, f"should refuse {action} {resource}")
+    # A broad PutObject allow elsewhere must not widen the write: the refusal of a put outside the report prefix is an explicit deny, not a missing allow.
+    broad = {"Statement": [{"Sid": "BroadPut", "Effect": "Allow", "Action": "s3:*", "Resource": "*"}]}
+    for action, resource, context in refused:
+        if action == "s3:PutObject":
+            decision = decide([document, broad], Request(action, resource, context))
+            require(decision.effect == "deny", f"should explicitly deny {action} {resource}: {decision}")
+    require(
+        decide([document, broad], Request("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {})).allowed,
+        "report put",
+    )
 
 
 class Recorder:
@@ -1701,6 +1733,7 @@ CASES: list[Callable[[], None]] = [
     catalog_policy_reads_dbt_artifacts_and_nothing_else,
     dag_runs_one_broker_step_with_bounds_and_no_schedule,
     *MLMODEL_CASES,
+    *LINEAGE_CHECK_CASES,
 ]
 
 

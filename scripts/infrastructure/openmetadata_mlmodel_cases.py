@@ -102,7 +102,8 @@ class World:
         """What the connector does on a second run: the MlModel is written again from the registry. Its edges are separate entity relationships."""
         self.calls.append(("INGEST", "mlflow"))
 
-    def __call__(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, Any]:
+    def __call__(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float = 20.0) -> tuple[int, Any]:
+        del timeout  # the fake answers at once
         self.calls.append((method, url))
         parts = urllib.parse.urlsplit(url)
         path = urllib.parse.unquote(parts.path)

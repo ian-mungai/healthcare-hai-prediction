@@ -42,10 +42,22 @@
       }
     },
     {
+      "Sid": "WriteLineageCheckReport",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/metadata_checks/lineage/*"
+    },
+    {
       "Sid": "NoWrites",
       "Effect": "Deny",
-      "Action": ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectAcl", "s3:PutObjectTagging", "s3:AbortMultipartUpload"],
+      "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectAcl", "s3:PutObjectTagging", "s3:AbortMultipartUpload"],
       "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/*"
+    },
+    {
+      "Sid": "NoPutOutsideLineageCheckReport",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "NotResource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/metadata_checks/lineage/*"
     }
   ]
 }
