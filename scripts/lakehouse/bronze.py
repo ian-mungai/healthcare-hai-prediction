@@ -19,8 +19,11 @@ headers) and narrow its files by capture with a snapshot pattern. While the raw 
 stale records of the ingestion units choose what loads (``scripts/lakehouse/unit_records.py``). Every earlier capture stays a retired observation, an object no
 record names stops its table, and an object the newest record names that an earlier generation retired loads again as a new observation bound to the
 run ID of a reversion record (any other record that names it stops its table); the old observation stays retired. A stale record that points at anything
-but the unit's newest completion record's objects stops its table. Bronze never matches an object between the bucket root and ``raw/``. Failure modes: plans/
-bronze_hai_20261002/, bronze_manifest_20261002/ and bronze_county_20261002/.
+but the unit's newest completion record's objects stops its table. Bronze never matches an object between the bucket root and ``raw/`` by name, with one
+exception: a bucket-root capture that the production bootstrap replaced is retired through the completion record of its unit, where that record provides
+the same file, and stays the loaded data, labelled stale, where it does not (``scripts/lakehouse/bootstrap_supersession.py``). Unchanged bytes keep their
+canonical object key and move to the raw version through an audited retirement. A manual unit's stale record names its bucket-root capture. Failure modes:
+plans/bronze_hai_20261002/, bronze_manifest_20261002/ and bronze_county_20261002/.
 """
 
 from __future__ import annotations
@@ -100,6 +103,8 @@ PREAMBLE_LIMIT = 500
 EOF_MARKER = "\x1a"
 # Manifest roles a table may load; data tables load data only [101].
 ROLES = ("data", "dictionary", "methodology", "reference")
+# A manifest with one of these statuses records a capture that failed or is partial: its objects never load and never replace another capture.
+FAILED_SNAPSHOT_STATUSES = frozenset({"rejected", "evidence_only_partial"})
 # Columns a format always has; csv and sas tables take their columns from each file's header.
 FIXED_COLUMNS = {
     "text_lines": (("line_text", "STRING"), ("line_terminator", "STRING")),
@@ -368,7 +373,7 @@ def input_item(
         "member_chain": chain,
         "release_partition": partition,
         "file_name": chain[-1].rsplit("/", 1)[-1],
-        "failed_attempt": manifest.get("snapshot_status") in {"rejected", "evidence_only_partial"},
+        "failed_attempt": manifest.get("snapshot_status") in FAILED_SNAPSHOT_STATUSES,
         "manifest_entry_json": json.dumps(stored, sort_keys=True),
         "manifest_evidence_json": json.dumps(
             {
@@ -528,9 +533,11 @@ def discover(
         retired = RetiredObjects()
     published_observations = published_observations or set()
     retired_before = retired_before or {}
+    previous_observations = list(previous_observations)
     history: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in previous_observations:
         history[(row["manifest_key"], row["manifest_version_id"], row["s3_key"], row["s3_version_id"], row["manifest_entry_json"])].append(row)
+    published_keys = {row["observation_id"]: row["_object_key"] for row in previous_observations}
     tables = {table["table"]: table for table in config["tables"]}
     chosen = [tables[name] for name in names]
     by_collection: dict[str, list[dict[str, Any]]] = {}
@@ -555,7 +562,13 @@ def discover(
         from scripts.lakehouse import unit_records
 
         selection = unit_records.select(
-            storage, bucket, {collection: [table["table"] for table in group] for collection, group in by_collection.items()}, manifests_of
+            storage,
+            bucket,
+            {collection: [table["table"] for table in group] for collection, group in by_collection.items()},
+            manifests_of,
+            by_collection,
+            retired_before,
+            published_observations,
         )
     for collection, group in sorted(by_collection.items()):
         prefixes = source_roots(collection) if roots is None else source_roots(collection, roots)
@@ -638,6 +651,10 @@ def discover(
                     admit(inputs, unselected, collection, item, (file_name, role), (selection, named, retired_before, history))
                 else:
                     unnamed.setdefault(table["table"], []).append(identity[0])
+        if selection is not None:
+            from scripts.lakehouse import bootstrap_supersession
+
+            bootstrap_supersession.relocate(inputs, superseded_copies, canonical_keys or {}, canonical_observations or {}, published_keys)
         for item, retirement, file_name, role in superseded_copies:
             copy = {**item, "retired": True, "retirement_record_json": retirement}
             unselected.append({"collection": collection, "dataset_id": item["dataset_id"], "file_name": file_name, "role": role, "retired": True, "copy": copy})
@@ -654,7 +671,10 @@ def discover(
             raise BronzeError(f"{named[absent]['record']}: the record names {absent[0]}, which no manifest it names lists ({len(unlisted)} such objects)")
         if unnamed:
             table_name, keys = min(unnamed.items())
-            raise BronzeError(f"{table_name}: {len(keys)} stored objects are named by no completion or stale record, for example {sorted(keys)[0]}")
+            raise BronzeError(
+                f"{table_name}: {len(keys)} stored objects are named by no completion or stale record, for example {sorted(keys)[0]}"
+                f" (collection {collection}: no completion record of its unit, no stale record and no bootstrap predecessor entry explains it)"
+            )
     inputs.sort(key=lambda item: (item["table"], item["snapshot_id"], json.dumps(item["member_chain"]), item["manifest_key"]))
     # One archive snapshot can list a shared member (its dictionary) in each dataset's manifest: same bytes load once [111].
     canonical_observations = canonical_observations or {}
@@ -697,6 +717,11 @@ def discover(
     inputs = [item for item in inputs if kept[(item["table"], item["sha256"])] is item]
     unselected.sort(key=lambda entry: (entry["collection"], entry["dataset_id"], entry["file_name"]))
     if selection is not None:
+        from scripts.lakehouse import bootstrap_supersession
+
+        bootstrap_supersession.keep_published_keys(
+            [entry["copy"] for entry in unselected if "copy" in entry], canonical_keys, canonical_observations, published_keys
+        )
         labels = {identity: info["label"] for group_named in selection.named.values() for identity, info in group_named.items()}
         for item in [*inputs, *(entry["copy"] for entry in unselected if "copy" in entry)]:
             identity = (item["key"], item["version_id"])

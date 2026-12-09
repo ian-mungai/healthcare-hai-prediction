@@ -154,13 +154,13 @@ run "publisher_job_class_writes_raw_once_and_never_deletes" {
       !strcontains(aws_iam_role_policy.job_publisher[0].policy, "Delete") &&
       strcontains(aws_iam_role_policy.job_publisher[0].policy, "s3:if-none-match") &&
       alltrue([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : (
-        contains(["ReadStoredPayloadVersions", "ReadStagedRunInputs", "CreateTestObjectsOnce", "ReadTestObjects"], statement.Sid) ? true : !can(regex("example-data-bucket/[^r]", jsonencode(statement.Resource)))
+        contains(["ReadStoredPayloadVersions", "ReadStagedRunInputs", "CreateTestObjectsOnce", "ReadTestObjects", "ReadManualCollectionManifestVersions"], statement.Sid) ? true : !can(regex("example-data-bucket/[^r]", jsonencode(statement.Resource)))
       )]) &&
       alltrue([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : (
         statement.Sid == "ReadStagedRunInputs" ? true : !strcontains(jsonencode(statement), "lakehouse")
       )])
     )
-    error_message = "Outside the stored payload read, the staged input read and the test folder statements the publisher role must reach only raw, create objects once and hold no delete action."
+    error_message = "Outside the stored payload read, the staged input read, the manual collection manifest read and the test folder statements the publisher role must reach only raw, create objects once and hold no delete action."
   }
 
   assert {
@@ -194,6 +194,28 @@ run "publisher_job_class_writes_raw_once_and_never_deletes" {
       [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadTestObjects"][0].Resource == "arn:aws:s3:::example-data-bucket/ingestion_test/*"
     )
     error_message = "The test folder is read with GetObject and GetObjectVersion on ingestion_test/ only."
+  }
+
+  assert {
+    condition = (
+      length([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadManualCollectionManifestVersions"]) == 1 &&
+      [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadManualCollectionManifestVersions"][0].Effect == "Allow" &&
+      [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadManualCollectionManifestVersions"][0].Action == ["s3:GetObjectVersion"] &&
+      toset([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadManualCollectionManifestVersions"][0].Resource) == toset([
+        "arn:aws:s3:::example-data-bucket/hud/usps_crosswalk/manifests/*",
+        "arn:aws:s3:::example-data-bucket/cdc/wonder_mortality/manifests/*",
+      ]) &&
+      !can([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ReadManualCollectionManifestVersions"][0].Condition) &&
+      length([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"]) == 1 &&
+      [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"][0].Effect == "Allow" &&
+      [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"][0].Action == ["s3:ListBucketVersions"] &&
+      [for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"][0].Resource == "arn:aws:s3:::example-data-bucket" &&
+      toset([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"][0].Condition.StringLike["s3:prefix"]) == toset([
+        "hud/usps_crosswalk/manifests/*",
+        "cdc/wonder_mortality/manifests/*",
+      ])
+    )
+    error_message = "The two manual collection manifest prefixes are read with GetObjectVersion on their objects and listed with ListBucketVersions on the bucket under those two prefixes only."
   }
 
   assert {

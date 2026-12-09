@@ -112,8 +112,20 @@ class Bucket(TaskS3):
 
     def list_object_versions(self, **arguments: Any) -> dict:
         found = [item for item in self.versions if item["Key"].startswith(arguments["Prefix"])]
+        # The last version stored under a key is its current one, unless a delete marker hides the key.
+        newest = {item["Key"]: item["VersionId"] for item in self.versions}
+        hidden = {item["Key"] for item in self.delete_markers}
         return {
-            "Versions": [{"Key": item["Key"], "VersionId": item["VersionId"], "ETag": "x", "Size": 1} for item in found],
+            "Versions": [
+                {
+                    "Key": item["Key"],
+                    "VersionId": item["VersionId"],
+                    "ETag": "x",
+                    "Size": 1,
+                    "IsLatest": newest[item["Key"]] == item["VersionId"] and item["Key"] not in hidden,
+                }
+                for item in found
+            ],
             "DeleteMarkers": [item for item in self.delete_markers if item["Key"].startswith(arguments["Prefix"])],
             "IsTruncated": False,
         }

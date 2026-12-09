@@ -653,6 +653,10 @@ class CaptureRun:
     slots: lane_shared.HostSlots | None = None
     cache: dict[str, Any] = field(default_factory=dict)
     journal: Journal | None = None
+    # Work the run does for the units it leaves to a person, after its own units and before its record, with the run's journaled storage. It gets the run, the
+    # queue's units and the specifications, and returns the outcomes the run record keeps under ``units.manual_stale``. A write it makes is noted in the run's
+    # recorded writes.
+    manual_stale: Callable[[CaptureRun, list[dict], dict[str, dict]], list[dict[str, Any]]] | None = None
 
 
 def registry_of(run: CaptureRun, unit: dict) -> dict:
@@ -1928,7 +1932,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     counters: Counter = Counter()
     state: dict[str, Any] = {"attempts": {}, "bytes_downloaded": 0, "paused_sources": []}
     done: dict[str, list] = {name: [] for name in DONE_LISTS}
-    outside: dict[str, list[str]] = {name: [] for name in OUTSIDE_LISTS}
+    outside: dict[str, list[Any]] = {name: [] for name in OUTSIDE_LISTS}
     paused: set[str] = set()
     tried: set[str] = set()
     checked: set[str] = set()
@@ -2072,6 +2076,8 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             done[result.status].append(entry(result))
             log_unit(run, done[result.status][-1], result.status, **({} if limited is None else {"retry_after_seconds": limited.retry_after_seconds}))
         note_progress(run, done, outside)
+    if run.manual_stale is not None:
+        outside["manual_stale"] = run.manual_stale(run, units, specs)
     return finish(run, started, observer, journal, state, done, outside, paused | set(cooling), counters, queue_sha256, cooling, manual_report)
 
 
@@ -2082,7 +2088,7 @@ def finish(
     journal: Journal,
     state: dict[str, Any],
     done: dict[str, list],
-    outside: dict[str, list[str]],
+    outside: dict[str, list[Any]],
     paused: set[str],
     counters: Counter,
     queue_sha256: str,

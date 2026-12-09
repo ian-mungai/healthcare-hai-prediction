@@ -29,6 +29,7 @@ REASONS = (
     "seed_required",
     "not_enough_disk_space",
     "stage_failed",
+    "manual_unit",
 )
 READ_ROOTS = ("", "raw/")
 DIGEST = re.compile(r"[a-f0-9]{64}")

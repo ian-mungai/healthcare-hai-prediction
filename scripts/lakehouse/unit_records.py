@@ -6,6 +6,12 @@ points to, labelled stale. That pointer must name objects of the unit's newest c
 ``raw/ingestion_units/`` and ``raw/ingestion_stale/`` alone, never from ``ingestion_test/``. A record that cannot be read, disagrees with its own key,
 or names an object its manifest does not list stops the run and is named. A malformed record stops only the tables of its own collection. The record
 schemas are ``scripts/acquisition/completion_record.py`` and ``scripts/acquisition/stale_record.py``, the modules their writers use.
+
+One more thing explains a bucket-root capture, from ``scripts/lakehouse/bootstrap_supersession.py``: the completion record of its unit replaces it,
+and only where the replacement provides the same file. Where it does not, the file stays the loaded data, labelled stale with the reason: the bucket-root file,
+or, once an earlier generation retired that file for a raw replacement, the last live raw member of the same unit and place.
+A collection that no bootstrap unit covers and that holds no record stops its table, naming the collection (``refuse_uncovered``: the owner decides
+how such captures are admitted). Any other bucket-root capture that no record names stops its table.
 """
 
 from __future__ import annotations
@@ -14,13 +20,15 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from scripts.acquisition import completion_record, stale_record
 from scripts.acquisition.raw_root import RAW_ROOT
+from scripts.lakehouse import bootstrap_supersession
 from scripts.lakehouse.bronze import SINGLE_DOCUMENT, BronzeError, Storage
 
 TEST_FOLDER = "ingestion_test/"
@@ -194,7 +202,7 @@ def holds(manifest: dict[str, Any], pointer: dict[str, Any]) -> bool:
     )
 
 
-def label(freshness: str, reason: str | None, stale_record: dict[str, str] | None, retrieved: str) -> dict[str, Any]:
+def label(freshness: str, reason: str | None, stale_record: dict[str, str] | None, retrieved: str | None) -> dict[str, Any]:
     return {"freshness": freshness, "stale_reason": reason, "stale_record": stale_record, "last_retrieved_at_utc": retrieved}
 
 
@@ -205,21 +213,32 @@ def named_objects(record: dict[str, Any]) -> list[Identity]:
     return [(pointer["key"], pointer["version_id"]) for pointer in record["last_capture"]]
 
 
-def select(storage: Storage, bucket: str, tables: dict[str, list[str]], manifests_of: ManifestLister) -> Selection:
+def select(
+    storage: Storage,
+    bucket: str,
+    tables: dict[str, list[str]],
+    manifests_of: ManifestLister,
+    table_defs: dict[str, list[dict[str, Any]]] | None = None,
+    retired_before: dict[str, str | None] | None = None,
+    published: Collection[str] = (),
+) -> Selection:
     """Pick, for the chosen tables' collections, the manifests and objects the newest record of each unit names. ``tables`` maps collection to table names.
 
     ``manifests_of`` lists the manifests under one collection prefix. Every object an older record of a unit names and the unit's newest record does not is
     superseded: the loader keeps it as a retired observation and never loads it.
     """
     completions, stales = read_records(storage, bucket, tables)
+    predecessors = bootstrap_supersession.load()
     selection = Selection()
     older: dict[str, dict[Identity, dict[str, str]]] = defaultdict(dict)
+    recorded: set[str] = set()
     for unit in sorted(set(completions) | set(stales)):
         found = [*completions.get(unit, []), *stales.get(unit, [])]
         collection = found[0][2]["collection"]
         if any(entry[2]["collection"] != collection for entry in found):
             raise BronzeError(f"unit {unit}: its records name different collections ({found[0][0]})")
         names = ", ".join(tables[collection])
+        recorded.add(collection)
         done = newest(completions[unit], "retrieved_at_utc", "completion", unit, names) if unit in completions else None
         late = newest(stales[unit], "attempted_at_utc", "stale", unit, names) if unit in stales else None
         if done is not None and (late is None or moment(done[2]["retrieved_at_utc"], done[0]) > moment(late[2]["attempted_at_utc"], late[0])):
@@ -235,9 +254,61 @@ def select(storage: Storage, bucket: str, tables: dict[str, list[str]], manifest
             if entry is not chosen:
                 for identity in named_objects(entry[2]):
                     older[collection].setdefault(identity, {"record_key": entry[0], "record_version_id": entry[1]})
+        if done is not None:
+            outcome = bootstrap_supersession.supersede(
+                predecessors,
+                done,
+                storage,
+                bucket,
+                manifests_of,
+                partial(fetch_manifest, storage, bucket, collection, record_key=done[0]),
+                (table_defs or {}).get(collection, []),
+                retired_before or {},
+                published,
+                completions[unit],
+            )
+            for identity, info in outcome.retired.items():
+                # The audit of this completion names its replacement exactly. An older record that names the same object (a stale pointer to a bucket-root
+                # capture) carries no replacement, so it must not hide the audit.
+                if "replacement_key" in info or identity not in older[collection]:
+                    older[collection][identity] = info
+            selection.manifests[collection].update(outcome.manifests)
+            for identity, kept in outcome.kept.items():
+                keep_predecessor(selection, collection, identity, kept, done[0])
+    for collection in sorted(set(tables) & predecessors.uncovered - recorded):
+        refuse_uncovered(collection, ", ".join(tables[collection]))
     for collection, identities in older.items():
         selection.superseded[collection] = {identity: info for identity, info in identities.items() if identity not in selection.named[collection]}
     return selection
+
+
+def keep_predecessor(selection: Selection, collection: str, identity: Identity, kept: bootstrap_supersession.Kept, record_key: str) -> None:
+    """Name the object that stays the loaded data because the unit's newest record does not provide its file: the bucket-root predecessor, or the last live raw
+    member of the same unit and place when an earlier generation already replaced the predecessor. It is stale and says why."""
+    selection.declare(
+        collection,
+        identity,
+        {
+            "sha256": kept.sha256,
+            "byte_count": kept.byte_count,
+            "role": None,
+            "record": record_key,
+            "reversion_run": None,
+            "label": label("stale", kept.reason, None, None),
+        },
+    )
+
+
+def refuse_uncovered(collection: str, names: str) -> None:
+    """The one place that decides what bronze does with a collection no bootstrap queue unit covers and that holds no record. Today it stops, naming both.
+
+    No completion or stale record can ever name such a collection's stored captures, because the bootstrap has no unit for it. Whether they are admitted, and
+    how (an acquisition or manual unit for each source, or a reviewed inventory of exact versions), is the owner's decision. This function is where it lands.
+    """
+    raise BronzeError(
+        f"{names}: collection {collection} has no bootstrap queue unit, so no completion or stale record can name its stored captures; "
+        "the owner decides whether they are admitted and by what evidence"
+    )
 
 
 def refuse_older_pointer(done: tuple[str, str, dict], late: tuple[str, str, dict], unit: str, names: str) -> None:

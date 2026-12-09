@@ -430,7 +430,10 @@ def worker_import_closure(subject: ModuleType, journal: ModuleType, out: Path) -
                 pending.append(imported)
                 pending.extend(f"{imported}.{alias.name}" for alias in node.names if alias.name != "*")
     configs = {
+        "config/acquisition/baseline_run/capture_specs.json",
+        "config/acquisition/baseline_run/queue.json",
         "config/lakehouse/aws_bronze_templates.json",
+        "config/lakehouse/bootstrap_predecessors.json",
         "config/lakehouse/bronze_consumer_columns.json",
         "config/lakehouse/bronze_leaving_scope.json",
         "config/lakehouse/bronze_silver_readers.json",

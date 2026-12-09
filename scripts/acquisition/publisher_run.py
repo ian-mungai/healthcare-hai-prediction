@@ -41,6 +41,7 @@ from scripts.acquisition import (
     host_inputs,
     listing_fetch,
     listing_readers,
+    manual_stale,
     plan_rebuild,
     publisher_lanes,
     publisher_metrics,
@@ -473,10 +474,11 @@ def publish(
         seed=Path.cwd() / host_inputs.SEED,
         task_keys=partial(task_role.TaskKeys, environment=env) if switched else None,
         recheck=env["PUBLISHER_RUN_KIND"] == "monthly",
+        manual_stale=manual_stale.for_run if env["PUBLISHER_RUN_KIND"] == "bootstrap" else None,
         recheck_units=recheck_units,
     )
     record = publisher_lanes.execute(run, env, emit, lane_runner)
-    problems = capture_mode.check_run(storage, record, before)
+    problems = capture_mode.check_run(storage, record, before) + manual_stale.evidence_problems(storage, record, workspace_of(env) / "manual_stale_evidence")
     publisher_metrics.run_record(record, env["PUBLISHER_RUN_KIND"], len(problems))
     emit({"counters": record["counters"], "evidence_problems": len(problems)})
     if problems:
@@ -488,6 +490,7 @@ def publish(
         phase_failure.emit_error("check", failure)
         raise failure
     if env["PUBLISHER_RUN_KIND"] == "bootstrap":
+        emit({"manual_stale": Counter(item["status"] for item in record["units"].get("manual_stale", []))})
         body = json.dumps({"kind": "bootstrap_run", "run_id": env["RUN_ID"], "code_sha256": env["CODE_SHA256"]}, sort_keys=True).encode()
         capture_mode.put_once(run, bootstrap_key(root, env["RUN_ID"]), body)
 

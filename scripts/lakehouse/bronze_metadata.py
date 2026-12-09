@@ -114,15 +114,94 @@ def _bootstrap_ownership() -> dict[str, dict[str, Any]]:
     return result
 
 
+def _audited_successor(row: dict[str, Any], rule: dict[str, Any], *, keeps_key: bool) -> bool:
+    """Whether an observation outside the reviewed list belongs to the reviewed owner's checksum as a later capture of the same bytes.
+
+    A replacement that carries the same bytes takes the canonical key through an audited retirement (``canonical_transfer``). The object row and its
+    observation must keep that key (``keeps_key``). Any other observation of the bytes, such as the identical copy a later completion lists, must be the owner
+    table's and have the same length. The reviewed observations themselves stay exactly as listed, and no other table joins the group.
+    """
+    canonical = rule["canonical"]
+    same = (row["table_name"], row["byte_count"]) == (canonical["table_name"], canonical["byte_count"])
+    return same and (not keeps_key or row["_object_key"] == canonical["_object_key"])
+
+
+PHYSICAL = ("table_name", "_object_key", "bucket", "s3_key", "s3_version_id", "byte_count")
+
+
+def _anchor(row: dict[str, Any], rule: dict[str, Any]) -> bool:
+    """Whether the observation is the reviewed canonical observation, exactly as the review listed it."""
+    canonical = rule["canonical"]
+    return row["observation_id"] == canonical["observation_id"] and all(
+        row[field] == canonical[field] for field in ("table_name", "_object_key", "s3_key", "s3_version_id", "byte_count")
+    )
+
+
+def _linked_to_anchor(row: dict[str, Any], observations: dict[str, dict[str, Any]], rule: dict[str, Any], depth: int = 0) -> bool:
+    """Whether audited retirements lead from the reviewed canonical observation to this one, each retired observation naming the next by exact version."""
+    if _anchor(row, rule):
+        return True
+    if depth > len(observations):
+        return False
+    return any(
+        earlier is not row and audited_move(earlier, row, observations) and _linked_to_anchor(earlier, observations, rule, depth + 1)
+        for earlier in observations.values()
+    )
+
+
+def _frozen_alias(row: dict[str, Any], rule: dict[str, Any] | None) -> bool:
+    """Whether the row is another table's observation of the owner's checksum that stays exactly as reviewed and is not loaded."""
+    expected = None if rule is None else rule["by_observation"].get(row["observation_id"])
+    return (
+        expected is not None
+        and rule is not None
+        and row["table_name"] != rule["owner_table"]
+        and not row["loaded"]
+        and all(row[field] == expected[field] for field in BOOTSTRAP_REFERENCE_FIELDS)
+    )
+
+
+def _resolving(matches: list[dict[str, Any]], rule: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The live observations that resolve a checksum to its physical object, and the frozen aliases that only keep their historical reference to it.
+
+    While the owner table has a live observation of the checksum, every live observation resolves it. Once the owner retired its last one, because its
+    capture's bytes changed, the object row goes with it. A reviewed alias that stays as it was reviewed (its table may have left the scope) then keeps the
+    canonical key it was published with and resolves nothing.
+    """
+    live_rows = [row for row in matches if live(row)]
+    if rule is None or any(row["table_name"] == rule["owner_table"] for row in live_rows):
+        return live_rows, []
+    frozen = [row for row in live_rows if _frozen_alias(row, rule)]
+    return [row for row in live_rows if row not in frozen], frozen
+
+
 def _reviewed_group(matches: list[dict[str, Any]], obj: dict[str, Any] | None, rule: dict[str, Any] | None) -> bool:
     if obj is None or rule is None:
         return False
-    frozen = ("table_name", "_object_key", "s3_key", "s3_version_id", "byte_count")
-    if any(obj[field] != rule["canonical"][field] for field in frozen):
-        return False
+    by_id = {row["observation_id"]: row for row in matches}
+    if obj["observation_id"] == rule["canonical"]["observation_id"]:
+        if not _anchor(obj, rule):
+            return False
+    else:
+        # A later capture of the same bytes holds the canonical key. The object row is that observation's exact physical identity, and its predecessor is an
+        # observation of the checksum whose audit names it and which the reviewed canonical observation leads to.
+        holder, earlier = by_id.get(obj["observation_id"]), by_id.get(obj["canonical_previous_observation_id"] or "")
+        if (
+            holder is None
+            or earlier is None
+            or not live(holder)
+            or any(holder[field] != obj[field] for field in PHYSICAL)
+            or not _audited_successor(obj, rule, keeps_key=True)
+            or not audited_move(earlier, holder, by_id)
+            or not _linked_to_anchor(earlier, by_id, rule)
+        ):
+            return False
     for row in matches:
         expected = rule["by_observation"].get(row["observation_id"])
-        if expected is None or any(row[field] != expected[field] for field in BOOTSTRAP_REFERENCE_FIELDS):
+        if expected is None:
+            if not _audited_successor(row, rule, keeps_key=False):
+                return False
+        elif any(row[field] != expected[field] for field in BOOTSTRAP_REFERENCE_FIELDS):
             return False
         if live(row) and row["bucket"] != obj["bucket"]:
             return False
@@ -248,10 +327,16 @@ def validate(rows: list[dict[str, Any]]) -> None:
     for digest, matches in groups.items():
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise MetadataError("observation requires a SHA-256")
-        active = [row for row in matches if live(row)]
+        active, frozen = _resolving(matches, ownership.get(digest))
         obj = index.get(digest)
         if not active:
-            if obj is not None or any(row["loaded"] or row["canonical_object_key"] is not None for row in matches):
+            kept_key = ownership[digest]["canonical"]["_object_key"] if frozen else None
+            if (
+                obj is not None
+                or any(row["loaded"] for row in matches)
+                or any(row["canonical_object_key"] != kept_key for row in frozen)
+                or any(row["canonical_object_key"] is not None for row in matches if row not in frozen)
+            ):
                 raise MetadataError("retired or failed-only observations cannot carry a live object or canonical reference")
             continue
         if obj is None:
@@ -276,18 +361,59 @@ def validate(rows: list[dict[str, Any]]) -> None:
             raise MetadataError("observation canonical reference differs from the immutable object index")
 
 
-def canonical_transfer(old: dict[str, Any], new: dict[str, Any], observations: dict[str, dict[str, Any]]) -> bool:
-    """Permit only the reviewed supersession transfer, preserving logical key, date and exact physical version."""
+LOGICAL_IDENTITY = ("table_name", "_object_key", "sha256", "byte_count", "publication_date")
+
+
+def audited_move(old: dict[str, Any], new: dict[str, Any], observations: dict[str, dict[str, Any]]) -> bool:
+    """Whether the retired predecessor observation of a canonical object names this observation, by exact version, as its replacement.
+
+    The audit comes from a completion record that replaced the predecessor with a capture of the same bytes, so the physical object may move from the bucket
+    root to the raw root while its checksum, key, dates and every observation stay.
+    """
     prior = observations.get(old["observation_id"])
-    if prior is None or not prior["superseded_by_manifest_key"]:
+    if prior is None or not prior["retired"] or not prior["retirement_record_json"]:
         return False
-    same = ("table_name", "_object_key", "sha256", "bucket", "s3_key", "s3_version_id", "byte_count", "publication_date")
+    try:
+        audit = json.loads(prior["retirement_record_json"])
+    except ValueError:
+        return False
+    named = (audit.get("replacement_key"), audit.get("replacement_version_id"), audit.get("replacement_sha256"))
+    return audit.get("reason") == "superseded_by_newer_record" and named == (new["s3_key"], new["s3_version_id"], new["sha256"])
+
+
+def canonical_transfer(old: dict[str, Any], new: dict[str, Any], observations: dict[str, dict[str, Any]]) -> bool:
+    """Permit only the reviewed transfers: a corrected manifest over one physical version, or an audited move of the same bytes to the replacing capture."""
+    prior = observations.get(old["observation_id"])
+    if prior is None:
+        return False
+    if prior["superseded_by_manifest_key"]:
+        same = ("table_name", "_object_key", "sha256", "bucket", "s3_key", "s3_version_id", "byte_count", "publication_date")
+        return (
+            all(old[field] == new[field] for field in same)
+            and (prior["superseded_by_manifest_key"], prior["superseded_by_manifest_version_id"]) == (new["manifest_key"], new["manifest_version_id"])
+            and live(new)
+            and not new["superseded_by_manifest_key"]
+        )
     return (
-        all(old[field] == new[field] for field in same)
-        and (prior["superseded_by_manifest_key"], prior["superseded_by_manifest_version_id"]) == (new["manifest_key"], new["manifest_version_id"])
+        audited_move(old, new, observations)
+        and all(old[field] == new[field] for field in LOGICAL_IDENTITY)
         and live(new)
         and not new["superseded_by_manifest_key"]
     )
+
+
+def transferred_object(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """The object row after a transfer: the same canonical key and dates, the physical version of the observation that now carries it, and the link back."""
+    return {
+        **old,
+        "bucket": new["bucket"],
+        "s3_key": new["s3_key"],
+        "s3_version_id": new["s3_version_id"],
+        "observation_id": new["observation_id"],
+        "canonical_previous_observation_id": old["observation_id"],
+        "canonical_superseding_manifest_key": new["manifest_key"],
+        "canonical_superseding_manifest_version_id": new["manifest_version_id"],
+    }
 
 
 def build(
@@ -366,13 +492,7 @@ def _build_rows(
         if new["observation_id"] != old["observation_id"]:
             if not canonical_transfer(old, new, current):
                 raise MetadataError(f"{old['table_name']}: canonical key {old['_object_key']} lacks an exact superseding entry; reviewed mapping required")
-            obj = {
-                **old,
-                "observation_id": new["observation_id"],
-                "canonical_previous_observation_id": old["observation_id"],
-                "canonical_superseding_manifest_key": new["manifest_key"],
-                "canonical_superseding_manifest_version_id": new["manifest_version_id"],
-            }
+            obj = transferred_object(old, new)
         else:
             frozen = ("table_name", "_object_key", "sha256", "bucket", "s3_key", "s3_version_id", "byte_count", "publication_date")
             if any(old[field] != new[field] for field in frozen):
@@ -386,8 +506,12 @@ def _build_rows(
     if {row["table_name"] for row in rows if row["kind"] == "observation"} - departed != complete_tables:
         raise MetadataError("metadata generation is missing a committed bronze table or contains an undeclared table")
     objects = {row["sha256"]: row for row in rows if row["kind"] == "object"}
+    rules = _bootstrap_ownership()
     for row in rows:
-        row["canonical_object_key"] = objects[row["sha256"]]["_object_key"] if row["sha256"] in objects else None
+        if row["sha256"] in objects:
+            row["canonical_object_key"] = objects[row["sha256"]]["_object_key"]
+        elif not any(row is kept for kept in carried) or not _frozen_alias(row, rules.get(row["sha256"])):
+            row["canonical_object_key"] = None
         row["generation_row_count"], row["generation_object_count"] = len(rows), len(objects)
     envelope = {"generation", "generation_row_count", "generation_object_count"}
     for old, kept in zip(held, carried, strict=True):
@@ -415,15 +539,18 @@ def _left_out(unsourced: list[str], chosen: set[str], declared: set[str], previo
 
 
 def _checksum_reasons(matches: list[dict[str, Any]], obj: dict[str, Any] | None, ownership: dict[str, dict[str, Any]] | None = None) -> list[str]:
-    active = [row for row in matches if live(row)]
+    ownership = _bootstrap_ownership() if ownership is None else ownership
+    rule = ownership.get(matches[0]["sha256"])
+    active, frozen = _resolving(matches, rule)
     if not active:
         return (
             ["inactive_observations_reference_object"]
-            if obj is not None or any(row["loaded"] or row["canonical_object_key"] is not None for row in matches)
+            if obj is not None
+            or any(row["loaded"] for row in matches)
+            or any(row["canonical_object_key"] is not None for row in matches if row not in frozen)
+            or any(rule is None or row["canonical_object_key"] != rule["canonical"]["_object_key"] for row in frozen)
             else []
         )
-    ownership = _bootstrap_ownership() if ownership is None else ownership
-    rule = ownership.get(matches[0]["sha256"])
     reviewed = _reviewed_group(matches, obj, rule)
     reasons = ["bootstrap_mapping_mismatch"] if rule is not None and not reviewed else []
     resolved = [obj] if reviewed and obj is not None else active
@@ -617,17 +744,12 @@ def validate_successor(previous: list[dict[str, Any]], rows: list[dict[str, Any]
         found = current.get((old["kind"], old["observation_id"]))
         if old["kind"] == "object" and found is None:
             successor = objects.get(old["sha256"])
-            if successor is None and not any(live(row) for row in observations.values() if row["sha256"] == old["sha256"]):
+            siblings = [row for row in observations.values() if row["sha256"] == old["sha256"]]
+            if successor is None and not _resolving(siblings, _bootstrap_ownership().get(old["sha256"]))[0]:
                 continue
             candidate = observations.get(successor["observation_id"]) if successor else None
             if candidate is not None and canonical_transfer(old, candidate, observations) and successor is not None:
-                expected = {
-                    **old,
-                    "observation_id": candidate["observation_id"],
-                    "canonical_previous_observation_id": old["observation_id"],
-                    "canonical_superseding_manifest_key": candidate["manifest_key"],
-                    "canonical_superseding_manifest_version_id": candidate["manifest_version_id"],
-                }
+                expected = transferred_object(old, candidate)
                 if all(expected[field] == successor[field] for field in FIELDS if field not in mutable):
                     continue
         observation_mutable = (

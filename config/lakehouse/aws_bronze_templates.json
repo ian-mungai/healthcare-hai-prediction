@@ -23,7 +23,10 @@
   "production_layer_default": "off",
   "journal_owner": "launcher",
   "stage_files": [
+    "config/acquisition/baseline_run/capture_specs.json",
+    "config/acquisition/baseline_run/queue.json",
     "config/lakehouse/aws_bronze_templates.json",
+    "config/lakehouse/bootstrap_predecessors.json",
     "config/lakehouse/bronze_consumer_columns.json",
     "config/lakehouse/bronze_leaving_scope.json",
     "config/lakehouse/bronze_silver_readers.json",

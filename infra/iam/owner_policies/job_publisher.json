@@ -53,6 +53,22 @@
       "Action": ["s3:ListBucket", "s3:ListBucketVersions"],
       "Resource": "${BUCKET_ARN}",
       "Condition": {"StringLike": {"s3:prefix": ["raw/*", "ingestion_test/*"]}}
+    },
+    {
+      "Sid": "ListManualCollectionManifestVersions",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucketVersions"],
+      "Resource": "${BUCKET_ARN}",
+      "Condition": {"StringLike": {"s3:prefix": ["hud/usps_crosswalk/manifests/*", "cdc/wonder_mortality/manifests/*"]}}
+    },
+    {
+      "Sid": "ReadManualCollectionManifestVersions",
+      "Effect": "Allow",
+      "Action": ["s3:GetObjectVersion"],
+      "Resource": [
+        "${BUCKET_ARN}/hud/usps_crosswalk/manifests/*",
+        "${BUCKET_ARN}/cdc/wonder_mortality/manifests/*"
+      ]
     }
   ]
 }

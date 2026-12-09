@@ -294,6 +294,9 @@ def test_eight_processes_run_at_once_and_merge_into_the_record_one_run_would_wri
     merged = lanes.run_record()
     world, alone = single_run(tmp_path / "alone")
     check(set(merged) == set(alone), f"the same fields: {sorted(merged)} {sorted(alone)}")
+    # A bootstrap run also lists the manual units' stale records, here none; the other lists are the ones a run alone gives.
+    manual_stale = merged["units"].pop("manual_stale")
+    check(manual_stale == [], f"no manual unit in this queue: {manual_stale}")
     check(named_units(merged["units"]) == named_units(alone["units"]), f"the same units in the same order: {merged['units']} {alone['units']}")
     check(merged["counters"] == alone["counters"], f"the same counters: {merged['counters']} {alone['counters']}")
     check(len(merged["writes"]) == len(alone["writes"]) and f"{folder}state/000001.json" in merged["writes"], "the state object is a recorded write")
