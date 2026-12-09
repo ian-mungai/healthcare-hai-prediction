@@ -62,7 +62,7 @@ def test_the_last_valid_record_of_a_tail_wins_and_an_invalid_one_never_does() ->
     first = phase_failure.line(phase_failure.record("pin", ["polaris_unreachable"]))
     second = phase_failure.line(phase_failure.record("build", ["dbt_extension_missing"]))
     check((ecs_adapter.failure_from_tail("\n".join([first, "x", second])) or {})["phase"] == "build", "the last valid record wins")
-    forged = marker({**GOOD, "codes": ["not_a_code"]})
+    forged = marker({**GOOD, "codes": ["Not A Code"]})
     check((ecs_adapter.failure_from_tail("\n".join([first, forged])) or {})["phase"] == "pin", "an invalid last record is skipped, never repaired")
 
 
@@ -264,8 +264,10 @@ def test_the_codes_that_existed_before_the_training_codes_are_unchanged_and_keep
     check(
         len(before) == OLD_CODES and hashlib.sha256("\n".join(before).encode()).hexdigest() == OLD_CODES_SHA256, "an earlier code changed, moved or was removed"
     )
-    check(phase_failure.CODES[OLD_CODES:] == phase_failure.TRAINING_CODES, "the training codes are the only addition and come last")
-    check(tuple(ecs_adapter.FAILURE_CODES[OLD_CODES:]) == tuple(ecs_adapter.FAILURE_TRAINING_CODES), "the reader adds the same codes")
+    added = (*phase_failure.TRAINING_CODES, *phase_failure.PUBLISHER_CODES, *phase_failure.EVIDENCE_CODES, "unknown_code")
+    check(phase_failure.CODES[OLD_CODES:] == added, "the training, publisher, evidence and fallback codes are the only additions and come last, in that order")
+    reader = (*ecs_adapter.FAILURE_TRAINING_CODES, *ecs_adapter.FAILURE_PUBLISHER_CODES, *ecs_adapter.FAILURE_EVIDENCE_CODES, "unknown_code")
+    check(tuple(ecs_adapter.FAILURE_CODES[OLD_CODES:]) == reader, "the reader adds the same codes")
 
 
 def test_the_training_codes_come_from_the_types_and_statuses_of_a_training_run() -> None:
@@ -310,15 +312,19 @@ def test_the_codes_of_an_error_tagged_by_the_training_runner_are_kept_and_its_te
     check(ASSIGNMENT not in json.dumps(found), "the message of the error is never read")
 
 
-def test_an_unknown_training_code_a_status_that_was_fitted_and_a_number_are_still_refused() -> None:
-    for codes in (
-        ["nothing_fitted", "hai_7_not_estimable"],
-        ["hai_1_fitted"],
-        ["nothing_fitted", "hai_1_not_estimable_"],
-        ["NOTHING_FITTED"],
-        ["nothing fitted"],
+def test_an_unknown_training_code_a_status_that_was_fitted_and_a_number_are_still_not_kept() -> None:
+    for codes, read in (
+        (["nothing_fitted", "hai_7_not_estimable"], ["nothing_fitted", "unknown_code"]),
+        (["hai_1_fitted"], ["unknown_code"]),
+        (["nothing_fitted", "hai_1_not_estimable_"], ["nothing_fitted", "unknown_code"]),
+        (["NOTHING_FITTED"], None),
+        (["nothing fitted"], None),
     ):
-        check(ecs_adapter.parse_failure_line(marker({"v": 1, "phase": "train", "codes": codes, "facts": {}})) is None, f"{codes} is not a code")
+        found = ecs_adapter.parse_failure_line(marker({"v": 1, "phase": "train", "codes": codes, "facts": {}}))
+        check(
+            (found or {}).get("codes") == read,
+            f"the reader keeps the listed codes of {codes} and names the rest unknown, or rejects a name that is not a code: {found}",
+        )
         listed = [code for code in codes if code in phase_failure.CODES]
         check(phase_failure.record("train", codes)["codes"] == (listed or ["unexpected_error"]), f"the writer keeps only the listed codes of {codes}")
     for facts in ({"memory": 5}, {"types": 1}, {"siblings": 1}):
@@ -334,3 +340,234 @@ def test_an_unknown_training_code_a_status_that_was_fitted_and_a_number_are_stil
         is None,
         "more than the limit",
     )
+
+
+# The evidence check of a publisher run names why it failed with closed codes only: one for each fixed reason a unit did not complete, one for each sort of
+# problem of the check and ``evidence_other`` for anything else. No unit key, object key, number or text of a job is in any of them.
+UNIT_KEY = "a" * 64
+CHECK_FAILED = "phase check failed in container run: check error"
+
+
+def test_the_evidence_and_publisher_codes_are_one_closed_list_in_the_writer_and_the_reader() -> None:
+    check(tuple(phase_failure.EVIDENCE_CODES) == tuple(ecs_adapter.FAILURE_EVIDENCE_CODES), "the evidence codes")
+    check(tuple(phase_failure.PUBLISHER_CODES) == tuple(ecs_adapter.FAILURE_PUBLISHER_CODES), "the publisher codes")
+    check(all(code.startswith("evidence_") for code in phase_failure.EVIDENCE_CODES) and phase_failure.EVIDENCE_CODES[-1] == "evidence_other", "the shape")
+    check(len(phase_failure.EVIDENCE_CODES) > phase_failure.MAX_CODES, "more evidence codes than a record holds, so the order of the list decides what is kept")
+    check(set(phase_failure.EVIDENCE_CODES) <= set(phase_failure.CODES) and set(phase_failure.PUBLISHER_CODES) <= set(phase_failure.CODES), "all are in CODES")
+    check(len(set(phase_failure.CODES)) == len(phase_failure.CODES), "a code is listed twice")
+    for code in (*phase_failure.EVIDENCE_CODES, *phase_failure.PUBLISHER_CODES):
+        check(ecs_adapter.FAILURE_TEMPLATES[code] != code.replace("_", " "), f"{code} has a template of its own")
+
+
+def test_a_unit_reason_gets_its_own_code_and_a_reason_that_is_not_listed_gets_the_other_code() -> None:
+    check(phase_failure.evidence_code("html_instead_of_data") == "evidence_html_instead_of_data", "the reason a failed unit of the publisher log names")
+    for reason, code in (
+        ("http_429", "evidence_http_429"),
+        ("http_404", "evidence_http_client_error"),
+        ("http_503", "evidence_http_server_error"),
+        ("http_302", "evidence_http_other_status"),
+        ("HTTPError", "evidence_http_error"),
+        ("TimeoutError", "evidence_timeout"),
+        ("api_validation_KeyError", "evidence_api_validation"),
+        ("other", "evidence_other"),
+    ):
+        check(phase_failure.evidence_code(reason) == code, f"{reason} gives {code}: {phase_failure.evidence_code(reason)}")
+    for text in (*HOSTILE, f"unit {UNIT_KEY}: the record differs", "", "evidence_html_instead_of_data", "html_instead_of_data ", "http_4040"):
+        check(phase_failure.evidence_code(text) == "evidence_other", f"{text!r} is not a listed reason")
+
+
+@pytest.mark.parametrize("text", HOSTILE)
+def test_no_text_of_a_problem_reaches_a_check_failure_record(text: str) -> None:
+    codes = ("check_error", *phase_failure.evidence_codes([text, "html_instead_of_data"]))
+    found = phase_failure.record("check", codes)
+    check(found["codes"] == ["check_error", "evidence_html_instead_of_data", "evidence_other"], f"{found}")
+    check(text not in json.dumps(found) and ecs_adapter.parse_failure_line(phase_failure.line(found)) == found, "no text, and the reader returns the record")
+
+
+def test_the_evidence_codes_are_deduplicated_and_in_the_order_of_the_list_whatever_the_order_of_the_problems() -> None:
+    reasons = ["paused_not_attempted", "html_instead_of_data", "versions_changed", "html_instead_of_data", "something that is not listed"]
+    expected = ("evidence_versions_changed", "evidence_html_instead_of_data", "evidence_paused_not_attempted", "evidence_other")
+    check(phase_failure.evidence_codes(reasons) == expected, f"{phase_failure.evidence_codes(reasons)}")
+    check(phase_failure.evidence_codes(reversed(reasons)) == expected, "the same order for the reverse")
+    check(phase_failure.evidence_codes([]) == (), "no problem, no code")
+
+
+def test_a_failed_evidence_check_names_its_reason_in_the_record_and_in_the_message_of_the_launch() -> None:
+    codes = ("check_error", *phase_failure.evidence_codes(["html_instead_of_data"]))
+    found = ecs_adapter.parse_failure_line(phase_failure.line(phase_failure.record("check", codes)))
+    check(found == {"v": 1, "phase": "check", "codes": ["check_error", "evidence_html_instead_of_data"], "facts": {}}, f"{found}")
+    if found is None:
+        raise AssertionError("the record was not read")
+    stored = ecs_adapter.stored_failure({**found, "facts": {"exit_code": 1}, "container": "run", "source": "job"})
+    check(ecs_adapter.render_failure(stored) == f"{CHECK_FAILED}; a unit did not complete: html instead of data", ecs_adapter.render_failure(stored))
+
+
+def test_a_code_outside_the_closed_list_is_still_dropped_from_a_check_failure() -> None:
+    codes = ("check_error", "evidence_html_instead_of_data", "evidence_invented", "html_instead_of_data", ASSIGNMENT, UNIT_KEY, "evidence_" + UNIT_KEY)
+    check(phase_failure.record("check", codes)["codes"] == ["check_error", "evidence_html_instead_of_data"], "the writer keeps only the listed codes")
+    check(phase_failure.record("check", ("evidence_invented",))["codes"] == ["unexpected_error"], "and a record with none listed is the safe code")
+    for read, sent in (
+        (["check_error", "unknown_code"], ["check_error", "evidence_invented"]),
+        (["unknown_code"], ["html_instead_of_data"]),
+        (["check_error", "unknown_code"], ["check_error", "evidence_invented", "evidence_other_invented"]),
+    ):
+        found = ecs_adapter.parse_failure_line(marker({"v": 1, "phase": "check", "codes": sent, "facts": {}}))
+        check((found or {}).get("codes") == read, f"the reader keeps the listed codes of {sent} and names the rest unknown: {found}")
+    for rejected in (
+        ["check_error", "evidence_" + UNIT_KEY],
+        ["evidence_html_instead_of_data "],
+        ["check_error", "Evidence_Invented"],
+        ["check_error", 7],
+    ):
+        check(ecs_adapter.parse_failure_line(marker({"v": 1, "phase": "check", "codes": rejected, "facts": {}})) is None, f"the reader rejects {rejected}")
+
+
+def test_a_check_failure_with_more_reasons_than_a_record_holds_keeps_the_limit_and_the_first_in_the_list() -> None:
+    reasons = [code.removeprefix("evidence_") for code in phase_failure.EVIDENCE_CODES]
+    codes = ("check_error", *phase_failure.evidence_codes(reasons))
+    found = phase_failure.record("check", codes)
+    check(len(codes) > phase_failure.MAX_CODES and len(found["codes"]) == phase_failure.MAX_CODES, f"cut to the limit: {len(codes)} to {len(found['codes'])}")
+    check(
+        found["codes"] == ["check_error", *phase_failure.EVIDENCE_CODES[: phase_failure.MAX_CODES - 1]], f"the check code, then the first of the list: {found}"
+    )
+    written = phase_failure.line(found)
+    check(len(written) <= phase_failure.MAX_LINE and ecs_adapter.parse_failure_line(written) == found, "the reader returns it")
+
+
+def test_a_refused_launch_of_the_publisher_names_its_reason_with_a_closed_code() -> None:
+    for code, text in (
+        ("publisher_launch_refused", "the launch of the publisher was refused"),
+        ("publisher_bootstrap_missing", "the capture root has no bootstrap run record"),
+        ("publisher_original_run_missing", "the original run of the retry has no run record"),
+        ("publisher_inputs_refused", "the inputs of the publisher were refused"),
+    ):
+        found = ecs_adapter.parse_failure_line(phase_failure.line(phase_failure.record("run", [code])))
+        check(found is not None and found["codes"] == [code], f"{code} is kept and read: {found}")
+        check(ecs_adapter.FAILURE_TEMPLATES[code] == text, f"{code} reads as {text!r}")
+
+
+# A rollout is mixed for a while: CI can advance the code that the publisher runs (and the codes it writes) before the Airflow host's reader is refreshed, and a
+# reader keeps end records that a later reader wrote. A reader that does not know a code keeps the codes it knows and names the rest ``unknown_code`` once. It
+# never turns the whole line into a generic failure or refuses the end record.
+CHECK_CODES = ["check_error", "evidence_html_instead_of_data"]
+CHECK_WITH_REASON: dict[str, Any] = {"v": 1, "phase": "check", "codes": CHECK_CODES, "facts": {}}
+
+
+def reader_before_the_publisher_codes(monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
+    """Stands in for the reader of an Airflow host that was not refreshed: its list holds neither the publisher codes nor the evidence codes."""
+    old = tuple(code for code in ecs_adapter.FAILURE_CODES if not code.startswith(("evidence_", "publisher_")))
+    monkeypatch.setattr(ecs_adapter, "FAILURE_CODES", old)
+    return old
+
+
+def test_a_reader_that_does_not_know_the_publisher_codes_keeps_the_codes_it_knows_and_names_the_rest_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = phase_failure.line(phase_failure.record("check", CHECK_CODES))
+    old = reader_before_the_publisher_codes(monkeypatch)
+    check("evidence_html_instead_of_data" not in old and "check_error" in old, "the stand-in does not know the new code")
+    found = ecs_adapter.parse_failure_line(written)
+    check(
+        found == {"v": 1, "phase": "check", "codes": ["check_error", "unknown_code"], "facts": {}}, f"the known code stays and the new one is unknown: {found}"
+    )
+    refused = ecs_adapter.parse_failure_line(phase_failure.line(phase_failure.record("run", ["publisher_inputs_refused"])))
+    check(refused == {"v": 1, "phase": "run", "codes": ["unknown_code"], "facts": {}}, f"a line of only new codes is one unknown code: {refused}")
+    tail = "noise\n" + written + "\n"
+    check((ecs_adapter.failure_from_tail(tail) or {}).get("codes") == ["check_error", "unknown_code"], "and the tail reader returns it")
+
+
+def test_an_end_record_with_a_code_that_this_reader_does_not_know_stays_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from orchestration.ecs_launch import parse_record
+
+    stored = {**CHECK_WITH_REASON, "facts": {"exit_code": 1}, "container": "run", "source": "job"}
+    end = {"schema_version": 1, "event": "end", "run_id": "r", "job": "j", "attempt": 1, "at": "2026-01-01T00:00:00+00:00"}
+    raw = json.dumps({**end, "outcome": "failed", "exit_code": 1, "reason": "x", "failure": stored}).encode()
+    reader_before_the_publisher_codes(monkeypatch)
+    read = parse_record(raw, "end")["failure"]
+    check(read == {**stored, "codes": ["check_error", "unknown_code"]}, f"the launcher reads the end record with the unknown code named: {read}")
+    check("evidence_html_instead_of_data" not in json.dumps(read), "and keeps no raw name")
+    shown = ecs_adapter.end_reason({"failure": stored})
+    check(shown == "phase check failed in container run: check error; a code that this reader does not know", shown)
+    check(ecs_adapter.stored_failure(stored)["codes"] == ["check_error", "unknown_code"], "the record that is read names the unknown code")
+
+
+def test_unknown_codes_become_one_unknown_code_at_the_place_of_the_first() -> None:
+    sent = ["evidence_a_future_reason", "check_error", "evidence_another_future_reason", "publisher_a_future_refusal"]
+    found = ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": sent}))
+    check((found or {}).get("codes") == ["unknown_code", "check_error"], f"one unknown code, at the place of the first: {found}")
+    again = ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": ["unknown_code", "evidence_a_future_reason"]}))
+    check((again or {}).get("codes") == ["unknown_code"], f"never twice: {again}")
+    check(ecs_adapter.FAILURE_TEMPLATES["unknown_code"] == "a code that this reader does not know", "its template")
+
+
+def test_an_unknown_code_keeps_the_limits_of_a_record_and_no_text_of_the_line() -> None:
+    nine = [f"future_code_{number}" for number in range(9)]
+    check(ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": nine})) is None, "more than the limit of codes is still refused, unknown or not")
+    check(ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": ["future_code"] * 2})) is None, "a repeat is still refused")
+    check(
+        ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": ["future_code"], "facts": {"memory": 5}})) is None,
+        "and so is a fact that fits no code",
+    )
+    check(ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": ["future_code"], "extra": 1})) is None, "and a key of another form")
+    found = ecs_adapter.parse_failure_line(marker({**CHECK_WITH_REASON, "codes": ["check_error", "future_code"]}))
+    check("future_code" not in json.dumps(found), f"the name of the unknown code is not kept: {found}")
+
+
+def test_the_message_of_a_shared_sort_holds_the_key_phrases_of_every_problem_that_produces_it() -> None:
+    from scripts.acquisition.tests.test_capture_mode import EVIDENCE_BRANCHES
+
+    for sort, fragment, _, phrases in EVIDENCE_BRANCHES:
+        stored = {"v": 1, "phase": "check", "codes": [phase_failure.evidence_code(sort)], "facts": {}, "container": "run", "source": "job"}
+        shown = ecs_adapter.render_failure(ecs_adapter.stored_failure(stored))
+        for phrase in phrases:
+            check(phrase in shown, f"the message of {sort} names {phrase!r} of the branch {fragment!r}: {shown}")
+
+
+def test_the_message_of_a_shared_sort_names_every_branch_of_its_code() -> None:
+    """``counters_differ`` is counters that differ from the recorded writes and from the new intents of the listing. ``skip_unproven`` is the skip counters, a
+    skip as complete with no completion record and a skip as stale with no recent stale record. ``manual_unproven`` is a missing unit with no seed file and no
+    verified earlier capture, and a stale or missing unit with no stale record. ``intent_problem`` is a new intent that does not read, a stored unit with no
+    intent and a claimed reversion whose newest record is not this run's."""
+    for code, message in (
+        ("evidence_counters_differ", "the counters of the run record differ from its writes, or from the intents in the storage listing"),
+        (
+            "evidence_skip_unproven",
+            "the skip counters differ from the skipped units, a unit skipped as complete has no completion record, "
+            "or a unit skipped as recently stale has no stale record from the retry interval",
+        ),
+        (
+            "evidence_manual_unproven",
+            "a manual unit has no seed file and no verified earlier capture, or a manual unit that the run lists as stale or missing has no stale record",
+        ),
+        (
+            "evidence_intent_problem",
+            "an intent does not read or is missing, or the newest record of a claimed reversion is not the reversion record of this run",
+        ),
+    ):
+        stored = ecs_adapter.stored_failure(
+            {"v": 1, "phase": "check", "codes": ["check_error", code], "facts": {"exit_code": 1}, "container": "run", "source": "job"}
+        )
+        check(ecs_adapter.render_failure(stored) == f"{CHECK_FAILED}; {message}", ecs_adapter.render_failure(stored))
+
+
+def test_a_diagnosis_with_no_job_spec_is_the_record_of_the_task_state_and_reads_no_log() -> None:
+    """The settle of a launch has only its claim, which holds no log settings and no container order. The record is then the one that the launch path gives
+    a task whose containers logged nothing, ordered by name, and no log (the job's own record, the guard's time limit line) is read."""
+    from orchestration.ecs_adapter import TaskReport
+    from scripts.orchestration.ecs_launch_cases import Rig, spec
+
+    rig = Rig()
+    arn = "arn:aws:ecs:us-west-2:111111111111:task/cluster/0123456789abcdef0123456789abcdef"
+    for name in ("build", "verify"):
+        rig.logs.streams[f"gold/{name}/0123456789abcdef0123456789abcdef"] = [phase_failure.line(phase_failure.record(name, ["phase_failed"]))]
+    rig.logs.streams["gold/guard/0123456789abcdef0123456789abcdef"] = ["guard: the task passed its time limit, so it stops"]
+    failed = TaskReport("failed", 1, "Essential container in task exited", (("verify", 1), ("build", 1)), ())
+    found = rig.launcher().diagnose(None, arn, failed)
+    expected = {"v": 1, "phase": "build", "codes": ["phase_failed"], "facts": {"exit_code": 1}, "container": "build", "source": "task"}
+    check(found.record == expected and found.logs == "", f"the record of the task state, the first container by name, and no log: {found}")
+    check(ecs_adapter.end_reason({"failure": found.record}) == "phase build failed in container build: the phase failed (exit code 1)", "and it renders")
+    timed_out = TaskReport("failed", 1, "Essential container in task exited", (("build", 0), ("guard", 1)), ())
+    unseen = rig.launcher().diagnose(None, arn, timed_out).record
+    check(
+        unseen is not None and unseen["codes"] == ["phase_failed"] and unseen["source"] == "task", f"a guard's time limit is not seen without its log: {unseen}"
+    )
+    seen = rig.launcher().diagnose(spec(environment={"build": {}, "guard": {}}, log_prefix="gold"), arn, timed_out).record
+    check(seen is not None and seen["codes"] == ["guard_timeout"], f"it is seen with a spec: {seen}")

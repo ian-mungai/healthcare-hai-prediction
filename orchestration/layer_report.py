@@ -34,6 +34,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from orchestration.ecs_adapter import end_reason, stored_failure
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
 from scripts.lakehouse import layer_acceptance as acceptance
@@ -280,13 +281,16 @@ def launch_events(access: ReportAccess, layer: str, run: str) -> tuple[dict[str,
 
 
 def launch_files(access: ReportAccess, layer: str, run: str, target: Path) -> str:
-    """The claim, started and end records of the run and job, saved as the report reads them. Returns the ARN of the started task."""
+    """The claim, started and end records of the run and job, saved as the report reads them. The end record is saved with its ``end_reason`` and its
+    normalized failure, so two records of one failure give one file. Returns the ARN of the started task."""
     claim, events = launch_events(access, layer, run)
     folder = target / "launch" / f"{claim['attempt']:02d}"
     folder.mkdir(parents=True, mode=0o700)
     (target / "launch" / "claim.json").write_text(json.dumps(claim, sort_keys=True))
-    for event in ("started", "end"):
-        (folder / f"{event}.json").write_text(json.dumps(events[event], sort_keys=True))
+    end = events["end"]
+    saved_end = {**end, "reason": end_reason(end), **({"failure": stored_failure(end["failure"])} if "failure" in end else {})}
+    (folder / "started.json").write_text(json.dumps(events["started"], sort_keys=True))
+    (folder / "end.json").write_text(json.dumps(saved_end, sort_keys=True))
     return str(events["started"]["task_arn"])
 
 

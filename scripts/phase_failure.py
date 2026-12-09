@@ -6,17 +6,22 @@ no stderr, no exception text and no log line, so no job value, credential, bucke
 capacity figures of a refusal that the capacity module measured (``measured``), each in its own range and consistent with the others; a job's own exception can
 carry none, and the exit code is added by the launcher from ECS. A failure of a class that has no code of its own is the one safe code ``unexpected_error``.
 A training run that fitted none of its types tags its error with ``nothing_fitted_codes``: the code of the run and the status of each type.
+A publisher run whose evidence check found problems tags its error with ``check_error`` and ``evidence_codes``: the code of each fixed reason a unit did
+not complete and of each sort of problem of the check, and ``evidence_other`` for any other. A refused launch of the publisher names its reason with one of
+``PUBLISHER_CODES``.
 
 The launcher reads the line from the log of the failing container (``orchestration.ecs_adapter.parse_failure_line``, the reader, which the Airflow image holds
-and this module is not part of), validates it against the same lists, adds the container identity and keeps it in the end record of the launch. A message for a
-person is rendered from fixed templates. ``tests/test_phase_failure.py`` keeps the lists of the two modules equal. ``resource_peaks.recorded``, which every ECS
-job entry point runs through, writes a generic record for a failed job that wrote none."""
+and this module is not part of), validates it against the same lists, adds the container identity and keeps it in the end record of the launch. A code that
+the reader does not know but that has the shape of one becomes ``unknown_code``, so a job that writes a code before the reader holds it still names its other
+codes. A message for a person is rendered from fixed templates. ``tests/test_phase_failure.py`` keeps the lists of the two modules equal.
+``resource_peaks.recorded``, which every ECS job entry point runs through, writes a generic record for a failed job that wrote none."""
 
 from __future__ import annotations
 
 import json
+import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -140,7 +145,101 @@ CONTAINER_CODES = (
 TRAINING_TYPES = tuple(f"hai_{number}" for number in range(1, 7))
 TRAINING_STATUSES = ("not_converged", "not_estimable", "not_run")
 TRAINING_CODES = ("nothing_fitted", *(f"{kind}_{status}" for kind in TRAINING_TYPES for status in TRAINING_STATUSES))
-CODES = (*STARTUP_CODES, *CAPACITY_CODES, *ERROR_CODES, *CONTAINER_CODES, *TRAINING_CODES)
+# Why a publisher launch is refused before any request (``scripts.acquisition.publisher_run``).
+PUBLISHER_CODES = ("publisher_bootstrap_missing", "publisher_inputs_refused", "publisher_launch_refused", "publisher_original_run_missing")
+# What the evidence check of a publisher run reports (``scripts.acquisition.capture_mode.check_run``). A problem of the check carries the fixed name of its sort
+# (``EVIDENCE_CHECKS``, in the order of a record: a change in the stored data comes first). A unit that did not complete carries its recorded reason, and a
+# unit that was not attempted the name of its list. A test keeps the reasons equal to those that capture mode and the transport set.
+EVIDENCE_CHECKS = (
+    "versions_changed",
+    "write_not_listed",
+    "counters_differ",
+    "record_unverified",
+    "intent_problem",
+    "completion_count",
+    "skip_unproven",
+    "manual_unproven",
+)
+EVIDENCE_UNIT_REASONS = (
+    "api_validation",
+    "archive_members_differ",
+    "bad_zip",
+    "bls_ambiguous_results",
+    "bls_invalid_period",
+    "bls_invalid_rows",
+    "bls_missing_or_duplicate_periods",
+    "bls_missing_series",
+    "bls_quota",
+    "bls_reported_error_or_warning",
+    "bls_series_scope_mismatch",
+    "bls_unrequested_year",
+    "byte_cap_exceeded",
+    "capture_contract",
+    "capture_failed",
+    "completion_conflict_unreadable",
+    "connection_reset",
+    "content_length_mismatch",
+    "empty_response",
+    "encoded_response_requires_review",
+    "expected_hash_mismatch",
+    "file_not_found",
+    "host_slot_timeout",
+    "html_instead_of_data",
+    "http_429",
+    "http_client_error",
+    "http_error",
+    "http_other_status",
+    "http_protocol_error",
+    "http_server_error",
+    "incomplete_read",
+    "intent_forged",
+    "intent_unreadable",
+    "invalid_archive_structure",
+    "invalid_content_length",
+    "invalid_document_structure",
+    "invalid_gzip_signature",
+    "invalid_json",
+    "invalid_pdf_structure",
+    "invalid_xls_signature",
+    "json_decode",
+    "json_inspection_size_limit",
+    "keys_not_enabled",
+    "missing_key",
+    "network",
+    "not_enough_disk_space",
+    "os_error",
+    "pagination_limit_before_termination",
+    "partial_http_response",
+    "payload_differs_after_storage",
+    "permission",
+    "registry_contract",
+    "retryable_request",
+    "size_limit",
+    "source_held",
+    "spec_incomplete",
+    "storage_contract",
+    "text_decode",
+    "timeout",
+    "unexpected_signed_response_media_type",
+    "unexpected_text_payload",
+    "validation",
+)
+EVIDENCE_NOT_ATTEMPTED = ("keyed_not_attempted", "paused_not_attempted")
+EVIDENCE_CODES = (*(f"evidence_{name}" for name in (*EVIDENCE_CHECKS, *EVIDENCE_UNIT_REASONS, *EVIDENCE_NOT_ATTEMPTED)), "evidence_other")
+# The transport's failure codes that are class names, and the HTTP status classes: no status number reaches a record.
+EVIDENCE_ALIASES = {
+    "CaptureError": "capture_contract",
+    "ConnectionResetError": "connection_reset",
+    "HTTPError": "http_error",
+    "OSError": "os_error",
+    "TimeoutError": "timeout",
+    "URLError": "network",
+}
+HTTP_STATUS = re.compile(r"http_([0-9])[0-9]{2}")
+HTTP_CLASSES = {"4": "http_client_error", "5": "http_server_error"}
+# What a reader names a code of a line that it does not know (a reader refreshed later than the job that wrote the line). A job never writes it.
+UNKNOWN_CODE = "unknown_code"
+CODES = (*STARTUP_CODES, *CAPACITY_CODES, *ERROR_CODES, *CONTAINER_CODES, *TRAINING_CODES, *PUBLISHER_CODES, *EVIDENCE_CODES, UNKNOWN_CODE)
 # The facts a job may write, all capacity figures in bytes except the count of other containers. The exit code is a fact of the stored record only: the launcher
 # takes it from ECS.
 LINE_FACTS = ("available", "engine_floor", "headroom", "memory", "sibling_reserve", "siblings", "spill_floor", "spill_free")
@@ -231,6 +330,25 @@ def nothing_fitted_codes(statuses: Mapping[str, str]) -> tuple[str, ...]:
     such as ``HAI_1`` to its status) in the order of the types. A type or status that is not listed has no code."""
     found = {f"{hai_type.lower()}_{status}" for hai_type, status in statuses.items()}
     return ("nothing_fitted", *(code for code in TRAINING_CODES[1:] if code in found))
+
+
+def evidence_code(reason: str) -> str:
+    """The code of a unit's recorded reason or of a problem's sort. A reason that is not listed, a text with a key or a number in it included, is
+    ``evidence_other``. An HTTP status other than 429 is the code of its class, so no number of the run reaches the record."""
+    name = EVIDENCE_ALIASES.get(reason, reason)
+    status = HTTP_STATUS.fullmatch(name)
+    if status is not None and name != "http_429":
+        name = HTTP_CLASSES.get(status[1], "http_other_status")
+    elif name.startswith("api_validation_"):
+        name = "api_validation"
+    code = f"evidence_{name}"
+    return code if code in EVIDENCE_CODES else "evidence_other"
+
+
+def evidence_codes(reasons: Iterable[str]) -> tuple[str, ...]:
+    """The codes of the reasons and sorts of the problems of an evidence check, each once, in the order of ``EVIDENCE_CODES``."""
+    found = {evidence_code(reason) for reason in reasons}
+    return tuple(code for code in EVIDENCE_CODES if code in found)
 
 
 def record(phase: str, codes: Sequence[str], facts: Mapping[str, int] | None = None) -> dict[str, Any]:

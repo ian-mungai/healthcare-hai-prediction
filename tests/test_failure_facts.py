@@ -177,7 +177,7 @@ def test_the_numbers_of_a_job_defined_exception_are_dropped_end_to_end(tmp_path:
     rig, launcher, launch = ended({"build": 1, "publish": None}, {"build": lines})
     outcome = launcher.conclude(launch)
     record = stored(rig)["failure"]
-    check(str(ACCOUNT_SHAPED) not in json.dumps(record) + outcome.failure, f"no job number in the end record or its message: {record} {outcome.failure}")
+    check(str(ACCOUNT_SHAPED) not in json.dumps(record) + outcome.reason, f"no job number in the end record or its message: {record} {outcome.reason}")
     check(record["facts"] == {"exit_code": 1}, f"the only fact is the exit code that ECS reported: {record}")
 
 

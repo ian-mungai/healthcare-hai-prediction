@@ -92,7 +92,7 @@ def test_the_closed_record_of_the_failed_phase_is_kept_in_the_end_record_and_ren
     }
     check(outcome.outcome == "failed" and outcome.exit_code == 1, f"the launch still fails with its exit code: {outcome}")
     check(stored(rig).get("failure") == expected, f"the durable end record holds the closed record: {stored(rig)}")
-    check(outcome.failure == f"phase build failed in container build: {FLOOR_TEXT}", f"the message is rendered from the template: {outcome.failure!r}")
+    check(outcome.reason == f"phase build failed in container build: {FLOOR_TEXT}", f"the message is rendered from the template: {outcome.reason!r}")
 
 
 def test_the_plain_reason_and_exit_code_of_the_end_record_agree_with_its_failure_record() -> None:
@@ -113,7 +113,7 @@ def test_the_plain_reason_and_exit_code_of_the_end_record_agree_with_its_failure
         end["exit_code"] == 1 and outcome.exit_code == 1,
         f"the exit code is the build container's, not a stopped sibling's: {end['exit_code']} and {outcome.exit_code}",
     )
-    check(end["reason"] == outcome.failure and "failed to start" not in end["reason"], f"the reason is the rendered failure: {end['reason']!r}")
+    check(end["reason"] == outcome.reason and "failed to start" not in end["reason"], f"the reason is the rendered failure: {end['reason']!r}")
     again = rig.launcher().run(gold_spec(2))
     check(again.adopted and again.exit_code == 1 and again.reason == end["reason"], f"a later attempt reports the same pair: {again}")
 
@@ -131,7 +131,7 @@ def test_no_job_text_reaches_the_record_in_any_form(text: str) -> None:
     ]
     rig, launcher, launch = ended({"build": 1, "publish": None}, {"build": forged})
     outcome = launcher.conclude(launch)
-    keep = json.dumps({**stored(rig), "task_arn": ""}, sort_keys=True) + outcome.failure
+    keep = json.dumps({**stored(rig), "task_arn": ""}, sort_keys=True) + outcome.reason
     for part in [text, *text.splitlines(), "synthetic", "SYNTHETIC", "hunter2", "Bearer"]:
         if part:
             check(part not in keep, f"{part!r} reached the durable record: {keep}")
@@ -153,22 +153,56 @@ def test_a_failed_container_with_no_usable_log_still_leaves_a_safe_record() -> N
 def test_a_success_adds_no_failure_field_and_keeps_its_handling() -> None:
     rig, launcher, launch = ended({}, {"publish": ["publish finished successfully"]})
     outcome = launcher.conclude(launch)
-    check(outcome.outcome == "succeeded" and "failure" not in stored(rig) and outcome.failure == "" and outcome.logs == "", f"{outcome} {stored(rig)}")
+    check(outcome.outcome == "succeeded" and "failure" not in stored(rig) and outcome.logs == "", f"{outcome} {stored(rig)}")
 
 
 def test_a_later_attempt_adopts_and_copies_the_closed_record() -> None:
     rig, launcher, launch = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
     first = launcher.conclude(launch)
     again = rig.launcher().run(gold_spec(2))
-    check(again.adopted and again.failure == first.failure and first.failure != "", f"the adopted outcome reports it: {again}")
+    check(again.adopted and again.reason == first.reason and first.reason.startswith("phase build failed"), f"the adopted outcome reports it: {again}")
     cancelled = rig.launcher().cancel(RUN, "gold", 3)
-    check(cancelled.failure == first.failure and stored(rig, 3)["failure"] == stored(rig)["failure"], "a cancel of an ended launch copies it")
+    check(cancelled.reason == first.reason and stored(rig, 3)["failure"] == stored(rig)["failure"], "a cancel of an ended launch copies it")
+
+
+RAW_UNKNOWN = "synthetic_unit_42"
+
+
+def ended_with_a_code_this_reader_does_not_know() -> tuple[Rig, dict[str, Any]]:
+    """The end record of the first attempt as a later writer saved it: a code of the shape of one that this reader does not list."""
+    rig, launcher, launch = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
+    launcher.conclude(launch)
+    key = rig.key(1, "end")
+    record = json.loads(rig.bucket.objects[key])
+    foreign = {**record["failure"], "phase": "check", "codes": ["check_error", RAW_UNKNOWN], "facts": {"exit_code": 1}}
+    rig.bucket.objects[key] = json.dumps({**record, "failure": foreign}).encode()
+    return rig, foreign
+
+
+def test_a_cancel_of_an_ended_launch_copies_the_normalized_record_and_never_the_unknown_name() -> None:
+    rig, _ = ended_with_a_code_this_reader_does_not_know()
+    cancelled = rig.launcher().cancel(RUN, "gold", 2)
+    expected = ["check_error", "unknown_code"]
+    check(stored(rig, 2)["failure"]["codes"] == expected, f"the second attempt's end record holds the normalized codes: {stored(rig, 2)}")
+    check(RAW_UNKNOWN not in json.dumps(stored(rig, 2)) + cancelled.reason, f"the raw name is in no copy and no message: {cancelled}")
+    check("a code that this reader does not know" in cancelled.reason, f"the message names the unknown code: {cancelled.reason!r}")
+
+
+def test_the_launcher_reads_an_end_record_with_an_unknown_code_as_the_normalized_record() -> None:
+    from orchestration.ecs_launch import copied
+
+    rig, foreign = ended_with_a_code_this_reader_does_not_know()
+    read = rig.launcher().events(RUN, "gold", 1)["end"]
+    check(read["failure"]["codes"] == ["check_error", "unknown_code"], f"the stored record is read as the normalized one: {read}")
+    check(RAW_UNKNOWN not in json.dumps(read), f"and holds no raw name: {read}")
+    raw_end = {"outcome": "failed", "exit_code": 1, "reason": "x", "failure": foreign}
+    check(copied(raw_end)["failure"]["codes"] == ["check_error", "unknown_code"], "a record that did not come through the reader is normalized by the copy")
 
 
 def test_a_terminal_outcome_adopted_from_the_task_state_derives_the_record_from_the_log() -> None:
     rig, _, _ = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
     outcome = rig.launcher().attach(gold_spec(2)).outcome
-    check(outcome is not None and outcome.adopted and outcome.failure != "", f"the adopted failure is derived: {outcome}")
+    check(outcome is not None and outcome.adopted and outcome.reason.startswith("phase build failed"), f"the adopted failure is derived: {outcome}")
     check(stored(rig)["failure"]["codes"] == ["capacity_engine_floor"], "and stored in the end record of the launch")
 
 
@@ -272,7 +306,7 @@ def test_the_adapter_turns_the_reason_of_a_container_into_a_code_and_the_record_
     check(launch.report is not None and launch.report.reasons == (("build", "container_start_error"),), f"the report holds the code only: {launch.report}")
     outcome = launcher.conclude(launch)
     expected = {"v": 1, "phase": "build", "codes": ["container_start_error"], "facts": {}, "container": "build", "source": "task"}
-    check(stored(rig)["failure"] == expected and "hunter2" not in json.dumps(stored(rig)) + outcome.failure, f"{stored(rig)}")
+    check(stored(rig)["failure"] == expected and "hunter2" not in json.dumps(stored(rig)) + outcome.reason, f"{stored(rig)}")
 
 
 def test_an_unknown_container_reason_is_one_safe_code() -> None:
@@ -295,11 +329,11 @@ def test_the_guard_is_the_cause_only_when_it_reports_its_own_timeout() -> None:
     check(both.record["container"] == "build", "a primary phase failure beats a guard timeout")
 
 
-def test_only_shutdown_siblings_give_a_stopped_record_and_nothing_gives_no_record() -> None:
+def test_only_shutdown_siblings_give_a_stopped_record_and_nothing_gives_the_task_level_record() -> None:
     stopped = diagnose({"fetch": 143, "build": None, "guard": 1}, {"guard": [GUARD_PHASE]})
     check(stopped.record is not None and stopped.record["codes"] == ["phase_stopped"] and stopped.record["container"] == "fetch", f"{stopped.record}")
     none = diagnose({"build": None, "publish": None}, {})
-    check(none.record is None and none.logs == "", "no cause, no record")
+    check(none.record == TASK_LEVEL and none.logs == "", f"no container cause gives the fixed task-level record and no log: {none}")
 
 
 def test_a_killed_container_with_a_memory_reason_is_a_primary_failure() -> None:
@@ -350,6 +384,31 @@ def test_the_operator_error_and_the_gate_input_check_name_the_rendered_record() 
         Preflight.require_passed(gate, "publish", "gold", RUN)
     check(f"phase build failed in container build: {FLOOR_TEXT}" in str(refused.value), f"the gate refusal shows the rendered message: {refused.value}")
     check("capacity_engine_floor" not in str(refused.value) and "{" not in str(refused.value), f"and no dictionary: {refused.value}")
+
+
+def test_the_operator_error_of_a_failed_publisher_evidence_check_names_the_reason_of_the_failed_unit() -> None:
+    """The line is the one the publisher's own failure writes for a unit that ended with a page instead of data. The unit's key stays out of the error."""
+    from scripts.acquisition import capture_mode, publisher_run
+    from scripts.orchestration.ecs_launch_operator_cases import context, operator
+
+    key = "ingestion_unit_" + "d" * 64
+    units = {
+        "failed": [{"unit_key": key, "snapshot_id": "SOURCE__1", "reason": "html_instead_of_data"}],
+        "refused": [],
+        "paused_not_attempted": [],
+        "keyed_not_attempted": [],
+    }
+    problems = capture_mode.outcome_problems(units)
+    failure = publisher_run.EvidenceCheckFailed("The evidence check found 1 problem in the run.", problems)
+    rig = Rig()
+    finished_gold(rig, phase_failure.line(phase_failure.record_for("check", failure)))
+    with pytest.raises(JobFailed) as caught:
+        operator(rig, 2, log_container="publish").execute(context(2))
+    check(
+        "phase check failed in container build: check error; a unit did not complete: html instead of data" in str(caught.value),
+        f"the error names the reason: {caught.value}",
+    )
+    check(key not in str(caught.value) and "SOURCE__1" not in str(caught.value), f"and no unit: {caught.value}")
 
 
 def test_the_guard_lines_that_the_launcher_compares_are_the_ones_the_guard_writes() -> None:
@@ -510,7 +569,7 @@ def test_a_training_run_that_fitted_nothing_is_recorded_as_a_failed_launch_with_
     check(stored_end["failure"]["codes"] == ["nothing_fitted", "hai_1_not_estimable"], f"the closed codes of the run: {stored_end['failure']}")
     check(stored_end["failure"]["facts"] == {"exit_code": 1}, f"no number but the exit code: {stored_end['failure']}")
     expected = "phase train failed in container train: no requested type was fitted; HAI_1 is not estimable"
-    check(outcome.failure == expected, f"the message names the reason and the status of the type: {outcome.failure!r}")
+    check(outcome.reason == expected, f"the message names the reason and the status of the type: {outcome.reason!r}")
     check(not promotion_chain.trained(launcher.store, RUN, "train"), "the promotion chain counts the failed launch as a passed training run")
 
 
@@ -522,3 +581,251 @@ def test_a_training_run_that_fitted_a_type_is_recorded_as_a_passed_launch() -> N
     )
     outcome = launcher.conclude(launch)
     check(outcome.outcome == "succeeded" and promotion_chain.trained(launcher.store, RUN, "train"), f"a run with a fitted type: {outcome}")
+
+
+# An end record keeps the failure once: the closed failure record is the only source of the reason that is shown or copied. The free text of an end record is
+# read only when the record holds no closed failure record (a record of an older writer, or a cancel, a timeout and a close without a task).
+
+OLD_CLAIM = "the older writer's own explanation that the manual units were never proven"
+MANUAL_TEXT = "a manual unit has no seed file and no verified earlier capture, or a manual unit that the run lists as stale or missing has no stale record"
+WRITER_EXPLANATION = "the explanation that a later writer saved beside a code that this reader does not list"
+
+
+def end_of_an_older_writer(codes: list[str], reason: str) -> Rig:
+    """A failed launch whose end record is rewritten as another writer saved it: the closed failure record of ``codes`` beside its own free-text ``reason``."""
+    rig = Rig()
+    finished_gold(rig, phase_failure.line(phase_failure.record("build", ["phase_failed"])))
+    key = rig.key(1, "end")
+    record = json.loads(rig.bucket.objects[key])
+    rig.bucket.objects[key] = json.dumps(
+        {**record, "reason": reason, "failure": {**record["failure"], "phase": "check", "codes": codes, "facts": {"exit_code": 1}}}
+    ).encode()
+    return rig
+
+
+@pytest.mark.parametrize(
+    ("codes", "reason", "derived"),
+    [
+        (["check_error", "evidence_manual_unproven"], OLD_CLAIM, MANUAL_TEXT),
+        (["check_error", RAW_UNKNOWN], WRITER_EXPLANATION, "a code that this reader does not know"),
+    ],
+)
+def test_a_retry_of_an_end_record_with_free_text_beside_its_failure_shows_only_the_derived_reason(codes: list[str], reason: str, derived: str) -> None:
+    from scripts.orchestration.ecs_launch_operator_cases import context, operator
+
+    rig = end_of_an_older_writer(codes, reason)
+    with pytest.raises(JobFailed) as caught:
+        operator(rig, 2, log_container="publish").execute(context(2))
+    check(str(caught.value).count(derived) == 1, f"the error names the derived reason once: {caught.value}")
+    check(reason not in str(caught.value) and RAW_UNKNOWN not in str(caught.value), f"and not the free text beside it: {caught.value}")
+
+
+@pytest.mark.parametrize(("codes", "reason"), [(["check_error", "evidence_manual_unproven"], OLD_CLAIM), (["check_error", RAW_UNKNOWN], WRITER_EXPLANATION)])
+def test_a_cancel_of_an_end_record_with_free_text_beside_its_failure_copies_the_derived_reason(codes: list[str], reason: str) -> None:
+    from orchestration.ecs_launch import copied
+
+    rig = end_of_an_older_writer(codes, reason)
+    cancelled = rig.launcher().cancel(RUN, "gold", 2)
+    again = rig.launcher().run(gold_spec(3))
+    for label, shown in (("the cancel", cancelled.reason), ("the copy", stored(rig, 2)["reason"]), ("the adopted outcome", again.reason)):
+        check(reason not in shown and RAW_UNKNOWN not in shown, f"{label} carries the free text: {shown!r}")
+        check(shown.startswith("phase check failed in container build: check error; "), f"{label} is the derived message: {shown!r}")
+    check(stored(rig, 2)["reason"] == cancelled.reason == copied(rig.launcher().events(RUN, "gold", 1)["end"])["reason"], "one text in every copy")
+
+
+def test_a_host_stop_settle_that_meets_an_end_record_with_free_text_beside_its_failure_reports_the_derived_reason() -> None:
+    cases = ecs_launch_cases
+    rig = Rig()
+    cases.open_window_gold(rig)
+    rig.time.now = cases.START_TIME + cases.LATE
+    claim = json.loads(rig.bucket.objects[rig.claim_key()])
+    failure = {
+        **FLOOR,
+        "phase": "check",
+        "codes": ["check_error", "evidence_manual_unproven"],
+        "facts": {"exit_code": 1},
+        "container": "build",
+        "source": "job",
+    }
+    end = {"outcome": "failed", "exit_code": 1, "reason": OLD_CLAIM, "task_arn": "", "failure": failure}
+    rig.bucket.objects[rig.key(1, "end")] = json.dumps(
+        {"schema_version": 1, "event": "end", "run_id": RUN, "job": "gold", "attempt": 1, "at": ecs_launch_cases.iso(cases.START_TIME), **end}
+    ).encode()
+    result = cases.settler(rig).settle_launch(claim, {}, cases.host_proof(rig))
+    check(result.status == "ended_by_other" and MANUAL_TEXT in result.reason, f"the settle reports the derived reason: {result}")
+    check(OLD_CLAIM not in result.reason, f"and not the free text beside it: {result}")
+
+
+def test_a_host_stop_settle_that_meets_a_competing_cancel_with_a_failure_and_the_host_stop_text_does_not_report_it_as_its_own() -> None:
+    from orchestration.ecs_launch import HOST_STOP_REASON
+
+    cases = ecs_launch_cases
+    rig = Rig()
+    cases.open_window_gold(rig)
+    rig.time.now = cases.START_TIME + cases.LATE
+    claim = json.loads(rig.bucket.objects[rig.claim_key()])
+    failure = {
+        **FLOOR,
+        "phase": "check",
+        "codes": ["check_error", "evidence_manual_unproven"],
+        "facts": {"exit_code": 1},
+        "container": "build",
+        "source": "job",
+    }
+    end = {"outcome": "cancelled", "exit_code": 143, "reason": HOST_STOP_REASON, "task_arn": "", "failure": failure}
+    rig.bucket.objects[rig.key(1, "end")] = json.dumps(
+        {"schema_version": 1, "event": "end", "run_id": RUN, "job": "gold", "attempt": 1, "at": ecs_launch_cases.iso(cases.START_TIME), **end}
+    ).encode()
+    result = cases.settler(rig).settle_launch(claim, {}, cases.host_proof(rig))
+    check(result.status == "ended_by_other", f"a competing cancel with a structured failure is not this settler's own: {result}")
+    check(MANUAL_TEXT in result.reason and result.reason.startswith("cancelled: "), f"and the summary names the structured reason: {result}")
+
+
+def test_an_end_record_with_no_closed_failure_record_shows_its_own_reason_once() -> None:
+    from scripts.orchestration.ecs_launch_operator_cases import context, operator
+
+    rig = Rig()
+    finished_gold(rig)
+    key = rig.key(1, "end")
+    record = {name: value for name, value in json.loads(rig.bucket.objects[key]).items() if name != "failure"}
+    rig.bucket.objects[key] = json.dumps({**record, "reason": OLD_CLAIM}).encode()
+    with pytest.raises(JobFailed) as caught:
+        operator(rig, 2, log_container="publish").execute(context(2))
+    check(str(caught.value).count(OLD_CLAIM) == 1, f"an older record's text is shown once: {caught.value}")
+
+
+def test_the_gate_and_the_evidence_task_refuse_with_the_derived_reason_of_an_end_record_with_free_text_beside_its_failure() -> None:
+    from scripts.orchestration.raw_lineage_cases import run_evidence
+
+    rig = end_of_an_older_writer(["check_error", "evidence_manual_unproven"], OLD_CLAIM)
+    gate = cast(Any, SimpleNamespace(store=rig.launcher().store))
+    with pytest.raises(LaunchRefused) as gated:
+        Preflight.require_passed(gate, "publish", "gold", RUN)
+    with pytest.raises(LaunchRefused) as evidence:
+        run_evidence(rig)
+    for label, caught in (("the gate", gated), ("the evidence task", evidence)):
+        check(str(caught.value).count(MANUAL_TEXT) == 1, f"{label} names the derived reason once: {caught.value}")
+        check(OLD_CLAIM not in str(caught.value), f"{label} does not name the free text: {caught.value}")
+
+
+# A launch whose task stopped on its own and has no end record is settled by the launcher with no job spec (``auto_settle``, the gate of the next launch).
+# The end record it writes holds the same closed failure record that the launch path writes, derived from the state of the task alone (the claim holds no
+# log settings, so no log is read), and the reason that is shown, copied and saved derives only from that record.
+
+STATE_ONLY = {"v": 1, "phase": "build", "codes": ["phase_failed"], "facts": {"exit_code": 1}, "container": "build", "source": "task"}
+
+
+def test_a_stopped_task_settled_by_the_launcher_records_the_structured_failure_and_shows_only_its_reason() -> None:
+    from orchestration.ecs_adapter import end_reason
+
+    rig, _, _ = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    shown = end_reason({"failure": STATE_ONLY})
+    check(stored(rig).get("failure") == STATE_ONLY, f"the settled end record holds the closed failure record: {stored(rig)}")
+    check(settled.outcome == "failed" and settled.exit_code == 1 and settled.reason == shown == stored(rig)["reason"], f"one reason in every copy: {settled}")
+    check("Essential container" not in stored(rig)["reason"], f"the stored text is not ECS's stopped reason: {stored(rig)['reason']!r}")
+    again = rig.launcher().run(gold_spec(2))
+    check(again.adopted and again.reason == shown, f"a later attempt adopts it: {again}")
+    check(rig.launcher().cancel(RUN, "gold", 3).reason == shown and stored(rig, 3)["failure"] == STATE_ONLY, "a cancel of the ended launch copies it")
+
+
+def test_a_settle_reads_no_log_and_keeps_no_text_of_one() -> None:
+    rig, _, _ = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR), *HOSTILE], "publish": HOSTILE})
+    rig.launcher().auto_settle(RUN, "gold")
+    keep = json.dumps({**stored(rig), "task_arn": ""}, sort_keys=True)
+    check(stored(rig).get("failure") == STATE_ONLY, f"the record is the one derived from the task state: {stored(rig)}")
+    for part in ("synthetic", "SYNTHETIC", "hunter2", "Bearer", ACCESS_KEY[:8]):
+        check(part not in keep, f"{part!r} reached the durable record: {keep}")
+
+
+def test_a_settled_task_that_passed_adds_no_failure() -> None:
+    rig, _, _ = ended({}, {"publish": ["publish finished successfully"]})
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    check(settled.outcome == "succeeded" and "failure" not in stored(rig), f"{settled} {stored(rig)}")
+
+
+def test_a_settled_end_record_of_an_older_writer_with_no_failure_keeps_its_reason_once_and_gains_none() -> None:
+    rig, launcher, launch = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
+    launcher.conclude(launch)
+    key = rig.key(1, "end")
+    record = {name: value for name, value in json.loads(rig.bucket.objects[key]).items() if name != "failure"}
+    rig.bucket.objects[key] = json.dumps({**record, "reason": OLD_CLAIM}).encode()
+    before = dict(rig.bucket.objects)
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    check(settled.reason == OLD_CLAIM and settled.outcome == "failed", f"the older record's text is shown once: {settled}")
+    check(dict(rig.bucket.objects) == before and "failure" not in stored(rig), "the settle writes nothing and adds no failure to the older record")
+
+
+def test_a_cancel_request_settles_a_stopped_task_as_cancelled_with_no_failure() -> None:
+    rig, launcher, _ = ended({"build": 1, "publish": None}, {"build": [phase_failure.line(FLOOR)]})
+    claim = json.loads(rig.bucket.objects[rig.claim_key()])
+    launcher.put("cancel", 1, claim, reason="the operator cancelled")
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    check(settled.outcome == "cancelled" and settled.reason == "the operator cancelled", f"the request's reason: {settled}")
+    check("failure" not in stored(rig) and stored(rig)["reason"] == "the operator cancelled", f"a cancel keeps no failure record: {stored(rig)}")
+
+
+# A failed task with no container cause (no phase exit code, no container reason, only ECS's own stopped reason) has no phase to name. Its end record holds one
+# fixed task-level failure record that keeps the judged exit code, whichever path ends it, so the free text of ECS is never shown, saved or copied.
+
+TASK_LEVEL = {"v": 1, "phase": "unknown", "codes": ["phase_failed"], "facts": {"exit_code": 125}, "container": "unknown", "source": "task"}
+SYNTHETIC_STOP = "synthetic stopped reason supplied by the task service"
+
+
+def ended_with_no_cause() -> tuple[Rig, Launcher, Launch]:
+    rig, launcher, launch = ended({"build": None, "publish": None}, {})
+    rig.ecs.tasks[launch.arn or ""]["stoppedReason"] = SYNTHETIC_STOP
+    launcher.wait(launch)
+    return rig, launcher, launch
+
+
+def test_a_settled_task_with_no_container_cause_records_the_task_level_failure_and_copies_it() -> None:
+    from orchestration.ecs_adapter import end_reason
+
+    rig, _, _ = ended_with_no_cause()
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    shown = end_reason({"failure": TASK_LEVEL})
+    check(stored(rig).get("failure") == TASK_LEVEL, f"the end record holds the fixed task-level record: {stored(rig)}")
+    check(stored(rig)["exit_code"] == 125 and stored(rig)["reason"] == shown, f"it keeps the judged exit code and the derived reason: {stored(rig)}")
+    check(settled.outcome == "failed" and settled.exit_code == 125 and settled.reason == shown, f"the returned outcome agrees: {settled}")
+    check(SYNTHETIC_STOP not in json.dumps(stored(rig)) + settled.reason, f"the free text of ECS is not kept or shown: {stored(rig)}")
+    copied = rig.launcher().cancel(RUN, "gold", 2)
+    check(copied.reason == shown and stored(rig, 2)["failure"] == TASK_LEVEL, f"a cancel copies the record with its reason: {copied} {stored(rig, 2)}")
+
+
+def test_the_launch_path_records_the_same_task_level_failure_as_the_settle() -> None:
+    settle, _, _ = ended_with_no_cause()
+    settle.launcher().auto_settle(RUN, "gold")
+    path, launcher, launch = ended_with_no_cause()
+    launcher.conclude(launch)
+    keep = ("outcome", "exit_code", "reason", "failure")
+    check({name: stored(path)[name] for name in keep} == {name: stored(settle)[name] for name in keep}, f"{stored(path)} {stored(settle)}")
+
+
+def test_a_succeeded_task_that_misses_an_acceptance_check_keeps_its_fixed_reason_and_gets_no_task_level_failure() -> None:
+    rig = Rig()
+    launcher = rig.launcher()
+    launch = launcher.attach(gold_spec(containers=["fetch", "build"]))
+    launcher.start(launch)
+    rig.ecs.finish(launch.arn or "", {})
+    settled = rig.launcher().auto_settle(RUN, "gold")
+    check(settled.outcome == "failed" and settled.exit_code == 125 and settled.reason == "acceptance_check_missing:publish", f"{settled}")
+    check("failure" not in stored(rig), f"a task that succeeded has no failure to normalize: {stored(rig)}")
+
+
+# A cancel request that is durable when a later attempt settles the launch ends it as ``cancelled``, as the launcher's own settle does.
+
+
+def test_a_later_attempt_settles_a_stopped_task_as_cancelled_when_a_cancel_request_is_durable() -> None:
+    rig, launcher, _ = ended({"build": 7, "publish": None}, {})
+    launcher.put("cancel", 1, json.loads(rig.bucket.objects[rig.claim_key()]), reason="cancel already durable")
+    outcome = rig.launcher().run(gold_spec(2))
+    check(outcome.adopted and outcome.outcome == "cancelled" and outcome.exit_code == 143 and outcome.reason == "cancel already durable", f"{outcome}")
+    check(stored(rig)["outcome"] == "cancelled" and "failure" not in stored(rig), f"the end record of the launch is a cancel: {stored(rig)}")
+
+
+def test_a_later_attempt_keeps_a_success_whatever_the_cancel_request() -> None:
+    rig, launcher, _ = ended({}, {"publish": ["publish finished successfully"]})
+    launcher.put("cancel", 1, json.loads(rig.bucket.objects[rig.claim_key()]), reason="cancel already durable")
+    outcome = rig.launcher().run(gold_spec(2))
+    check(outcome.adopted and outcome.outcome == "succeeded" and stored(rig)["outcome"] == "succeeded", f"{outcome} {stored(rig)}")

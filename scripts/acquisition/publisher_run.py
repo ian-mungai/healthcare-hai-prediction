@@ -72,7 +72,15 @@ ClientFactory = Callable[[str, str], Any]
 
 
 class PublisherError(ValueError):
-    """The job cannot start or finish. The message holds only fixed text and variable names."""
+    """The job cannot start or finish. The message holds only fixed text and variable names. ``code`` is the closed code of the reason in the job's failure
+    record (``scripts.phase_failure.PUBLISHER_CODES``); an error with none has the category of its class."""
+
+    failure_codes: tuple[str, ...]
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        if code:
+            self.failure_codes = (code,)
 
 
 class JobFailed(PublisherError):
@@ -93,9 +101,12 @@ def failure_codes_of(error: BaseException | None) -> list[str]:
 
 
 class EvidenceCheckFailed(PublisherError):
-    """The evidence check found problems in the run. ``failure_codes`` are the closed codes of the job's failure record (``scripts.phase_failure``)."""
+    """The evidence check found problems in the run. ``failure_codes`` are the closed codes of the job's failure record (``scripts.phase_failure``): the code of
+    the check, then the code of the reason or sort of each problem, which ``capture_mode.Problem`` carries. A problem with no reason has ``evidence_other``."""
 
-    failure_codes = ("check_error",)
+    def __init__(self, message: str, problems: Sequence[str]) -> None:
+        super().__init__(message)
+        self.failure_codes = ("check_error", *phase_failure.evidence_codes(getattr(problem, "reason", "") for problem in problems))
 
 
 PROBLEM_SAMPLE = 50
@@ -169,7 +180,7 @@ def state_root(environment: Mapping[str, str]) -> str:
     try:
         return run_state_root(environment)
     except CaptureError:
-        raise PublisherError("The capture root is neither raw/ nor one test folder.") from None
+        raise PublisherError("The capture root is neither raw/ nor one test folder.", LAUNCH_REFUSED) from None
 
 
 def state_prefix(environment: Mapping[str, str]) -> str:
@@ -297,13 +308,15 @@ def retry_run_id(original_run: str, day: int) -> str:
     found = RUN_ID_FORM.fullmatch(original_run)
     if found is None or isinstance(day, bool) or not RETRY_FIRST_DAY <= day <= RETRY_LAST_DAY:
         raise PublisherError(
-            f"The retry names an original run that is not an ingestion run ID or a retry day that is not day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY}."
+            f"The retry names an original run that is not an ingestion run ID or a retry day that is not day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY}.",
+            LAUNCH_REFUSED,
         )
     attempt = "" if found[2] is None else f"_{found[2]}"
     return f"ingestion_retry_{found[1]}{attempt}_{day}"
 
 
 RETRY_VARIABLES = ("PUBLISHER_ORIGINAL_RUN", "PUBLISHER_RETRY_DAY")
+LAUNCH_REFUSED = "publisher_launch_refused"
 
 
 def check_retry(env: Mapping[str, str]) -> tuple[str, int] | None:
@@ -312,18 +325,18 @@ def check_retry(env: Mapping[str, str]) -> tuple[str, int] | None:
     if env["PUBLISHER_RUN_KIND"] != "retry":
         for name, value in named.items():
             if value:
-                raise PublisherError(f"Only a retry takes {name}.")
+                raise PublisherError(f"Only a retry takes {name}.", LAUNCH_REFUSED)
         return None
     for name, value in named.items():
         if not value:
-            raise PublisherError(f"A retry needs {name}.")
+            raise PublisherError(f"A retry needs {name}.", LAUNCH_REFUSED)
     original, day_text = named["PUBLISHER_ORIGINAL_RUN"], named["PUBLISHER_RETRY_DAY"]
     if not RUN_ID_FORM.fullmatch(original):
-        raise PublisherError("The retry names an original run that is not a run ID.")
+        raise PublisherError("The retry names an original run that is not a run ID.", LAUNCH_REFUSED)
     if not re.fullmatch(f"[{RETRY_FIRST_DAY}-{RETRY_LAST_DAY}]", day_text):
-        raise PublisherError(f"The retry day is not day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY}.")
+        raise PublisherError(f"The retry day is not day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY}.", LAUNCH_REFUSED)
     if env["RUN_ID"] != retry_run_id(original, int(day_text)):
-        raise PublisherError("The retry does not run under the run ID of that day.")
+        raise PublisherError("The retry does not run under the run ID of that day.", LAUNCH_REFUSED)
     return original, int(day_text)
 
 
@@ -337,7 +350,7 @@ def outstanding_units(storage: Any, root: str, original: str, day: int) -> froze
     earlier retry day of the chain recovered. Every other unit keeps the capture it has, so a retry spends no request on a unit that is complete."""
     first = read_run_record(storage, root, original)
     if first is None:
-        raise PublisherError("The original run of the retry has no run record on this capture root.")
+        raise PublisherError("The original run of the retry has no run record on this capture root.", "publisher_original_run_missing")
     outstanding = {item["snapshot_id"] for item in first["units"]["failed"]} | set(first["units"]["paused_not_attempted"])
     for earlier in range(RETRY_FIRST_DAY, day):
         found = read_run_record(storage, root, retry_run_id(original, earlier))
@@ -354,7 +367,7 @@ def require_bootstrap(storage: Any, root: str) -> None:
     """A monthly or retry run starts only on a capture root where a bootstrap run passed: the root holds a ``bootstrap.json`` under one run folder."""
     pattern = re.compile(re.escape(f"{root}ingestion_runs/") + RUN_ID_FORM.pattern + r"/bootstrap\.json")
     if not any(item["kind"] == "version" and pattern.fullmatch(item["key"]) for item in capture_mode.list_versions(storage, [f"{root}ingestion_runs/"])):
-        raise PublisherError("The capture root has no bootstrap run record, so no monthly or retry run starts on it.")
+        raise PublisherError("The capture root has no bootstrap run record, so no monthly or retry run starts on it.", "publisher_bootstrap_missing")
 
 
 SOURCES_FILE = "config/acquisition/listing_sources.json"
@@ -392,11 +405,11 @@ def main(
     env = os.environ if environment is None else environment
     missing = [name for name in REQUIRED if not env.get(name)]
     if missing:
-        raise PublisherError(f"The publisher job needs {', '.join(missing)}.")
+        raise PublisherError(f"The publisher job needs {', '.join(missing)}.", LAUNCH_REFUSED)
     if any(env.get(name) for name in RETIRED):
-        raise PublisherError("The launch names an inputs archive or a prior state, which the host job never takes.")
+        raise PublisherError("The launch names an inputs archive or a prior state, which the host job never takes.", LAUNCH_REFUSED)
     if env["PUBLISHER_RUN_KIND"] not in KINDS:
-        raise PublisherError("The run kind is not one the launch lists.")
+        raise PublisherError("The run kind is not one the launch lists.", LAUNCH_REFUSED)
     retry = check_retry(env)
     root = state_root(env)
     emit = publisher_lanes.log_line
@@ -451,7 +464,7 @@ def publish(
     try:
         bundle = host_inputs.prepare(Path.cwd(), opener, emit)
     except host_inputs.InputsError as error:
-        raise PublisherError(str(error)) from None
+        raise PublisherError(str(error), "publisher_inputs_refused") from None
     startup_check.check_environment("publisher")
     switched = env.get(task_role.KEYS_VARIABLE) == "1"
     startup_check.check_queue_files("publisher", bundle / "queue.json", controls=None, keys=switched, roots={"code": Path.cwd()}, listing=False)
@@ -486,7 +499,7 @@ def publish(
     if env["PUBLISHER_RUN_KIND"] == "monthly":
         write_plan_report(run, bundle, links_of or listing_readers.links_reader(workspace_of(env) / "listing"), emit)
     if problems:
-        failure = EvidenceCheckFailed(f"The evidence check found {len(problems)} problem{'s' if len(problems) != 1 else ''} in the run.")
+        failure = EvidenceCheckFailed(f"The evidence check found {len(problems)} problem{'s' if len(problems) != 1 else ''} in the run.", problems)
         phase_failure.emit_error("check", failure)
         raise failure
     if env["PUBLISHER_RUN_KIND"] == "bootstrap":

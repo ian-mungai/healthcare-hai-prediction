@@ -30,6 +30,7 @@ from unittest import mock
 from botocore.exceptions import ClientError
 
 from orchestration import airflow_steps, layer_report
+from orchestration.ecs_adapter import end_reason
 from orchestration.ecs_launch import LaunchUnavailable
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
@@ -292,6 +293,38 @@ def good_cases(work: Path) -> dict[str, bool]:
     gold = make(work, "good_gold", "gold", silver)
     kind, found = flow(box, gold)
     checks["gold: the evidence task reads the passed silver report and passes"] = kind == "ok" and found["passed"] is True
+    return checks
+
+
+def end_record_cases(work: Path) -> dict[str, bool]:
+    """The saved end record shows its failure once, as the one ``end_reason`` text: two end records with the same structured failure and other stored text
+    give the same ``end.json`` bytes (the report hashes them), and an end record with no failure record keeps its stored reason."""
+    checks: dict[str, bool] = {}
+    failure = {"v": 1, "phase": "check", "codes": ["check_error"], "facts": {"exit_code": 1}, "container": "build", "source": "job"}
+
+    def saved(name: str, change: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
+        env = make(work, name, "silver")
+        fixtures.edit(env.root / "launch/01/end.json", change)
+        box = sandbox(work, name)
+        stage(box, env)
+        target = work / f"{name}_target"
+        target.mkdir()
+        layer_report.launch_files(box.access, "silver", env.spec.run, target)
+        path = target / "launch/01/end.json"
+        return {"bytes": path.read_bytes(), "document": json.loads(path.read_text())}
+
+    def failed(text: str) -> Callable[[dict[str, Any]], object]:
+        return lambda d: d.update(outcome="failed", exit_code=1, reason=text, failure=failure)
+
+    one, other = saved("end_text_one", failed("the first writer's own text")), saved("end_text_other", failed("another writer's text of the same failure"))
+    checks["two end records of the same structured failure and other stored text save the same end.json bytes"] = one["bytes"] == other["bytes"]
+    checks["the saved end record shows the failure's end_reason, not the stored text"] = one["document"]["reason"] == end_reason({"failure": failure}) and (
+        "first writer" not in json.dumps(one["document"])
+    )
+    kept = saved("end_text_cancel", lambda d: d.update(outcome="cancelled", exit_code=143, reason="the operator cancelled"))
+    checks["an end record with no failure record keeps its stored reason"] = (
+        kept["document"]["reason"] == "the operator cancelled" and "failure" not in kept["document"]
+    )
     return checks
 
 
@@ -1151,6 +1184,7 @@ def main() -> int:
     try:
         for name, function in (
             ("good", good_cases),
+            ("end_record", end_record_cases),
             ("window", window_cases),
             ("later", later_job_cases),
             ("description", description_cases),

@@ -84,9 +84,7 @@ class LaunchGuarantees:
             self.log.info("last log lines of the failed job:\n%s", outcome.logs)
         if not outcome.ok:
             earlier = " in an earlier attempt, nothing was launched, start a new run to try again" if outcome.adopted else ""
-            # The end record's reason is the rendered failure message of a closed failure record: say it once.
-            why = f"; {outcome.failure}" if outcome.failure and outcome.failure != outcome.reason else ""
-            raise JobFailed(f"{self.job.job} attempt {self.job.attempt} ended {outcome.outcome} (exit {outcome.exit_code}){earlier}: {outcome.reason}{why}")
+            raise JobFailed(f"{self.job.job} attempt {self.job.attempt} ended {outcome.outcome} (exit {outcome.exit_code}){earlier}: {outcome.reason}")
 
     def openlineage_result(self, found: Mapping[str, Any]) -> Any:
         """The lineage in the provider's form. ``orchestration/ecs_launch_provider.py`` turns it into an ``OperatorLineage``; here it stays a mapping."""

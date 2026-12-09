@@ -94,6 +94,9 @@ LINEAGE_ID = {
 }
 URL_BOUND = frozenset({"file", "cms_owners_org", "onc_mu_hospital", "hcai_util_workbook"})
 REVERTED = "payload_reverted"
+# The reason of a unit whose stored record does not verify (it names another unit, source, mode or collection, or its objects differ): the refusal text, which
+# names keys, is the detail.
+RECORD_UNVERIFIED = "record_unverified"
 CONFLICT_READS = 3
 CONFLICT_WAIT = 1.0
 # The unit lists of a run record: what a run did with a unit, then the units it did not attempt. ``paused_sources`` stands between them.
@@ -975,6 +978,24 @@ def list_versions(storage: Any, prefixes: Iterable[str]) -> list[dict]:
     return [found[name] for name in sorted(found)]
 
 
+class Problem(str):
+    """A problem of the evidence step: its text, and in ``reason`` the fixed name of its sort, or for a unit that did not complete its recorded reason, or for
+    a unit that was not attempted the name of its list. The failure record of the job keeps only the closed code of ``reason``
+    (``scripts.phase_failure.evidence_code``), never the text."""
+
+    reason: str
+
+    def __new__(cls, text: str, reason: str) -> Problem:
+        found = super().__new__(cls, text)
+        found.reason = reason
+        return found
+
+
+def of_sort(reason: str, texts: Iterable[str]) -> list[str]:
+    """The texts as problems of one sort."""
+    return [Problem(text, reason) for text in texts]
+
+
 def diff_versions(before: list[dict], after: list[dict], allowed_new: Mapping[str, int]) -> list[str]:
     """What differs between two version listings, as problems: a removed or changed version, any new delete marker, and more new versions of a key than
     ``allowed_new`` names for it."""
@@ -1252,8 +1273,15 @@ def tally_writes(root: str, keys: Iterable[str]) -> dict[str, int]:
 
 def outcome_problems(units: Mapping[str, Any]) -> list[str]:
     """A bootstrap run is complete only when every unit it was given ended with a completion record or a recent stale record."""
-    problems = [f"unit {item['unit_key'] or item['snapshot_id']} did not complete: {item['reason']}" for item in [*units["failed"], *units["refused"]]]
-    problems.extend(f"unit {snapshot_id} was not attempted ({name})" for name in ("paused_not_attempted", "keyed_not_attempted") for snapshot_id in units[name])
+    problems: list[str] = [
+        Problem(f"unit {item['unit_key'] or item['snapshot_id']} did not complete: {item['reason']}", str(item["reason"]))
+        for item in [*units["failed"], *units["refused"]]
+    ]
+    problems.extend(
+        Problem(f"unit {snapshot_id} was not attempted ({name})", name)
+        for name in ("paused_not_attempted", "keyed_not_attempted")
+        for snapshot_id in units[name]
+    )
     return problems
 
 
@@ -1305,29 +1333,29 @@ def check_run(storage: Any, run_record: Mapping[str, Any], before: list[dict]) -
     run_key, writes, listed_new = records.run_record_key(root, run_id), Counter(run_record["writes"]), Counter(new_keys)
     proof = counters["units_attempted"] == 0
     foreign = Counter({key: 1 for key in listed_new if key.startswith(task_role.BLS_LEDGER_PREFIX) and key not in writes})
-    problems = diff_versions(before, after, writes + Counter({run_key: 1}) + (Counter() if proof else foreign))
+    problems = of_sort("versions_changed", diff_versions(before, after, writes + Counter({run_key: 1}) + (Counter() if proof else foreign)))
     if proof and foreign:
-        problems.append("the shared BLS ledger changed during a run that attempted nothing")
-    problems.extend(f"recorded write {key} is not a new version in the listing" for key in sorted(writes - listed_new))
+        problems.append(Problem("the shared BLS ledger changed during a run that attempted nothing", "versions_changed"))
+    problems.extend(of_sort("write_not_listed", (f"recorded write {key} is not a new version in the listing" for key in sorted(writes - listed_new))))
     if run_key not in listed_new:
-        problems.append("the run record is not new")
+        problems.append(Problem("the run record is not new", "write_not_listed"))
     tally = tally_writes(root, run_record["writes"])
     said = {name: counters[name] for name in ("objects_created", "intents_created", "bls_ledger_entries_added")}
     if said != {name: tally[name] for name in said}:
-        problems.append(f"the recorded writes hold { ({name: tally[name] for name in said}) }; the counters say {said}")
+        problems.append(Problem(f"the recorded writes hold { ({name: tally[name] for name in said}) }; the counters say {said}", "counters_differ"))
     new_intents = sorted(key for key in new_keys if key.startswith(f"{root}{intents.INTENTS_FOLDER}"))
     if len(new_intents) != counters["intents_created"]:
-        problems.append(f"the listing holds {len(new_intents)} new intents; the counters say {counters['intents_created']}")
+        problems.append(Problem(f"the listing holds {len(new_intents)} new intents; the counters say {counters['intents_created']}", "counters_differ"))
     problems.extend(outcome_problems(units))
-    problems.extend(skip_problems(storage, root, run_record))
-    problems.extend(manual_problems(storage, root, run_record))
-    problems.extend(intent_problems(storage, root, run_record, new_intents))
-    problems.extend(verify_records(storage, root))
+    problems.extend(of_sort("skip_unproven", skip_problems(storage, root, run_record)))
+    problems.extend(of_sort("manual_unproven", manual_problems(storage, root, run_record)))
+    problems.extend(of_sort("intent_problem", intent_problems(storage, root, run_record, new_intents)))
+    problems.extend(of_sort("record_unverified", verify_records(storage, root)))
     if not run_record["recheck"]:
         for item in units["completed"]:
             found = list_objects(storage, records.unit_prefix(root, item["unit_key"]))
             if len(found) != 1:
-                problems.append(f"unit {item['unit_key']} has {len(found)} completion records")
+                problems.append(Problem(f"unit {item['unit_key']} has {len(found)} completion records", "completion_count"))
     return problems
 
 
@@ -1487,11 +1515,11 @@ def close_unit(run: CaptureRun, unit: dict, key: str, target: str, body: bytes, 
                 time.sleep(CONFLICT_WAIT * 2**read)
             continue
         except records.RecordError as error:
-            return Result(key, unit, "refused", str(error))
+            return Result(key, unit, "refused", RECORD_UNVERIFIED, str(error))
         if run.journal is not None and mark is not None:
             run.journal.faults = mark
         problems = verify_record(run.storage, target, run.root, expected)
-        return Result(key, unit, "refused", problems[0]) if problems else Result(key, unit, ended, reason)
+        return Result(key, unit, "refused", RECORD_UNVERIFIED, problems[0]) if problems else Result(key, unit, ended, reason)
     raise ContractFailure("completion_conflict_unreadable")
 
 
@@ -1509,7 +1537,7 @@ def recheck_unit(run: CaptureRun, unit: dict, key: str, payload: str, retrieved_
     chosen = latest if latest in same else newest(same)
     problems = verify_record(run.storage, chosen["Key"], run.root, expected)
     if problems:
-        return Result(key, unit, "refused", problems[0])
+        return Result(key, unit, "refused", RECORD_UNVERIFIED, problems[0])
     if chosen is latest:
         return Result(key, unit, "unchanged")
     older = read_record(run.storage, chosen["Key"], run.root)
@@ -1680,6 +1708,17 @@ def log_unit(run: CaptureRun, item: Mapping[str, Any], status: str, **more: Any)
         )
 
 
+def unverified_entry(key: str, unit: Mapping[str, Any], detail: str | None) -> dict[str, Any]:
+    """The run record's entry of a unit that a stored record refused before any request: the fixed reason, and the refusal text as the detail."""
+    return {
+        "unit_key": key,
+        "source_id": unit["source_id"],
+        "snapshot_id": unit["snapshot_id"],
+        "reason": RECORD_UNVERIFIED,
+        "detail": str(detail)[:DETAIL_LIMIT],
+    }
+
+
 def entry(result: Result) -> dict[str, Any]:
     """The run record's entry of a unit. A failed or refused unit also names its detail: the exception's detail, else its refusal text."""
     item = {"unit_key": result.key, "source_id": result.unit["source_id"], "snapshot_id": result.unit["snapshot_id"], "reason": result.reason}
@@ -1792,9 +1831,7 @@ def serve_manual(
         if verdict == "complete":
             done["skipped_complete"].append(key)
         elif verdict == "refused":
-            done["refused"].append(
-                {"unit_key": key, "source_id": unit["source_id"], "snapshot_id": unit["snapshot_id"], "reason": why, "detail": str(why)[:DETAIL_LIMIT]}
-            )
+            done["refused"].append(unverified_entry(key, unit, why))
         else:
             ready.append(unit)
     if not ready:
@@ -2007,9 +2044,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 elif verdict == "stale":
                     done["skipped_recent_stale"].append(key)
                 else:
-                    done["refused"].append(
-                        {"unit_key": key, "source_id": source, "snapshot_id": unit["snapshot_id"], "reason": why, "detail": str(why)[:DETAIL_LIMIT]}
-                    )
+                    done["refused"].append(unverified_entry(key, unit, why))
                     log_unit(run, done["refused"][-1], "refused")
                 continue
             if source not in checked:

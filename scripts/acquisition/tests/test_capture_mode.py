@@ -851,7 +851,7 @@ def test_a_refused_unit_names_its_refusal_as_detail(tmp_path: Path) -> None:
     version, _, fields = world.bucket.objects[key]
     world.bucket.objects[key] = (version, encoded_json(body), fields)
     (entry,) = world.run()["units"]["refused"]
-    check(entry["detail"] == entry["reason"] and 0 < len(entry["detail"]) <= 300, str(entry))
+    check(entry["reason"] == "record_unverified" and 0 < len(entry["detail"]) <= 300 and entry["detail"] != entry["reason"], str(entry))
 
 
 def test_the_log_line_of_a_failed_unit_carries_its_reason_and_its_detail(tmp_path: Path) -> None:
@@ -1323,6 +1323,220 @@ def test_the_evidence_step_fails_when_a_version_is_removed_or_a_delete_marker_ap
     check(mode.check_run(client, result, before) == [], "without it the step passes")
     padded = before + [{"key": f"{ROOT}earlier", "version_id": "v0", "etag": "x", "kind": "version"}]
     check(any("removed or replaced" in problem for problem in mode.check_run(client, result, padded)), "a missing earlier version fails")
+
+
+def test_every_problem_of_the_evidence_step_names_its_sort(three: World) -> None:
+    """Each problem carries the fixed name of its sort, which the failure record of the job turns into a closed code. A unit's problem carries its reason."""
+    from scripts import phase_failure
+
+    client = storage(three.bucket)
+    before = listed(three)
+    result = three.run()
+
+    def problems_of(ran: dict, earlier: list[dict] = before) -> list[mode.Problem]:
+        found = mode.check_run(client, ran, earlier)
+        named = [problem for problem in found if isinstance(problem, mode.Problem)]
+        check(len(named) == len(found), f"every problem has a sort: {found}")
+        return named
+
+    def sorts(ran: dict, earlier: list[dict] = before) -> set[str]:
+        return {problem.reason for problem in problems_of(ran, earlier)}
+
+    check(sorts(result) == set(), "a clean run has no problem")
+    three.bucket.delete_markers.append({"Key": f"{ROOT}cms/gone", "VersionId": "m1"})
+    check("versions_changed" in sorts(result), "a delete marker")
+    three.bucket.delete_markers.clear()
+    padded = before + [{"key": f"{ROOT}earlier", "version_id": "v0", "etag": "x", "kind": "version"}]
+    check("versions_changed" in sorts(result, padded), "a version that is gone")
+    unlisted = copy.deepcopy(result)
+    unlisted["writes"] = [*unlisted["writes"], f"{ROOT}never_written"]
+    check("write_not_listed" in sorts(unlisted), "a recorded write the listing does not show")
+    counted = copy.deepcopy(result)
+    counted["counters"]["intents_created"] += 1
+    check("counters_differ" in sorts(counted), "counters that differ from the writes")
+    skipped = copy.deepcopy(result)
+    skipped["units"]["skipped_complete"] = ["e" * 64]
+    skipped["counters"]["skipped_complete"] = 1
+    check("skip_unproven" in sorts(skipped), "a skip with no completion record")
+    manual = copy.deepcopy(result)
+    manual["missing_units"] = [{"unit_key": "e" * 64, "reason": "no_seed_file"}]
+    check("manual_unproven" in sorts(manual), "a manual unit with no capture")
+    claimed = copy.deepcopy(result)
+    claimed["units"]["completed"] = [*claimed["units"]["completed"], {"unit_key": "e" * 64, "reason": None}]
+    check({"intent_problem", "completion_count"} <= sorts(claimed), "a completed unit with no intent and no record")
+    waiting = copy.deepcopy(result)
+    waiting["units"]["paused_not_attempted"] = ["SOURCE__1"]
+    waiting["units"]["keyed_not_attempted"] = ["SOURCE__2"]
+    check(sorts(waiting) == {"paused_not_attempted", "keyed_not_attempted"}, "units that were not attempted are named by their list")
+    failed = copy.deepcopy(result)
+    failed["units"]["failed"] = [{"unit_key": "e" * 64, "snapshot_id": "SOURCE__3", "reason": "html_instead_of_data"}]
+    failed["units"]["refused"] = [{"unit_key": "e" * 64, "snapshot_id": "SOURCE__4", "reason": f"{'e' * 64}: a stored record that differs"}]
+    check(sorts(failed) == {"html_instead_of_data", f"{'e' * 64}: a stored record that differs"}, "a unit that did not complete carries its own reason")
+    first = sorted(three.bucket.names(f"{ROOT}ingestion_units/"))[0]
+    version, _, fields = three.bucket.objects[first]
+    three.bucket.objects[first] = (version, b"{not json", fields)
+    check("record_unverified" in sorts(result), "a stored record that does not read")
+    allowed = set(phase_failure.EVIDENCE_CHECKS)
+    check(all(problem.reason in allowed for problem in problems_of(result)), "every sort of the check is one that the failure record lists")
+
+
+EVIDENCE_UNIT = "e" * 64
+
+
+def count_up(name: str) -> Callable[[dict], None]:
+    return lambda ran: ran["counters"].__setitem__(name, ran["counters"][name] + 1)
+
+
+def skip_counted(ran: dict) -> None:
+    ran["counters"]["skipped_complete"] = 1
+
+
+def skipped_complete(ran: dict) -> None:
+    ran["units"]["skipped_complete"], ran["counters"]["skipped_complete"] = [EVIDENCE_UNIT], 1
+
+
+def skipped_stale(ran: dict) -> None:
+    ran["units"]["skipped_recent_stale"], ran["counters"]["skipped_recent_stale"] = [EVIDENCE_UNIT], 1
+
+
+def lists_missing(ran: dict) -> None:
+    ran["missing_units"] = [{"unit_key": EVIDENCE_UNIT, "reason": "no_seed_file"}]
+
+
+def lists_stale(ran: dict) -> None:
+    ran["stale_units"] = [{"unit_key": EVIDENCE_UNIT, "reason": "stale_seed"}]
+
+
+# Several problems of the evidence step share one sort, so one fixed message must describe every branch. Each branch: its sort, a fragment of the problem that
+# capture mode writes for it, a change to a clean run record that makes capture mode write it, and the key phrases of that problem that the message holds
+# (``tests/test_phase_failure.py`` renders the message of the sort and looks for them).
+EVIDENCE_BRANCHES: list[tuple[str, str, Callable[[dict], None], tuple[str, ...]]] = [
+    ("counters_differ", "recorded writes hold", count_up("objects_created"), ("counters", "writes")),
+    ("counters_differ", "new intents", count_up("intents_created"), ("counters", "intents")),
+    ("skip_unproven", "skip counters differ", skip_counted, ("skip counters",)),
+    ("skip_unproven", "skipped as complete but has no completion record", skipped_complete, ("skipped as complete", "completion record")),
+    ("skip_unproven", "skipped as recently stale but has no stale record", skipped_stale, ("recently stale", "stale record")),
+    ("manual_unproven", "no seed file and no verified earlier capture", lists_missing, ("no seed file", "verified earlier capture")),
+    ("manual_unproven", "is listed as stale but has no stale record", lists_stale, ("as stale", "stale record")),
+]
+
+
+def test_each_branch_of_a_shared_sort_is_produced_with_the_phrases_that_its_message_must_hold(three: World) -> None:
+    client = storage(three.bucket)
+    before = listed(three)
+    result = three.run()
+    for sort, fragment, mutate, phrases in EVIDENCE_BRANCHES:
+        ran = copy.deepcopy(result)
+        mutate(ran)
+        found = mode.check_run(client, ran, before)
+        problems = [problem for problem in found if isinstance(problem, mode.Problem) and problem.reason == sort and fragment in problem]
+        check(len(problems) >= 1, f"the branch is produced ({sort}: {fragment}): {found}")
+        for phrase in phrases:
+            check(phrase in problems[0], f"the problem of {sort} holds {phrase!r}: {problems[0]}")
+
+
+def unit_reasons_of(source: str) -> set[str]:
+    """The fixed reasons that capture mode's source text gives a unit, found where it sets them: the first argument of a ``ContractFailure`` or an
+    ``IntentRefused``, a ``super().__init__`` of a contract failure, the reason of a ``Result`` (its fourth argument), the ``reason`` of a unit's entry (a
+    dictionary with a ``unit_key``), a string that ``failure_reason`` returns and the fallback of an ``or`` that names one string in a list. A module constant
+    that holds the string (``RECORD_UNVERIFIED``) counts at each place that uses it, so renaming the constant is found as well."""
+    import ast
+
+    tree = ast.parse(source)
+    constants = {
+        target.id: item.value.value
+        for item in tree.body
+        if isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant) and isinstance(item.value.value, str)
+        for target in item.targets
+        if isinstance(target, ast.Name)
+    }
+
+    def text_of(node: ast.expr | None) -> list[str]:
+        if isinstance(node, ast.Name) and node.id in constants:
+            return [constants[node.id]]
+        return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else []
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            super_init = name == "__init__" and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call)
+            if (super_init or name in {"ContractFailure", "IntentRefused"}) and node.args:
+                found.update(text_of(node.args[0]))
+            elif name == "Result" and len(node.args) > 3:
+                found.update(text_of(node.args[3]))
+        elif isinstance(node, ast.Dict):
+            keys = [key.value for key in node.keys if isinstance(key, ast.Constant)]
+            if {"unit_key", "reason"} <= set(keys):
+                found.update(
+                    text
+                    for key, value in zip(node.keys, node.values, strict=True)
+                    if isinstance(key, ast.Constant) and key.value == "reason"
+                    for text in text_of(value)
+                )
+        elif isinstance(node, ast.FunctionDef) and node.name == "failure_reason":
+            found.update(text for item in ast.walk(node) if isinstance(item, ast.Return) for text in text_of(item.value))
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            found.update(text for item in node.values if isinstance(item, ast.List) and len(item.elts) == 1 for text in text_of(item.elts[0]))
+    return found
+
+
+def test_every_fixed_reason_a_unit_can_end_with_has_its_own_evidence_code() -> None:
+    """The reasons come from the module that sets them (the transport's failure codes, the error categories, the producers in capture mode's own source and the
+    checks of the API payloads), so a reason added or renamed there without a code fails here and not as ``evidence_other`` in a failed run."""
+    import ast
+    import inspect
+
+    from scripts import phase_failure
+    from scripts.acquisition import api_fallbacks, redownload
+
+    reasons = set(transport.KNOWN_FAILURES) | {category for _, category in redownload.ERROR_CATEGORIES}
+    reasons |= {"http_429", "http_404", "http_500", "expected_hash_mismatch", "pagination_limit_before_termination"}
+    reasons |= {"api_validation_KeyError", "api_validation_ValueError", "api_validation_TypeError"}
+    produced = unit_reasons_of(inspect.getsource(mode))
+    check(
+        {"spec_incomplete", "source_held", "capture_failed", "byte_cap_exceeded", "intent_forged", "completion_conflict_unreadable", "record_unverified"}
+        <= produced,
+        f"the producers were found: {sorted(produced)}",
+    )
+    reasons |= produced
+    for node in ast.walk(ast.parse(inspect.getsource(api_fallbacks.check_bls))):
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            reasons.add(node.value.value)
+    check(
+        len(reasons) > 50 and {"html_instead_of_data", "byte_cap_exceeded", "intent_forged", "bls_missing_series"} <= reasons,
+        f"the reasons were found: {len(reasons)}",
+    )
+    unlisted = sorted(reason for reason in reasons if reason != "other" and phase_failure.evidence_code(reason) == "evidence_other")
+    check(unlisted == [], f"reasons with no evidence code: {unlisted}")
+    check(phase_failure.evidence_code("other") == "evidence_other", "the one reason of no kind has the code for the rest")
+
+
+@pytest.mark.parametrize(
+    ("old", "which", "reason"),
+    [
+        ('"reason": "spec_incomplete"', 0, "spec_incomplete"),
+        ('"reason": "spec_incomplete"', 1, "spec_incomplete"),
+        ('return "spec_incomplete"', 0, "spec_incomplete"),
+        ('RECORD_UNVERIFIED = "record_unverified"', 0, "record_unverified"),
+    ],
+)
+def test_a_producer_that_renames_a_reason_is_caught_by_the_guard(old: str, which: int, reason: str) -> None:
+    """Each place that sets a reason is renamed in turn in the source text: ``spec_incomplete`` (the two entries of a unit with no usable specification, one
+    for each run path, and ``failure_reason``) and the constant of a unit whose stored record does not verify. The guard must find the new name and see that
+    it has no evidence code."""
+    import inspect
+
+    from scripts import phase_failure
+
+    source = inspect.getsource(mode)
+    places = [index for index in range(len(source)) if source.startswith(old, index)]
+    check(len(places) > which, f"the producer exists: {len(places)} places of {old}")
+    renamed_to = f"{reason}_renamed"
+    renamed = source[: places[which]] + old.replace(reason, renamed_to) + source[places[which] + len(old) :]
+    reasons = unit_reasons_of(renamed)
+    check(renamed_to in reasons, f"the guard finds the renamed reason: {sorted(reasons)}")
+    check(phase_failure.evidence_code(renamed_to) == "evidence_other", "which has no evidence code, so the guard fails")
 
 
 def test_the_evidence_step_accounts_for_intent_objects(three: World) -> None:
@@ -1838,6 +2052,60 @@ def test_a_lost_completion_race_to_a_record_that_does_not_verify_is_refused(tmp_
     check(len(result["units"]["refused"]) == 1 and result["units"]["completed"] == [], f"a winner that does not verify is refused: {result['units']}")
 
 
+def refused_as_unverified(result: dict, detail: str) -> None:
+    """The one refused unit of the run ends with the fixed reason of a record that does not verify and keeps what was wrong with it as its detail. The code
+    that the job's failure record names for it is ``evidence_record_unverified``, not ``evidence_other``."""
+    from scripts.acquisition import publisher_run
+
+    (item,) = result["units"]["refused"]
+    check(item["reason"] == "record_unverified", f"the reason is the fixed one, not the text of the refusal: {item}")
+    check(detail in item["detail"], f"the detail keeps what was wrong ({detail!r}): {item}")
+    problems = mode.outcome_problems(result["units"])
+    check(len(problems) == 1 and all(isinstance(problem, mode.Problem) for problem in problems), f"one problem with its sort: {problems}")
+    codes = publisher_run.EvidenceCheckFailed("the evidence check found 1 problem in the run.", problems).failure_codes
+    check(codes == ("check_error", "evidence_record_unverified"), f"Airflow gets the code of the sort: {codes}")
+
+
+def test_a_lost_completion_race_to_a_record_bound_to_another_collection_is_refused_as_an_unverified_record(tmp_path: Path) -> None:
+    outer = World(tmp_path, ["a.csv"])
+    rival = sibling(outer, "rival", ["a.csv"])
+    rival.runs = 1
+
+    def win_with_another_collection() -> None:
+        with another_process():
+            rival.run()
+        (key, body), *_ = outer.records().items()
+        rewrite_record(outer, key, body | {"collection": "cms/other_collection"})
+
+    outer.bucket.before_put[f"{ROOT}ingestion_units/"] = win_with_another_collection
+    result = outer.run()
+    check(result["units"]["completed"] == [] and result["units"]["failed"] == [], f"the loser neither completes nor fails: {result['units']}")
+    refused_as_unverified(result, "collection")
+
+
+def test_a_lost_completion_race_to_a_record_that_does_not_read_is_refused_as_an_unverified_record(tmp_path: Path) -> None:
+    world = World(tmp_path, ["a.csv"])
+    payload = record.payload_sha256([("a.csv", hashlib.sha256(csv_body(1)).hexdigest())])
+    target = record.record_key(ROOT, world.unit_key(), payload)
+    world.bucket.before_put[f"{ROOT}ingestion_units/"] = lambda: plant(world.bucket, target, b"{}")
+    refused_as_unverified(world.run(), "")
+
+
+def test_a_reversion_to_a_record_bound_to_another_collection_is_refused_as_an_unverified_record(tmp_path: Path) -> None:
+    world, _, _ = flipped_world(tmp_path)
+    key, body = next((name, item) for name, item in world.records().items() if item["run_id"] == "run01")
+    rewrite_record(world, key, body | {"collection": "cms/other_collection"})
+    refused_as_unverified(world.run(recheck=True), "collection")
+
+
+def test_a_recheck_that_meets_a_newest_record_bound_to_another_collection_is_refused_as_an_unverified_record(tmp_path: Path) -> None:
+    world = World(tmp_path, ["a.csv"])
+    world.run(recheck=True)
+    (key, body), *_ = world.records().items()
+    rewrite_record(world, key, body | {"collection": "cms/other_collection"})
+    refused_as_unverified(world.run(recheck=True), "collection")
+
+
 def test_the_proof_run_fails_the_evidence_step_when_a_state_object_appears_beside_its_run_record(tmp_path: Path) -> None:
     world = World(tmp_path, ["a.csv"])
     world.run()
@@ -2161,10 +2429,7 @@ def test_a_record_that_names_another_source_mode_or_collection_than_its_unit_is_
     asked = world.site.requests
     result = world.run()
     check(result["counters"]["skipped_complete"] == 0 and world.site.requests == asked, f"an edited record is not a skip: {result['counters']}")
-    check(
-        len(result["units"]["refused"]) == 1 and name.split("_")[0] in result["units"]["refused"][0]["reason"],
-        f"the refusal names the field: {result['units']}",
-    )
+    refused_as_unverified(result, name.split("_")[0])
 
 
 def forge_manifest(world: World, key: str, body: dict, change: Callable[[dict], None]) -> None:
@@ -2199,10 +2464,8 @@ def test_a_record_whose_manifest_lists_its_data_object_at_another_version_is_ref
 
     forge_manifest(world, key, body, relist)
     result = world.run()
-    check(
-        len(result["units"]["refused"]) == 1 and "not listed" in result["units"]["refused"][0]["reason"],
-        f"the manifest and the record disagree: {result['units']}",
-    )
+    check(len(result["units"]["refused"]) == 1 and result["units"]["refused"][0]["reason"] == "record_unverified", f"the unit is refused: {result['units']}")
+    check(any("not listed" in problem for problem in mode.verify_record(storage(world.bucket), key, ROOT)), "the manifest and the record disagree")
 
 
 def test_a_record_whose_manifest_places_a_member_in_another_dataset_than_the_reviewed_map_is_refused(tmp_path: Path) -> None:
@@ -2220,7 +2483,7 @@ def test_a_record_whose_manifest_places_a_member_in_another_dataset_than_the_rev
     result = world.run()
     check(result["counters"]["skipped_complete"] == 0 and world.site.requests == asked, f"the moved member is not a skip: {result['counters']}")
     check(
-        len(result["units"]["refused"]) == 1 and "dataset folders" in result["units"]["refused"][0]["reason"],
+        len(result["units"]["refused"]) == 1 and "dataset folders" in result["units"]["refused"][0]["detail"],
         f"the refusal names the dataset folders: {result['units']}",
     )
 
@@ -2379,7 +2642,7 @@ def test_a_record_of_a_collector_unit_is_refused_for_a_unit_that_names_the_file_
     before, asked = listed(world), world.site.requests
     result = world.run()
     check(result["counters"]["skipped_complete"] == 0 and world.site.requests == asked, f"the other handler's record is not a skip: {result['counters']}")
-    check(len(result["units"]["refused"]) == 1 and "handler" in result["units"]["refused"][0]["reason"], f"the refusal names the handler: {result['units']}")
+    check(len(result["units"]["refused"]) == 1 and "handler" in result["units"]["refused"][0]["detail"], f"the refusal names the handler: {result['units']}")
     check(any("did not complete" in problem for problem in mode.check_run(storage(world.bucket), result, before)), "the evidence step fails the refused unit")
 
 
@@ -2514,7 +2777,7 @@ def test_a_stored_member_map_edited_in_place_differs_from_the_digest_its_manifes
     result = world.run()
     check(result["counters"]["skipped_complete"] == 0 and world.site.requests == asked, f"an edited member map is not a skip: {result['counters']}")
     check(
-        [item["unit_key"] for item in result["units"]["refused"]] == [body["unit_key"]] and "digest" in result["units"]["refused"][0]["reason"],
+        [item["unit_key"] for item in result["units"]["refused"]] == [body["unit_key"]] and "digest" in result["units"]["refused"][0]["detail"],
         f"the refusal names the digest: {result['units']}",
     )
 
@@ -2573,7 +2836,7 @@ def test_a_record_stored_with_a_member_map_and_a_unit_without_one_do_not_match_i
     result = world.run()
     check(result["counters"]["skipped_complete"] == 0 and world.site.requests == asked, f"the other selection's record is not a skip: {result['counters']}")
     check(
-        len(result["units"]["refused"]) == 1 and "member map" in result["units"]["refused"][0]["reason"], f"the refusal names the member map: {result['units']}"
+        len(result["units"]["refused"]) == 1 and "member map" in result["units"]["refused"][0]["detail"], f"the refusal names the member map: {result['units']}"
     )
 
 

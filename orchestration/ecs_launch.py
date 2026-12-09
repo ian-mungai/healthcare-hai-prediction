@@ -94,8 +94,8 @@ from orchestration.ecs_adapter import (
     TaskReport,
     TaskUnavailable,
     classify,
+    end_reason,
     failure_from_tail,
-    render_failure,
     scrub,
     stored_failure,
 )
@@ -273,16 +273,15 @@ class JobSpec:
 @dataclass(frozen=True)
 class Outcome:
     """How a job attempt ended. ``adopted`` is True when the result is an earlier attempt's recorded outcome, which this attempt reports without
-    launching. ``failure`` is the message of the closed failure record (checked phase, fixed codes, numeric facts) that the end record keeps, rendered from
-    fixed templates, and empty when the record holds none. ``logs`` and ``cleanup_note`` come from the call that concluded the attempt and are not part of the
-    recorded outcome."""
+    launching. ``reason`` is ``end_reason`` of the end record: the message of its closed failure record (checked phase, fixed codes, numeric facts, rendered
+    from fixed templates) when it holds one, otherwise its stored reason. ``logs`` and ``cleanup_note`` come from the call that concluded the attempt and are
+    not part of the recorded outcome."""
 
     outcome: str
     exit_code: int
     reason: str
     task_arn: str
     adopted: bool = False
-    failure: str = ""
     logs: str = field(default="", compare=False)
     cleanup_note: str = field(default="", compare=False)
 
@@ -293,7 +292,7 @@ class Outcome:
 
 @dataclass(frozen=True)
 class Diagnosis:
-    """What the one causal container of a failed task says: the closed failure record for the end record (None when no container caused it) and its log tail."""
+    """What a failed task says: the closed failure record for the end record (the fixed task-level record when no container caused it) and its log tail."""
 
     record: dict[str, Any] | None
     logs: str
@@ -417,14 +416,14 @@ def stamp(text: str) -> float:
 
 
 def outcome_of(record: Mapping[str, Any], adopted: bool = False) -> Outcome:
-    shown = render_failure(stored_failure(record["failure"])) if "failure" in record else ""
-    return Outcome(record["outcome"], record["exit_code"], record["reason"], record.get("task_arn", ""), adopted, shown)
+    return Outcome(record["outcome"], record["exit_code"], end_reason(record), record.get("task_arn", ""), adopted)
 
 
 def copied(end: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields of an end record that another attempt's end record repeats: the outcome and, when the record holds one, the closed failure record."""
-    found = {"outcome": end["outcome"], "exit_code": end["exit_code"], "reason": end["reason"], "task_arn": end.get("task_arn", "")}
-    return {**found, "failure": end["failure"]} if end.get("failure") else found
+    """The fields of an end record that another attempt's end record repeats: the outcome, its ``end_reason`` (never the stored text of a record that holds a
+    closed failure record) and, when the record holds one, its closed failure record, read again with ``stored_failure``."""
+    found = {"outcome": end["outcome"], "exit_code": end["exit_code"], "reason": end_reason(end), "task_arn": end.get("task_arn", "")}
+    return {**found, "failure": stored_failure(end["failure"])} if "failure" in end else found
 
 
 def parse_family_record(raw: bytes, where: str) -> dict[str, Any]:
@@ -469,7 +468,7 @@ def parse_record(raw: bytes, where: str) -> dict[str, Any]:
         needed |= {"outcome": str, "exit_code": int, "reason": str}
         if isinstance(record, dict) and "failure" in record:
             try:
-                stored_failure(record["failure"])
+                record["failure"] = stored_failure(record["failure"])
             except ValueError:
                 raise LaunchError(f"launch record {where} is invalid (failure)") from None
     problem = next((name for name, kind in needed.items() if not isinstance(record.get(name) if isinstance(record, dict) else None, kind)), None)
@@ -839,9 +838,21 @@ class Launcher:
         if report.state in LIVE:
             self.join(launch, claim, arn, began)
             return
-        outcome, code, reason = self.judge(report, claim["acceptance"])
+        outcome, code, reason = self.verdict(claim, report)
         end = self.put("end", attempt, claim, **self.ended(spec, arn, report, outcome, code, reason))
         launch.outcome = outcome_of(end, adopted=True)
+
+    def verdict(self, claim: Mapping[str, Any], report: TaskReport) -> tuple[str, int, str]:
+        """The outcome, exit code and reason of a launch whose task is shown STOPPED, for a caller that settles it from its claim (``settle``,
+        ``judge_stopped_task``): the result of ``judge`` against the acceptance checks of the claim, or ``cancelled`` (the exit code of a cancel and the
+        request's reason) when the task did not pass and a durable cancel request of the launch exists. A task that passed never reads the cancel record, so a
+        failed read of it cannot block the success."""
+        outcome, code, reason = self.judge(report, claim["acceptance"])
+        if outcome != "succeeded":
+            requested = self.store.run_record(str(claim["run_id"]), str(claim["job"]), "cancel")
+            if requested is not None:
+                return "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
+        return outcome, code, reason
 
     def record_intent(self, claim: Mapping[str, Any]) -> dict[str, Any]:
         return self.put(
@@ -1231,7 +1242,7 @@ class Launcher:
             raise LaunchError("the end record is missing")
         if not outcome.ok:
             logs = diagnosis.logs if diagnosis is not None else self.tail(launch)
-            return Outcome(outcome.outcome, outcome.exit_code, outcome.reason, outcome.task_arn, failure=outcome.failure, logs=logs)
+            return Outcome(outcome.outcome, outcome.exit_code, outcome.reason, outcome.task_arn, logs=logs)
         note = ""
         if self.cleanup is not None:
             try:
@@ -1240,8 +1251,9 @@ class Launcher:
                 note = str(error)
         return Outcome(outcome.outcome, outcome.exit_code, outcome.reason, outcome.task_arn, cleanup_note=note)
 
-    def ended(self, spec: JobSpec, arn: str, report: TaskReport, outcome: str, code: int, reason: str) -> dict[str, Any]:
-        """The fields of the end record of a task shown STOPPED: its outcome, exit code, reason and ARN, and the closed failure record of a failure."""
+    def ended(self, spec: JobSpec | None, arn: str, report: TaskReport, outcome: str, code: int, reason: str) -> dict[str, Any]:
+        """The fields of the end record of a task shown STOPPED: its outcome, exit code, reason and ARN, and the closed failure record of a failure. A caller
+        with no job spec (``judge_stopped_task``) passes None: the record is then derived from the state of the task alone, as ``diagnose`` does."""
         record = self.diagnose(spec, arn, report).record if outcome == "failed" else None
         code, reason = self.agreed(code, reason, record)
         return {"outcome": outcome, "exit_code": code, "reason": reason[:REPORT_LIMIT], "task_arn": arn, **({"failure": record} if record else {})}
@@ -1253,16 +1265,16 @@ class Launcher:
         containers before it with SIGTERM (143), and ECS words that stop "Task failed to start". A failure with no record keeps both."""
         if record is None:
             return code, reason
-        return record["facts"].get("exit_code", code), render_failure(record)
+        return record["facts"].get("exit_code", code), end_reason({"failure": record})
 
-    def cause(self, spec: JobSpec, arn: str, report: TaskReport) -> tuple[str, str] | None:
+    def cause(self, spec: JobSpec | None, arn: str, report: TaskReport) -> tuple[str, str] | None:
         """The one container that caused a failed task, and how it is known: ``job`` (it exited with an error of its own), ``task`` (ECS reports it with no exit
         code, or stopped it) or ``guard`` (the guard reports its own time limit). A primary phase failure beats a container that ECS stopped with SIGTERM when
         another one failed. A phase that never ran and has a reason code from ECS comes next. The guard is the cause only for its own time limit: it also exits
         with an error to stop a task whose phase failed, and then that phase is the cause. Among containers of one kind the earlier one in the task definition
         wins, so the order of ECS's reply never decides. No cause gives None."""
         reasons = dict(report.reasons)
-        place = {name: index for index, name in enumerate(spec.environment)}
+        place = {name: index for index, name in enumerate(spec.environment)} if spec is not None else {}
 
         def first(names: list[str]) -> str:
             return min(names, key=lambda name: (place.get(name, len(place)), name))
@@ -1279,25 +1291,29 @@ class Launcher:
         stopped = [n for n, c in phases if c in SHUTDOWN_CODES or c == KILLED_CODE]
         return (first(stopped), "task") if stopped else None
 
-    def guard_timed_out(self, spec: JobSpec, arn: str) -> bool:
+    def guard_timed_out(self, spec: JobSpec | None, arn: str) -> bool:
         """Whether the guard's own log holds its fixed time limit line. Only that fixed line is compared, and nothing of the log is kept."""
         return GUARD_TIMEOUT_LINE in self.read_log(arn, GUARD, spec).splitlines()
 
-    def read_log(self, arn: str, container: str, spec: JobSpec) -> str:
-        if not (arn and container):
+    def read_log(self, arn: str, container: str, spec: JobSpec | None) -> str:
+        """The last log lines of one container. With no job spec the claim holds no log settings, so no log is read."""
+        if spec is None or not (arn and container):
             return ""
         try:
             return self.adapter.tail(arn, container, spec.log_prefix, spec.log_lines)
         except (TaskUnavailable, TaskRefused):
             return ""
 
-    def diagnose(self, spec: JobSpec, arn: str, report: TaskReport) -> Diagnosis:
+    def diagnose(self, spec: JobSpec | None, arn: str, report: TaskReport) -> Diagnosis:
         """The closed failure record of a failed task and the immediate log tail, both from the one container that caused it (``cause``). The record is the
         container's own closed record when its log ends with one, else one made from the state of the task alone; no text of a log, an exception or a container
-        reason is kept. A task with no identifiable cause has no record, and its tail is the job's log container."""
+        reason is kept. A failed task with no identifiable cause has the fixed task-level record (``task_failure``), and its tail is the job's log container.
+        With no job spec (the settle of a launch by ``judge_stopped_task``: the claim holds no log settings and no container order) no log is
+        read, so the record is the one of the task state and the containers are ordered by name; a guard that stopped the task for its time limit is not seen,
+        and the task has the generic phase code."""
         found = self.cause(spec, arn, report)
         if found is None:
-            return Diagnosis(None, scrub(self.read_log(arn, spec.log_container, spec)))
+            return Diagnosis(self.task_failure(report), scrub(self.read_log(arn, spec.log_container if spec else "", spec)))
         container, source = found
         log = self.read_log(arn, container, spec)
         exits, reasons = dict(report.containers), dict(report.reasons)
@@ -1319,6 +1335,17 @@ class Launcher:
                 codes = ["phase_failed" if source == "job" else "phase_stopped"]
             record = {"v": 1, "phase": name, "codes": codes, "facts": facts, "container": name, "source": "guard" if source == "guard" else "task"}
         return Diagnosis(stored_failure(record), scrub(log))
+
+    @staticmethod
+    def task_failure(report: TaskReport) -> dict[str, Any] | None:
+        """The record of a task that ECS shows failed when no container caused it (no exit code of a phase, no container reason, no shutdown): no phase or
+        container is named, the code is the generic one and the exit code is the judged one (``judge``), so the stopped reason of ECS, which is free text, is
+        never kept, shown or copied. None for a task that did not fail: one that succeeded but missed an acceptance check keeps its own fixed reason."""
+        if report.state != "failed":
+            return None
+        code = int(report.exit_code or CLOSED_EXIT)
+        facts = {"exit_code": code} if 1 <= code <= 255 else {}
+        return stored_failure({"v": 1, "phase": "unknown", "codes": ["phase_failed"], "facts": facts, "container": "unknown", "source": "task"})
 
     def tail(self, launch: Launch) -> str:
         """The last log lines of the phase that was active when a timeout or a cancel stopped the task: the first container, in task order, that ended with a
@@ -1393,11 +1420,12 @@ class Launcher:
 
     def judge_stopped_task(self, claim: Mapping[str, Any]) -> Outcome | None:
         """The outcome of a launch whose task ECS shows STOPPED, from the result of ``judge`` against the acceptance checks of the claim and from
-        whether a durable cancel request of the launch exists. A task that passed is recorded as ``succeeded``, and the cancel record is not read,
-        so a read failure of it cannot block the success. A task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
-        request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and reason. The cause of the stop is
-        not judged. None when the launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose
-        close was decided: the cancel of ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
+        whether a durable cancel request of the launch exists (``verdict``). A task that passed is recorded as ``succeeded``, and the cancel record is not
+        read, so a read failure of it cannot block the success. A task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
+        request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and the closed failure record of the state of
+        the task (``diagnose`` with no job spec: no log is read, so a guard's own time limit has the generic phase code), with the reason derived from that
+        record. None when the launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose close was
+        decided: the cancel of ``auto_settle`` then settles it. The end record is write-once, so a second caller reads this one."""
         run_id, job, attempt = str(claim["run_id"]), str(claim["job"]), int(claim["attempt"])
         events = self.events(run_id, job, attempt)
         if "end" in events:
@@ -1419,12 +1447,9 @@ class Launcher:
             return None  # a task that cannot be read (now, or for a denied call) has no judged outcome: the cancel of ``auto_settle`` takes its own steps
         if report.state not in ENDED:
             return None
-        outcome, code, reason = self.judge(report, claim["acceptance"])
-        if outcome != "succeeded":  # a passed task never reads the cancel record, so a failed read of it cannot block the success
-            requested = self.store.run_record(run_id, job, "cancel")
-            if requested is not None:
-                outcome, code, reason = "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
-        end = self.finalize(claim, attempt, attempt, outcome, code, reason, arn)
+        outcome, code, reason = self.verdict(claim, report)
+        fields = self.ended(None, arn, report, outcome, code, reason)  # a failure keeps its closed failure record, as on the launch path
+        end = self.finalize(claim, attempt, attempt, outcome, fields["exit_code"], fields["reason"], arn, fields.get("failure"))
         return outcome_of(end)
 
     def saved_task(self, run_id: str, job: str, attempt: int | None) -> Mapping[str, Any] | None:
@@ -1607,6 +1632,7 @@ class HostStopSettler:
             return SettleResult(run, job, attempt, "unresolved", why, saved, "")
         put_record(self.store, self.clock.wall(), "cancel", attempt, claim, reason=HOST_STOP_REASON[:REPORT_LIMIT])
         end = write_end(self.store, self.clock.wall(), self.families, claim, attempt, attempt, "cancelled", CANCEL_EXIT, HOST_STOP_REASON, saved)
-        ours = end["outcome"] == "cancelled" and end["reason"] == HOST_STOP_REASON
-        reason = HOST_STOP_REASON if ours else f"{end['outcome']}: {end['reason']}"
+        shown = end_reason(end)
+        ours = end["outcome"] == "cancelled" and shown == HOST_STOP_REASON
+        reason = HOST_STOP_REASON if ours else f"{end['outcome']}: {shown}"
         return SettleResult(run, job, attempt, "settled" if ours else "ended_by_other", reason, saved, str(end["at"]))

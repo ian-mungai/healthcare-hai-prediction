@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any
 
 from orchestration import ingestion_schedule as schedule
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, end_reason
 from orchestration.ecs_launch import EcsFitProbe, JobSpec, Launcher, LaunchRefused, Resources, S3LaunchStore, launch_record_prefix
 from orchestration.publisher_launch import DEADLINE_SECONDS, publisher_spec
 from scripts.orchestration.ecs_fake import ACCOUNT, CLUSTER, FakeLogs
@@ -59,6 +59,9 @@ class Rig:
 
     def record(self, attempt: int, event: str) -> dict[str, Any]:
         return dict(json.loads(self.records.objects[f"{PREFIX}/{RUN}/publisher/{attempt:02d}/{event}.json"]))
+
+    def events(self, attempt: int) -> list[str]:
+        return [event for event in ("intent", "started", "end") if f"{PREFIX}/{RUN}/publisher/{attempt:02d}/{event}.json" in self.records.objects]
 
 
 def require(condition: bool, message: str) -> None:
@@ -260,6 +263,83 @@ def publisher_task_lists_the_kinds_and_roots_the_launch_lists() -> None:
         require(launch == task == (root == "raw/" or raw_root.is_test_root(root)), f"root {root!r}: the launch says {launch} and the task says {task}")
 
 
+def stopped_publisher(rig: Rig, exits: dict[str, int | None]) -> str:
+    """A publisher task that a process started and then died, which stopped on its own with ``exits``: its launch has a claim and a started record, no end."""
+    launcher = rig.launcher()
+    launch = launcher.attach(rig.spec())
+    launcher.start(launch)
+    arn = str(launch.arn)
+    rig.ecs.finish(arn, exits)
+    require("end" not in rig.events(1), "the launch ended before the settle")
+    return arn
+
+
+def settled_publisher_failure_is_recorded_and_shown_from_the_structured_record() -> None:
+    """The launcher settles a publisher task that stopped on its own (the gate of the next launch, ``auto_settle``): the end record holds the closed failure
+    record the launch path writes, and the reason shown, saved and copied by a later attempt and a cancel derives only from it. The stored text is not ECS's."""
+    rig = Rig()
+    stopped_publisher(rig, {"run": 1})
+    settled = rig.launcher().auto_settle(RUN, "publisher")
+    end = rig.record(1, "end")
+    wanted = {"v": 1, "phase": "run", "codes": ["phase_failed"], "facts": {"exit_code": 1}, "container": "run", "source": "task"}
+    shown = end_reason({"failure": wanted})
+    require(end.get("failure") == wanted, f"the settled end record holds no closed failure record: {end}")
+    require(settled.outcome == "failed" and settled.exit_code == 1 and settled.reason == shown == end["reason"], f"the reasons differ: {settled}, {end}")
+    require("Essential container" not in end["reason"], f"the saved reason is ECS's stopped reason: {end['reason']!r}")
+    again = rig.launcher().run(rig.spec(2))
+    require(again.adopted and again.reason == shown, f"a later attempt does not report the derived reason: {again}")
+    copy = rig.launcher().cancel(RUN, "publisher", 3)
+    require(copy.reason == shown and rig.record(3, "end")["failure"] == wanted, f"a cancel does not copy the record: {copy}")
+
+
+def settled_publisher_no_container_cause_records_the_task_level_failure() -> None:
+    """A publisher task that stopped with no exit code and no container reason has only ECS's stopped reason, which is free text. The settle saves a fixed
+    task-level failure record that keeps the judged exit code, returns it, and a later cancel copies it with the reason derived from it."""
+    rig = Rig()
+    arn = stopped_publisher(rig, {"run": None})
+    synthetic = "synthetic stopped reason supplied by the task service"
+    rig.ecs.tasks[arn]["stoppedReason"] = synthetic
+    launcher = rig.launcher()
+    settled = launcher.auto_settle(RUN, "publisher")
+    later = launcher.cancel(RUN, "publisher", 2)
+    end, copy = rig.record(1, "end"), rig.record(2, "end")
+    wanted = {"v": 1, "phase": "unknown", "codes": ["phase_failed"], "facts": {"exit_code": 125}, "container": "unknown", "source": "task"}
+    shown = end_reason({"failure": wanted})
+    require(end.get("failure") == wanted and end["exit_code"] == 125 and end["reason"] == shown, f"the end record holds no task-level failure: {end}")
+    require(settled.outcome == later.outcome == "failed" and settled.exit_code == later.exit_code == 125, f"the outcomes differ: {settled}, {later}")
+    require(
+        settled.reason == later.reason == shown and copy.get("failure") == wanted,
+        f"the reason is not the derived one in every copy: {settled}, {later}, {copy}",
+    )
+    require(synthetic not in json.dumps([end, copy]) + settled.reason + later.reason, "the free text of ECS reached a record or a message")
+
+
+def settled_publisher_older_end_keeps_its_text_and_gains_no_failure() -> None:
+    """An end record of an older writer has no closed failure record: the settle reads it, shows its stored text once, writes nothing and adds no failure."""
+    rig = Rig()
+    stopped_publisher(rig, {"run": 1})
+    rig.launcher().auto_settle(RUN, "publisher")
+    key = f"{PREFIX}/{RUN}/publisher/01/end.json"
+    record = {name: value for name, value in json.loads(rig.records.objects[key]).items() if name != "failure"}
+    rig.records.objects[key] = json.dumps({**record, "reason": "the older writer's own text"}).encode()
+    before = dict(rig.records.objects)
+    settled = rig.launcher().auto_settle(RUN, "publisher")
+    require(settled.reason == "the older writer's own text", f"the older text is not shown as it is: {settled}")
+    require(rig.records.objects == before and "failure" not in rig.record(1, "end"), "the settle changed the older record or gave it a failure")
+
+
+def settled_publisher_cancel_request_records_a_cancel_with_no_failure() -> None:
+    """A durable cancel request beside a task that stopped on its own settles as ``cancelled`` with the request's reason and no failure record."""
+    rig = Rig()
+    stopped_publisher(rig, {"run": 1})
+    claim = json.loads(rig.records.objects[f"{PREFIX}/{RUN}/publisher/claim.json"])
+    rig.launcher().put("cancel", 1, claim, reason="the operator cancelled")
+    settled = rig.launcher().auto_settle(RUN, "publisher")
+    end = rig.record(1, "end")
+    require(settled.outcome == "cancelled" and settled.reason == "the operator cancelled", f"the cancel's reason is not kept: {settled}")
+    require("failure" not in end and end["reason"] == "the operator cancelled", f"a cancel carries a failure record: {end}")
+
+
 CASES: dict[str, Callable[[], None]] = {
     "publisher_runs_on_the_host_bound_to_its_request": publisher_runs_on_the_host_bound_to_its_request,
     "publisher_launch_names_each_run_kind_and_capture_root": publisher_launch_names_each_run_kind_and_capture_root,
@@ -268,4 +348,8 @@ CASES: dict[str, Callable[[], None]] = {
     "publisher_request_refusals": publisher_request_refusals,
     "publisher_request_changed_after_launch_is_refused": publisher_request_changed_after_launch_is_refused,
     "publisher_task_lists_the_kinds_and_roots_the_launch_lists": publisher_task_lists_the_kinds_and_roots_the_launch_lists,
+    "settled_publisher_failure_is_recorded_and_shown_from_the_structured_record": settled_publisher_failure_is_recorded_and_shown_from_the_structured_record,
+    "settled_publisher_no_container_cause_records_the_task_level_failure": settled_publisher_no_container_cause_records_the_task_level_failure,
+    "settled_publisher_older_end_keeps_its_text_and_gains_no_failure": settled_publisher_older_end_keeps_its_text_and_gains_no_failure,
+    "settled_publisher_cancel_request_records_a_cancel_with_no_failure": settled_publisher_cancel_request_records_a_cancel_with_no_failure,
 }

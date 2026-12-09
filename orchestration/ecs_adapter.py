@@ -155,7 +155,102 @@ FAILURE_CONTAINER_CODES = (
 FAILURE_TRAINING_TYPES = tuple(f"hai_{number}" for number in range(1, 7))
 FAILURE_TRAINING_STATUSES = ("not_converged", "not_estimable", "not_run")
 FAILURE_TRAINING_CODES = ("nothing_fitted", *(f"{kind}_{status}" for kind in FAILURE_TRAINING_TYPES for status in FAILURE_TRAINING_STATUSES))
-FAILURE_CODES = (*FAILURE_STARTUP_CODES, *FAILURE_CAPACITY_CODES, *FAILURE_ERROR_CODES, *FAILURE_CONTAINER_CODES, *FAILURE_TRAINING_CODES)
+# A refused launch of the publisher, and what its evidence check reports (the writer's, which a test keeps equal): the sorts of problem of the check, the fixed
+# reasons a unit did not complete and the lists of units that were not attempted.
+FAILURE_PUBLISHER_CODES = ("publisher_bootstrap_missing", "publisher_inputs_refused", "publisher_launch_refused", "publisher_original_run_missing")
+FAILURE_EVIDENCE_CHECKS = (
+    "versions_changed",
+    "write_not_listed",
+    "counters_differ",
+    "record_unverified",
+    "intent_problem",
+    "completion_count",
+    "skip_unproven",
+    "manual_unproven",
+)
+FAILURE_EVIDENCE_UNIT_REASONS = (
+    "api_validation",
+    "archive_members_differ",
+    "bad_zip",
+    "bls_ambiguous_results",
+    "bls_invalid_period",
+    "bls_invalid_rows",
+    "bls_missing_or_duplicate_periods",
+    "bls_missing_series",
+    "bls_quota",
+    "bls_reported_error_or_warning",
+    "bls_series_scope_mismatch",
+    "bls_unrequested_year",
+    "byte_cap_exceeded",
+    "capture_contract",
+    "capture_failed",
+    "completion_conflict_unreadable",
+    "connection_reset",
+    "content_length_mismatch",
+    "empty_response",
+    "encoded_response_requires_review",
+    "expected_hash_mismatch",
+    "file_not_found",
+    "host_slot_timeout",
+    "html_instead_of_data",
+    "http_429",
+    "http_client_error",
+    "http_error",
+    "http_other_status",
+    "http_protocol_error",
+    "http_server_error",
+    "incomplete_read",
+    "intent_forged",
+    "intent_unreadable",
+    "invalid_archive_structure",
+    "invalid_content_length",
+    "invalid_document_structure",
+    "invalid_gzip_signature",
+    "invalid_json",
+    "invalid_pdf_structure",
+    "invalid_xls_signature",
+    "json_decode",
+    "json_inspection_size_limit",
+    "keys_not_enabled",
+    "missing_key",
+    "network",
+    "not_enough_disk_space",
+    "os_error",
+    "pagination_limit_before_termination",
+    "partial_http_response",
+    "payload_differs_after_storage",
+    "permission",
+    "registry_contract",
+    "retryable_request",
+    "size_limit",
+    "source_held",
+    "spec_incomplete",
+    "storage_contract",
+    "text_decode",
+    "timeout",
+    "unexpected_signed_response_media_type",
+    "unexpected_text_payload",
+    "validation",
+)
+FAILURE_EVIDENCE_NOT_ATTEMPTED = ("keyed_not_attempted", "paused_not_attempted")
+FAILURE_EVIDENCE_CODES = (
+    *(f"evidence_{name}" for name in (*FAILURE_EVIDENCE_CHECKS, *FAILURE_EVIDENCE_UNIT_REASONS, *FAILURE_EVIDENCE_NOT_ATTEMPTED)),
+    "evidence_other",
+)
+# What this reader names a code of a line or a stored record that it does not know (the writer's, which a test keeps equal), so that a line written before the
+# reader was refreshed, or an end record that a later reader wrote, keeps the codes that are known. Only a name of the shape of a code is named, not free text.
+FAILURE_UNKNOWN_CODE = "unknown_code"
+FAILURE_CODE_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+FAILURE_CODES = (
+    *FAILURE_STARTUP_CODES,
+    *FAILURE_CAPACITY_CODES,
+    *FAILURE_ERROR_CODES,
+    *FAILURE_CONTAINER_CODES,
+    *FAILURE_TRAINING_CODES,
+    *FAILURE_PUBLISHER_CODES,
+    *FAILURE_EVIDENCE_CODES,
+    FAILURE_UNKNOWN_CODE,
+)
 FAILURE_LINE_FACTS = ("available", "engine_floor", "headroom", "memory", "sibling_reserve", "siblings", "spill_floor", "spill_free")
 FAILURE_FACTS = (*FAILURE_LINE_FACTS, "exit_code")
 # The fixed figures and the ranges of the facts (the writer's, which a test keeps equal). A refusal of the capacity module is fixed by its memory and its
@@ -201,6 +296,28 @@ FAILURE_TEMPLATES = {
     "phase_stopped": "the container was stopped by ECS (exit code {exit_code})",
     "dbt_target_not_executed": "the dbt target check was not executed because the task capacity could not be derived",
     "nothing_fitted": "no requested type was fitted",
+    "unknown_code": "a code that this reader does not know",
+    "publisher_launch_refused": "the launch of the publisher was refused",
+    "publisher_bootstrap_missing": "the capture root has no bootstrap run record",
+    "publisher_original_run_missing": "the original run of the retry has no run record",
+    "publisher_inputs_refused": "the inputs of the publisher were refused",
+    **{f"evidence_{name}": f"a unit did not complete: {name.replace('_', ' ')}" for name in FAILURE_EVIDENCE_UNIT_REASONS},
+    "evidence_versions_changed": "a stored version was removed, replaced or added that the run did not record",
+    "evidence_write_not_listed": "a write that the run recorded is not in the storage listing",
+    "evidence_counters_differ": "the counters of the run record differ from its writes, or from the intents in the storage listing",
+    "evidence_record_unverified": "a stored completion record does not verify",
+    "evidence_intent_problem": "an intent does not read or is missing, or the newest record of a claimed reversion is not the reversion record of this run",
+    "evidence_completion_count": "a completed unit does not have exactly one completion record",
+    "evidence_skip_unproven": (
+        "the skip counters differ from the skipped units, a unit skipped as complete has no completion record, "
+        "or a unit skipped as recently stale has no stale record from the retry interval"
+    ),
+    "evidence_manual_unproven": (
+        "a manual unit has no seed file and no verified earlier capture, or a manual unit that the run lists as stale or missing has no stale record"
+    ),
+    "evidence_keyed_not_attempted": "a unit was not attempted because the task holds no keys for its source",
+    "evidence_paused_not_attempted": "a unit was not attempted because its source is paused",
+    "evidence_other": "a unit did not complete, or the check found a problem, of a kind that has no code",
     **{
         f"{kind}_{status}": f"{kind.upper()} {'was not run' if status == 'not_run' else 'is ' + status.replace('_', ' ')}"
         for kind in FAILURE_TRAINING_TYPES
@@ -359,24 +476,29 @@ def facts_fit(codes: Sequence[str], facts: Mapping[str, object], *, stored: bool
 
 def closed_failure(record: object, *, stored: bool) -> dict[str, Any] | None:
     """The record when it fits the closed form exactly, else None. A line of a job has the keys v, phase, codes and facts. A stored record adds the container
-    (a name of the phase list) and its source. Every value is a number or a name of a fixed list, so no text can pass."""
+    (a name of the phase list) and its source. Every value is a number or a name of a fixed list, so no text can pass: a code that is not on the list, but has
+    the shape of one, is kept as ``unknown_code`` (once, at the place of the first), and its name is dropped."""
     keys = {"v", "phase", "codes", "facts", "container", "source"} if stored else {"v", "phase", "codes", "facts"}
     if not isinstance(record, dict) or set(record) != keys or type(record["v"]) is not int or record["v"] != FAILURE_VERSION:
         return None
     codes, facts = record["codes"], record["facts"]
-    valid = (
-        record["phase"] in FAILURE_PHASES
-        and isinstance(codes, list)
+    named = (
+        isinstance(codes, list)
         and 1 <= len(codes) <= FAILURE_MAX_CODES
         and len(set(map(str, codes))) == len(codes)
-        and all(isinstance(code, str) and code in FAILURE_CODES for code in codes)
+        and all(isinstance(code, str) and (code in FAILURE_CODES or FAILURE_CODE_SHAPE.fullmatch(code) is not None) for code in codes)
+    )
+    known = list(dict.fromkeys(code if code in FAILURE_CODES else FAILURE_UNKNOWN_CODE for code in codes)) if named else []
+    valid = (
+        record["phase"] in FAILURE_PHASES
+        and named
         and isinstance(facts, dict)
-        and facts_fit(codes, facts, stored=stored)
+        and facts_fit(known, facts, stored=stored)
         and (not stored or (record["container"] in FAILURE_PHASES and record["source"] in FAILURE_SOURCES))
     )
     if not valid or not isinstance(record["phase"], str):
         return None
-    return {key: (list(record[key]) if key == "codes" else dict(record[key]) if key == "facts" else record[key]) for key in sorted(keys)}
+    return {key: (known if key == "codes" else dict(record[key]) if key == "facts" else record[key]) for key in sorted(keys)}
 
 
 def reject_constant(_name: str) -> None:
@@ -384,7 +506,8 @@ def reject_constant(_name: str) -> None:
 
 
 def parse_failure_line(line: str) -> dict[str, Any] | None:
-    """The closed record that one log line holds, or None for any other line (free text, a record with another key, an unlisted name, a text value)."""
+    """The closed record that one log line holds, or None for any other line (free text, a record with another key, a name that has not the shape of a code, a
+    text value). A name of the shape of a code that is not listed is kept as ``unknown_code``."""
     if not line.startswith(FAILURE_MARKER) or len(line) > FAILURE_MAX_LINE:
         return None
     try:
@@ -429,12 +552,17 @@ def render_failure(record: Mapping[str, Any]) -> str:
     return f"phase {record['phase']} failed in container {record['container']}: {shown}"
 
 
-def failure_message(end: Mapping[str, Any] | None) -> str:
-    """The message of the closed failure record of an end record, from the fixed templates (validated again), or an empty string when it holds none. Every
-    consumer of an end record shows this and never the record itself."""
-    if end is None or "failure" not in end:
+def end_reason(end: Mapping[str, Any] | None) -> str:
+    """The reason of an end record, and the only text of it that is shown (the Airflow error, a log, a summary) or copied (a cancel, a retry, a settle). An end
+    record keeps its failure as a closed failure record and also as free text, and a text of an older or a later writer may differ from the record that this
+    reader checks. A record that holds a closed failure record therefore has its reason derived from that record (validated again, so a code that this reader
+    does not list reads as ``unknown_code``) and never from its free text. Only a record with no closed failure record (a cancel, a timeout, a close without a
+    task, a record of an older writer) gives its stored ``reason``. None has an empty reason."""
+    if end is None:
         return ""
-    return render_failure(stored_failure(end["failure"]))
+    if "failure" in end:
+        return render_failure(stored_failure(end["failure"]))
+    return str(end["reason"])
 
 
 def classify(error: Exception) -> Exception:

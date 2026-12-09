@@ -697,7 +697,87 @@ def test_the_evidence_failure_names_the_check_phase_and_code_not_unknown(
     lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith(phase_failure.MARKER)]
     check(len(lines) == 1, f"one failure line: {lines}")
     found = json.loads(lines[0].removeprefix(phase_failure.MARKER))
-    check(found["phase"] == "check" and found["codes"] == ["check_error"], f"the check phase and its code: {found}")
+    check(
+        found["phase"] == "check" and found["codes"] == ["check_error", "evidence_other"],
+        f"the check phase, its code and the one for a problem of no sort: {found}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("which", "codes"),
+    [
+        (1, ["check_error", "evidence_html_instead_of_data"]),
+        (0, ["check_error", "evidence_html_instead_of_data", "evidence_paused_not_attempted"]),
+    ],
+    ids=["a_unit_fails", "a_unit_fails_and_pauses_the_next"],
+)
+def test_a_failed_unit_names_its_reason_in_the_failure_record(
+    host: Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], which: int, codes: list[str]
+) -> None:
+    """The publisher's own log said only 'check error' for a unit that ended with a page instead of data. The record now names the unit's reason, with no
+    unit key, snapshot ID or number of the run. ``tests/test_launch_failure_summary`` renders such a record as the Airflow task error."""
+    from scripts import phase_failure, resource_peaks
+
+    host.world.bodies[str(host.world.units[which]["url"])] = HTML
+    monkeypatch.setattr("sys.argv", ["publisher_run.py"])
+    with pytest.raises(publisher_run.PublisherError, match="evidence check found"):
+        resource_peaks.recorded(lambda: host.run(monkeypatch), scratch=(tmp_path / "peaks",), interval=0.02)
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith(phase_failure.MARKER)]
+    check(len(lines) == 1, f"one failure line: {lines}")
+    found = json.loads(lines[0].removeprefix(phase_failure.MARKER))
+    check(found == {"v": 1, "phase": "check", "codes": codes, "facts": {}}, f"the closed record names the reason: {found}")
+    check(not any(str(unit["snapshot_id"]) in lines[0] or str(unit["url"]) in lines[0] for unit in host.world.units), "no unit of the run is in the line")
+
+
+def test_a_failure_record_of_the_evidence_check_keeps_no_text_of_a_problem(host: Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from scripts import phase_failure
+
+    text = "unit " + "d" * 64 + " did not complete: " + "pass" + "word=" + "hunter2"
+    monkeypatch.setattr(capture_mode, "check_run", lambda *_arguments: [capture_mode.Problem(text, "pass" + "word=" + "hunter2")])
+    with pytest.raises(publisher_run.PublisherError) as caught:
+        host.run(monkeypatch)
+    found = phase_failure.record_for("check", caught.value)
+    check(found["codes"] == ["check_error", "evidence_other"] and "hunter2" not in json.dumps(found) and "d" * 64 not in json.dumps(found), f"{found}")
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"PUBLISHER_RUN_KIND": "weekly"}, "publisher_launch_refused"),
+        ({"PUBLISHER_INPUTS_SHA256": "a" * 64}, "publisher_launch_refused"),
+        ({"PUBLISHER_RUN_KIND": "monthly"}, "publisher_bootstrap_missing"),
+        ({"HAI_CAPTURE_ROOT": "lakehouse/"}, "publisher_launch_refused"),
+        (retry_changes(2) | {"PUBLISHER_RETRY_DAY": "4"}, "publisher_launch_refused"),
+        (retry_changes(2), "publisher_bootstrap_missing"),
+    ],
+    ids=["run_kind", "retired_variable", "monthly_without_bootstrap", "capture_root", "retry_day", "retry_without_bootstrap"],
+)
+def test_a_refused_launch_of_the_job_names_its_reason_in_the_failure_record(
+    host: Host, monkeypatch: pytest.MonkeyPatch, changes: dict[str, str], code: str
+) -> None:
+    from scripts import phase_failure
+
+    with pytest.raises(publisher_run.PublisherError) as caught:
+        host.run(monkeypatch, **changes)
+    check(phase_failure.record_for("run", caught.value)["codes"] == [code], f"{phase_failure.record_for('run', caught.value)}")
+
+
+def test_a_retry_whose_original_run_has_no_record_names_that_in_the_failure_record(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import phase_failure
+
+    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
+    with pytest.raises(publisher_run.PublisherError) as caught:
+        host.run(monkeypatch, **retry_changes(2))
+    check(phase_failure.record_for("run", caught.value)["codes"] == ["publisher_original_run_missing"], f"{phase_failure.record_for('run', caught.value)}")
+
+
+def test_inputs_the_job_refuses_name_that_in_the_failure_record(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import phase_failure
+
+    host.write_manifest(kind="another_kind")
+    with pytest.raises(publisher_run.PublisherError) as caught:
+        host.run(monkeypatch)
+    check(phase_failure.record_for("run", caught.value)["codes"] == ["publisher_inputs_refused"], f"{phase_failure.record_for('run', caught.value)}")
 
 
 def test_a_run_with_a_failed_unit_ends_the_job_with_a_failure_through_the_evidence_check_and_keeps_its_record(
