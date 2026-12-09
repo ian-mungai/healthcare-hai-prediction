@@ -166,6 +166,13 @@ CONTAINER_SETTING = "SAMPLE_CONTAINER" + "_SETTING"
 TOOL_SETTING = "SAMPLE_TOOL" + "_SETTING"
 ENV_LIST = "config/quality/env_names.json"
 # The settings a person puts in .env, in the order of .env.example. The env-example cases start from a repository that holds only these.
+RENDERED_PROJECT = PROJECT_NAME.replace("-", "_")
+FIXTURE_BUCKET = "acme" + "-fixture-store"
+# A .env the project renderer accepts whole: the only kind whose <project>_<environment> profile the privacy scan treats as public.
+VALID_ENV_FILE = (
+    f"AWS_REGION=us-west-2\nAWS_PROFILE={RENDERED_PROJECT}_dev\nAWS_ACCOUNT_ID=111111111111\nPROJECT_NAME={RENDERED_PROJECT}\n"
+    f"S3_BUCKET={FIXTURE_BUCKET}\nENVIRONMENT=dev\n"
+)
 ENV_FILE_NAMES = ["AWS_REGION", "AWS_PROFILE", "AWS_ACCOUNT_ID", "PROJECT_NAME", "S3_BUCKET", "ENVIRONMENT", "ALERT_EMAIL"]
 CONTAINER_SETTER = "infra/jobs/sample.tf"
 ECS_JOBS = "config/orchestration/ecs_broker_jobs.json"
@@ -4110,6 +4117,89 @@ CASES = [
         {".env": f"PROJECT_NAME={PROJECT_NAME}\nAWS_PROFILE={PROJECT_NAME}\n", "scripts/deploy.sh": f"aws s3 ls --profile {PROJECT_NAME}\n"},
     ),
     Case(
+        "profile named after the project and its environment",
+        "privacy-scan",
+        True,
+        {".env": VALID_ENV_FILE, "infra/tests/defaults.tftest.hcl": f'aws_profile = "{RENDERED_PROJECT}_dev"\n'},
+    ),
+    Case(
+        "profile named after the project with a commented and exported environment",
+        "privacy-scan",
+        True,
+        {
+            ".env": VALID_ENV_FILE.replace("ENVIRONMENT=dev\n", 'export ENVIRONMENT="dev"  # the deployment environment\n'),
+            "infra/tests/defaults.tftest.hcl": f'aws_profile = "{RENDERED_PROJECT}_dev"\n',
+        },
+    ),
+    Case(
+        "exported profile named after the project and its environment",
+        "privacy-scan",
+        True,
+        {
+            ".env": VALID_ENV_FILE.replace(f"AWS_PROFILE={RENDERED_PROJECT}_dev", f"export AWS_PROFILE={RENDERED_PROJECT}_dev"),
+            "infra/tests/defaults.tftest.hcl": f'aws_profile = "{RENDERED_PROJECT}_dev"\n',
+        },
+    ),
+    Case(
+        "quoted profile key named after the project and its environment",
+        "privacy-scan",
+        True,
+        {
+            ".env": VALID_ENV_FILE.replace(f"AWS_PROFILE={RENDERED_PROJECT}_dev", f"'AWS_PROFILE'={RENDERED_PROJECT}_dev"),
+            "infra/tests/defaults.tftest.hcl": f'aws_profile = "{RENDERED_PROJECT}_dev"\n',
+        },
+    ),
+    Case(
+        "profile named after the project with an inline comment",
+        "privacy-scan",
+        True,
+        {
+            ".env": VALID_ENV_FILE.replace(f"AWS_PROFILE={RENDERED_PROJECT}_dev", f"AWS_PROFILE={RENDERED_PROJECT}_dev  # project profile"),
+            "infra/tests/defaults.tftest.hcl": f'aws_profile = "{RENDERED_PROJECT}_dev"\n',
+        },
+    ),
+    Case(
+        "profile named after the project and another environment",
+        "privacy-scan",
+        False,
+        {
+            ".env": VALID_ENV_FILE.replace(f"AWS_PROFILE={RENDERED_PROJECT}_dev", f"AWS_PROFILE={RENDERED_PROJECT}_prod"),
+            "scripts/deploy.sh": f"aws s3 ls --profile {RENDERED_PROJECT}_prod\n",
+        },
+    ),
+    Case(
+        "profile named after a project prefix and its environment",
+        "privacy-scan",
+        False,
+        {".env": VALID_ENV_FILE.replace(f"AWS_PROFILE={RENDERED_PROJECT}_dev", "AWS_PROFILE=acme_dev"), "scripts/deploy.sh": "aws s3 ls --profile acme_dev\n"},
+    ),
+    Case(
+        "profile after a later environment line changes the environment",
+        "privacy-scan",
+        False,
+        {".env": VALID_ENV_FILE + "export ENVIRONMENT=prod\n", "scripts/deploy.sh": f"aws s3 ls --profile {RENDERED_PROJECT}_dev\n"},
+    ),
+    Case(
+        "profile with an empty project name",
+        "privacy-scan",
+        False,
+        {
+            ".env": VALID_ENV_FILE.replace(f"PROJECT_NAME={RENDERED_PROJECT}", "PROJECT_NAME=").replace(
+                f"AWS_PROFILE={RENDERED_PROJECT}_dev", "AWS_PROFILE=_dev"
+            ),
+            "scripts/deploy.sh": "aws s3 ls --profile _dev\n",
+        },
+    ),
+    Case(
+        "bucket named after the project and its environment",
+        "privacy-scan",
+        False,
+        {
+            ".env": VALID_ENV_FILE.replace(f"S3_BUCKET={FIXTURE_BUCKET}", f"S3_BUCKET={PROJECT_NAME}-dev"),
+            "scripts/deploy.sh": f"aws s3 ls s3://{PROJECT_NAME}-dev\n",
+        },
+    ),
+    Case(
         "bucket named after the project",
         "privacy-scan",
         False,
@@ -4410,6 +4500,11 @@ BLOCK_REASONS = {
     "alert email declared in .env on a reserved domain": "scripts/notify.sh:1: value declared in .env",
     "profile label in another file": "scripts/deploy.sh:1: value declared in .env",
     "bucket named after the project": "scripts/deploy.sh:1: value declared in .env",
+    "profile named after the project and another environment": "scripts/deploy.sh:1: value declared in .env",
+    "profile named after a project prefix and its environment": "scripts/deploy.sh:1: value declared in .env",
+    "profile after a later environment line changes the environment": "scripts/deploy.sh:1: value declared in .env",
+    "profile with an empty project name": "scripts/deploy.sh:1: value declared in .env",
+    "bucket named after the project and its environment": "scripts/deploy.sh:1: value declared in .env",
     "allowlist is by type": "notes.md:1: phone number",
     "allowlist is by path": "docs/notes.md:1: email address",
     "allowlist entry without reason": ".privacy_allowlist:{line}: allowlist entry without a reason",

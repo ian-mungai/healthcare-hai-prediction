@@ -2408,12 +2408,35 @@ def project_name_prefixes(lines: list[str]) -> set[str]:
     return {"-".join(segments[:count]) for count in range(1, len(segments) + 1)}
 
 
+def profile_line(line: str, profile: str) -> bool:
+    """Whether ``line`` assigns exactly the validated project profile to AWS_PROFILE, read by the same dotenv parser the renderer uses."""
+    from dotenv import dotenv_values
+
+    return bool(profile) and dict(dotenv_values(stream=io.StringIO(line), interpolate=False)) == {"AWS_PROFILE": profile}
+
+
+def project_profile(path: Path) -> str:
+    """The project profile <project>_<environment> when the renderer accepts the whole .env, else an empty string.
+
+    The Terraform stacks require that profile name, and it is built only from the public project name and dev or prod, so it is a public name.
+    The renderer's own literal dotenv reading and validation decide it; an .env it refuses exempts nothing.
+    """
+    from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
+
+    try:
+        storage, _ = load_configuration(path)
+    except (ConfigurationError, OSError, ValueError):
+        return ""
+    return storage.get("aws_profile", "")
+
+
 def env_values() -> list[str]:
     """Values of identifying keys in the project's .env (profile, bucket, account, host), never printed."""
     if not Path(".env").is_file():
         return []
     lines = Path(".env").read_text().splitlines()
     public = project_name_prefixes(lines)
+    profile = project_profile(Path(".env"))
     values = []
     for line in lines:
         key, _, value = line.partition("=")
@@ -2421,6 +2444,8 @@ def env_values() -> list[str]:
         named = value.lower().replace("_", "-")
         if ENV_VALUE_KEYS.search(key.strip().upper()) and len(value) >= 4 and not line.lstrip().startswith("#") and named not in public:
             if "ACCOUNT" in key.strip().upper() and value == SYNTHETIC_ACCOUNT_ID:
+                continue
+            if profile_line(line, profile):
                 continue
             values.append(value)
     return values
