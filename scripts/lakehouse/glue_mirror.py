@@ -30,6 +30,7 @@ needs Glue write access (the administrator profile; the project user has none) a
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -241,7 +242,7 @@ class S3Source:
         if table not in self.listed:
             prefix = f"{self.folder(table)}/metadata/"
             found: list[tuple[int, str]] = []
-            for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+            for page in at("S3", lambda: list(self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix))):
                 for item in page.get("Contents", []):
                     name = item["Key"][len(prefix) :]
                     if not name.endswith(".metadata.json"):
@@ -259,8 +260,9 @@ class S3Source:
 
     def document(self, key: str) -> dict[str, Any]:
         if key not in self.documents:
+            raw = object_body(self.s3, self.bucket, key)
             try:
-                document = json.loads(self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read())
+                document = json.loads(raw)
             except ValueError as error:
                 raise MirrorError(f"{key.rsplit('/', 1)[-1]} is not JSON") from error
             if not isinstance(document, dict):
@@ -382,20 +384,47 @@ def glue_error_code(error: Exception) -> str | None:
     return str(code) if code else None
 
 
-def explain(error: Exception) -> str:
-    """The cause of a failure in one line: the service error code, or else the error's type and message. It never raises, whatever the error carries."""
-    code = glue_error_code(error)
-    if code:
-        return f"{code} from Glue"
+SERVICE_TAG = "hai_service"
+
+
+def at(service: str, work: Callable[..., Any], *arguments: Any, **keywords: Any) -> Any:
+    """Run one service interaction and tag any error it raises with the ``service`` that was called (``S3`` or ``Glue``), unless a deeper call tagged it first.
+    ``work`` holds the whole interaction, every page it iterates and every body it reads. ``explain`` reads the tag, so a failure is named after the call that
+    was made, never after the code it carries."""
     try:
-        return f"{type(error).__name__}: {error}"
+        return work(*arguments, **keywords)
+    except Exception as error:
+        if getattr(error, SERVICE_TAG, None) is None:
+            with contextlib.suppress(AttributeError, TypeError):
+                setattr(error, SERVICE_TAG, service)
+        raise
+
+
+def object_body(s3: Any, bucket: str, key: str) -> bytes:
+    """The whole body of one S3 object. The request and the body read are one S3 interaction, so a failure of either is tagged S3."""
+    return bytes(at("S3", lambda: s3.get_object(Bucket=bucket, Key=key)["Body"].read()))
+
+
+def explain(error: Exception, service: str = "Glue") -> str:
+    """The cause of a failure in one line: the service error code with the service that answered it (the one ``at`` tagged, else ``service``), or else the
+    error's type and message. An AWS SDK error without a code (a broken stream, a timeout, no connection) also names the tagged service. It never raises,
+    whatever the error carries."""
+    from botocore.exceptions import BotoCoreError
+
+    code = glue_error_code(error)
+    called = getattr(error, SERVICE_TAG, None)
+    if code:
+        return f"{code} from {called or service}"
+    kind = f"{type(error).__name__} from {called}" if called and isinstance(error, BotoCoreError) else type(error).__name__
+    try:
+        return f"{kind}: {error}"
     except Exception:
-        return type(error).__name__
+        return kind
 
 
 def current(glue: Any, database: str, table: str) -> dict[str, Any] | None:
     try:
-        table_document: dict[str, Any] = glue.get_table(DatabaseName=database, Name=table)["Table"]
+        table_document: dict[str, Any] = at("Glue", glue.get_table, DatabaseName=database, Name=table)["Table"]
         return table_document
     except Exception as error:
         if glue_error_code(error) == "EntityNotFoundException":
@@ -462,14 +491,21 @@ def register(
     }
     if existing is None:
         try:
-            budget.run(f"creating the registration of {table}", glue.create_table, write=True, DatabaseName=spec.database, TableInput=document)
+            budget.run(f"creating the registration of {table}", at, "Glue", glue.create_table, write=True, DatabaseName=spec.database, TableInput=document)
         except Exception as error:
             if glue_error_code(error) == "EntityNotFoundException":
                 raise MirrorError(f"database {spec.database} does not exist: apply the Athena mirror stack first") from error
             raise
         return "created"
     budget.run(
-        f"updating the registration of {table}", glue.update_table, write=True, DatabaseName=spec.database, TableInput=document, VersionId=existing["VersionId"]
+        f"updating the registration of {table}",
+        at,
+        "Glue",
+        glue.update_table,
+        write=True,
+        DatabaseName=spec.database,
+        TableInput=document,
+        VersionId=existing["VersionId"],
     )
     return "updated"
 
@@ -625,13 +661,14 @@ def omission_decision(
     storage: Any,
     table_map: Mapping[str, Any],
     budget: Budget | None = None,
+    roots: tuple[str, ...] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """The one rule for leaving a bronze table out of a registration, shared by ``register`` and the bronze load's hook: ``(left out, kept with its reason)``.
 
     A table may be left out only when no silver model reads it, it has no metadata file in S3, no Glue entry (only a real table-not-found answer counts) and no
-    source object or observation history in its own source collection (``bronze_source_history.source_evidence``, delete-marked manifests included). A table
-    that fails any condition is kept (required). An S3 listing, a Glue call or a history read that fails raises ``MirrorError``: nothing is guessed. With a
-    ``budget`` every read runs under its absolute deadline.
+    source object or observation history in its own source collection under ``roots`` (``bronze_source_history.source_evidence``, delete-marked manifests
+    included; None takes the loader's own roots). A table that fails any condition is kept (required). An S3 listing, a Glue call or a history read that fails
+    raises ``MirrorError``: nothing is guessed. With a ``budget`` every read runs under its absolute deadline.
     """
     from scripts.lakehouse import bronze_source_history
 
@@ -654,18 +691,18 @@ def omission_decision(
     def in_sources() -> None:
         left = [name for name in rest if name not in kept]
         if left:
-            for name in sorted(bronze_source_history.source_evidence(storage, bucket, dict(table_map), left)):
+            for name in sorted(bronze_source_history.source_evidence(storage, bucket, dict(table_map), left, roots)):
                 kept[name] = bronze_source_history.HISTORY_REASON
 
-    for label, step, text in (
-        ("listing the table metadata in S3", in_s3, "the bronze table metadata in S3 cannot be listed"),
-        ("reading the Glue registrations", in_glue, "Glue could not say whether a bronze table exists"),
-        ("listing the source collections", in_sources, "the source collection of a bronze table cannot be listed"),
+    for label, step, text, service in (
+        ("listing the table metadata in S3", in_s3, "the bronze table metadata in S3 cannot be listed", "S3"),
+        ("reading the Glue registrations", in_glue, "Glue could not say whether a bronze table exists", "Glue"),
+        ("listing the source collections", in_sources, "the source collection of a bronze table cannot be listed", "S3"),
     ):
         try:
             run(label, step)
         except Exception as error:
-            raise MirrorError(f"{text}: {explain(error)}") from error
+            raise MirrorError(f"{text}: {explain(error, service)}") from error
     return [name for name in candidates if name not in kept], kept
 
 
@@ -691,11 +728,12 @@ def layer_tables(layer: str) -> list[str]:
 def has_metadata(s3: Any, bucket: str, table: str) -> bool:
     """Whether the bronze table has any metadata file in S3: a table with one exists in the catalog, whatever a bronze run record says."""
     prefix = f"lakehouse/bronze/{table}/metadata/"
-    return any(
-        item["Key"].endswith(".metadata.json")
-        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
-        for item in page.get("Contents", [])
-    )
+
+    def any_file() -> bool:
+        pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+        return any(item["Key"].endswith(".metadata.json") for page in pages for item in page.get("Contents", []))
+
+    return bool(at("S3", any_file))
 
 
 def bronze_table_map() -> dict[str, Any]:
@@ -703,6 +741,14 @@ def bronze_table_map() -> dict[str, Any]:
     from scripts.lakehouse import bronze
 
     return bronze.load_table_map(BRONZE_TABLES)
+
+
+def left_out_line(layer: str, table: str, roots: Sequence[str]) -> str:
+    """The by-hand register's report line for a table it leaves out, with the read roots its source history was checked under."""
+    return (
+        f"{layer}.{table}: left out: a bronze run record skipped it and no run loaded it "
+        f"(no source object yet; no source history under the read roots: {list(roots)})\n"
+    )
 
 
 def bronze_register_tables(s3: Any, bucket: str, glue: Any, database: str, sources: Any = None) -> tuple[list[str], list[str], dict[str, str]]:
@@ -713,7 +759,7 @@ def bronze_register_tables(s3: Any, bucket: str, glue: Any, database: str, sourc
     stays required and flows to normal metadata resolution, which fails clearly when its metadata is missing. A run record, a Glue call or a listing that
     fails raises ``MirrorError``: nothing is guessed.
     """
-    from scripts.lakehouse import bronze, bronze_unsourced
+    from scripts.lakehouse import bronze, bronze_source_history, bronze_unsourced
 
     listed = layer_tables("bronze")
     try:
@@ -721,12 +767,20 @@ def bronze_register_tables(s3: Any, bucket: str, glue: Any, database: str, sourc
         candidates = sorted(set(unsourced) & set(listed))
         readers = silver_bronze_sources()
     except Exception as error:
-        raise MirrorError(f"the bronze run records cannot be read as evidence: {explain(error)}") from error
+        raise MirrorError(f"the bronze run records cannot be read as evidence: {explain(error, 'S3')}") from error
     if not candidates:
         return listed, [], {}
     storage = sources if sources is not None else bronze.S3Storage.from_client(s3)
     left_out, kept = omission_decision(
-        candidates, s3=s3, bucket=bucket, glue=glue, database=database, readers=readers, storage=storage, table_map=bronze_table_map()
+        candidates,
+        s3=s3,
+        bucket=bucket,
+        glue=glue,
+        database=database,
+        readers=readers,
+        storage=storage,
+        table_map=bronze_table_map(),
+        roots=bronze_source_history.READ_ROOTS,
     )
     return [name for name in listed if name not in left_out], left_out, kept
 
@@ -763,6 +817,8 @@ def register_main(
     for layer in layers:
         wanted = tables
         if wanted is None and layer == "bronze":
+            from scripts.lakehouse import bronze_source_history
+
             try:
                 wanted, left_out, kept = bronze_register_tables(s3, bucket, glue, config.layers["bronze"].database, sources)
             except MirrorError as error:
@@ -770,7 +826,7 @@ def register_main(
                 failed = True
                 continue
             for table in left_out:
-                sys.stdout.write(f"{layer}.{table}: left out: a bronze run record skipped it and no run loaded it (no source object yet)\n")
+                sys.stdout.write(left_out_line(layer, table, bronze_source_history.READ_ROOTS))
             for table, why in kept.items():
                 sys.stdout.write(f"{layer}.{table}: required: a bronze run record skips it but {why}\n")
         report = register_from_s3(config, layer, wanted if wanted is not None else layer_tables(layer), s3, bucket, glue, dry_run=args.dry_run)

@@ -200,6 +200,15 @@ run "bronze_rendered_storage_scope" {
     error_message = "The rendered source list must match every mapped collection with its trailing wildcard."
   }
 
+  # The load's Glue hook lists only the roots its task holds (HAI_READ_RAW_ROOT is set with the raw switch), so with the switch off no raw/ prefix may be listed.
+  assert {
+    condition = (
+      alltrue([for pattern in jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"] : !startswith(pattern, "raw/")]) &&
+      contains(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"], "california_hcai/hospital_utilization/*")
+    )
+    error_message = "With the raw root switch off, the list grant holds the mapped collections at the bucket root and nothing under raw/."
+  }
+
   assert {
     condition = (
       toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[0].Resource) == toset([

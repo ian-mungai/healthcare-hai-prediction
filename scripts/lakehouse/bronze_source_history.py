@@ -2,9 +2,10 @@
 
 A step that leaves a declared bronze table out (the Glue mirror ``register``, the AWS catalog registration and the load's own mirror hook) never rests
 on a run record alone: it lists the table's source collection with its own credentials and leaves the table out only when ``source_evidence`` finds no
-source object and no observation history. This module holds that evidence and nothing that reads run records, so the Spark image can import it:
-``bronze_unsourced`` reads run records through ``orchestration.raw_lineage``, whose import chain the image does not install, and re-exports these
-names."""
+source object and no observation history under the read roots that the step passes: ``register`` and the catalog registration pass both (``READ_ROOTS``),
+the load's hook passes the roots the load reads (``evidence_roots``). This module holds that evidence and nothing that reads run records, so the Spark image
+can import it: ``bronze_unsourced`` reads run records through ``orchestration.raw_lineage``, whose import chain the image does not install, and re-exports
+these names."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from collections.abc import Collection
 from typing import Any
 
 from scripts.lakehouse import bronze
+from scripts.lakehouse.glue_mirror import at
 
 HISTORY_REASON = "the source collection holds a source object or observation history"
 
@@ -21,7 +23,7 @@ class UnsourcedError(ValueError):
     """A bronze run record cannot be read as evidence, so no table may be left out on its word."""
 
 
-READ_ROOTS = ("", "raw/")
+READ_ROOTS = ("", "raw/")  # every root the evidence may list; a role lists only those it holds the list grant for (``evidence_roots``)
 MANIFEST = "/manifest.json"
 
 
@@ -39,7 +41,7 @@ class HistoryStorage:
 
     def history(self, bucket: str, prefix: str) -> list[tuple[str, str, bool]]:
         if (bucket, prefix) not in self.listings:
-            self.listings[(bucket, prefix)] = list(self.inner.list_history(bucket, prefix))
+            self.listings[(bucket, prefix)] = at("S3", lambda: list(self.inner.list_history(bucket, prefix)))
         return self.listings[(bucket, prefix)]
 
     def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
@@ -53,7 +55,7 @@ class HistoryStorage:
         return sorted(newest.items())
 
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
-        return bytes(self.inner.get(bucket, key, version_id))
+        return bytes(at("S3", self.inner.get, bucket, key, version_id))
 
     def download(self, bucket: str, key: str, version_id: str, path: Any) -> None:
         self.inner.download(bucket, key, version_id, path)
@@ -67,22 +69,33 @@ def payload_matches(table: dict[str, Any], key: str) -> bool:
     return re.search(table["member_pattern"], key.rsplit("/", 1)[-1]) is not None
 
 
-def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: Collection[str]) -> frozenset[str]:
+def evidence_roots() -> tuple[str, ...]:
+    """The roots the evidence of a role that runs the loader lists: those the loader itself reads (``bronze.read_roots``). The ``raw/`` root joins them only
+    with ``HAI_READ_RAW_ROOT=true``, which the task definition sets together with the ``raw/`` list grant (``source_raw_root_enabled``), so a role never lists
+    a root it has no grant for."""
+    return tuple(root for root in READ_ROOTS if root in bronze.read_roots())
+
+
+def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: Collection[str], roots: tuple[str, ...] | None = None) -> frozenset[str]:
     """The tables, of ``tables``, that have a source object or observation history in the table map's own collection.
 
     The reader must list the bucket's version history (``list_history``, as ``bronze.S3Storage`` does): the omission may rest on nothing but versions, so a
     reader that lists current objects only cannot prove absence and raises. Two reads of the history count as evidence:
 
-    - the loader's own discovery (collection, manifests, member pattern or dataset IDs, retirement) over both read roots and over every readable manifest
+    - the loader's own discovery (collection, manifests, member pattern or dataset IDs, retirement) over each of ``roots`` and over every readable manifest
       version, so a loadable object, a rejected capture, a retired object, every matching superseded copy and a manifest whose current version is a delete
       marker all count (superseded copies whether or not an earlier generation published them: ``count_superseded``);
     - every stored key of the collection, any version and any delete marker, that the table's own selector matches, so a payload with a delete marker and a
       payload that never had a manifest count too.
 
-    Only a collection with no version of any matching manifest or object supports absence. ``config`` must be a table map as ``bronze.load_table_map`` returns
-    it (it adds the roles and encodings that discovery reads): a map without the named table or its defaults raises ``UnsourcedError``, so a malformed map
-    cannot pass as a refusal. A listing or read that fails raises: nothing is guessed.
+    Only a collection with no version of any matching manifest or object under ``roots`` supports absence, and only under those roots. ``config`` must be a
+    table map as ``bronze.load_table_map`` returns it (it adds the roles and encodings that discovery reads): a map without the named table or its defaults
+    raises ``UnsourcedError``, so a malformed map cannot pass as a refusal. A listing or read that fails raises: nothing is guessed.
+
+    ``roots`` are the read roots to list: by default those of the loader (``evidence_roots``, so the load's own hook asks no listing its role was not granted);
+    the by-hand routes run with the owner's credentials and pass ``READ_ROOTS``, both.
     """
+    roots = evidence_roots() if roots is None else roots
     names = list(tables)
     if not names:
         return frozenset()
@@ -102,12 +115,12 @@ def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: C
     if not callable(getattr(storage, "list_history", None)):
         raise TypeError("the source reader does not list version history, so absence cannot be proved")
     reader = HistoryStorage(storage)
-    found, excluded = bronze.discover(reader, bucket, config, names, bronze.RetiredObjects(), roots=READ_ROOTS, count_superseded=True)
+    found, excluded = bronze.discover(reader, bucket, config, names, bronze.RetiredObjects(), roots=roots, count_superseded=True)
     evidence = {item["table"] for item in found} | {entry["copy"]["table"] for entry in excluded if "copy" in entry}
     for name in names:
         if name in evidence:
             continue
-        for root in READ_ROOTS:
+        for root in roots:
             if any(
                 MANIFEST not in key and payload_matches(by_name[name], key) for key, _, _ in reader.history(bucket, f"{root}{by_name[name]['collection']}/")
             ):

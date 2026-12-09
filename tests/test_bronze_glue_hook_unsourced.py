@@ -101,7 +101,9 @@ def test_the_hook_registers_exactly_the_tables_the_by_hand_register_would_and_le
 
 
 @pytest.mark.parametrize("root", ["", "raw/"])
-def test_a_delete_marked_manifest_still_counts_as_history_for_the_hook_as_for_the_by_hand_register(root: str) -> None:
+def test_a_delete_marked_manifest_still_counts_as_history_for_the_hook_as_for_the_by_hand_register(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if root:
+        monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")  # the hook lists raw/ only on a task that holds the raw read
     history = history_reader(root, deleted=True)
     glue = stand_in.FakeGlue()
     report = run_hook(glue, history, [TABLE])

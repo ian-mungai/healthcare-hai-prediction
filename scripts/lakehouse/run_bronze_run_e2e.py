@@ -34,7 +34,17 @@ from botocore.exceptions import ClientError, ReadTimeoutError
 
 from orchestration import raw_lineage
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN
-from scripts.lakehouse import bronze, bronze_metadata, bronze_mirror, bronze_mirror_signoff, bronze_pin, bronze_run, glue_mirror, layer_acceptance
+from scripts.lakehouse import (
+    bronze,
+    bronze_metadata,
+    bronze_mirror,
+    bronze_mirror_signoff,
+    bronze_pin,
+    bronze_run,
+    bronze_source_history,
+    glue_mirror,
+    layer_acceptance,
+)
 from scripts.lakehouse import run_glue_mirror_e2e as glue_stand_in
 from scripts.quality import lock_env
 
@@ -841,7 +851,10 @@ def case_the_stage_phase_writes_the_inputs_the_chain_then_runs_on(case: Case) ->
     registered = {name: text for name, text in mirror["tables"].items() if text == "created"}
     wanted = sorted([*tables, *(f"bronze_dictionary.{name}" for name in tables)])
     require(mirror["status"] == "ok" and sorted(registered) == wanted, f"the real hook did not register the loaded tables and their dictionaries: {mirror}")
-    require(mirror["tables"]["empty_data"] == bronze_mirror.LEFT_OUT, f"the hook did not leave the stage's skipped table out like the register: {mirror}")
+    require(
+        mirror["tables"]["empty_data"] == bronze_mirror.left_out_outcome(bronze_source_history.evidence_roots()),
+        f"the hook did not leave the stage's skipped table out like the register: {mirror}",
+    )
     require(notice_record["notice"] == "sent" and f"lakehouse/bronze_runs/{RUN}/carried_over_notice.json" not in STORAGE[0].client.puts, f"{notice_record}")
 
 

@@ -370,7 +370,8 @@ def test_the_source_evidence_is_real_discovery_over_both_read_roots_and_counts_h
 
     monkeypatch.setattr(bronze_unsourced.bronze, "discover", discover)
     check(
-        bronze_unsourced.source_evidence(NoHistory(), BUCKET, {"tables": [normalized(name) for name in "abc"]}, ["a", "b", "c"]) == {"a", "b"},
+        bronze_unsourced.source_evidence(NoHistory(), BUCKET, {"tables": [normalized(name) for name in "abc"]}, ["a", "b", "c"], bronze_unsourced.READ_ROOTS)
+        == {"a", "b"},
         "the evidence is the loadable and the history tables",
     )
     check(seen == [(["a", "b", "c"], ("", "raw/"))], f"{seen}")
@@ -400,7 +401,10 @@ def test_a_superseded_copy_whose_role_a_correction_changed_still_counts_as_sourc
 
     for correct in (False, True):
         sources, config = sourced_collection(root, correct)
-        check(bronze_unsourced.source_evidence(sources, BUCKET, config, [TABLE]) == {TABLE}, f"correction {correct}, root {root!r}: the table has no evidence")
+        check(
+            bronze_unsourced.source_evidence(sources, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == {TABLE},
+            f"correction {correct}, root {root!r}: the table has no evidence",
+        )
     found, excluded = bronze.discover(sources, BUCKET, config, [TABLE], bronze.RetiredObjects(), roots=("", "raw/"))
     check(found == [] and excluded == [], f"the loader's own discovery changed: {found} {excluded}")
 
@@ -474,7 +478,10 @@ def test_a_delete_marker_on_the_manifest_or_the_payload_leaves_source_history_th
 ) -> None:
     """Review round 5: the loader's listing keeps current versions only, so a delete marker hid the manifest (and its table) from the omission evidence."""
     reader, _, config = versioned(root, manifests=manifests, payloads=payloads)
-    check(bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE]) == {TABLE}, f"{root!r} manifests {manifests} payloads {payloads}: no evidence")
+    check(
+        bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == {TABLE},
+        f"{root!r} manifests {manifests} payloads {payloads}: no evidence",
+    )
 
 
 @pytest.mark.parametrize("root", ["", "raw/"])
@@ -502,13 +509,19 @@ def test_a_payload_with_no_manifest_and_a_delete_marker_still_counts_and_a_sourc
     orphan = stand_in.FakeSources()
     stand_in.store_payload_only(orphan, collection, "hcai_util_2026.xlsx")
     reader = bronze.S3Storage.from_client(stand_in.VersionedClient(orphan, stand_in.FakeS3()))
-    check(bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE]) == {TABLE}, "an orphan payload with a delete marker was not counted")
+    check(
+        bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == {TABLE},
+        "an orphan payload with a delete marker was not counted",
+    )
     other = stand_in.FakeSources()
     stand_in.store_payload_only(other, collection, "unrelated_file.xlsx")
     reader = bronze.S3Storage.from_client(stand_in.VersionedClient(other, stand_in.FakeS3()))
-    check(bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE]) == frozenset(), "a deleted file that the selector does not match counted")
+    check(
+        bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == frozenset(),
+        "a deleted file that the selector does not match counted",
+    )
     empty = bronze.S3Storage.from_client(stand_in.VersionedClient(stand_in.FakeSources(), stand_in.FakeS3()))
-    check(bronze_unsourced.source_evidence(empty, BUCKET, config, [TABLE]) == frozenset(), "a source that never existed counted")
+    check(bronze_unsourced.source_evidence(empty, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == frozenset(), "a source that never existed counted")
 
 
 def test_a_dataset_id_table_counts_a_deleted_payload_under_its_dataset_folder_and_a_failed_version_listing_raises() -> None:

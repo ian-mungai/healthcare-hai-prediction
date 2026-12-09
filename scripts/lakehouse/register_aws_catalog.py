@@ -673,7 +673,7 @@ def check_unsourced_absent(io: RegistrationIO, unsourced: Collection[TableId], b
         raise RegistrationError("coverage", "an omission needs the caller's own source reader and the bronze table map to check the collection")
     names = sorted(name for namespace, name in unsourced if namespace == "bronze")
     try:
-        evidence = bronze_unsourced.source_evidence(io.sources, bucket, dict(io.table_map), names)
+        evidence = bronze_unsourced.source_evidence(io.sources, bucket, dict(io.table_map), names, bronze_unsourced.READ_ROOTS)
     except bronze_unsourced.UnsourcedError:
         raise RegistrationError("coverage", "the bronze table map is malformed for discovery, so the omission cannot be checked") from None
     except Exception:

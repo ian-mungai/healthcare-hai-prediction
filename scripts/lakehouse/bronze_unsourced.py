@@ -22,6 +22,7 @@ from orchestration.training_contract import run_id_pattern
 from scripts.lakehouse import bronze
 from scripts.lakehouse.bronze_dispatch import SKIPPED_REASON
 from scripts.lakehouse.bronze_source_history import HISTORY_REASON, MANIFEST, READ_ROOTS, HistoryStorage, UnsourcedError, payload_matches, source_evidence
+from scripts.lakehouse.glue_mirror import at, object_body
 
 # The names that the register, the catalog registration and the tests reach through this module (``bronze`` is the loader module that the evidence calls).
 __all__ = [
@@ -87,13 +88,16 @@ def unsourced_in(records: Iterable[tuple[Collection[str], Collection[str]]]) -> 
 def read_unsourced(s3: Any, bucket: str) -> frozenset[str]:
     """The unsourced tables of the run records under ``lakehouse/bronze_runs/``. A key that is not a run's record key is not evidence and is ignored; a record
     under a run's key that is not a complete record of that run refuses the read."""
+
+    # Each page's records are read before the next page is fetched, so a page fault never masks a refused record of an earlier page.
+    pages = iter(at("S3", lambda: s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=RECORD_PREFIX)))
     records = []
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=RECORD_PREFIX):
+    while (page := at("S3", next, pages, None)) is not None:
         for item in page.get("Contents", []):
             key = str(item["Key"])
             found = RECORD_KEY.fullmatch(key)
             if found is not None:
-                records.append(record_tables(bytes(s3.get_object(Bucket=bucket, Key=key)["Body"].read()), key, found.group(1)))
+                records.append(record_tables(object_body(s3, bucket, key), key, found.group(1)))
     return unsourced_in(records)
 
 
