@@ -31,6 +31,8 @@ htmlcov/
 /docs/issue_register.md
 # The project guide is local-only.
 /docs/project_guide.md
+# The architecture diagram is local-only: ignored and never tracked.
+/docs/architecture/
 # Plans (analysis, implementation and gap plans) stay local and are never committed.
 /plans/
 

@@ -22,7 +22,7 @@ reads it first, and no later layer's pattern may match it.
 Groups in ``always`` run in every applicable part because their inputs cannot be completely enumerated. Groups in
 ``always_except_commits`` run unconditionally in the ``full`` and ``range`` scopes (the run before a push and GitHub CI) and
 follow their path list in the ``staged`` and ``paths`` scopes (commits).
-The unconditional source, privacy, secret, credential, data-file, writing, Markdown and documentation gates are not
+The unconditional source, privacy, secret, credential, data-file, writing and Markdown gates are not
 groups: scripts/run_ci.sh runs them in every scope.
 
     .venv/bin/python -m scripts.quality.ci_groups plan --scope range --from <sha> --to <sha> --part core [--format shell]

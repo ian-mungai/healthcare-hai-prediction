@@ -3,7 +3,7 @@
 Run from the worktree's root: ``.venv/bin/python -m scripts.quality.check_head``. The ``check-head`` pre-commit hook runs it before every commit and every push.
 The head must be a named branch other than main or master, with no rebase, merge or cherry-pick in progress, and it must contain the current
 ``origin/main``: the check fetches ``main`` from ``origin`` first, so a branch on an old base is caught before its commit runs old hooks. Rebase a branch that
-is behind ``origin/main`` first, then rebind the reviewed lists and refresh the documentation review. Exit 0 when the head passes; 1 with each problem named.
+is behind ``origin/main`` first, then rebind the reviewed lists. Exit 0 when the head passes; 1 with each problem named.
 E2E: ``.venv/bin/python -m scripts.quality.run_checks_e2e`` (the worktree checks).
 """
 

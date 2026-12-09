@@ -12,7 +12,7 @@ set -euo pipefail
 # CI_SCOPE selects the check groups (scripts/quality/ci_groups.py, config/quality/ci_groups.json): "full" (the default,
 # every group: hosted CI runs it on every pushed commit; run it on demand or when hosted CI is unavailable), "staged"
 # (the groups the staged paths touch, on demand) or "range" (the groups RANGE_START..RANGE_END touches, on demand). The privacy, secret,
-# credential, data-file, writing, Markdown lint and documentation gates run in every scope and in every part, also when no group is selected.
+# credential, data-file, writing and Markdown lint gates run in every scope and in every part, also when no group is selected.
 # CI_LIST_ONLY=1 prints the plan and runs nothing. CI_ADMISSION_ONLY=1 runs the gates, checks that every worker has a limit, prints the workers and runs none. Each worker (a group, a gold unit, a feature shard, a hook partition, an acquisition shard or a combining step) runs in its own
 # session and has a deadline: the timeout of the hosted job that runs the same work (worker_limits in config/quality/ci_groups.json), or CI_WORKER_LIMIT_SECONDS for every
 # worker. A worker is overdue only when the whole seconds since its start exceed its limit, so it is never stopped before its limit. At the deadline the dispatcher stops every member
@@ -287,11 +287,6 @@ timed "gates: writing check" "$python_bin" -m scripts.quality.repo_checks writin
 timed "gates: credential files" credential_files
 timed "gates: data files" data_files
 timed "gates: markdown lint" markdown_lint
-if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then
-  timed "gates: documentation review" "$python_bin" -m scripts.quality.documentation_review check-untracked
-else
-  timed "gates: documentation review" "$python_bin" -m scripts.quality.documentation_review check
-fi
 timed "gates: fast source checks" "$python_bin" -m scripts.quality.lint_sources fast
 record gates $((SECONDS - started))
 

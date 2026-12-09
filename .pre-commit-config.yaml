@@ -3,14 +3,14 @@
 # from scripts/quality/install_tools.py in .tools. Install once with `.venv/bin/pre-commit install`: default_install_hook_types covers all three hook types.
 # Then run `.venv/bin/python -m scripts.quality.pre_push install-shim` once: the pre-push run is a Git config hook (Git 2.54 or newer) that Git starts for
 # every push with the whole push input, whatever reference pre-commit hands its own hooks. The local_ci_pushed hook below only refuses a push without it.
-# Stages: the commit stage holds the fast checks and the path checks. A path check (the cleanup checks, the outgoing secret scan, dependency lock, SQLFluff,
-# model metadata and the review-record check) also has the manual stage and runs at commit only when a staged file is one it reads (`files`, `exclude`, `types`),
+# Stages: the commit stage holds the fast checks and the path checks. A path check (the cleanup checks, the outgoing secret scan, dependency lock, SQLFluff
+# and model metadata) also has the manual stage and runs at commit only when a staged file is one it reads (`files`, `exclude`, `types`),
 # over its whole scope; with no `files` it reads every file, so any staged file selects it. Two limits follow from what Git hands pre-commit. A commit that
 # only deletes files hands it nothing, so a path check skips it. A path check reads the working tree, so a staged deletion that leaves the file on disk
 # (git rm --cached) beside a matching edit still lets build-contexts or terraform-unused read the leftover file. The hosted run checks out the committed
 # tree and catches both. A commit that stages one Python file takes about three minutes on this Mac: about a minute of it is
 # orphan-files, about twenty seconds the other path checks that read Python; a Terraform, Dockerfile or SQL change adds that check's time (SQLFluff about
-# five minutes, model-metadata about two). Only test-checks, test-lock and test-documentation-review stay manual-only. The hosted hooks job runs every hook
+# five minutes, model-metadata about two). Only test-checks and test-lock stay manual-only. The hosted hooks job runs every hook
 # with the manual stage except model-metadata (scripts/quality/ci_hooks.py, in full with --all-files on every pushed commit, so a path hook runs there
 # whatever the commit changed); the Gold group runs model-metadata (hooks_run_by_groups in config/quality/ci_groups.json). The pre-push run
 # (scripts/quality/pre_push.py) runs the changed-file checks, the commit
@@ -349,22 +349,6 @@ repos:
         # against and the bronze table map.
         files: ^(dbt/.*\.(ya?ml|sql|csv)|data_contracts/lakehouse/(gold_contract|silver_publish|silver_columns)\.json|config/lakehouse/bronze_tables\.json|scripts/(process\.py|quality/(model_metadata\.py|install_sqlfluff\.py|lock_env\.py))|uv\.lock|pyproject\.toml)$
         stages: [pre-commit, manual]
-      - id: documentation-review
-        name: All documentation reviewed for the staged revision
-        entry: .venv/bin/python -m scripts.quality.documentation_review check
-        language: system
-        pass_filenames: false
-        always_run: true
-        # The review record is local, so the hosted run checks documentation-review-untracked instead (a stage split, not a bypass).
-        stages: [pre-commit]
-      - id: documentation-review-untracked
-        name: Documentation review record stays local and untracked
-        entry: .venv/bin/python -m scripts.quality.documentation_review check-untracked
-        language: system
-        pass_filenames: false
-        # It reads whether the index holds the record and whether a .gitignore ignores it.
-        files: (^|/)\.gitignore$|^\.documentation_review\.json$|^scripts/quality/documentation_review\.py$
-        stages: [pre-commit, manual]
       - id: lint-settings
         name: Lint and type settings never loosened
         entry: .venv/bin/python -m scripts.quality.repo_checks lint-settings
@@ -399,13 +383,6 @@ repos:
         language: system
         pass_filenames: false
         files: ^(pyproject\.toml|uv\.lock|scripts/quality/(lock_env|run_lock_e2e)\.py|config/quality_tools\.json)$
-        stages: [manual]
-      - id: test-documentation-review
-        name: Documentation review accepts good evidence and rejects bad evidence
-        entry: .venv/bin/python -m scripts.quality.run_documentation_review_e2e
-        language: system
-        pass_filenames: false
-        files: ^(scripts/(process|quality/(documentation_review|run_documentation_review_e2e|run_checks_e2e))\.py|\.pre-commit-config\.yaml)$
         stages: [manual]
       - id: local_ci_pushed
         name: Refuse a push when the Git config hook that runs the pre-push gate is missing

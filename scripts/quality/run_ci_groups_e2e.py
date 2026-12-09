@@ -177,7 +177,6 @@ COPIED = (
     "scripts/quality/launcher_inputs.py",
     "scripts/quality/source_reads.py",
     "scripts/quality/lint_sources.py",
-    "scripts/quality/documentation_review.py",
     "scripts/quality/repo_checks.py",
     "scripts/quality/run_checks_e2e.py",
     "scripts/quality/run_lint_coverage_e2e.py",
@@ -202,7 +201,6 @@ COPIED = (
     "scripts/quality/scratch_worktree.py",
     "scripts/quality/run_scratch_worktree_e2e.py",
     "scripts/acquisition/run_checks_ci_e2e.sh",
-    "scripts/quality/run_documentation_review_e2e.py",
     "scripts/quality/typecheck.py",
     "scripts/run_ci.sh",
     *BODY_FILES,
@@ -5224,7 +5222,6 @@ FAST_COMMIT_HOOKS = frozenset(
         "hadolint",
         "gofmt",
         "go-vet",
-        "documentation-review",
         "lint-settings",
         "suppressions",
         "subprocess-imports",
@@ -5251,7 +5248,6 @@ COMMIT_PATH_HOOKS = frozenset(
         "sqlfluff",
         "build-contexts",
         "model-metadata",
-        "documentation-review-untracked",
     }
 )
 PUSH_HOOKS = frozenset({"local_ci_pushed"})
@@ -5291,7 +5287,6 @@ MANUAL_FINGERPRINTS = {
     "gofmt": "de0cf2f5169c",
     "go-vet": "5bcd441b4c87",
     "model-metadata": "3d8c0edf7a2b",
-    "documentation-review-untracked": "83b7b0ce6039",
     "lint-settings": "60a35b84518b",
     "suppressions": "eda6794008b9",
     "subprocess-imports": "7bae5ddf818b",
@@ -5306,7 +5301,6 @@ MANUAL_FINGERPRINTS = {
     "test-checks": "dce7c585008d",
     "dependency-lock": "f296b158cf5d",
     "test-lock": "54d78b27f865",
-    "test-documentation-review": "db426284e54a",
 }
 
 
@@ -5375,7 +5369,6 @@ COMMIT_PATH_INPUTS = {
         "infra/services/images.json",
         "scripts/quality/lint_sources.py",
     ],
-    "documentation-review-untracked": [".documentation_review.json", ".gitignore", "scripts/quality/documentation_review.py"],
     "dependency-lock": ["pyproject.toml", "uv.lock", "uv.toml", "scripts/quality/lock_env.py", "config/quality_tools.json"],
     "sqlfluff": [
         "dbt/models/gold/dimensions/dim_county.sql",

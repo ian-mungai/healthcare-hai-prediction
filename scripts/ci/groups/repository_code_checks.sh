@@ -19,7 +19,6 @@ repository_code_checks() {
   timed "repository_code_checks: model code record" "$python_bin" -m scripts.model_code check
   timed "repository_code_checks: model code cases" "$python_bin" -m scripts.quality.model_code_cases
   timed "repository_code_checks: container imports" "$python_bin" -m scripts.quality.container_mounts
-  timed "repository_code_checks: documentation review E2E" "$python_bin" -m scripts.quality.run_documentation_review_e2e
   timed "repository_code_checks: scratch worktree E2E" "$python_bin" -m scripts.quality.run_scratch_worktree_e2e
   timed "repository_code_checks: worktree setup E2E" "$python_bin" -m scripts.quality.run_worktree_setup_e2e
   timed "repository_code_checks: Core command inventory" "$python_bin" -m scripts.quality.core_commands

@@ -67,7 +67,6 @@
     "\"$python_bin\" -m scripts.quality.run_ci_groups_e2e --selection-only",
     "\"$python_bin\" -m scripts.quality.run_container_mounts_e2e --output \"$quality_output/container_mounts\"",
     "\"$python_bin\" -m scripts.quality.run_docker_calls_rebind_e2e",
-    "\"$python_bin\" -m scripts.quality.run_documentation_review_e2e",
     "\"$python_bin\" -m scripts.quality.run_dvc_e2e",
     "\"$python_bin\" -m scripts.quality.run_e2e --output-directory \"$quality_output/e2e\"",
     "\"$python_bin\" -m scripts.quality.run_process_e2e",

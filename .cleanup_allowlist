@@ -25,7 +25,6 @@ docs-path scripts/acquisition/run_single_copy_index_e2e.py -- synthetic output p
 docs-path scripts/lakehouse/run_layer_acceptance_e2e.py -- synthetic report path that the tool must refuse inside the repository -- permanent
 docs-path scripts/quality/run_checks_e2e.py -- the scratch repositories of the cases hold their own docs/ files -- permanent
 docs-path scripts/quality/run_ci_groups_e2e.py -- the scratch repositories of the cases hold their own docs/ files -- permanent
-docs-path scripts/quality/run_documentation_review_e2e.py -- the scratch repositories of the cases hold their own docs/ files -- permanent
 docs-path scripts/quality/run_lint_tools_e2e.py -- the scratch copy of the tree gets a planted docs/ file -- permanent
 docs-path scripts/training/lane_b_cases.py -- the case renames the plan in a scratch copy to plan_original.md -- permanent
 unused-code scripts/quality/install_tools.py -- urllib's opener dispatches http_open and https_open of the guarded handlers by method name -- permanent
