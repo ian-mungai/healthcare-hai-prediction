@@ -37,6 +37,8 @@ SOURCES = (
     "scripts/infrastructure/terraform.sh",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/state_protection.py",
+    "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/stack_settings.py",
     "scripts/infrastructure/synthetic_workspace.py",

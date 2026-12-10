@@ -27,7 +27,6 @@ import fnmatch
 import hashlib
 import json
 import os
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,12 +36,10 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, ConfigurationError, load_configuration, owner_principal
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RECORD = Path("plans/state_migration/state_protection.json")
-# The same rule as the terraform_state_admin_principals validation in infra/variables.tf and the --state-admin option of the renderer.
-STATE_ADMIN = re.compile(r"(user|role)/[A-Za-z0-9_+=,.@/-]+")
 STATE_SIDS = ("ProjectUserUsesItsStateKeys", "ProjectUserHoldsItsStateLocks", "DenyStatePrefixToEveryoneElse", "DenyIamStateToProjectIdentities")
 LIFECYCLE_RULE = "expire_replaced_state_versions"
 STATE_PREFIX = "terraform_state"
@@ -90,11 +87,6 @@ def load_deployment(root: Path) -> Deployment:
     return Deployment(storage["aws_profile"], storage["aws_region"], storage["data_bucket_name"], storage["expected_account_id"])
 
 
-def valid(name: object) -> bool:
-    """True for role/NAME or user/NAME with no wildcard, no full ARN and no 12-digit account ID."""
-    return isinstance(name, str) and STATE_ADMIN.fullmatch(name) is not None and re.search(r"[0-9]{12}", name) is None
-
-
 def load(path: Path, digest: str) -> tuple[str, str] | None:
     """The administrator and the status of the record, or None when no record exists. An unreadable, invalid or foreign record is a refusal."""
     if not path.is_file():
@@ -104,7 +96,7 @@ def load(path: Path, digest: str) -> tuple[str, str] | None:
         names, status, recorded = document["terraform_state_admin_principals"], document["status"], document["deployment"]
     except (OSError, ValueError, KeyError, TypeError):
         raise Refused(f"the approved state protection inputs cannot be read ({path}); repair or remove the record") from None
-    if not isinstance(names, list) or len(names) != 1 or not valid(names[0]) or status not in (PENDING, VERIFIED) or not isinstance(recorded, str):
+    if not isinstance(names, list) or len(names) != 1 or not owner_principal(names[0]) or status not in (PENDING, VERIFIED) or not isinstance(recorded, str):
         raise Refused(f"the approved state protection inputs are not valid ({path}): one role/NAME or user/NAME, a status and a deployment are expected")
     if recorded != digest:
         raise Refused(f"the approved state protection inputs belong to another bucket or account ({path}); repair or remove the record")
@@ -317,8 +309,8 @@ def read_back(target: Deployment, principal: str) -> None:
 def resolve(root: Path, given: str | None, live: bool = False, disable: bool = False) -> str:
     """The administrator a storage render must carry: the approved one, or the given one when none is approved yet. With ``live`` a render without one is
     refused when the live bucket already holds the protection, unless ``disable`` asks for it to go."""
-    if given is not None and not valid(given):
-        raise Refused("--state-admin takes role/NAME or user/NAME with no wildcard, no full ARN and no 12-digit account ID")
+    if given is not None and not owner_principal(given):
+        raise Refused(f"--state-admin takes {OWNER_PRINCIPAL_RULE}")
     if disable:
         if given is not None:
             raise Refused("--disable-state-protection cannot be combined with --state-admin")
@@ -349,8 +341,8 @@ def remember(root: Path, given: str) -> None:
 
 def verify(root: Path, given: str) -> None:
     """After an apply that exited 0: mark the record verified only when the live bucket carries the protection for the administrator."""
-    if not valid(given):
-        raise Refused("--state-admin takes role/NAME or user/NAME with no wildcard, no full ARN and no 12-digit account ID")
+    if not owner_principal(given):
+        raise Refused(f"--state-admin takes {OWNER_PRINCIPAL_RULE}")
     target = load_deployment(root)
     found = load(root / RECORD, target.digest)
     if found is None or found[0] != given:

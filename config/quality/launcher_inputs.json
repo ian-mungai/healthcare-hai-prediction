@@ -213,6 +213,11 @@
       "why": "reviewed: the declared-variable readers list the Terraform files of one stack folder with glob at scripts/infrastructure/stack_settings.py:95 and :104 to find the defaults of its variables; the pattern is the .tf files of the four stack folders, and the git ls-files call at :198 only asks whether one named path is tracked"
     },
     {
+      "module": "scripts/infrastructure/state_migration.py",
+      "pattern": null,
+      "why": "reviewed: refuse_named_workspaces (iterdir at scripts/infrastructure/state_migration.py:413) lists only the folder names under a stack's terraform.tfstate.d, the Git-ignored local Terraform workspaces of that stack, to refuse a named workspace before a state migration; it reads no file contents and no tracked file of the repository checkout that the launcher suite runs from"
+    },
+    {
       "module": "scripts/infrastructure/sts_stand_in.py",
       "pattern": null,
       "why": "reviewed: history_bytes lists home / \".aws\" / \"cli\" / \"history\" with rglob (scripts/infrastructure/sts_stand_in.py:249), the AWS command history of a temporary home folder"
@@ -465,6 +470,7 @@
     "scripts/features/fixture_catalog.py": 1,
     "scripts/infrastructure/run_e2e.py": 7,
     "scripts/infrastructure/stack_settings.py": 3,
+    "scripts/infrastructure/state_migration.py": 1,
     "scripts/infrastructure/sts_stand_in.py": 1,
     "scripts/infrastructure/synthetic_workspace.py": 1,
     "scripts/infrastructure/systemd_model.py": 3,
@@ -1839,6 +1845,7 @@
     "scripts/features/publication_reads.py",
     "scripts/features/retired_publications.py",
     "scripts/features/training_extract.py",
+    "scripts/infrastructure/access_logging.py",
     "scripts/infrastructure/aws_tasks.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/host_launch_settle.py",
@@ -1852,6 +1859,7 @@
     "scripts/infrastructure/secret_store_stand_in.py",
     "scripts/infrastructure/services_apply.py",
     "scripts/infrastructure/stack_settings.py",
+    "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/state_migration_s3_stand_in.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/sts_stand_in.py",

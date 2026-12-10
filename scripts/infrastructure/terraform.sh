@@ -12,6 +12,7 @@ mlflow_retention=false
 athena_retention=false
 prometheus_retention=false
 state_admin=""
+access_logging=""
 disable_state_protection=false
 keep_launch_hold=false
 continue_token=""
@@ -41,8 +42,13 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --state-admin)
-      [[ -z "$state_admin" && $# -ge 2 && "$2" != -* ]] || { printf 'Supply one --state-admin principal, role/NAME or user/NAME.\n' >&2; exit 2; }
+      [[ -z "$state_admin" && $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Supply one --state-admin principal, role/NAME or user/NAME.\n' >&2; exit 2; }
       state_admin="$2"
+      shift 2
+      ;;
+    --access-logging)
+      [[ -z "$access_logging" && $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Supply one --access-logging principal, role/NAME or user/NAME.\n' >&2; exit 2; }
+      access_logging="$2"
       shift 2
       ;;
     --disable-state-protection)
@@ -95,6 +101,9 @@ if [[ "$prometheus_retention" == true ]]; then
 fi
 if [[ -n "$state_admin" ]]; then
   [[ "$stack" == storage ]] || { printf 'The state prefix belongs to the storage stack: use --state-admin without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
+fi
+if [[ -n "$access_logging" ]]; then
+  [[ "$stack" == storage ]] || { printf 'Server access logging belongs to the storage stack: use --access-logging without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
 fi
 if [[ "$disable_state_protection" == true ]]; then
   [[ "$stack" == storage ]] || { printf 'The state prefix belongs to the storage stack: use --disable-state-protection without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
@@ -239,24 +248,60 @@ fi
 if [[ "$stack" == storage && -n "$state_admin" ]]; then
   render_args+=(--state-admin "$state_admin")
 fi
+access_logging_given="$access_logging"
+if [[ "$stack" == storage ]]; then
+  # Once the owner approved the access logging reader, every storage render carries it: a plan without it would remove the logging setting of the project
+  # bucket (prevent_destroy in infra/logging.tf refuses that too) and the saved-plan check refuses a plan that lacks it. A different reader is refused.
+  logging_given_args=()
+  if [[ -n "$access_logging" ]]; then
+    logging_given_args+=(--access-logging "$access_logging")
+  fi
+  access_logging="$("$python_bin" -m scripts.infrastructure.access_logging resolve ${logging_given_args[@]+"${logging_given_args[@]}"})" || exit 2
+fi
+if [[ "$stack" == storage && -n "$access_logging" ]]; then
+  render_args+=(--access-logging "$access_logging")
+fi
 unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
 # Services and alerts validation needs no rendered inputs or applied platform stack.
 if [[ ( "$stack" != services && "$stack" != alerts ) || "$action" != validate ]]; then
   "$python_bin" -m "$renderer" ${render_args[@]+"${render_args[@]}"}
 fi
-if [[ "$action" == apply && "$stack" == storage && -n "$state_admin_given" ]]; then
-  # The renderer checked the saved plan against the inputs above. The administrator is kept as pending now and counts as approved only after the apply
-  # exited 0 and the live bucket read back with the protection.
-  "$python_bin" -m scripts.infrastructure.state_protection remember --state-admin "$state_admin_given" || exit 2
+if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || -n "$access_logging_given" ) ]]; then
+  # The renderer checked the saved plan against the inputs above. The administrator and the logging reader are kept as pending now and count as approved only
+  # after the apply exited 0 and the live buckets read back with the protection and the logging. The logging reader's record and the saved plan go through
+  # the transition table of access_logging.py, the same one the owner sheet's check-plan reads, which refuses the apply or keeps the reader as pending.
+  # Every decision runs before any record is written, so a refused logging plan leaves an earlier pending administrator untouched for its retry.
+  if [[ -n "$access_logging_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.access_logging check-plan --access-logging "$access_logging_given" "$plan_path" || exit 2
+  fi
+  if [[ -n "$state_admin_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.state_protection remember --state-admin "$state_admin_given" || exit 2
+  fi
+  if [[ -n "$access_logging_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.access_logging remember --access-logging "$access_logging_given" "$plan_path" || exit 2
+  fi
   terraform -chdir="$directory" apply -input=false "$@" || {
     code=$?
-    printf 'The storage apply failed, so the state administrator stays pending and counts as no approval.\n' >&2
+    if [[ -n "$state_admin_given" ]]; then
+      printf 'The storage apply failed, so the state administrator stays pending and counts as no approval.\n' >&2
+    fi
+    if [[ -n "$access_logging_given" ]]; then
+      printf 'The storage apply failed, so the access logging reader stays pending and counts as no approval.\n' >&2
+    fi
     exit "$code"
   }
-  "$python_bin" -m scripts.infrastructure.state_protection verify --state-admin "$state_admin_given" || {
-    printf 'The storage apply finished but the live bucket did not read back with the state protection. Check the bucket, then plan and apply again with --state-admin.\n' >&2
-    exit 1
-  }
+  if [[ -n "$state_admin_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.state_protection verify --state-admin "$state_admin_given" || {
+      printf 'The storage apply finished but the live bucket did not read back with the state protection. Check the bucket, then plan and apply again with --state-admin.\n' >&2
+      exit 1
+    }
+  fi
+  if [[ -n "$access_logging_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.access_logging verify --access-logging "$access_logging_given" || {
+      printf 'The storage apply finished but the live buckets did not read back with the access logging. Check the buckets, then plan and apply again with --access-logging.\n' >&2
+      exit 1
+    }
+  fi
   exit 0
 fi
 if [[ "$action" == validate ]]; then

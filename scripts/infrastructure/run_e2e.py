@@ -17,14 +17,14 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import systemd_model
 from scripts.infrastructure.stack_settings import INFRA, project_parameter_values
-from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULE, StateBucket, state_policy
+from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULE, StateBucket, logs_policy, state_policy
 from scripts.infrastructure.state_protection import deployment_digest
 from scripts.infrastructure.synthetic_workspace import add_repository_files
 from scripts.process import LaunchPool, TimeoutExpired, run_command
@@ -39,6 +39,8 @@ SOURCE_PATHS = (
     "scripts/process.py",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/state_protection.py",
+    "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/render_platform_config.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/stack_settings.py",
@@ -167,6 +169,64 @@ if sys.argv[2:] == ["validate"]:
 else:
     sys.stdout.write(Path(sys.argv[4]).read_text(encoding="utf-8"))
 """
+# An inert terraform for the owner sheet of access logging: each plan call writes the next planned document of its queue to -out, show prints a saved plan, and
+# -detailed-exitcode answers 2 when that plan changes something. Every call is logged. An apply logs the status of the access logging record as it finds it
+# (absent when there is none) and exits 9 once when the file fail_apply is beside this script.
+LOGGING_TERRAFORM = """
+import json, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent
+arguments = sys.argv[1:]
+with (root / "calls.log").open("a", encoding="utf-8") as handle:
+    handle.write(" ".join(arguments) + "\\n")
+command = next(argument for argument in arguments if not argument.startswith("-chdir"))
+if command == "apply":
+    infra = Path(next(argument for argument in arguments if argument.startswith("-chdir=")).split("=", 1)[1])
+    record = infra.parent / "plans" / "access_logging" / "access_logging.json"
+    with (root / "apply_record.log").open("a", encoding="utf-8") as handle:
+        handle.write((json.loads(record.read_text(encoding="utf-8"))["status"] if record.is_file() else "absent") + "\\n")
+    if (root / "fail_apply").exists():
+        (root / "fail_apply").unlink()
+        sys.exit(9)
+if command == "plan":
+    made = root / "made"
+    count = int(made.read_text(encoding="utf-8")) if made.exists() else 0
+    text = sorted((root / "queue").glob("*.json"))[count].read_text(encoding="utf-8")
+    made.write_text(str(count + 1), encoding="utf-8")
+    if "-out" in arguments:
+        Path(arguments[arguments.index("-out") + 1]).write_text(text, encoding="utf-8")
+    changes = [item for item in json.loads(text).get("resource_changes", []) if item["change"]["actions"] not in (["no-op"], ["read"])]
+    sys.stdout.write(f"Plan: {len(changes)} changes.\\n")
+    sys.exit(2 if changes and "-detailed-exitcode" in arguments else 0)
+if command == "show":
+    sys.stdout.write(Path(arguments[-1]).read_text(encoding="utf-8"))
+"""
+# The owner sheet that turns access logging on. It runs in one shell from the repository root of the main checkout, inside a subshell so that the first failing
+# command stops it and not the owner's shell. The plan path is absolute. The saved plan must create exactly the seven logging resources before the apply, less
+# those that an earlier run of the sheet for the same reader already made; the sheet can be run again until the live buckets read back.
+ACCESS_LOGGING_SHEET = """\
+(
+set -euo pipefail
+READER="role/NAME"
+PY="${PYTHON_BIN:-.venv/bin/python}"
+mkdir -p plans/access_logging
+PLAN="$PWD/plans/access_logging/storage.tfplan"
+bash scripts/infrastructure/terraform.sh --access-logging "$READER" plan -no-color -out "$PLAN"
+"$PY" -m scripts.infrastructure.access_logging check-plan --access-logging "$READER" "$PLAN"
+bash scripts/infrastructure/terraform.sh --access-logging "$READER" apply "$PLAN"
+bash scripts/infrastructure/terraform.sh plan -no-color -detailed-exitcode
+)
+"""
+# The seven resources of the plan the sheet accepts, written out here and not read from the code that checks them.
+LOGGING_CREATES = (
+    "aws_s3_bucket.logs[0]",
+    "aws_s3_bucket_ownership_controls.logs[0]",
+    "aws_s3_bucket_public_access_block.logs[0]",
+    "aws_s3_bucket_server_side_encryption_configuration.logs[0]",
+    "aws_s3_bucket_lifecycle_configuration.logs[0]",
+    "aws_s3_bucket_policy.logs[0]",
+    "aws_s3_bucket_logging.data[0]",
+)
 BOOT_TEMPLATE = "infra/iam/host_boot.sh.tftpl"
 # The host paths the boot script names in its first lines, moved under a temporary root for each run.
 BOOT_PATHS = {
@@ -2112,6 +2172,11 @@ def run_storage_retention_cases(evidence: Evidence, sources: dict[str, bytes]) -
         "reject_default_plan_with_the_state_option": ("default", ["--state-admin", "role/example_admin"], 2, "Saved plan inputs differ from .env"),
         "reject_state_option_with_an_account_id": ("enabled", ["--state-admin", "role/admin_111111111111"], 2, "no 12-digit account ID"),
         "reject_state_option_with_a_full_arn": ("enabled", ["--state-admin", "arn:aws:iam::example:role/x"], 2, "role/NAME or user/NAME"),
+        "reject_state_option_with_no_value": ("enabled", ["--state-admin", ""], 2, "no empty name"),
+        "reject_state_option_with_no_name": ("enabled", ["--state-admin", "role/"], 2, "no empty name"),
+        "reject_state_option_with_an_empty_name_after_a_slash": ("enabled", ["--state-admin", "role//"], 2, "no empty name"),
+        "reject_state_option_with_an_empty_first_path_part": ("enabled", ["--state-admin", "user//x"], 2, "no empty name"),
+        "reject_state_option_with_a_name_that_ends_in_a_slash": ("enabled", ["--state-admin", "role/x/"], 2, "no empty name"),
     }
     for name, (plan, options, returncode, message) in state_cases.items():
         plan_path = workspace / f"{name}.json"
@@ -2133,19 +2198,593 @@ def run_storage_retention_cases(evidence: Evidence, sources: dict[str, bytes]) -
         {"PATH": str(stand_in)},
     )
     evidence.check(step, "state_option_is_for_the_storage_stack_only", result.returncode == 2 and "storage stack" in result.stderr)
+    step, result = evidence.run("wrapper_state_option_empty", [*wrapper, "--state-admin", "", "validate"], workspace, {"PATH": str(stand_in)})
+    evidence.check(
+        step, "an_empty_administrator_is_refused_and_the_state_prefix_stays_off", result.returncode == 2 and "one --state-admin principal" in result.stderr
+    )
+    step, result = evidence.run(
+        "wrapper_state_option_empty_then_an_administrator",
+        [*wrapper, "--state-admin", "", "--state-admin", "role/example_admin", "validate"],
+        workspace,
+        {"PATH": str(stand_in)},
+    )
+    evidence.check(step, "an_empty_first_value_does_not_hide_a_second_one", result.returncode == 2 and "one --state-admin principal" in result.stderr)
+    # Every owner principal option takes role/NAME or user/NAME with no empty part: the wrapper refuses a malformed one before it renders anything.
+    empty_parts = {"no_name": "role/", "an_empty_name_after_a_slash": "role//", "an_empty_first_path_part": "user//x", "a_name_that_ends_in_a_slash": "role/x/"}
+    for option, kind in (("--state-admin", "state"), ("--access-logging", "logging")):
+        for label, value in empty_parts.items():
+            before = output.read_bytes()
+            step, result = evidence.run(f"wrapper_{kind}_option_with_{label}", [*wrapper, option, value, "validate"], workspace, {"PATH": str(stand_in)})
+            evidence.check(
+                step,
+                "the_principal_is_refused_and_no_input_is_rendered",
+                result.returncode == 2 and "no empty name" in result.stderr and output.read_bytes() == before,
+            )
+    run_access_logging_cases(evidence, workspace, stand_in, expected, plans["default"], wrapper, output, state_values)
+    run_access_logging_record_cases(evidence, workspace, stand_in, expected, plans["default"], wrapper, output)
+    run_access_logging_sheet_cases(evidence, workspace, expected, plans["default"], wrapper, output)
     run_state_protection_cases(evidence, workspace, stand_in, expected, state_plans, wrapper, output)
 
 
-def run_state_protection_cases(
-    evidence: Evidence, workspace: Path, stand_in: Path, expected: dict[str, Any], state_plans: dict[str, Any], wrapper: list[str], output: Path
+def run_access_logging_cases(
+    evidence: Evidence,
+    workspace: Path,
+    stand_in: Path,
+    expected: dict[str, Any],
+    default_plan: dict[str, Any],
+    wrapper: list[str],
+    output: Path,
+    state_values: dict[str, Any],
 ) -> None:
-    """Once the state administrator is approved, every storage render and apply carries it; a different one and a plan without it are refused. The approval
-    is kept as pending before the apply and counts only after the apply succeeded and the live bucket read back with the protection; a checkout without the
-    record cannot plan or apply the protection away unless the disable flag says so."""
-    principals = "terraform_state_admin_principals"
-    record = workspace / "plans" / "state_migration" / "state_protection.json"
+    """Server access logging creates a bucket and changes the data bucket: only the explicit option with the owner's administrator path renders the two
+    inputs, a plan made without it or with another value is refused, and the principal is checked before it reaches a file."""
+    enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
+    values = {enabled: True, readers: ["role/example_admin"]}
+    renderer = [sys.executable, "-m", "scripts.infrastructure.render_project_config", "--stack", "storage"]
+    plans = {
+        "default": default_plan,
+        "enabled": platform_plan(expected, {enabled: False, readers: []}, variables={name: {"value": value} for name, value in values.items()}),
+        "other_reader": platform_plan(expected, {enabled: False, readers: []}, variables={enabled: {"value": True}, readers: {"value": ["role/other_admin"]}}),
+    }
+    cases = {
+        "reject_logging_plan_without_the_option": ("enabled", [], 2, f"Saved plan input {enabled} is not its committed default"),
+        "accept_logging_plan_with_the_option": ("enabled", ["--access-logging", "role/example_admin"], 0, "Rendered private Terraform inputs"),
+        "reject_default_plan_with_the_logging_option": ("default", ["--access-logging", "role/example_admin"], 2, "Saved plan inputs differ from .env"),
+        "reject_logging_plan_with_another_reader": ("other_reader", ["--access-logging", "role/example_admin"], 2, "Saved plan inputs differ from .env"),
+        "reject_logging_option_with_an_account_id": ("enabled", ["--access-logging", "role/admin_111111111111"], 2, "no 12-digit account ID"),
+        "reject_logging_option_with_a_full_arn": ("enabled", ["--access-logging", "arn:aws:iam::example:role/x"], 2, "role/NAME or user/NAME"),
+        "reject_logging_option_with_a_wildcard": ("enabled", ["--access-logging", "role/*"], 2, "role/NAME or user/NAME"),
+        "reject_logging_option_with_no_name": ("enabled", ["--access-logging", "role/"], 2, "no empty name"),
+        "reject_logging_option_with_an_empty_name_after_a_slash": ("enabled", ["--access-logging", "role//"], 2, "no empty name"),
+        "reject_logging_option_with_a_name_that_ends_in_a_slash": ("enabled", ["--access-logging", "role/path/"], 2, "no empty name"),
+        "reject_logging_option_with_an_empty_path_part": ("enabled", ["--access-logging", "role/path//name"], 2, "no empty name"),
+        "reject_logging_option_with_no_value": ("enabled", ["--access-logging", ""], 2, "no empty name"),
+        "reject_logging_option_with_an_empty_first_path_part": ("enabled", ["--access-logging", "user//x"], 2, "no empty name"),
+    }
+    for name, (plan, options, returncode, message) in cases.items():
+        plan_path = workspace / f"{name}.json"
+        plan_path.write_text(json.dumps(plans[plan]), encoding="utf-8")
+        step, result = evidence.run(name, [*renderer, *options, "--check-plan", str(plan_path)], workspace, {"PATH": str(stand_in)})
+        evidence.check(step, "expected_outcome", result.returncode == returncode and message in result.stdout + result.stderr)
+    step, result = evidence.run(
+        "wrapper_storage_validate_logging", [*wrapper, "--access-logging", "role/example_admin", "validate"], workspace, {"PATH": str(stand_in)}
+    )
+    evidence.check(step, "logging_inputs_render_the_flag_and_the_reader", result.returncode == 0 and json.loads(output.read_bytes()) == {**expected, **values})
+    step, result = evidence.run(
+        "wrapper_storage_validate_logging_and_state",
+        [*wrapper, "--access-logging", "role/example_admin", "--state-admin", "role/example_admin", "validate"],
+        workspace,
+        {"PATH": str(stand_in)},
+    )
+    evidence.check(step, "both_options_render_both_sets", result.returncode == 0 and json.loads(output.read_bytes()) == {**expected, **values, **state_values})
+    step, result = evidence.run("wrapper_storage_validate_after_logging", [*wrapper, "validate"], workspace, {"PATH": str(stand_in)})
+    evidence.check(step, "the_logging_flag_does_not_persist", result.returncode == 0 and json.loads(output.read_bytes()) == expected)
+    step, result = evidence.run(
+        "wrapper_logging_option_twice", [*wrapper, "--access-logging", "role/a", "--access-logging", "role/b", "validate"], workspace, {"PATH": str(stand_in)}
+    )
+    evidence.check(step, "one_reader_only", result.returncode == 2 and "one --access-logging principal" in result.stderr)
+    step, result = evidence.run("wrapper_logging_option_empty", [*wrapper, "--access-logging", "", "validate"], workspace, {"PATH": str(stand_in)})
+    evidence.check(step, "an_empty_reader_is_refused_and_logging_stays_off", result.returncode == 2 and "one --access-logging principal" in result.stderr)
+    step, result = evidence.run(
+        "wrapper_logging_option_empty_then_a_reader",
+        [*wrapper, "--access-logging", "", "--access-logging", "role/example_admin", "validate"],
+        workspace,
+        {"PATH": str(stand_in)},
+    )
+    evidence.check(step, "an_empty_first_value_does_not_hide_a_second_one", result.returncode == 2 and "one --access-logging principal" in result.stderr)
+    step, result = evidence.run(
+        "wrapper_logging_option_with_a_path", [*wrapper, "--access-logging", "role/path/example_admin", "validate"], workspace, {"PATH": str(stand_in)}
+    )
+    evidence.check(
+        step, "a_reader_path_with_a_final_name_is_rendered", result.returncode == 0 and json.loads(output.read_bytes())[readers] == ["role/path/example_admin"]
+    )
+    step, result = evidence.run(
+        "wrapper_iam_refuses_the_logging_option",
+        [*wrapper, "--iam", "--access-logging", "role/example_admin", "--admin-profile", ADMIN, "validate"],
+        workspace,
+        {"PATH": str(stand_in)},
+    )
+    evidence.check(step, "logging_option_is_for_the_storage_stack_only", result.returncode == 2 and "storage stack" in result.stderr)
+
+
+def run_access_logging_record_cases(
+    evidence: Evidence, workspace: Path, stand_in: Path, expected: dict[str, Any], default_plan: dict[str, Any], wrapper: list[str], output: Path
+) -> None:
+    """Once the owner approved the logging reader, every storage render and apply carries it, so a routine plan keeps the logging setting and a saved plan that
+    turns it off is refused. The approval is pending before the apply and counts only after the apply succeeded and the live buckets read back with the
+    logging: the project bucket logs into its logging bucket and only the reader may read the logs."""
+    enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
+    reader, other = "role/example_admin", "role/other_admin"
+    option = ["--access-logging", reader]
+    values = {enabled: True, readers: [reader]}
+    bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
+    logs = f"{bucket_name}-logs"
+    record = workspace / "plans" / "access_logging" / "access_logging.json"
     record.unlink(missing_ok=True)
-    digest = deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"])
+    digest = deployment_digest(bucket_name, account)
+    plan_paths = {}
+    for label, plan in {
+        "default": default_plan,
+        "enabled": platform_plan(
+            expected,
+            {enabled: False, readers: []},
+            variables={name: {"value": value} for name, value in values.items()},
+            resource_changes=[{"address": address, "change": {"actions": ["create"]}} for address in LOGGING_CREATES],
+        ),
+    }.items():
+        plan_paths[label] = workspace / f"{label}_logging_record_plan.json"
+        plan_paths[label].write_text(json.dumps(plan), encoding="utf-8")
+    with storage_environment(evidence, workspace, stand_in) as (bucket, environment, failing_environment):
+
+        def stored() -> dict[str, Any]:
+            return json.loads(record.read_bytes()) if record.is_file() else {}
+
+        def live(target: str = logs, prefix: str = "data_bucket_logs/", approved: str = reader) -> None:
+            bucket.logging = (target, prefix)
+            bucket.other_policies[logs] = logs_policy(bucket_name, approved, account)
+
+        def rendered(extra: dict[str, Any]) -> bool:
+            return json.loads(output.read_bytes()) == {**expected, **extra}
+
+        step, result = evidence.run(
+            "logging_apply_refused_when_the_plan_lacks_the_option", [*wrapper, *option, "apply", str(plan_paths["default"])], workspace, environment
+        )
+        evidence.check(
+            step,
+            "a_refused_apply_keeps_no_record",
+            result.returncode == 2 and "Saved plan inputs differ from .env" in result.stderr + result.stdout and not record.exists(),
+        )
+        step, result = evidence.run(
+            "logging_apply_failure_keeps_the_record_pending", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, failing_environment
+        )
+        evidence.check(
+            step, "a_failed_apply_is_no_approval", result.returncode == 1 and stored().get("status") == "pending" and "reader stays pending" in result.stderr
+        )
+        step, result = evidence.run("logging_plan_while_the_record_is_pending", [*wrapper, "plan", str(plan_paths["default"])], workspace, environment)
+        evidence.check(step, "a_pending_record_carries_nothing", result.returncode == 0 and rendered({}))
+        step, result = evidence.run("logging_apply_without_the_read_back", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(
+            step, "no_logging_setting_stays_pending", result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr
+        )
+        live(target=bucket_name)
+        step, result = evidence.run("logging_apply_into_the_project_bucket", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(
+            step,
+            "a_bucket_that_logs_into_itself_stays_pending",
+            result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr,
+        )
+        live(prefix="other_prefix/")
+        step, result = evidence.run("logging_apply_under_another_prefix", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(step, "another_prefix_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
+        live(approved=other)
+        step, result = evidence.run("logging_apply_with_another_reader_live", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(step, "another_reader_in_the_policy_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
+        bucket.other_policies[logs] = None
+        step, result = evidence.run(
+            "logging_apply_without_the_logging_policy", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment
+        )
+        evidence.check(step, "a_logging_bucket_without_a_policy_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
+        # Each statement of the live logging bucket policy is read back whole: a statement that differs in any field, a missing one or an extra one is no
+        # approval.
+        logs_arn = f"arn:aws:s3:::{logs}"
+        weakened: dict[str, Callable[[list[dict[str, Any]]], object]] = {
+            "a_read_deny_without_get_object": lambda statements: statements[2].update(
+                Action=["s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging"]
+            ),
+            "a_read_deny_on_an_unrelated_prefix": lambda statements: statements[2].update(Resource=[f"{logs_arn}/unrelated/*"]),
+            "a_read_deny_with_a_second_condition": lambda statements: statements[2]["Condition"].update(Bool={"aws:SecureTransport": "true"}),
+            "a_log_delivery_from_another_bucket": lambda statements: statements[1]["Condition"].update(ArnLike={"aws:SourceArn": "arn:aws:s3:::other-bucket"}),
+            "a_transport_deny_on_the_logs_only": lambda statements: statements[0].update(Resource=[f"{logs_arn}/*"]),
+            "an_extra_statement_that_lets_another_reader_read": lambda statements: statements.append(
+                {
+                    "Sid": "AllowOtherReader",
+                    "Effect": "Allow",
+                    "Principal": {"AWS": f"arn:aws:iam::{account}:{other}"},
+                    "Action": "s3:GetObject",
+                    "Resource": f"{logs_arn}/*",
+                }
+            ),
+            "a_missing_transport_deny": lambda statements: statements.pop(0),
+        }
+        for label, weaken in weakened.items():
+            live()
+            policy = logs_policy(bucket_name, reader, account)
+            weaken(policy["Statement"])
+            bucket.other_policies[logs] = policy
+            step, result = evidence.run(f"logging_apply_with_{label}", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+            evidence.check(
+                step,
+                "the_weakened_policy_stays_pending",
+                result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr,
+            )
+        live()
+        policy = logs_policy(bucket_name, reader, account)
+        policy["Statement"][2]["Condition"]["ArnNotLike"]["aws:PrincipalArn"] = f"arn:aws:iam::{account}:{reader}"
+        policy["Statement"][2]["Action"].reverse()
+        bucket.other_policies[logs] = policy
+        step, result = evidence.run(
+            "logging_apply_with_the_reader_as_one_string", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment
+        )
+        evidence.check(
+            step, "a_one_value_list_read_back_as_a_string_in_another_order_is_the_same_policy", result.returncode == 0 and stored().get("status") == "verified"
+        )
+        live()
+        step, result = evidence.run("logging_apply_with_the_read_back", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(
+            step,
+            "the_approved_reader_is_kept_after_the_apply_and_the_read_back",
+            result.returncode == 0 and stored() == {readers: [reader], "deployment": digest, "status": "verified"} and record.stat().st_mode & 0o077 == 0,
+        )
+        step, result = evidence.run("logging_validate_with_the_record", [*wrapper, "validate"], workspace, environment)
+        evidence.check(step, "the_approved_inputs_render_without_the_option", result.returncode == 0 and rendered(values))
+        step, result = evidence.run("logging_routine_plan_with_the_record", [*wrapper, "plan", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(step, "a_follow_up_plan_without_the_option_keeps_the_logging", result.returncode == 0 and rendered(values))
+        step, result = evidence.run("logging_routine_apply_with_the_record", [*wrapper, "apply", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(step, "the_approved_inputs_match_the_saved_plan", result.returncode == 0)
+        step, result = evidence.run("logging_apply_of_a_plan_that_turns_logging_off", [*wrapper, "apply", str(plan_paths["default"])], workspace, environment)
+        evidence.check(
+            step,
+            "a_plan_without_the_approved_inputs_is_refused",
+            result.returncode == 2 and "Saved plan inputs differ from .env" in result.stderr + result.stdout,
+        )
+        step, result = evidence.run("logging_validate_another_reader", [*wrapper, "--access-logging", other, "validate"], workspace, environment)
+        evidence.check(step, "another_reader_is_refused", result.returncode == 2 and "differs from the approved access logging reader" in result.stderr)
+        step, result = evidence.run(
+            "logging_apply_another_reader", [*wrapper, "--access-logging", other, "apply", str(plan_paths["enabled"])], workspace, environment
+        )
+        evidence.check(step, "another_reader_is_not_kept", result.returncode == 2 and stored()[readers] == [reader])
+        record.write_text(json.dumps({readers: ["role//x"], "deployment": digest, "status": "verified"}) + "\n", encoding="utf-8")
+        step, result = evidence.run("logging_validate_an_invalid_record", [*wrapper, "validate"], workspace, environment)
+        evidence.check(step, "an_invalid_record_stops_the_render", result.returncode == 2 and "not valid" in result.stderr)
+        record.write_text(json.dumps({readers: [reader], "deployment": "0" * 64, "status": "verified"}), encoding="utf-8")
+        step, result = evidence.run("logging_validate_a_record_of_another_deployment", [*wrapper, "validate"], workspace, environment)
+        evidence.check(step, "a_foreign_record_stops_the_render", result.returncode == 2 and "another bucket or account" in result.stderr)
+        record.unlink()
+        step, result = evidence.run("logging_validate_without_a_record", [*wrapper, "validate"], workspace, environment)
+        evidence.check(step, "no_record_keeps_the_defaults", result.returncode == 0 and rendered({}))
+        user_arn = f"arn:aws:iam::{account}:user/{PROFILE}"
+        plan_role = f"arn:aws:iam::{account}:role/example_project_gh_terraform_plan_dev"
+        state_values = {"terraform_state_enabled": True, "terraform_state_admin_principals": [reader]}
+        both = workspace / "both_logging_record_plan.json"
+        both.write_text(
+            json.dumps(
+                platform_plan(
+                    expected,
+                    {enabled: False, readers: [], "terraform_state_enabled": False, "terraform_state_admin_principals": []},
+                    variables={name: {"value": value} for name, value in {**values, **state_values}.items()},
+                    resource_changes=[{"address": address, "change": {"actions": ["create"]}} for address in LOGGING_CREATES],
+                )
+            ),
+            encoding="utf-8",
+        )
+        bucket.policy = state_policy(bucket_name, user_arn, f"arn:aws:iam::{account}:{reader}", plan_role)
+        bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
+        state_record = workspace / "plans" / "state_migration" / "state_protection.json"
+        step, result = evidence.run("logging_apply_with_both_options", [*wrapper, *option, "--state-admin", reader, "apply", str(both)], workspace, environment)
+        evidence.check(
+            step,
+            "both_approvals_are_kept_after_one_apply",
+            result.returncode == 0 and stored().get("status") == "verified" and json.loads(state_record.read_bytes()).get("status") == "verified",
+        )
+        record.unlink()
+        state_record.unlink()
+        # A combined apply whose logging plan the transition table refuses must leave the earlier pending state administrator untouched, so its retry
+        # still passes.
+        prior = "role/prior_admin"
+        _, state_result = evidence.run(
+            "logging_both_options_prior_state_record",
+            [sys.executable, "-m", "scripts.infrastructure.state_protection", "remember", "--state-admin", prior],
+            workspace,
+            environment,
+        )
+        prior_bytes = state_record.read_bytes() if state_record.exists() else b""
+        kept_logging = {readers: [reader], "deployment": digest, "status": "pending"}
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(kept_logging) + "\n", encoding="utf-8")
+        refused = workspace / "both_logging_refused_plan.json"
+        refused_plan = json.loads(both.read_text(encoding="utf-8"))
+        refused_plan["resource_changes"].append({"address": "aws_example.other", "change": {"actions": ["update"]}})
+        refused.write_text(json.dumps(refused_plan), encoding="utf-8")
+        step, result = evidence.run(
+            "logging_refused_apply_with_both_options", [*wrapper, *option, "--state-admin", reader, "apply", str(refused)], workspace, environment
+        )
+        evidence.check(
+            step,
+            "a_refused_logging_plan_leaves_the_pending_state_administrator",
+            state_result.returncode == 0 and prior_bytes != b"" and result.returncode == 2 and state_record.read_bytes() == prior_bytes,
+        )
+        record.unlink()
+        state_record.unlink()
+
+
+def run_access_logging_sheet_cases(
+    evidence: Evidence, workspace: Path, expected: dict[str, Any], default_plan: dict[str, Any], wrapper: list[str], output: Path
+) -> None:
+    """The owner sheet runs through the real wrapper and renderer with inert tools (a terraform that makes the plans it is given, the loopback bucket and no
+    AWS). It uses an absolute plan path, applies only a saved plan that creates exactly the seven logging resources and changes nothing else (less those a
+    pending run for the same reader already made), and ends with a routine plan that shows no change: logging stays on without the option."""
+    enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
+    reader = "role/example_admin"
+    values = {enabled: True, readers: [reader]}
+    bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
+    logs = f"{bucket_name}-logs"
+    record = workspace / "plans" / "access_logging" / "access_logging.json"
+    record.unlink(missing_ok=True)
+    sheet = workspace / "access_logging_sheet.sh"
+    sheet.write_text(ACCESS_LOGGING_SHEET.replace("role/NAME", reader), encoding="utf-8")
+
+    def planned(changes: dict[str, list[str]], extra: tuple[dict[str, Any], ...] = (), outputs: dict[str, Any] | None = None) -> str:
+        plan = platform_plan(expected, {enabled: False, readers: []}, variables={name: {"value": value} for name, value in values.items()})
+        plan["resource_changes"] = [{"address": address, "change": {"actions": actions}} for address, actions in changes.items()] + list(extra)
+        if outputs is not None:
+            plan["output_changes"] = outputs
+        return json.dumps(plan)
+
+    def kept(status: str, approved: str = reader) -> None:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({readers: [approved], "deployment": deployment_digest(bucket_name, account), "status": status}) + "\n", encoding="utf-8")
+        record.chmod(0o600)
+
+    creates = {address: ["create"] for address in LOGGING_CREATES}
+    nothing = {address: ["no-op"] for address in LOGGING_CREATES}
+    partial = {**creates, LOGGING_CREATES[0]: ["no-op"]}
+    marker = "SYNTHETIC_INSTANCE_KEY_MARKER"
+    # Each refused plan, with the words its refusal must name. The plan's whole scope counts: a move, an import or an output change beside the seven creates
+    # is not the reviewed plan, and an address is named without its instance key.
+    refused: dict[str, tuple[str, str]] = {
+        "an_eighth_resource": (planned({**creates, "aws_s3_bucket_versioning.logs[0]": ["create"]}), "aws_s3_bucket_versioning.logs create"),
+        "a_missing_resource": (
+            planned({address: actions for address, actions in creates.items() if address != "aws_s3_bucket_policy.logs[0]"}),
+            "missing ['aws_s3_bucket_policy.logs']",
+        ),
+        "an_update_of_the_project_bucket_policy": (planned({**creates, "aws_s3_bucket_policy.tls": ["update"]}), "aws_s3_bucket_policy.tls update"),
+        "a_replaced_logging_setting": (planned({**creates, "aws_s3_bucket_logging.data[0]": ["delete", "create"]}), "aws_s3_bucket_logging.data delete create"),
+        "a_destroyed_resource": (planned({**creates, "aws_s3_bucket.data": ["delete"]}), "aws_s3_bucket.data delete"),
+        "an_unrelated_state_move": (
+            planned(creates, ({"address": "aws_s3_bucket.data", "previous_address": "aws_s3_bucket.old", "change": {"actions": ["no-op"]}},)),
+            "aws_s3_bucket.data: moved",
+        ),
+        "an_unrelated_state_import": (
+            planned(creates, ({"address": "aws_s3_bucket.data", "change": {"actions": ["no-op"], "importing": {"id": "synthetic-existing"}}},)),
+            "aws_s3_bucket.data: imported",
+        ),
+        "an_unrelated_output_update": (planned(creates, outputs={"data_bucket_name": {"actions": ["update"]}}), "output.data_bucket_name: update"),
+        "an_update_with_an_instance_key": (
+            planned(creates, ({"address": f'aws_example.other["{marker}"]', "change": {"actions": ["update"]}},)),
+            "aws_example.other update",
+        ),
+        "a_logging_resource_updated_in_place": (planned({**partial, LOGGING_CREATES[0]: ["update"]}), "aws_s3_bucket.logs update"),
+        "an_incomplete_plan": (json.dumps({**json.loads(planned(creates)), "complete": False}), "only a complete, successful saved plan"),
+        "an_errored_plan": (json.dumps({**json.loads(planned(creates)), "errored": True}), "only a complete, successful saved plan"),
+    }
+    sheet_stand_in = evidence.temporary / "logging_sheet_stand_in"
+    sheet_stand_in.mkdir(exist_ok=True)
+    with storage_environment(evidence, workspace, sheet_stand_in) as (bucket, environment, _):
+        bucket.logging = (logs, "data_bucket_logs/")
+        bucket.other_policies[logs] = logs_policy(bucket_name, reader, account)
+
+        def stand_in_tools(name: str, plans: list[str], fail_apply: bool = False) -> Path:
+            tools = evidence.temporary / f"logging_sheet_tools_{name}"
+            (tools / "queue").mkdir(parents=True)
+            (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
+            (tools / "terraform").chmod(0o700)
+            for command in ("dirname", "mkdir"):
+                (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+            (tools / "bash").symlink_to("/bin/bash")
+            for index, text in enumerate(plans):
+                (tools / "queue" / f"{index}.json").write_text(text, encoding="utf-8")
+            if fail_apply:
+                (tools / "fail_apply").touch()
+            return tools
+
+        def run_sheet(name: str, plans: list[str], fail_apply: bool = False) -> tuple[dict[str, Any], Any, Path]:
+            tools = stand_in_tools(name, plans, fail_apply)
+            step, result = evidence.run(f"logging_sheet_{name}", ["/bin/bash", str(sheet)], workspace, {**environment, "PATH": str(tools)})
+            return step, result, tools
+
+        def logged(tools: Path, name: str) -> list[str]:
+            return (tools / name).read_text(encoding="utf-8").splitlines() if (tools / name).exists() else []
+
+        def commands(tools: Path) -> list[str]:
+            return [call.split()[1] for call in logged(tools, "calls.log") if call.split()[1] != "show"]
+
+        def status() -> str | None:
+            return json.loads(record.read_bytes()).get("status") if record.exists() else None
+
+        step, result, tools = run_sheet("accepts_the_seven_creates", [planned(creates), planned(nothing)])
+        evidence.check(
+            step,
+            "the_sheet_plans_checks_applies_and_plans_again",
+            result.returncode == 0
+            and commands(tools) == ["plan", "apply", "plan"]
+            and "creates exactly the seven logging resources" in result.stdout
+            and "NAME" not in sheet.read_text(encoding="utf-8"),
+        )
+        evidence.check(
+            step,
+            "the_plan_path_is_absolute",
+            all(
+                str(workspace / "plans" / "access_logging" / "storage.tfplan") in call
+                for call in logged(tools, "calls.log")
+                if "-out" in call.split() or "apply" in call.split()
+            ),
+        )
+        evidence.check(
+            step,
+            "logging_stays_on_for_the_routine_plan_at_the_end",
+            json.loads(output.read_bytes()) == {**expected, **values} and status() == "verified",
+        )
+        for name, (plan, reason) in refused.items():
+            record.unlink(missing_ok=True)
+            step, result, tools = run_sheet(name, [plan])
+            evidence.check(
+                step,
+                "the_sheet_stops_before_the_apply",
+                result.returncode != 0 and "exactly the seven logging resources" in result.stderr and commands(tools) == ["plan"] and not record.exists(),
+            )
+            evidence.check(
+                step, "the_refusal_names_the_change_without_an_instance_key", reason in result.stderr and marker not in result.stdout + result.stderr
+            )
+        # Every cell of the transition table: the record before the sheet by the shape of its saved plan, with the outcome and the words that name it, written
+        # out here and not read from the code that decides it. An applied cell runs the sheet: it finds the record pending at the apply and verified after the
+        # read-back. A refused cell gives the same saved plan to the guard and to the wrapper's apply: both refuse it before the apply and keep the record.
+        other_reader = "role/other_admin"
+        shapes = {
+            "all_creates": creates,
+            "creates_and_no_ops": partial,
+            "all_no_ops": nothing,
+            "anything_else": {**creates, "aws_s3_bucket_policy.tls": ["update"]},
+        }
+        records: dict[str, tuple[str, str] | None] = {
+            "absent": None,
+            "pending_for_this_reader": ("pending", reader),
+            "pending_for_another_reader": ("pending", other_reader),
+            "verified_for_this_reader": ("verified", reader),
+            "verified_for_another_reader": ("verified", other_reader),
+        }
+        whole = "must create exactly the seven logging resources"
+        needs_pending = "needs a pending access logging record of this reader"
+        another = "belongs to another reader"
+        cells: dict[tuple[str, str], tuple[str, str]] = {
+            ("absent", "all_creates"): ("apply", "creates exactly the seven logging resources"),
+            ("absent", "creates_and_no_ops"): ("refuse", needs_pending),
+            ("absent", "all_no_ops"): ("refuse", needs_pending),
+            ("absent", "anything_else"): ("refuse", whole),
+            ("pending_for_this_reader", "all_creates"): ("apply", "creates exactly the seven logging resources"),
+            ("pending_for_this_reader", "creates_and_no_ops"): ("apply", "creates the 6 logging resources not made yet"),
+            ("pending_for_this_reader", "all_no_ops"): ("read_back", "goes on to the read-back"),
+            ("pending_for_this_reader", "anything_else"): ("refuse", whole),
+            ("pending_for_another_reader", "all_creates"): ("refuse", another),
+            ("pending_for_another_reader", "creates_and_no_ops"): ("refuse", another),
+            ("pending_for_another_reader", "all_no_ops"): ("refuse", another),
+            ("pending_for_another_reader", "anything_else"): ("refuse", another),
+            ("verified_for_this_reader", "all_creates"): ("apply", "recreates the seven logging resources"),
+            ("verified_for_this_reader", "creates_and_no_ops"): ("refuse", "only a recreation of all seven"),
+            ("verified_for_this_reader", "all_no_ops"): ("refuse", "the logging is on already"),
+            ("verified_for_this_reader", "anything_else"): ("refuse", whole),
+            ("verified_for_another_reader", "all_creates"): ("refuse", another),
+            ("verified_for_another_reader", "creates_and_no_ops"): ("refuse", another),
+            ("verified_for_another_reader", "all_no_ops"): ("refuse", another),
+            ("verified_for_another_reader", "anything_else"): ("refuse", another),
+        }
+        saved = workspace / "plans" / "access_logging" / "storage.tfplan"
+        for (state, shape), (outcome, words) in cells.items():
+            record.unlink(missing_ok=True)
+            found = records[state]
+            if found is not None:
+                kept(*found)
+            before = record.read_bytes() if record.exists() else None
+            if outcome != "refuse":
+                step, result, tools = run_sheet(f"cell_{state}_{shape}", [planned(shapes[shape]), planned(nothing)])
+                evidence.check(
+                    step,
+                    "the_sheet_applies_with_the_record_pending_and_reads_back",
+                    result.returncode == 0
+                    and words in result.stdout
+                    and commands(tools) == ["plan", "apply", "plan"]
+                    and logged(tools, "apply_record.log") == ["pending"]
+                    and status() == "verified",
+                )
+                continue
+            tools = stand_in_tools(f"cell_{state}_{shape}", [])
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(planned(shapes[shape]), encoding="utf-8")
+            step, result = evidence.run(
+                f"logging_guard_{state}_{shape}",
+                [sys.executable, "-m", "scripts.infrastructure.access_logging", "check-plan", "--access-logging", reader, str(saved)],
+                workspace,
+                {**environment, "PATH": str(tools)},
+            )
+            evidence.check(
+                step,
+                "the_guard_refuses_and_keeps_the_record",
+                result.returncode == 2 and words in result.stderr and (record.read_bytes() if record.exists() else None) == before,
+            )
+            # The wrapper refuses a reader other than a verified one before it prepares the apply.
+            refusal = "differs from the approved access logging reader" if state == "verified_for_another_reader" else words
+            step, result = evidence.run(
+                f"logging_apply_preparation_{state}_{shape}",
+                [*wrapper, "--access-logging", reader, "apply", str(saved)],
+                workspace,
+                {**environment, "PATH": str(tools)},
+            )
+            evidence.check(
+                step,
+                "the_apply_preparation_refuses_it_before_the_apply_and_keeps_the_record",
+                result.returncode == 2
+                and refusal in result.stderr
+                and "apply" not in commands(tools)
+                and (record.read_bytes() if record.exists() else None) == before,
+            )
+        # A recreation from a verified record whose apply fails after one resource resumes: the record went to pending before the apply, so the retry, which
+        # holds the made resource unchanged and creates the other six, is applied and reads back.
+        kept("verified")
+        step, result, tools = run_sheet("recreation_fails_after_one_resource", [planned(creates)], fail_apply=True)
+        evidence.check(
+            step,
+            "the_failed_recreation_leaves_the_record_pending",
+            result.returncode == 9 and logged(tools, "apply_record.log") == ["pending"] and status() == "pending" and "reader stays pending" in result.stderr,
+        )
+        step, result, tools = run_sheet("recreation_retry_resumes", [planned(partial), planned(nothing)])
+        evidence.check(
+            step,
+            "the_retry_creates_the_rest_and_reads_back",
+            result.returncode == 0
+            and "creates the 6 logging resources not made yet" in result.stdout
+            and commands(tools) == ["plan", "apply", "plan"]
+            and logged(tools, "apply_record.log") == ["pending"]
+            and status() == "verified",
+        )
+        kept("pending")
+        weak = logs_policy(bucket_name, reader, account)
+        weak["Statement"][2]["Action"] = ["s3:GetObjectTagging"]
+        bucket.other_policies[logs] = weak
+        step, result, tools = run_sheet("weak_read_back", [planned(creates)])
+        evidence.check(
+            step,
+            "a_read_deny_without_get_object_stops_the_sheet_after_the_apply_and_stays_pending",
+            result.returncode != 0 and commands(tools) == ["plan", "apply"] and status() == "pending",
+        )
+        bucket.other_policies[logs] = logs_policy(bucket_name, reader, account)
+        record.unlink()
+        for name, command in {
+            "relative_path": ["--access-logging", reader, "storage.tfplan"],
+            "no_reader": [str(workspace / "plans" / "access_logging" / "storage.tfplan")],
+        }.items():
+            step, result = evidence.run(
+                f"logging_check_plan_{name}", [sys.executable, "-m", "scripts.infrastructure.access_logging", "check-plan", *command], workspace, environment
+            )
+            evidence.check(
+                step,
+                "the_check_is_refused",
+                result.returncode == 2 and ("absolute path" if name == "relative_path" else "needs --access-logging") in result.stderr,
+            )
+
+
+@contextlib.contextmanager
+def storage_environment(evidence: Evidence, workspace: Path, stand_in: Path) -> Iterator[tuple[StateBucket, dict[str, str], dict[str, str]]]:
+    """The loopback project bucket and the environments of the wrapper's storage plan and apply: one whose terraform stand-in succeeds and one whose apply
+    fails. The renderer runs without the identity check, the profile is a stand-in key of the bucket, and nothing reaches AWS."""
     shim = stand_in / "python_without_identity"
     lines = [
         "#!/bin/bash",
@@ -2159,20 +2798,12 @@ def run_state_protection_cases(
     failing.mkdir(exist_ok=True)
     (failing / "terraform").write_text(f"#!{sys.executable}\nimport sys\nif sys.argv[2] == 'apply':\n    sys.exit(1)\n" + PLATFORM_TERRAFORM, encoding="utf-8")
     (failing / "terraform").chmod(0o700)
-    (failing / "dirname").symlink_to("/usr/bin/dirname")
+    if not (failing / "dirname").is_symlink():
+        (failing / "dirname").symlink_to("/usr/bin/dirname")
     credentials, config = workspace / "aws_credentials", workspace / "aws_config"
     credentials.write_text(f"[{PROFILE}]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n", encoding="utf-8")
     config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
-    plan_paths = {}
-    for label, plan in state_plans.items():
-        plan_paths[label] = workspace / f"{label}_state_plan.json"
-        plan_paths[label].write_text(json.dumps(plan), encoding="utf-8")
-    option = ["--state-admin", "role/example_admin"]
-    admin_arn = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:role/example_admin"
-    user_arn = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:user/{PROFILE}"
-    plan_role = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:role/example_project_gh_terraform_plan_dev"
     with StateBucket({"AKIAPROJECTSTANDIN": "project"}, name=FIXTURE["S3_BUCKET"]) as bucket:
-        bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
         environment = {
             "PATH": str(stand_in),
             "PYTHON_BIN": str(shim),
@@ -2181,7 +2812,29 @@ def run_state_protection_cases(
             "AWS_ENDPOINT_URL_S3": bucket.endpoint,
             "AWS_EC2_METADATA_DISABLED": "true",
         }
-        failing_environment = {**environment, "PATH": str(failing)}
+        yield bucket, environment, {**environment, "PATH": str(failing)}
+
+
+def run_state_protection_cases(
+    evidence: Evidence, workspace: Path, stand_in: Path, expected: dict[str, Any], state_plans: dict[str, Any], wrapper: list[str], output: Path
+) -> None:
+    """Once the state administrator is approved, every storage render and apply carries it; a different one and a plan without it are refused. The approval
+    is kept as pending before the apply and counts only after the apply succeeded and the live bucket read back with the protection; a checkout without the
+    record cannot plan or apply the protection away unless the disable flag says so."""
+    principals = "terraform_state_admin_principals"
+    record = workspace / "plans" / "state_migration" / "state_protection.json"
+    record.unlink(missing_ok=True)
+    digest = deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"])
+    plan_paths = {}
+    for label, plan in state_plans.items():
+        plan_paths[label] = workspace / f"{label}_state_plan.json"
+        plan_paths[label].write_text(json.dumps(plan), encoding="utf-8")
+    option = ["--state-admin", "role/example_admin"]
+    admin_arn = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:role/example_admin"
+    user_arn = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:user/{PROFILE}"
+    plan_role = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:role/example_project_gh_terraform_plan_dev"
+    with storage_environment(evidence, workspace, stand_in) as (bucket, environment, failing_environment):
+        bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
         protected = state_policy(FIXTURE["S3_BUCKET"], user_arn, admin_arn, plan_role)
 
         def stored() -> dict[str, Any]:

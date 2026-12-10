@@ -342,10 +342,13 @@ def test_wrapper_preserves_explicit_options_without_inherited_arguments(
 def test_wrapper_requests_identity_verification_for_plans_and_applies(arguments: list[str], tmp_path: Path, wrapper_environment: dict[str, str]) -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
     stub = tmp_path / "example_python"
-    # A storage plan, apply or validate first asks the state protection module for the approved state administrator and refuses with exit 2 when that call
-    # fails, so the stub answers that call with no administrator and fails only the renderer, the call that gets --verify-identity.
+    # A storage plan, apply or validate first asks the state protection and access logging modules for the approved state administrator and logging reader
+    # and refuses with exit 2 when either call fails, so the stub answers those calls with none and fails only the renderer, the call that gets
+    # --verify-identity.
     stub.write_text(
-        '#!/usr/bin/env bash\nif [[ "$2" == scripts.infrastructure.state_protection ]]; then\n  exit 0\nfi\nprintf "%s\\n" "$@"\nexit 1\n', encoding="utf-8"
+        '#!/usr/bin/env bash\nif [[ "$2" == scripts.infrastructure.state_protection || "$2" == scripts.infrastructure.access_logging ]]; then\n  exit 0\nfi\n'
+        'printf "%s\\n" "$@"\nexit 1\n',
+        encoding="utf-8",
     )
     stub.chmod(0o700)
     wrapper_environment["PYTHON_BIN"] = str(stub)
@@ -413,6 +416,39 @@ def test_cli_rejects_invalid_requests(environment: dict[str, Any], tmp_path: Pat
     with pytest.raises(SystemExit) as error:
         renderer.main()
     check(error.value.code == 2, "error.value.code == 2")
+
+
+@pytest.mark.parametrize("option", ["--state-admin", "--access-logging"])
+@pytest.mark.parametrize("value", ["", "role/", "role//", "user//x", "role/x/"])
+def test_cli_refuses_an_owner_principal_with_an_empty_name(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: str, value: str
+) -> None:
+    # Every owner principal is role/NAME or user/NAME, and NAME is one or more path parts with none empty: an empty value, role/, role//, user//x and
+    # role/x/ name no one, so the renderer refuses them before any input file is written.
+    path = tmp_path / ".env"
+    path.write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "storage", option, value])
+    with pytest.raises(SystemExit) as error:
+        renderer.main()
+    check(error.value.code == 2, "error.value.code == 2")
+    check("no empty name" in capsys.readouterr().err, '"no empty name" in capsys.readouterr().err')
+    check(not (tmp_path / "infra").exists(), 'not (tmp_path / "infra").exists()')
+
+
+@pytest.mark.parametrize("option", ["--state-admin", "--access-logging"])
+@pytest.mark.parametrize("value", ["role/example_admin", "user/example.admin", "role/example_path/example_admin"])
+def test_cli_renders_an_owner_principal_with_a_final_name(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, value: str
+) -> None:
+    path = tmp_path / ".env"
+    path.write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "storage", option, value])
+    renderer.main()
+    inputs = json.loads((tmp_path / "infra" / "deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    name = "terraform_state_admin_principals" if option == "--state-admin" else "access_logging_reader_principals"
+    check(inputs[name] == [value], "inputs[name] == [value]")
 
 
 def test_cli_rejects_unreadable_plan_without_echoing_output(

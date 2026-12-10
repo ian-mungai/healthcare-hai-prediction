@@ -2,7 +2,9 @@
 # a small bucket of this stack, expire after 30 days and can be read only by the owner's administrator path. The log delivery service may
 # write under data_bucket_logs/ for the project bucket of this account and nothing else. Server access logs support SSE-S3 only, not KMS.
 # The project profile needs s3:CreateBucket and the bucket settings on the logging bucket and s3:PutBucketLogging on the project bucket
-# before an apply (project guide: access logging). Listing stays open to the project profile, because a bucket head
+# before an apply (the s3 policy statements named in the access_logging_enabled description). The owner turns it on with
+# scripts/infrastructure/terraform.sh --access-logging role/NAME; the wrapper then keeps the approved reader (plans/access_logging/access_logging.json), so
+# every later storage plan carries it. Listing stays open to the project profile, because a bucket head
 # needs s3:ListBucket for every refresh. Log objects cannot be read by it.
 locals {
   logs_bucket_name = "${var.data_bucket_name}-logs"
@@ -150,4 +152,10 @@ resource "aws_s3_bucket_logging" "data" {
   target_prefix = local.logs_prefix
 
   depends_on = [aws_s3_bucket_policy.logs]
+
+  # A storage plan without the logging inputs (a checkout without the approved reader) would remove this setting and so stop the delivery of the logs.
+  # Terraform refuses such a plan. To turn the logs off on purpose, remove this block in a reviewed commit first.
+  lifecycle {
+    prevent_destroy = true
+  }
 }

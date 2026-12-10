@@ -9,6 +9,17 @@ mock_provider "aws" {
   }
 }
 
+# The mock gives every bucket the id of the project bucket unless a resource is overridden. The logging bucket gets its own id and ARN, so a logging
+# destination that points at the project bucket itself (a setting that logs into its own source) is a different value from the logging bucket and fails.
+override_resource {
+  target          = aws_s3_bucket.logs[0]
+  override_during = plan
+  values = {
+    id  = "example-project-ci-bucket-logs"
+    arn = "arn:aws:s3:::example-project-ci-bucket-logs"
+  }
+}
+
 variables {
   aws_profile         = "example_project_dev"
   environment         = "dev"
@@ -660,16 +671,170 @@ run "state_needs_a_named_administrator" {
   expect_failures = [aws_s3_bucket_policy.tls]
 }
 
+run "state_admin_an_empty_administrator_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_admin_principals = [""]
+  }
+
+  expect_failures = [var.terraform_state_admin_principals]
+}
+
+run "state_admin_an_administrator_with_an_empty_name_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_admin_principals = ["role/"]
+  }
+
+  expect_failures = [var.terraform_state_admin_principals]
+}
+
+run "state_admin_an_administrator_with_an_empty_name_after_a_path_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_admin_principals = ["role//"]
+  }
+
+  expect_failures = [var.terraform_state_admin_principals]
+}
+
+run "state_admin_an_administrator_with_an_empty_first_path_part_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_admin_principals = ["user//x"]
+  }
+
+  expect_failures = [var.terraform_state_admin_principals]
+}
+
+run "state_admin_an_administrator_path_that_ends_in_a_slash_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_admin_principals = ["role/x/"]
+  }
+
+  expect_failures = [var.terraform_state_admin_principals]
+}
+
+run "state_admin_with_a_path_and_a_final_name_is_accepted" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_path/example_admin"]
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement :
+      statement.Sid == "DenyStatePrefixToEveryoneElse" &&
+      contains(tolist(statement.Condition.ArnNotLike["aws:PrincipalArn"]), "arn:aws:iam::111111111111:role/example_path/example_admin")
+    ])
+    error_message = "A role or user path that ends in a name must be accepted."
+  }
+}
+
 run "access_logging_is_off_by_default" {
   command = plan
 
   assert {
     condition = (
       length(aws_s3_bucket.logs) == 0 &&
-      length(aws_s3_bucket_logging.data) == 0 &&
-      length(aws_s3_bucket_policy.logs) == 0
+      length(aws_s3_bucket_ownership_controls.logs) == 0 &&
+      length(aws_s3_bucket_public_access_block.logs) == 0 &&
+      length(aws_s3_bucket_server_side_encryption_configuration.logs) == 0 &&
+      length(aws_s3_bucket_lifecycle_configuration.logs) == 0 &&
+      length(aws_s3_bucket_policy.logs) == 0 &&
+      length(aws_s3_bucket_logging.data) == 0
     )
-    error_message = "With the flag off the stack must plan no logging bucket and no logging setting on the project bucket."
+    error_message = "With the flag off the stack must plan no logging bucket, no setting of it and no logging setting on the project bucket."
+  }
+}
+
+# The owner apply of access logging reviews the saved plan: exactly these seven resources are added, so a plan that adds an eighth or leaves one out is
+# wrong. A test plan cannot list its own resource actions, so the first assert reads the stack's source: the resources whose count is the access logging
+# switch, and every resource of logging.tf, are exactly the seven.
+run "access_logging_adds_exactly_the_logging_bucket_its_five_settings_and_the_logging_setting" {
+  command = plan
+
+  variables {
+    access_logging_enabled           = true
+    access_logging_reader_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition = (
+      length(aws_s3_bucket.logs) == 1 &&
+      length(aws_s3_bucket_ownership_controls.logs) == 1 &&
+      length(aws_s3_bucket_public_access_block.logs) == 1 &&
+      length(aws_s3_bucket_server_side_encryption_configuration.logs) == 1 &&
+      length(aws_s3_bucket_lifecycle_configuration.logs) == 1 &&
+      length(aws_s3_bucket_policy.logs) == 1 &&
+      length(aws_s3_bucket_logging.data) == 1
+    )
+    error_message = "With the flag on the stack must plan the logging bucket, its ownership controls, public access block, encryption, lifecycle and policy, and the logging setting of the project bucket."
+  }
+
+  assert {
+    condition = var.access_logging_enabled && join(",", sort([
+      for found in concat([
+        for name in fileset(path.module, "*.tf") :
+        regexall("resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\" \\{[^{}]*?count\\s*=\\s*var\\.access_logging_enabled", file("${path.module}/${name}"))
+      ]...) : "${found[0]}.${found[1]}"
+      ])) == join(",", [
+      "aws_s3_bucket.logs",
+      "aws_s3_bucket_lifecycle_configuration.logs",
+      "aws_s3_bucket_logging.data",
+      "aws_s3_bucket_ownership_controls.logs",
+      "aws_s3_bucket_policy.logs",
+      "aws_s3_bucket_public_access_block.logs",
+      "aws_s3_bucket_server_side_encryption_configuration.logs",
+    ])
+    error_message = "The resources the access logging switch creates must be exactly the logging bucket, its ownership controls, public access block, encryption, lifecycle and policy, and the logging setting of the project bucket: an eighth resource changes the owner's reviewed plan."
+  }
+
+  assert {
+    condition = var.access_logging_enabled && join(",", sort([
+      for found in regexall("resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\" \\{", file("${path.module}/logging.tf")) : "${found[0]}.${found[1]}"
+      ])) == join(",", [
+      "aws_s3_bucket.logs",
+      "aws_s3_bucket_lifecycle_configuration.logs",
+      "aws_s3_bucket_logging.data",
+      "aws_s3_bucket_ownership_controls.logs",
+      "aws_s3_bucket_policy.logs",
+      "aws_s3_bucket_public_access_block.logs",
+      "aws_s3_bucket_server_side_encryption_configuration.logs",
+    ])
+    error_message = "logging.tf must declare exactly the seven logging resources, each gated by the switch."
+  }
+
+  assert {
+    condition     = aws_s3_bucket.logs[0].bucket == "${aws_s3_bucket.data.bucket}-logs" && aws_s3_bucket_logging.data[0].target_bucket == aws_s3_bucket.logs[0].id
+    error_message = "The logging bucket is the project bucket name plus -logs, the one name the project profile may create, and the project bucket logs to it."
+  }
+
+  assert {
+    condition     = aws_s3_bucket.logs[0].id != aws_s3_bucket.data.id && aws_s3_bucket_logging.data[0].target_bucket != aws_s3_bucket.data.id && aws_s3_bucket_logging.data[0].bucket == aws_s3_bucket.data.id
+    error_message = "The project bucket must log into the logging bucket, never into itself."
+  }
+}
+
+# A later routine storage plan that carries no logging inputs would remove the setting, and so stop the delivery of the logs. prevent_destroy on the setting
+# makes Terraform refuse such a plan. A test plan against a mock provider cannot plan a destroy, so the assert reads the resource block of logging.tf.
+run "the_logging_setting_cannot_be_planned_away" {
+  command = plan
+
+  assert {
+    condition = length(var.data_bucket_name) > 0 && length(regexall(
+      "resource \"aws_s3_bucket_logging\" \"data\" \\{[^{}]*lifecycle \\{[^{}]*prevent_destroy\\s*=\\s*true",
+      file("${path.module}/logging.tf")
+    )) == 1
+    error_message = "aws_s3_bucket_logging.data must carry prevent_destroy, so that a plan without the logging inputs is refused instead of turning the logs off."
   }
 }
 
@@ -790,6 +955,80 @@ run "logging_needs_a_named_reader" {
   }
 
   expect_failures = [aws_s3_bucket_policy.logs]
+}
+
+run "logging_reader_a_reader_with_an_empty_name_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = ["role/"]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_a_reader_with_an_empty_name_after_a_path_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = ["role//"]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_a_reader_path_that_ends_in_a_slash_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = ["role/path/"]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_a_reader_with_an_empty_path_part_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = ["role/path//name"]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_an_empty_reader_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = [""]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_a_reader_with_an_empty_first_path_part_is_refused" {
+  command = plan
+
+  variables {
+    access_logging_reader_principals = ["user//x"]
+  }
+
+  expect_failures = [var.access_logging_reader_principals]
+}
+
+run "logging_reader_with_a_path_and_a_final_name_is_accepted" {
+  command = plan
+
+  variables {
+    access_logging_enabled           = true
+    access_logging_reader_principals = ["role/example_path/example_admin", "user/example.admin"]
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_policy.logs) == 1
+    error_message = "A role or user path that ends in a name must be accepted."
+  }
 }
 
 run "logging_bucket_name_must_fit" {

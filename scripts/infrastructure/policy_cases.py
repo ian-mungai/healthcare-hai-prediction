@@ -609,6 +609,8 @@ def logging_bucket_cases() -> Iterator[Case]:
     yield Case("logging bucket: CreateBucket without a region", request("s3:CreateBucket", LOGS_BUCKET, region=None), False)
     yield Case("logging bucket: CreateBucket with another name", request("s3:CreateBucket", other, region=None, extra={"s3:LocationConstraint": R}), False)
     yield Case("logging bucket: settings on another bucket", request("s3:PutBucketPolicy", other, region=None), False)
+    for action in ("GetBucketPolicy", "GetBucketLogging", "ListBucket"):
+        yield Case(f"logging bucket: reads on another bucket: {action} refused", request(f"s3:{action}", other, region=None), False)
     yield Case("logging bucket: the project bucket keeps its own settings", request("s3:PutBucketPolicy", BUCKET, region=None), True)
 
 
@@ -2924,6 +2926,42 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     def logging_bucket_wildcard(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "s3", "ManageLogBucketSecurity")["Resource"] = f"arn:aws:s3:::{B}-*"
 
+    def logging_bucket_create_pattern(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "CreateApprovedBucketInApprovedRegion")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
+
+    def logging_bucket_create_removed(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "CreateApprovedBucketInApprovedRegion")["Resource"] = [f"arn:aws:s3:::{B}"]
+
+    def logging_bucket_reads_pattern(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "ReadApprovedBucketConfiguration")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
+
+    def logging_bucket_reads_removed(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "ReadApprovedBucketConfiguration")["Resource"] = [f"arn:aws:s3:::{B}"]
+
+    def logging_read_removed(documents: dict[str, dict[str, Any]]) -> None:
+        statement = by_sid(documents, "s3", "ReadApprovedBucketConfiguration")
+        statement["Action"] = [action for action in as_list(statement["Action"]) if action != "s3:GetBucketLogging"]
+
+    def logging_bucket_acl(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:PutBucketAcl")
+
+    def logging_bucket_replication(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:PutReplicationConfiguration")
+
+    def logging_bucket_writes(documents: dict[str, dict[str, Any]]) -> None:
+        documents["healthcare_hai_prediction_s3_policy"]["Statement"].append(
+            {"Sid": "WriteLogs", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": f"arn:aws:s3:::{B}-logs/*"}
+        )
+
+    def logging_bucket_versions(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", "InspectApprovedAcquisitionBucket")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-logs"]
+
+    def logging_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "s3", "SetAccessLoggingOnApprovedBucket")
+
+    def logging_bucket_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "s3", "ManageLogBucketSecurity")
+
     def athena_roles_wildcard(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "sts", "AssumeAthenaReaderOnly")["Resource"] = f"arn:aws:iam::{A}:role/*"
 
@@ -4178,6 +4216,17 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the logging bucket may be deleted": ("logging bucket: DeleteBucket refused", logging_bucket_delete),
         "the logging bucket gets versioning": ("logging bucket: PutBucketVersioning refused", logging_bucket_versioning),
         "the logging bucket settings reach a name pattern": ("logging bucket: settings on another bucket", logging_bucket_wildcard),
+        "the logging bucket may be created under a name pattern": ("logging bucket: CreateBucket with another name", logging_bucket_create_pattern),
+        "the logging bucket reads reach a name pattern": ("logging bucket: reads on another bucket", logging_bucket_reads_pattern),
+        "the logging bucket gets the ACL write": ("logging bucket: PutBucketAcl refused", logging_bucket_acl),
+        "the logging bucket gets a replication rule": ("logging bucket: PutReplicationConfiguration refused", logging_bucket_replication),
+        "the logging bucket gets object writes": ("logging bucket: PutObject on a log object refused", logging_bucket_writes),
+        "the logging bucket lists object versions": ("logging bucket: object keys cannot be listed with versions", logging_bucket_versions),
+        "the logging bucket create grant is removed": ("s3:CreateBucket on example-project-ci-bucket-logs", logging_bucket_create_removed),
+        "the logging bucket configuration reads are removed": ("s3:GetBucketLogging on example-project-ci-bucket-logs", logging_bucket_reads_removed),
+        "the logging read of the project bucket is removed": ("s3:GetBucketLogging on example-project-ci-bucket", logging_read_removed),
+        "the logging setting statement is removed": ("s3:PutBucketLogging on example-project-ci-bucket", logging_statement_removed),
+        "the logging bucket management statement is removed": ("s3:PutBucketPolicy on example-project-ci-bucket-logs", logging_bucket_statement_removed),
         "the Athena statement reaches every role": ("AssumeRole administrator", athena_roles_wildcard),
         "the Athena statement reaches every Athena role": ("AssumeRole another athena role", athena_role_prefix),
         "the Athena statement reaches the reader of every environment": ("AssumeRole athena_reader of another environment", athena_any_environment),

@@ -655,32 +655,45 @@ def delta_lifecycle(change: dict[str, Any]) -> str | None:
 DELTAS: dict[str, Callable[[dict[str, Any]], str | None]] = {PREFIX_POLICY: delta_policy, PREFIX_LIFECYCLE: delta_lifecycle}
 
 
+def keyless(address: str) -> str:
+    """A plan address for a diagnostic: everything from its first instance key on is left out, because a ``for_each`` key can hold a value."""
+    return address.split("[", 1)[0]
+
+
+def unreviewed_changes(plan: dict[str, Any]) -> list[str]:
+    """The moves, imports and output changes of a saved plan, which a check of resource actions alone does not see, named without instance keys."""
+    problems = []
+    for entry in plan.get("resource_changes", []):
+        address = keyless(str(entry.get("address", "?")))
+        if entry.get("previous_address"):
+            problems.append(f"{address}: moved")
+        if entry.get("change", {}).get("importing"):
+            problems.append(f"{address}: imported")
+    for name, change in plan.get("output_changes", {}).items():
+        if change.get("actions", []) not in (["no-op"], ["read"]):
+            problems.append(f"output.{name}: {'+'.join(change.get('actions', []))}")
+    return problems
+
+
 def plan_shape_problems(plan: dict[str, Any], updates: list[str], live: frozenset[str] = frozenset()) -> list[str]:
     """Why a saved plan is not the prefix change, or an empty list: only the named updates in place, no move, no import, no output change, and for each
     update only the state statements of the bucket policy and the state rules of the lifecycle configuration differ. An address in ``live`` is one that an
     earlier apply already made: the plan must hold it as a no-op instead of an update."""
     found: dict[str, dict[str, Any]] = {}
     unchanged = set()
-    problems = []
     for entry in plan.get("resource_changes", []):
         address = str(entry.get("address", "?"))
         body = entry.get("change", {})
         if body.get("actions") == ["no-op"]:
             unchanged.add(address)
-        if entry.get("previous_address"):
-            problems.append(f"{address}: moved")
-        if body.get("importing"):
-            problems.append(f"{address}: imported")
         if body.get("actions", []) not in (["no-op"], ["read"]):
             found[address] = body
-    for name, change in plan.get("output_changes", {}).items():
-        if change.get("actions", []) not in (["no-op"], ["read"]):
-            problems.append(f"output.{name}: {'+'.join(change.get('actions', []))}")
+    problems = unreviewed_changes(plan)
     wanted = set(updates)
     problems += [f"{address}: not in the plan as a no-op" for address in sorted(live - unchanged)]
     wanted -= live
     problems += [
-        f"{address}: {'+'.join(body.get('actions', []))}"
+        f"{keyless(address)}: {'+'.join(body.get('actions', []))}"
         for address, body in sorted(found.items())
         if address not in wanted or body.get("actions") != ["update"]
     ]

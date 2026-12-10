@@ -75,19 +75,19 @@ variable "athena_retention_enabled" {
 }
 
 variable "terraform_state_admin_principals" {
-  description = "The administrator that applies the IAM stack, which keeps its state under terraform_state/iam/, as role/NAME or user/NAME. The account comes from expected_account_id, so no account ID is written here. Required when terraform_state_enabled is true."
+  description = "The administrator that applies the IAM stack, which keeps its state under terraform_state/iam/, as role/NAME or user/NAME. The account comes from expected_account_id, so no account ID is written here. Required when terraform_state_enabled is true. The same rule as access_logging_reader_principals: the last part is the IAM name and no part can be empty."
   type        = list(string)
   default     = []
   nullable    = false
 
   validation {
-    condition     = alltrue([for name in var.terraform_state_admin_principals : can(regex("^(user|role)/[A-Za-z0-9_+=,.@/-]+$", name)) && !can(regex("[0-9]{12}", name))])
-    error_message = "Use role/NAME or user/NAME with no wildcard, no full ARN and no 12-digit account ID."
+    condition     = alltrue([for name in var.terraform_state_admin_principals : can(regex("^(user|role)/([A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]+$", name)) && !can(regex("[0-9]{12}", name))])
+    error_message = "Use role/NAME or user/NAME, with an optional path before the final name, and no empty name, no wildcard, no full ARN and no 12-digit account ID."
   }
 }
 
 variable "access_logging_enabled" {
-  description = "Deliver server access logs of the project bucket to a logging bucket of this stack, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permissions first (project guide: access logging)."
+  description = "Deliver server access logs of the project bucket to a logging bucket of this stack, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permissions first (the s3 policy statements CreateApprovedBucketInApprovedRegion, ReadApprovedBucketConfiguration, SetAccessLoggingOnApprovedBucket and ManageLogBucketSecurity). Set with scripts/infrastructure/terraform.sh --access-logging role/NAME, which renders this input and access_logging_reader_principals into the Git-ignored deployment.auto.tfvars.json."
   type        = bool
   default     = false
   nullable    = false
@@ -120,13 +120,13 @@ variable "prometheus_history_expire_days" {
 }
 
 variable "access_logging_reader_principals" {
-  description = "The owner's administrator path, the only principals that may read the logs, as role/NAME or user/NAME. The account comes from expected_account_id. Required when access_logging_enabled is true."
+  description = "The owner's administrator path, the only principals that may read the logs, as role/NAME or user/NAME. The account comes from expected_account_id. Required when access_logging_enabled is true; the --access-logging option of scripts/infrastructure/terraform.sh renders it, so no tracked file holds the value. The last part is the IAM name and cannot be empty."
   type        = list(string)
   default     = []
   nullable    = false
 
   validation {
-    condition     = alltrue([for name in var.access_logging_reader_principals : can(regex("^(user|role)/[A-Za-z0-9_+=,.@/-]+$", name)) && !can(regex("[0-9]{12}", name))])
-    error_message = "Use role/NAME or user/NAME with no wildcard, no full ARN and no 12-digit account ID."
+    condition     = alltrue([for name in var.access_logging_reader_principals : can(regex("^(user|role)/([A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]+$", name)) && !can(regex("[0-9]{12}", name))])
+    error_message = "Use role/NAME or user/NAME, with an optional path before the final name, and no empty name, no wildcard, no full ARN and no 12-digit account ID."
   }
 }

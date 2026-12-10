@@ -2,9 +2,9 @@
 
 Real Terraform and boto3 talk to it through ``AWS_ENDPOINT_URL_S3`` and ``AWS_ENDPOINT_URL_STS``, so the backend block, the lock file and the copy make the
 same calls they make against AWS. It answers path-style S3 requests (object PUT with ``If-None-Match``, GET, HEAD, DELETE, ListObjectsV2 and the versioning,
-policy and lifecycle reads) and the STS ``GetCallerIdentity`` query. Each access key belongs to a role. The stand-in enforces the state prefix rule of the
-bucket policy by the key's role: the iam stack's objects answer only to the administrator key, every other stack's objects only to the project key. Every
-request is recorded with its role.
+policy, lifecycle and logging reads, and the policy read of other named buckets) and the STS ``GetCallerIdentity`` query. Each access key belongs to a role.
+The stand-in enforces the state prefix rule of the bucket policy by the key's role: the iam stack's objects answer only to the administrator key, every other
+stack's objects only to the project key. Every request is recorded with its role.
 
 Faults the cases switch on: ``drop_put`` (the connection closes before the object is stored), ``corrupt_get`` (a read returns another serial),
 ``corrupt_get_after`` (the reads of a key after the given number of honest ones return another serial), ``race_put`` (another writer creates the key
@@ -146,6 +146,41 @@ def state_policy(bucket: str, user: str, administrator: str, plan_role: str) -> 
     }
 
 
+def logs_policy(bucket: str, reader: str, account: str = ACCOUNT) -> dict[str, Any]:
+    """The bucket policy of the logging bucket in ``infra/logging.tf`` for one reader (``role/NAME`` or ``user/NAME``) of the account, as the project bucket's
+    logging bucket holds it after the access logging apply."""
+    logs = f"arn:aws:s3:::{bucket}-logs"
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "DenyInsecureTransport",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:*",
+                "Resource": [logs, f"{logs}/*"],
+                "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+            },
+            {
+                "Sid": "AllowLogDeliveryFromTheProjectBucket",
+                "Effect": "Allow",
+                "Principal": {"Service": "logging.s3.amazonaws.com"},
+                "Action": "s3:PutObject",
+                "Resource": f"{logs}/data_bucket_logs/*",
+                "Condition": {"ArnLike": {"aws:SourceArn": f"arn:aws:s3:::{bucket}"}, "StringEquals": {"aws:SourceAccount": account}},
+            },
+            {
+                "Sid": "DenyLogReadsToEveryoneElse",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging"],
+                "Resource": [logs, f"{logs}/*"],
+                "Condition": {"ArnNotLike": {"aws:PrincipalArn": [f"arn:aws:iam::{account}:{reader}"]}},
+            },
+        ],
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -210,6 +245,11 @@ class Handler(BaseHTTPRequestHandler):
         self.bucket.record(Seen(role, method, key, tuple(sorted(query)), status))
 
     def dispatch(self, role: str, method: str, name: str, key: str, query: dict[str, list[str]]) -> int:
+        if name in self.bucket.other_policies and not key and method == "GET" and "policy" in query:
+            policy = self.bucket.other_policies[name]
+            if self.bucket.faults.deny_all or role in ("unknown", "anonymous"):
+                return self.error(403, "AccessDenied")
+            return self.error(404, "NoSuchBucketPolicy") if policy is None else self.reply(200, json.dumps(policy).encode(), "application/json")
         if name != self.bucket.name:
             return self.error(404, "NoSuchBucket")
         if not key:
@@ -263,6 +303,13 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 f'<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>{store.versioning}</Status></VersioningConfiguration>'.encode(),
             )
+        if "logging" in query:
+            enabled = (
+                ""
+                if store.logging is None
+                else f"<LoggingEnabled><TargetBucket>{store.logging[0]}</TargetBucket><TargetPrefix>{store.logging[1]}</TargetPrefix></LoggingEnabled>"
+            )
+            return self.reply(200, f'<BucketLoggingStatus xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{enabled}</BucketLoggingStatus>'.encode())
         if "policy" in query:
             if store.policy is None:
                 return self.error(404, "NoSuchBucketPolicy")
@@ -303,6 +350,8 @@ class StateBucket:
         self.versioning = "Enabled"
         self.policy: dict[str, Any] | None = None
         self.lifecycle: list[str | dict[str, Any]] = []
+        self.logging: tuple[str, str] | None = None
+        self.other_policies: dict[str, dict[str, Any] | None] = {}
         self.guard = threading.Lock()
         self.server = Server(("127.0.0.1", 0), Handler)
         self.server.stand_in = self
