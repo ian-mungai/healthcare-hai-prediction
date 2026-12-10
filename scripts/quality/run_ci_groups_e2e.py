@@ -4226,7 +4226,7 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
         expected += [f"repository hooks: {group}" for group in ("privacy", "documentation", "code", "orphans", "lock")] + HOOK_SHARD_LABELS
         expected += [] if fail_samples else [HOOK_COMBINE_LABEL]
         expected += [f"launcher E2E shard {index}/2" for index in (1, 2)]
-        expected += [f"probe: acquisition shard {index}/4" for index in range(1, 5)]
+        expected += [f"probe: acquisition shard {index}/6" for index in range(1, 7)]
         expected += [] if fail_samples else ["probe: acquisition combine"]
     peer_rows = [row for row in rows if row["label"] in peers]
     writer = [row for row in rows if row["label"] == "probe: lakehouse_gold_writer_setup"]
@@ -4956,6 +4956,8 @@ def mirror_cases(work: Path, out: Path) -> list[dict[str, Any]]:
     local = local_plan_of(log)
     github = github_plan_of(workflow_document())
     differences = mirror_differences(github, local)
+    # The count comes from the parsed workflow, so a coordinated change of the shard count keeps this case true.
+    hosted_shards = len(github["shards"])
     items = local["items"]
     first_item = re.search(r"^== \w+ ==$", log, re.MULTILINE)
     shard_items = [item for item in items if item.startswith("acquisition_shard_")]
@@ -4965,9 +4967,9 @@ def mirror_cases(work: Path, out: Path) -> list[dict[str, Any]]:
         # The sharded launcher block prints under "== launcher shard K/N ==" headers, which are not group items: compare with the first "== item ==" header.
         "launcher_ran_before_every_item": 0 <= log.find("TIMED launcher E2E") < (first_item.start() if first_item else -1),
         "writer_set_up_ran_alone_first": items[:1] == ["lakehouse_gold_writer_setup"],
-        "shards_ran_with_the_groups": len(shard_items) == 4 and all(item in items[1:-1] for item in shard_items),
-        "combine_ran_last_after_every_shard": items[-1:] == ["acquisition_combine"] and local["combine_counts"] == {"4"},
-        "every_shard_has_its_own_folder": len(set(local["folders"])) == 4,
+        "shards_ran_with_the_groups": hosted_shards > 0 and len(shard_items) == hosted_shards and all(item in items[1:-1] for item in shard_items),
+        "combine_ran_last_after_every_shard": items[-1:] == ["acquisition_combine"] and local["combine_counts"] == {str(hosted_shards)},
+        "every_shard_has_its_own_folder": len(set(local["folders"])) == hosted_shards,
         "combine_used_the_merged_folder": re.search(r"^ACQ part=combine .* dir=\S+/acquisition_shards/merged$", log, re.MULTILINE) is not None,
     }
     cases = [{"case": "local_full_plan_matches_the_github_jobs", "passed": all(checks.values()), "checks": checks, "differences": differences, "exit": code}]

@@ -80,9 +80,12 @@ run "prepared_role_reads_catalog_metadata_only" {
   assert {
     condition = alltrue([
       for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-      statement.Effect == "Deny" || alltrue([for action in flatten([statement.Action]) : contains(["s3:GetObject", "s3:ListBucket"], action)])
+      statement.Effect == "Deny" || alltrue([
+        for action in flatten([statement.Action]) :
+        contains(["s3:GetObject", "s3:ListBucket"], action) || (action == "s3:PutObject" && toset(flatten([statement.Resource])) == toset(["arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*"]))
+      ])
     ])
-    error_message = "The catalog role may only get and list objects, with no version read. It holds no write, stop, run or parameter action."
+    error_message = "The catalog role may only get and list objects, with no version read, and put the lineage check report under lakehouse/metadata_checks/lineage/. It holds no other write and no stop, run or parameter action."
   }
 
   assert {
@@ -97,6 +100,7 @@ run "prepared_role_reads_catalog_metadata_only" {
           "arn:aws:s3:::${var.data_bucket_name}/lakehouse/bronze_runs/*/check.json",
           "arn:aws:s3:::${var.data_bucket_name}/${jsondecode(file("${path.module}/../../config/orchestration/ecs_launch.json")).record_prefix}*/silver/claim.json",
           "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*",
+          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*",
         ], resource)
       ])
     ])
@@ -120,11 +124,17 @@ run "prepared_role_reads_catalog_metadata_only" {
   }
 
   assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-      statement.Effect == "Deny" && contains(statement.Action, "s3:PutObject") && contains(statement.Action, "s3:DeleteObject")
-    ])
-    error_message = "The catalog role carries an explicit deny of writes and deletes."
+    condition = (
+      anytrue([
+        for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
+        statement.Effect == "Deny" && contains(flatten([statement.Action]), "s3:DeleteObject") && contains(flatten([try(statement.Resource, [])]), "arn:aws:s3:::${var.data_bucket_name}/*")
+      ]) &&
+      anytrue([
+        for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
+        statement.Effect == "Deny" && contains(flatten([statement.Action]), "s3:PutObject") && toset(flatten([try(statement.NotResource, [])])) == toset(["arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*"])
+      ])
+    )
+    error_message = "The catalog role carries an explicit deny of deletes on every object and of writes outside the lineage check report folder."
   }
 
   assert {

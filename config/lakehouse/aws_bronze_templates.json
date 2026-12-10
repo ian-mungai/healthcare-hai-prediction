@@ -51,6 +51,7 @@
     "scripts/acquisition/transport.py",
     "scripts/lakehouse/__init__.py",
     "scripts/lakehouse/aws_bronze.py",
+    "scripts/lakehouse/bootstrap_supersession.py",
     "scripts/lakehouse/bronze.py",
     "scripts/lakehouse/bronze_consumer_columns.py",
     "scripts/lakehouse/bronze_consumer_declare.py",

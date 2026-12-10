@@ -18,7 +18,7 @@ failed or errored test, every assigned test reported once); the union of the ass
 and each shard was assigned the tests that the gate's own assignment gives it; each shard's coverage data matches its manifest hash and measures the
 number of files that its manifest says; and the merged coverage reaches ``--fail-under``. One shard's coverage is never judged alone.
 
-    .venv/bin/python -m scripts.acquisition.shards gate --directory D --count 4 --fail-under 90 -- <pytest paths>
+    .venv/bin/python -m scripts.acquisition.shards gate --directory D --count 6 --fail-under 90 -- <pytest paths>
 
 E2E: ``.venv/bin/python -m scripts.acquisition.run_shards_e2e``.
 """
@@ -50,7 +50,7 @@ PYTEST_SECONDS = 300
 COVERAGE_SECONDS = 300
 IMBALANCE_LIMIT = 0.25
 # The number of acquisition shard jobs in GitHub CI (.github/workflows/ci.yml); the committed weights are checked for this count.
-CI_SHARD_COUNT = 4
+CI_SHARD_COUNT = 6
 
 
 RUN_FIELDS = frozenset(

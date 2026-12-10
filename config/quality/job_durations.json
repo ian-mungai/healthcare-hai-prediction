@@ -315,28 +315,40 @@
       "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
     },
     {
-      "job": "Acquisition Checks (Shard 1 of 4)",
-      "measured_minutes": 25,
+      "job": "Acquisition Checks (Shard 1 of 6)",
+      "measured_minutes": 26,
       "timeout_minutes": 40,
-      "basis": "hosted run 43284615034 (Nov 12 2026): shards 14.9 to 24.4 minutes with unbalanced weights, which now follow its measured suite seconds; run 43685924350 ran shards 3 and 4 past 30 minutes"
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
-      "job": "Acquisition Checks (Shard 2 of 4)",
-      "measured_minutes": 25,
+      "job": "Acquisition Checks (Shard 2 of 6)",
+      "measured_minutes": 26,
       "timeout_minutes": 40,
-      "basis": "hosted run 43284615034 (Nov 12 2026): shards 14.9 to 24.4 minutes with unbalanced weights, which now follow its measured suite seconds; run 43685924350 ran shards 3 and 4 past 30 minutes"
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
-      "job": "Acquisition Checks (Shard 3 of 4)",
-      "measured_minutes": 25,
+      "job": "Acquisition Checks (Shard 3 of 6)",
+      "measured_minutes": 26,
       "timeout_minutes": 40,
-      "basis": "hosted run 43284615034 (Nov 12 2026): shards 14.9 to 24.4 minutes with unbalanced weights, which now follow its measured suite seconds; run 43685924350 ran shards 3 and 4 past 30 minutes"
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
-      "job": "Acquisition Checks (Shard 4 of 4)",
-      "measured_minutes": 25,
+      "job": "Acquisition Checks (Shard 4 of 6)",
+      "measured_minutes": 26,
       "timeout_minutes": 40,
-      "basis": "hosted run 43284615034 (Nov 12 2026): shards 14.9 to 24.4 minutes with unbalanced weights, which now follow its measured suite seconds; run 43685924350 ran shards 3 and 4 past 30 minutes"
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+    },
+    {
+      "job": "Acquisition Checks (Shard 5 of 6)",
+      "measured_minutes": 26,
+      "timeout_minutes": 40,
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+    },
+    {
+      "job": "Acquisition Checks (Shard 6 of 6)",
+      "measured_minutes": 26,
+      "timeout_minutes": 40,
+      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks",

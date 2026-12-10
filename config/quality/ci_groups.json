@@ -589,7 +589,7 @@
       "cores": 1
     },
     "acquisition_shard": {
-      "job": "Acquisition Checks (Shard 1 of 4)",
+      "job": "Acquisition Checks (Shard 1 of 6)",
       "minutes": 40,
       "cores": 2
     },

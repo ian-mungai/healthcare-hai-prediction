@@ -367,4 +367,6 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = htt
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from scripts.infrastructure.openmetadata_mlmodel_edges import main as packaged_main
+
+    raise SystemExit(packaged_main(sys.argv[1:]))

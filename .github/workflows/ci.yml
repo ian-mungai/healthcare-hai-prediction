@@ -893,21 +893,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The acquisition tests run as four shards that share the work by measured time (config/acquisition/shard_weights.json). Each shard records its
+  # The acquisition tests run as six shards that share the work by measured time (config/acquisition/shard_weights.json). Each shard records its
   # coverage without a target. The combining job below is the "Acquisition Checks" gate: it needs every shard, merges their coverage and enforces
   # the 90% target on the merged data. It fails when a shard job did not succeed, a shard artifact is missing, a collected test did not run in
   # exactly one shard or the merged coverage is under the target.
   acquisition_shard:
-    name: Acquisition Checks (Shard ${{ matrix.shard }} of 4)
+    name: Acquisition Checks (Shard ${{ matrix.shard }} of 6)
     runs-on: ubuntu-24.04
-    # Hosted run 43284615034 (Nov 12 2026), shard wall time: 14.9, 19.4, 20.5 and 24.4 minutes, its offline suites 12.4 to 21.7 minutes by shard. The balance of
-    # config/acquisition/shard_weights.json now follows those measured suite seconds (17.5 minutes of suites in each shard). Hosted run 43685924350 ran the
-    # unbalanced shards 3 and 4 past the former 30 minute timeout.
+    # Hosted run 48387217941 (Dec 9 2026) on four shards: shards 2 and 3 took 33.7 and 25.2 minutes and shards 1 and 4 passed the 40 minute timeout (about
+    # 8,400 s of tests in all). On its slowest runners four even shards would hold about 35.6 minutes of tests each and five about 28.5 minutes, both
+    # above 40 / 1.5 minutes with setup (config/quality/job_durations.json), so the tests run as six shards: the weights of
+    # config/acquisition/shard_weights.json estimate about 23.7 minutes of tests in each.
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -967,7 +968,7 @@ jobs:
       - name: Run this shard of the acquisition tests without AWS credentials or collected data
         env:
           ACQUISITION_PART: shard
-          ACQUISITION_SHARD: ${{ matrix.shard }}/4
+          ACQUISITION_SHARD: ${{ matrix.shard }}/6
         run: bash scripts/acquisition/run_checks_ci.sh
 
       - name: Retain the shard manifest and coverage data
@@ -1058,5 +1059,5 @@ jobs:
       - name: Run Ruff, MyPy and the registry check, then merge the coverage and enforce the 90% gate
         env:
           ACQUISITION_PART: combine
-          ACQUISITION_SHARD_COUNT: "4"
+          ACQUISITION_SHARD_COUNT: "6"
         run: bash scripts/acquisition/run_checks_ci.sh

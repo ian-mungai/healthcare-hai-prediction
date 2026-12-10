@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The combining job of the acquisition checks (GitHub CI): Ruff, MyPy and the source registry, then the gate of scripts/acquisition/shards.py over
 # the shard manifests and coverage data in data/e2e/acquisition_shards/ (downloaded from the shard jobs): every shard present, passed and of this run,
-# every collected test run once, and the merged coverage at 90% or more. ACQUISITION_SHARD_COUNT is the number of shards (default 4, the CI count).
+# every collected test run once, and the merged coverage at 90% or more. ACQUISITION_SHARD_COUNT is the number of shards (default 6, the CI count).
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,5 +19,5 @@ timed "acquisition combine: source verification log" "$python_bin" -m scripts.ac
 timed "acquisition combine: receipt index" "$python_bin" -m scripts.acquisition.source_receipt_index --check
 timed "acquisition combine: baseline run inputs" "$python_bin" -m scripts.acquisition.check_baseline_run
 timed "acquisition combine: shards E2E" "$python_bin" -m scripts.acquisition.run_shards_e2e
-timed "acquisition combine: gate" "$python_bin" -m scripts.acquisition.shards gate --directory "$directory" --count "${ACQUISITION_SHARD_COUNT:-4}" \
+timed "acquisition combine: gate" "$python_bin" -m scripts.acquisition.shards gate --directory "$directory" --count "${ACQUISITION_SHARD_COUNT:-6}" \
   --fail-under 90 --coverage-source scripts/acquisition -- scripts/acquisition/tests tests/test_source_registry.py

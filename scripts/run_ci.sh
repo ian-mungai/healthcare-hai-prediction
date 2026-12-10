@@ -29,7 +29,7 @@ set -euo pipefail
 # The check groups' functions are not in this file: scripts/ci/groups/<group>.sh holds the functions of one group of config/quality/ci_groups.json. Each group
 # runs in its own shell process (run_group) that loads only scripts/quality/timing.sh and that one file, so the shell state of a group (functions, variables, options,
 # working directory) cannot reach another group or this file. Files and signals are shared (scripts/quality/ci_group_files.py). A missing file fails the run with its name (require_group_file). Only this file, the selector and the shared workflow parts select every group; a
-# body file selects its own group. In the full scope of part "all" the acquisition gate runs as GitHub CI runs it: four
+# body file selects its own group. In the full scope of part "all" the acquisition gate runs as GitHub CI runs it: six
 # shards in the parallel set (each with its own folder, ACQUISITION_PART=shard) and then the combining step (ACQUISITION_PART=combine) with the 90% gate.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -389,15 +389,17 @@ if [[ "$part" == "launcher" ]]; then
   exit 0
 fi
 
-# The acquisition gate in the full scope of part all: four shards (the parallel set) and the combining step, as the GitHub jobs run them. Each shard has
-# its own folder; the combining step merges the four folders, as the artifact download of GitHub CI does, and enforces the 90% coverage gate.
-acquisition_shards=4
+# The acquisition gate in the full scope of part all: six shards (the parallel set) and the combining step, as the GitHub jobs run them. Each shard has
+# its own folder; the combining step merges the six folders, as the artifact download of GitHub CI does, and enforces the 90% coverage gate.
+acquisition_shards=6
 acquisition_dir="$quality_output/acquisition_shards"
 acquisition_shard() { ACQUISITION_PART=shard ACQUISITION_SHARD="$1/$acquisition_shards" ACQUISITION_SHARD_DIR="$acquisition_dir/shard_$1" bash scripts/acquisition/run_checks.sh; }
 acquisition_shard_1() { acquisition_shard 1; }
 acquisition_shard_2() { acquisition_shard 2; }
 acquisition_shard_3() { acquisition_shard 3; }
 acquisition_shard_4() { acquisition_shard 4; }
+acquisition_shard_5() { acquisition_shard 5; }
+acquisition_shard_6() { acquisition_shard 6; }
 acquisition_combine() {
   local merged="$acquisition_dir/merged" index
   rm -rf "$merged"
@@ -520,7 +522,7 @@ for group in ${run_groups[@]+"${run_groups[@]}"}; do
   done
 done
 if [[ "$part" == "all" ]] && is_selected acquisition; then
-  shared+=(acquisition_shard_1 acquisition_shard_2 acquisition_shard_3 acquisition_shard_4)
+  shared+=(acquisition_shard_1 acquisition_shard_2 acquisition_shard_3 acquisition_shard_4 acquisition_shard_5 acquisition_shard_6)
 fi
 
 if [[ "$part" == "all" ]] && is_selected repository_hooks; then
