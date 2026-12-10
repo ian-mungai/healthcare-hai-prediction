@@ -288,6 +288,7 @@ SYNTHETIC_ACCOUNT_ID = "111111111111"
 TWELVE_DIGITS = re.compile(r"(?<![\w.])\d{12}(?!\w)")
 UUID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 ENV_VALUE_KEYS = re.compile(r"PROFILE|BUCKET|ACCOUNT|ARN|ENDPOINT|HOST|EMAIL|USER")
+PROJECT_NAME_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,79}")
 WRITING_RULE = (
     f"{POLICY}: writing check. It checks the Oxford comma, date format, time-bound words, dashes, semicolons, slashes, internal references, "
     "history notes, the phrase no longer and hard-wrapped lines. In declared article files it also checks em dashes"
@@ -2393,7 +2394,48 @@ def privacy_allowlist() -> tuple[list[tuple[str, str]], list[Finding]]:
     return read_allowlist(ALLOWLIST, [*PRIVACY_PATTERNS, "env-value"], PRIVACY_RULE, "why this value is intentionally public")
 
 
-def project_name_prefixes(lines: list[str]) -> set[str]:
+def env_assignments(text: str) -> tuple[list[tuple[str, str]], list[int]]:
+    """Every key and value the whole .env sets, and the line numbers of statements that cannot be parsed and name an identifying key.
+
+    The dotenv parser the renderer uses reads the whole file at once, so export prefixes, quotes, inline comments and multiline values give exactly
+    the assignments the application loads; text inside a value or a comment is never read as an assignment.
+    """
+    from dotenv.parser import parse_stream
+
+    pairs, unreadable = [], []
+    for binding in parse_stream(io.StringIO(text)):
+        if binding.error:
+            line = statement_key_line(binding.original.string, binding.original.line)
+            if line is not None:
+                unreadable.append(line)
+        elif binding.key is not None and binding.value is not None:
+            pairs.append((binding.key, binding.value))
+    return pairs, unreadable
+
+
+def statement_key_line(statement: str, first_line: int) -> int | None:
+    """The line of a statement dotenv cannot read when the key it starts with is identifying or cannot be read, else None.
+
+    The statement's own key is read with dotenv's key grammar (export prefix, quoted or unquoted key), as the application would read it. Text after the
+    key belongs to the value dotenv failed to read, so a line inside it is never taken as an assignment of its own.
+    """
+    from dotenv.parser import Error, Reader, _export, _multiline_whitespace, parse_key
+
+    # dotenv's Reader drops a byte-order mark only at the start of its stream; the newline keeps one inside the file as part of the key, as the full parse does.
+    reader = Reader(io.StringIO("\n" + statement))
+    reader.read_regex(_multiline_whitespace)
+    reader.read_regex(_export)
+    line = first_line + statement[: len(statement) - len(statement.lstrip())].count("\n")
+    try:
+        key = parse_key(reader)
+    except Error:
+        return line
+    if key is None:
+        return None
+    return line if ENV_VALUE_KEYS.search(key.upper()) else None
+
+
+def project_name_prefixes(assignments: list[tuple[str, str]]) -> set[str]:
     """The lower-case name prefixes of .env's PROJECT_NAME, dashes and underscores treated alike.
 
     A project whose AWS profile follows its naming standard names that profile after the project prefix, so the value
@@ -2401,18 +2443,11 @@ def project_name_prefixes(lines: list[str]) -> set[str]:
     stay checked.
     """
     segments: list[str] = []
-    for line in lines:
-        key, _, value = line.partition("=")
-        if key.strip().upper() == "PROJECT_NAME" and not line.lstrip().startswith("#"):
-            segments = value.strip().strip("\"'").lower().replace("_", "-").split("-")
+    for key, value in assignments:
+        if key.upper() == "PROJECT_NAME":
+            # Only a plain one-line name is a project name; any other value exempts nothing.
+            segments = value.lower().replace("_", "-").split("-") if PROJECT_NAME_VALUE.fullmatch(value) else []
     return {"-".join(segments[:count]) for count in range(1, len(segments) + 1)}
-
-
-def profile_line(line: str, profile: str) -> bool:
-    """Whether ``line`` assigns exactly the validated project profile to AWS_PROFILE, read by the same dotenv parser the renderer uses."""
-    from dotenv import dotenv_values
-
-    return bool(profile) and dict(dotenv_values(stream=io.StringIO(line), interpolate=False)) == {"AWS_PROFILE": profile}
 
 
 def project_profile(path: Path) -> str:
@@ -2430,25 +2465,25 @@ def project_profile(path: Path) -> str:
     return storage.get("aws_profile", "")
 
 
-def env_values() -> list[str]:
-    """Values of identifying keys in the project's .env (profile, bucket, account, host), never printed."""
+def env_values() -> tuple[list[str], list[Finding]]:
+    """Values of identifying keys in the project's .env (profile, bucket, account, host), never printed, and a finding for each identifying
+    statement the parser cannot read, because a value the scan cannot read it cannot look for."""
     if not Path(".env").is_file():
-        return []
-    lines = Path(".env").read_text().splitlines()
-    public = project_name_prefixes(lines)
+        return [], []
+    assignments, unreadable = env_assignments(Path(".env").read_text())
+    findings = [Finding(f".env:{line}", "identifying .env line cannot be parsed", PRIVACY_RULE, ENV_PARSE_FIX) for line in unreadable]
+    public = project_name_prefixes(assignments)
     profile = project_profile(Path(".env"))
     values = []
-    for line in lines:
-        key, _, value = line.partition("=")
-        value = value.strip().strip("\"'")
+    for key, value in assignments:
         named = value.lower().replace("_", "-")
-        if ENV_VALUE_KEYS.search(key.strip().upper()) and len(value) >= 4 and not line.lstrip().startswith("#") and named not in public:
-            if "ACCOUNT" in key.strip().upper() and value == SYNTHETIC_ACCOUNT_ID:
+        if ENV_VALUE_KEYS.search(key.upper()) and len(value) >= 4 and named not in public:
+            if "ACCOUNT" in key.upper() and value == SYNTHETIC_ACCOUNT_ID:
                 continue
-            if profile_line(line, profile):
+            if profile and key == "AWS_PROFILE" and value == profile:
                 continue
             values.append(value)
-    return values
+    return values, findings
 
 
 def reserved_domain(domain: str) -> bool:
@@ -2731,6 +2766,7 @@ def line_privacy(line: str, values: list[str]) -> list[str]:
 
 
 UNREADABLE_FIX = "repair or replace the file, or review it by hand and ask the owner"
+ENV_PARSE_FIX = "fix the quoting of that .env line (close every quote) so the dotenv parser reads it, then rerun the scan"
 
 
 def document_findings(path: str, data: bytes, allowed: list[tuple[str, str]]) -> list[Finding]:
@@ -2755,7 +2791,8 @@ def document_findings(path: str, data: bytes, allowed: list[tuple[str, str]]) ->
 def privacy_scan() -> tuple[list[Finding], list[str]]:
     """Scan whole files, not the diff, for personal data and environment-specific values; never report the value."""
     allowed, findings = privacy_allowlist()
-    values = env_values()
+    values, unparsed = env_values()
+    findings += unparsed
     unreviewed = []
     descriptions = {kind: description for kind, (description, _) in PRIVACY_PATTERNS.items()} | {"env-value": "value declared in .env"}
     for path in privacy_files():
@@ -2894,7 +2931,8 @@ def pushed_privacy_scan(tips: list[str], excluded: list[str], tags: list[str]) -
     while the gate runs.
     """
     allowed, findings = privacy_allowlist()
-    values = env_values()
+    values, unparsed = env_values()
+    findings += unparsed
     descriptions = {kind: description for kind, (description, _) in PRIVACY_PATTERNS.items()} | {"env-value": "value declared in .env"}
     unreviewed: list[str] = []
     for commit in pushed_commits(tips, excluded):

@@ -168,6 +168,10 @@ ENV_LIST = "config/quality/env_names.json"
 # The settings a person puts in .env, in the order of .env.example. The env-example cases start from a repository that holds only these.
 RENDERED_PROJECT = PROJECT_NAME.replace("-", "_")
 FIXTURE_BUCKET = "acme" + "-fixture-store"
+# A bucket value with a hash inside its quotes: cut at the hash, it would fall below the length floor of the .env values and the scan would miss it.
+HASH_BUCKET = "acm" + "#fixture-store"
+# The scan must never print a bucket value it blocks.
+PRIVACY_VALUES += [FIXTURE_BUCKET, HASH_BUCKET]
 # A .env the project renderer accepts whole: the only kind whose <project>_<environment> profile the privacy scan treats as public.
 VALID_ENV_FILE = (
     f"AWS_REGION=us-west-2\nAWS_PROFILE={RENDERED_PROJECT}_dev\nAWS_ACCOUNT_ID=111111111111\nPROJECT_NAME={RENDERED_PROJECT}\n"
@@ -4206,6 +4210,114 @@ CASES = [
         {".env": f"PROJECT_NAME={PROJECT_NAME}\nAWS_BUCKET={PROJECT_NAME}-raw\n", "scripts/deploy.sh": f"aws s3 ls s3://{PROJECT_NAME}-raw\n"},
     ),
     Case(
+        "bucket declared in .env with an inline comment",
+        "privacy-scan",
+        False,
+        {".env": f"S3_BUCKET={FIXTURE_BUCKET}  # the raw store\n", "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "quoted bucket declared in .env with an inline comment",
+        "privacy-scan",
+        False,
+        {".env": f'S3_BUCKET="{FIXTURE_BUCKET}"  # the raw store\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "quoted bucket with a hash declared in .env is kept whole",
+        "privacy-scan",
+        False,
+        {".env": f'S3_BUCKET="{HASH_BUCKET}"  # the raw store\n', "scripts/deploy.sh": f"aws s3 ls 's3://{HASH_BUCKET}'\n"},
+    ),
+    Case(
+        "project name inside a quoted multiline .env value exempts nothing",
+        "privacy-scan",
+        False,
+        {
+            ".env": f'NOTE="first\nexport PROJECT_NAME={FIXTURE_BUCKET}\n"\nS3_BUCKET={FIXTURE_BUCKET}\n',
+            "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n",
+        },
+    ),
+    Case(
+        "project name after a form feed in a .env comment exempts nothing",
+        "privacy-scan",
+        False,
+        {".env": f"# note\x0cexport PROJECT_NAME={FIXTURE_BUCKET}\nS3_BUCKET={FIXTURE_BUCKET}\n", "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "exported multiline project name exempts nothing",
+        "privacy-scan",
+        False,
+        {".env": f'export PROJECT_NAME="{FIXTURE_BUCKET}-\nx"\nS3_BUCKET={FIXTURE_BUCKET}\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "unclosed note that names a bucket does not block", "privacy-scan", True, {".env": 'NOTE="the bucket list\nENVIRONMENT=dev\n', "notes.md": "Clean.\n"}
+    ),
+    Case(
+        "malformed multiline note with a bucket key in a comment does not block",
+        "privacy-scan",
+        True,
+        {".env": 'NOTE="first\n# S3_BUCKET goes here\nENVIRONMENT=dev\n', "notes.md": "Clean.\n"},
+    ),
+    Case(
+        "identifying line after an unclosed note is still scanned",
+        "privacy-scan",
+        False,
+        {".env": f'NOTE="first\nS3_BUCKET={FIXTURE_BUCKET}\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "unparsed identifying line after blank lines names its own line",
+        "privacy-scan",
+        False,
+        {".env": f'ENVIRONMENT=dev\n\n\nS3_BUCKET="{FIXTURE_BUCKET}\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "single-quoted identifying key with an unclosed value blocks the scan",
+        "privacy-scan",
+        False,
+        {".env": f"export 'S3_BUCKET'=\"{FIXTURE_BUCKET}\n", "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "dashed identifying key with an unclosed value blocks the scan",
+        "privacy-scan",
+        False,
+        {".env": f'S3-BUCKET="{FIXTURE_BUCKET}\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "byte-order mark before a malformed identifying key keeps dotenv's key",
+        "privacy-scan",
+        False,
+        {".env": f"NOTE=first\n\ufeff'NOTE'S3_BUCKET=\"{FIXTURE_BUCKET}\n", "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "byte-order mark before export keeps dotenv's key",
+        "privacy-scan",
+        True,
+        {".env": f'NOTE=first\n\ufeffexport S3_BUCKET="{FIXTURE_BUCKET}\n', "notes.md": "Clean.\n"},
+    ),
+    Case(
+        "unreadable .env key blocks the scan",
+        "privacy-scan",
+        False,
+        {".env": f"'S3_BUCKET={FIXTURE_BUCKET}\n", "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "bucket line inside a malformed quoted note does not block",
+        "privacy-scan",
+        True,
+        {".env": 'NOTE="first\nS3_BUCKET=inside\n"stray\nENVIRONMENT=dev\n', "notes.md": "Clean.\n"},
+    ),
+    Case(
+        "identifying .env line that cannot be parsed blocks the scan",
+        "privacy-scan",
+        False,
+        {".env": f'S3_BUCKET="{FIXTURE_BUCKET}\nENVIRONMENT=dev\n', "scripts/deploy.sh": f"aws s3 ls s3://{FIXTURE_BUCKET}\n"},
+    ),
+    Case(
+        "profile equal to an exported project name",
+        "privacy-scan",
+        True,
+        {".env": f"export PROJECT_NAME={PROJECT_NAME}\nAWS_PROFILE={PROJECT_NAME}\n", "scripts/deploy.sh": f"aws s3 ls --profile {PROJECT_NAME}\n"},
+    ),
+    Case(
         "allowlisted email",
         "privacy-scan",
         True,
@@ -4505,6 +4617,19 @@ BLOCK_REASONS = {
     "profile after a later environment line changes the environment": "scripts/deploy.sh:1: value declared in .env",
     "profile with an empty project name": "scripts/deploy.sh:1: value declared in .env",
     "bucket named after the project and its environment": "scripts/deploy.sh:1: value declared in .env",
+    "bucket declared in .env with an inline comment": "scripts/deploy.sh:1: value declared in .env",
+    "quoted bucket declared in .env with an inline comment": "scripts/deploy.sh:1: value declared in .env",
+    "quoted bucket with a hash declared in .env is kept whole": "scripts/deploy.sh:1: value declared in .env",
+    "project name inside a quoted multiline .env value exempts nothing": "scripts/deploy.sh:1: value declared in .env",
+    "project name after a form feed in a .env comment exempts nothing": "scripts/deploy.sh:1: value declared in .env",
+    "identifying .env line that cannot be parsed blocks the scan": ".env:1: identifying .env line cannot be parsed",
+    "single-quoted identifying key with an unclosed value blocks the scan": ".env:1: identifying .env line cannot be parsed",
+    "dashed identifying key with an unclosed value blocks the scan": ".env:1: identifying .env line cannot be parsed",
+    "unreadable .env key blocks the scan": ".env:1: identifying .env line cannot be parsed",
+    "byte-order mark before a malformed identifying key keeps dotenv's key": ".env:2: identifying .env line cannot be parsed",
+    "exported multiline project name exempts nothing": "scripts/deploy.sh:1: value declared in .env",
+    "identifying line after an unclosed note is still scanned": "scripts/deploy.sh:1: value declared in .env",
+    "unparsed identifying line after blank lines names its own line": ".env:4: identifying .env line cannot be parsed",
     "allowlist is by type": "notes.md:1: phone number",
     "allowlist is by path": "docs/notes.md:1: email address",
     "allowlist entry without reason": ".privacy_allowlist:{line}: allowlist entry without a reason",
