@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.raw_root import RAW_ROOT
-from scripts.lakehouse.bronze import FAILED_SNAPSHOT_STATUSES, ROLES, SINGLE_DOCUMENT, BronzeError, Storage, select, single_document
+from scripts.lakehouse import bronze_metadata
+from scripts.lakehouse.bronze import FAILED_SNAPSHOT_STATUSES, ROLES, BronzeError, Storage, resolved_manifest, select
 
 PREDECESSORS = Path("config/lakehouse/bootstrap_predecessors.json")
 # The tracked inputs the map is built from and checked against: the locked bootstrap queue and its capture specifications.
@@ -173,13 +174,6 @@ def load(path: Path | None = None, inputs: tuple[Path, Path] | None = None) -> P
     return Predecessors(units, body["queue_sha256"], body["specs_sha256"], frozenset(uncovered), grouped)
 
 
-def resolved(storage: Storage, bucket: str, collection: str, manifest_key: str, manifest: dict[str, Any]) -> dict[str, Any]:
-    """A manifest with its objects listed. A single-document manifest lists its one object by its SHA-256, as discovery resolves it."""
-    if "objects" not in manifest and set(manifest) >= SINGLE_DOCUMENT:
-        return single_document(storage, bucket, collection, manifest_key, manifest)
-    return manifest
-
-
 def place(stored: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
     """What a stored file is called in its unit: its role, its dataset and its member path (the file name for a plain file)."""
     target = stored["object"]
@@ -188,12 +182,13 @@ def place(stored: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
 
 @dataclass(frozen=True)
 class Replacement:
-    """What a unit's newest completion record provides for a predecessor's files, by place: the stored object with the snapshot ID of its manifest.
+    """What a unit's newest completion record provides for a predecessor's files, by place: the stored object with the snapshot ID and the identity (key and
+    version) of the manifest the record names for it.
 
     ``failed`` holds the places that only a manifest of a failed or partial capture provides, so a file the replacement lacks can say why.
     """
 
-    objects: dict[tuple[str, str, tuple[str, ...]], tuple[dict[str, Any], str]]
+    objects: dict[tuple[str, str, tuple[str, ...]], tuple[dict[str, Any], str, Identity]]
     failed: frozenset[tuple[str, str, tuple[str, ...]]] = frozenset()
 
 
@@ -201,24 +196,31 @@ def replacement_of(record: tuple[str, str, dict[str, Any]], fetch: Callable[[dic
     """The files the completion record names, found in the manifests it names. A manifest of a failed or partial capture provides nothing, member by member.
 
     A file counts only when the record names its object with the entry's role, so a transport-evidence entry of a data object is not a second file. A healthy
-    manifest of the same record still provides its own files.
+    manifest of the same record still provides its own files. Two manifests of the record that provide the same place make the replacement ambiguous and stop
+    the run.
     """
-    _, _, body = record
+    record_key, _, body = record
     declared: dict[Identity, set[str]] = {}
     for item in (*body["data_objects"], *body["other_objects"]):
         declared.setdefault((item["key"], item["version_id"]), set()).add(item["role"])
-    found: dict[tuple[str, str, tuple[str, ...]], tuple[dict[str, Any], str]] = {}
+    found: dict[tuple[str, str, tuple[str, ...]], tuple[dict[str, Any], str, Identity]] = {}
     failed: set[tuple[str, str, tuple[str, ...]]] = set()
     for ref in body["manifests"]:
         manifest = json.loads(fetch(ref))
         broken = manifest.get("snapshot_status") in FAILED_SNAPSHOT_STATUSES
-        for stored in resolved(storage, bucket, body["collection"], ref["key"], manifest).get("objects", []):
+        for stored in resolved_manifest(storage, bucket, body["collection"], ref["key"], manifest).get("objects", []):
             target = stored["object"]
             if stored.get("role") in declared.get((target.get("key", ""), target.get("version_id", "")), ()):
                 if broken:
                     failed.add(place(stored))
-                else:
-                    found.setdefault(place(stored), (target, manifest.get("snapshot_id", "")))
+                    continue
+                provider = (ref["key"], ref["version_id"])
+                earlier = found.setdefault(place(stored), (target, manifest.get("snapshot_id", ""), provider))[2]
+                if earlier != provider:
+                    raise BronzeError(
+                        f"{record_key}: two manifests the completion record names provide {place(stored)} ({earlier[0]}, {provider[0]}), so its replacement is"
+                        " ambiguous"
+                    )
     return Replacement(found, frozenset(failed - set(found)))
 
 
@@ -301,7 +303,7 @@ def supersede(
             continue
         if manifest.get("snapshot_status") in FAILED_SNAPSHOT_STATUSES:
             continue
-        for index, stored in enumerate(resolved(storage, bucket, unit.collection, manifest_key, manifest).get("objects", [])):
+        for index, stored in enumerate(resolved_manifest(storage, bucket, unit.collection, manifest_key, manifest).get("objects", [])):
             target = stored["object"]
             identity = (target.get("key", ""), target.get("version_id", ""))
             info = {"record_key": key, "record_version_id": version, "predecessor_snapshot_id": manifest["snapshot_id"]}
@@ -320,10 +322,17 @@ def supersede(
                 kept.setdefault(identity, Kept(str(target.get("sha256")), int(target.get("byte_count", 0)), reason))
                 held[(manifest_key, manifest_version)] = raw
             else:
-                replaced = found[0]
+                replaced, _, (manifest_of_replacement, manifest_version_of_replacement) = found
                 retired.setdefault(
                     identity,
-                    {**info, "replacement_key": replaced["key"], "replacement_version_id": replaced["version_id"], "replacement_sha256": replaced["sha256"]},
+                    {
+                        **info,
+                        "replacement_key": replaced["key"],
+                        "replacement_version_id": replaced["version_id"],
+                        "replacement_sha256": replaced["sha256"],
+                        "replacement_manifest_key": manifest_of_replacement,
+                        "replacement_manifest_version_id": manifest_version_of_replacement,
+                    },
                 )
     if fallbacks:
         named_manifests = {(ref["key"], ref["version_id"]) for _, _, past in history for ref in past["manifests"]}
@@ -361,7 +370,7 @@ def last_member(
         manifest = json.loads(raw)
         if manifest.get("snapshot_status") in FAILED_SNAPSHOT_STATUSES:
             continue
-        for index, stored in enumerate(resolved(storage, bucket, collection, manifest_key, manifest).get("objects", [])):
+        for index, stored in enumerate(resolved_manifest(storage, bucket, collection, manifest_key, manifest).get("objects", [])):
             target = stored["object"]
             if stored.get("role") in ROLES and (target.get("key", ""), target.get("version_id", "")) in named_objects:
                 observation = hashlib.sha256(json.dumps([manifest_key, manifest_version, index]).encode()).hexdigest()
@@ -409,8 +418,10 @@ def relocate(
     """Give a replacement that carries the same bytes as its retired predecessor the predecessor's canonical object key.
 
     The checksum keeps its key, its dates and its history, and the table keeps its lineage, while the object moves to the raw version. The audit of the retired
-    predecessor names that replacement, which is what the metadata build checks before it accepts the move. An observation that an earlier generation already
-    moved keeps the canonical key while its exact version stays selected, so a later completion that lists the same version again changes nothing.
+    predecessor names that replacement by object version, checksum and the manifest the completion record names for it, which is what the metadata build checks
+    before it accepts the move. Another manifest that lists the same object version is not the replacement. More than one input of that exact identity stops
+    the run. An observation that an earlier generation already moved keeps the canonical key while its exact version stays selected, so a later completion that
+    lists the same version again changes nothing.
     """
     keep_published_keys(inputs, canonical_keys, canonical_observations, published_keys)
     for item, retirement, _, _ in copies:
@@ -418,10 +429,11 @@ def relocate(
         canonical = canonical_keys.get((item["table"], item["sha256"]))
         if canonical != item["object_key"] or audit.get("replacement_sha256") != item["sha256"]:
             continue
-        target = [
-            new
-            for new in inputs
-            if new["table"] == item["table"] and (new["key"], new["version_id"]) == (audit["replacement_key"], audit["replacement_version_id"])
-        ]
-        if len(target) >= 1 and not any(new["object_key"] == canonical for new in target):
+        target = [new for new in inputs if new["table"] == item["table"] and bronze_metadata.names_replacement(audit, bronze_metadata.observation(new, True))]
+        if len(target) > 1:
+            raise BronzeError(
+                f"{item['table']}: manifest {audit['replacement_manifest_key']} lists more than one observation of the replacement {audit['replacement_key']},"
+                " so its successor is ambiguous"
+            )
+        if target:
             target[0]["object_key"] = canonical

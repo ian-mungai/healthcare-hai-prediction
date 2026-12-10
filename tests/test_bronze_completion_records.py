@@ -1041,3 +1041,21 @@ def test_an_object_a_record_names_that_only_another_manifest_lists_fails_naming_
     check(
         refused(lambda: discover(lake, tmp_path), key, "no manifest it names lists"), "a manifest the record does not name cannot confirm what the record names"
     )
+
+
+def test_a_stale_pointer_no_completion_names_loads_through_its_one_listed_holder_and_two_listed_holders_stop_the_table(tmp_path: Path) -> None:
+    lake = Lake()
+    stored = capture(lake, root="raw/", snapshot="CA__first", files=[("data", "data.csv", ROWS_NEW)])
+    stale_key = write_stale(lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(stored["objects"][0], OLD, "raw/")])
+    inputs, unselected = bronze.discover(lake, BUCKET, config(tmp_path), ["hospitals"])
+    check(
+        [(item["manifest_key"], item["freshness"], item["stale_record"]["key"]) for item in inputs] == [(stored["manifest"]["key"], "stale", stale_key)],
+        "the single listed holder loads, labelled stale",
+    )
+    check(not [entry for entry in unselected if entry.get("unrecorded_manifest")], "the single holder is admitted, not reported")
+    second = capture(lake, root="raw/", snapshot="CA__second", files=[("data", "data.csv", ROWS_NEW)])
+    check(second["objects"] == stored["objects"], "the second manifest lists the same object version")
+    check(
+        refused(lambda: discover(lake, tmp_path), "hospitals", UNIT_A, "last capture", "2 listed manifests"),
+        "two listed holders of a pointer no completion names stop the table, naming the unit and the count",
+    )

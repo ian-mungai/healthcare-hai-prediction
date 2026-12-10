@@ -215,7 +215,7 @@
     {
       "module": "scripts/infrastructure/state_migration.py",
       "pattern": null,
-      "why": "reviewed: refuse_named_workspaces (iterdir at scripts/infrastructure/state_migration.py:413) lists only the folder names under a stack's terraform.tfstate.d, the Git-ignored local Terraform workspaces of that stack, to refuse a named workspace before a state migration; it reads no file contents and no tracked file of the repository checkout that the launcher suite runs from"
+      "why": "reviewed: refuse_named_workspaces (iterdir at scripts/infrastructure/state_migration.py:413) lists only the folder names under a stack's terraform.tfstate.d, the local Terraform workspaces of that stack (their state files are Git-ignored and the repository tracks none of them), to refuse a named workspace before a state migration; it reads no file contents and no tracked file of the repository checkout that the launcher suite runs from"
     },
     {
       "module": "scripts/infrastructure/sts_stand_in.py",

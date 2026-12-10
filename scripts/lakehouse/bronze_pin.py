@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.raw_root import RAW_ROOT
-from scripts.lakehouse.bronze import RECORD_FOLDERS, BronzeError, RetiredObjects, Storage, discover
+from scripts.lakehouse.bronze import RECORD_FOLDERS, BronzeError, RetiredObjects, Storage, discover, source_roots
 
 VERSION = 1
 SHA256_HEX = 64
@@ -61,14 +61,21 @@ class Recorder:
         self.inner = inner
         self.manifests: dict[tuple[str, str], bytes] = {}
         self.listed: list[tuple[str, str]] = []
+        self.listings: dict[str, list[tuple[str, str]]] = {}
+        self.key_listings: dict[str, list[tuple[str, str]]] = {}
 
     def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
-        return self.inner.list_keys(bucket, prefix)
+        """List each manifest prefix once, as ``list_current`` does."""
+        if prefix not in self.key_listings:
+            self.key_listings[prefix] = self.inner.list_keys(bucket, prefix)
+        return list(self.key_listings[prefix])
 
     def list_current(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
-        found = self.inner.list_current(bucket, prefix)
-        self.listed.extend(found)
-        return found
+        """List each prefix once: a later request gets the same answer, so the inventory pins exactly what discovery saw."""
+        if prefix not in self.listings:
+            self.listings[prefix] = self.inner.list_current(bucket, prefix)
+            self.listed.extend(self.listings[prefix])
+        return list(self.listings[prefix])
 
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
         data = self.inner.get(bucket, key, version_id)
@@ -80,18 +87,29 @@ class Recorder:
 
 
 def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names: list[str], retired: RetiredObjects | None = None) -> dict[str, Any]:
-    """Discover the current sources of the tables once and list every manifest and object version the run may read."""
+    """Discover the current sources of the tables once and list every manifest and object version the run may read.
+
+    A stage passes its own ``Recorder``: the wrapper here answers from it, so every stage-side discovery reads the same listings."""
     recorder = Recorder(storage)
-    inputs, _ = discover(recorder, bucket, config, names, retired or RetiredObjects())
-    documents = []
-    for raw in recorder.manifests.values():
+    inputs, _ = discover(recorder, bucket, config, names, retired or RetiredObjects(), staging=True)
+    documents = {(key, version) for key, version in recorder.listed if key.startswith(tuple(f"{RAW_ROOT}{folder}" for folder in RECORD_FOLDERS))}
+    prefixes = {prefix for table in config["tables"] for prefix in source_roots(table["collection"])}
+    for (manifest_key, _), raw in list(recorder.manifests.items()):
         manifest = json.loads(raw)
         if "objects" not in manifest and "sha256" in manifest:
-            documents += [[key, version] for key, version in recorder.listed if f"/{manifest['sha256']}/" in key and "/manifests/" not in key]
-    documents += [[key, version] for key, version in recorder.listed if key.startswith(tuple(f"{RAW_ROOT}{folder}" for folder in RECORD_FOLDERS))]
+            # A single-document manifest's document, from the one listing of its table-map collection that single_document also reads.
+            for prefix in sorted(prefix for prefix in prefixes if manifest_key.startswith(f"{prefix}manifests/")):
+                listing = recorder.list_current(bucket, prefix)
+                documents |= {(key, version) for key, version in listing if f"/{manifest['sha256']}/" in key and "/manifests/" not in key}
     objects = [[item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]] for item in inputs]
     manifests = [[key, version, hashlib.sha256(raw).hexdigest()] for (key, version), raw in recorder.manifests.items()]
-    return {"version": VERSION, "tables": sorted(names), "manifests": sorted(manifests), "objects": sorted(objects), "documents": sorted(documents)}
+    return {
+        "version": VERSION,
+        "tables": sorted(names),
+        "manifests": sorted(manifests),
+        "objects": sorted(objects),
+        "documents": sorted([key, version] for key, version in documents),
+    }
 
 
 class PinnedStorage:

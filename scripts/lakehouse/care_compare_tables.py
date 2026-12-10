@@ -165,7 +165,8 @@ def main() -> int:
     data_tables = {table["table"] for table in config["tables"] if table["roles"] == ["data"]}
     existing = {item["dataset_id"] for item in inputs if item["table"] in data_tables}
     datasets: dict[str, list[str]] = {}
-    for entry in unselected:
+    files = [entry for entry in unselected if not entry.get("unrecorded_manifest")]
+    for entry in files:
         if entry["collection"] == COLLECTION and entry["dataset_id"] not in departed and not entry.get("identical_copy") and not entry.get("retired"):
             datasets.setdefault(entry["dataset_id"], []).append(entry["file_name"])
     try:

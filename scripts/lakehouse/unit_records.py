@@ -2,7 +2,10 @@
 
 Used only while the raw read capability is on (``HAI_READ_RAW_ROOT=true``). For each unit, the newest completion record names the manifests and the
 stored objects bronze loads. A unit whose newest stale record is not older than its newest completion record loads the last capture that stale record
-points to, labelled stale. That pointer must name objects of the unit's newest completion record, or the run stops. Records are read from
+points to, labelled stale. That pointer must name objects of the unit's newest completion record, or the run stops. Only the unit's newest stale record
+admits or resolves manifests; an older stale record admits none. A pointer to an object any completion record of the collection names reads only the manifests
+those records name, by exact version; only a pointer to an object no completion record names is matched against the listed manifests, and exactly one must
+list it (``admitted_manifests``). A manifest is read as bronze reads it (``bronze.resolved_manifest``). Records are read from
 ``raw/ingestion_units/`` and ``raw/ingestion_stale/`` alone, never from ``ingestion_test/``. A record that cannot be read, disagrees with its own key,
 or names an object its manifest does not list stops the run and is named. A malformed record stops only the tables of its own collection. The record
 schemas are ``scripts/acquisition/completion_record.py`` and ``scripts/acquisition/stale_record.py``, the modules their writers use.
@@ -29,7 +32,7 @@ from typing import Any
 from scripts.acquisition import completion_record, stale_record
 from scripts.acquisition.raw_root import RAW_ROOT
 from scripts.lakehouse import bootstrap_supersession
-from scripts.lakehouse.bronze import SINGLE_DOCUMENT, BronzeError, Storage
+from scripts.lakehouse.bronze import BronzeError, Storage, resolved_manifest
 
 TEST_FOLDER = "ingestion_test/"
 MISSING_CODES = frozenset({"NoSuchKey", "NoSuchVersion", "404"})
@@ -40,13 +43,15 @@ ManifestLister = Callable[[str], dict[Identity, bytes]]
 
 @dataclass
 class Selection:
-    """The manifests to read and the objects to take from them, for each collection."""
+    """The manifests to read and the objects to take from them, for each collection, and the raw manifests the records admit (``admitted``, see
+    ``admitted_manifests``)."""
 
     manifests: dict[str, dict[Identity, bytes]] = field(default_factory=lambda: defaultdict(dict))
     named: dict[str, dict[Identity, dict[str, Any]]] = field(default_factory=lambda: defaultdict(dict))
     superseded: dict[str, dict[Identity, dict[str, str]]] = field(default_factory=lambda: defaultdict(dict))
     aliases: dict[str, dict[Identity, set[str | None]]] = field(default_factory=lambda: defaultdict(dict))
     confirmed: dict[str, set[tuple[Identity, str | None]]] = field(default_factory=lambda: defaultdict(set))
+    admitted: dict[str, set[Identity]] = field(default_factory=lambda: defaultdict(set))
 
     def declare(self, collection: str, identity: Identity, declaration: dict[str, Any]) -> None:
         """Add one record declaration of an object. Every declaration of one object must agree on digest and length, so no role overwrites another's."""
@@ -58,7 +63,14 @@ class Selection:
         else:
             found["roles"].add(declaration["role"])
 
-    def confirm(self, collection: str, identity: Identity, stored: dict[str, Any]) -> bool:
+    def agree(self, collection: str, identity: Identity, stored: dict[str, Any], manifest_key: str) -> None:
+        """Stop the run, naming the record, when a manifest entry for a named object gives another digest or length than the record declares."""
+        expected = self.named[collection][identity]
+        found = stored["object"]
+        if (expected["sha256"], expected["byte_count"]) != (found.get("sha256"), found.get("byte_count")):
+            raise BronzeError(f"{expected['record']}: the record's SHA-256, length or role for {identity[0]} differs from its manifest {manifest_key}")
+
+    def confirm(self, collection: str, identity: Identity, stored: dict[str, Any], manifest_key: str) -> bool:
         """Whether this manifest entry is a named object with a role the record declares for it.
 
         Every entry for a named object must agree with the record on digest and length, or the run stops. An entry for the same object under another role is a
@@ -68,15 +80,18 @@ class Selection:
         expected = self.named[collection].get(identity)
         if expected is None:
             return False
-        found = stored["object"]
-        if (expected["sha256"], expected["byte_count"]) != (found.get("sha256"), found.get("byte_count")):
-            raise BronzeError(f"{expected['record']}: the record's SHA-256, length or role for {identity[0]} differs from its manifest")
+        self.agree(collection, identity, stored, manifest_key)
         role = stored.get("role")
         if None in expected["roles"] or role in expected["roles"]:
             self.confirmed[collection].add((identity, None if None in expected["roles"] else role))
             return True
         self.aliases[collection].setdefault(identity, set()).add(role)
         return False
+
+    def admits(self, collection: str, identity: Identity) -> bool:
+        """Whether discovery may read this manifest at all. The one admission decision: a raw manifest is admitted only when a record admits it; a bucket-root
+        manifest predates the records and follows the bootstrap predecessor map and the named objects instead."""
+        return not identity[0].startswith(RAW_ROOT) or identity in self.admitted[collection]
 
     def unconfirmed(self, collection: str) -> list[Identity]:
         """The named objects some declared role of which no manifest entry carries."""
@@ -190,15 +205,17 @@ def fetch_manifest(storage: Storage, bucket: str, collection: str, ref: dict[str
     return raw
 
 
-def holds(manifest: dict[str, Any], pointer: dict[str, Any]) -> bool:
-    """Whether a manifest lists the pointed object by key, exact version and SHA-256."""
-    if "objects" not in manifest:
-        return set(manifest) >= SINGLE_DOCUMENT and manifest["sha256"] == pointer["sha256"] and f"/{pointer['sha256']}/" in pointer["key"]
+def exact_holder(storage: Storage, bucket: str, collection: str, manifest_key: str, raw: bytes, pointer: dict[str, Any]) -> bool:
+    """Whether the manifest, read as bronze reads it, lists the pointed object by key, exact version and SHA-256. A manifest bronze refuses holds nothing."""
+    try:
+        manifest = resolved_manifest(storage, bucket, collection, manifest_key, json.loads(raw))
+    except BronzeError:
+        return False
     return any(
         entry.get("object", {}).get("key") == pointer["key"]
         and entry["object"].get("version_id") == pointer["version_id"]
         and entry["object"].get("sha256") == pointer["sha256"]
-        for entry in manifest["objects"]
+        for entry in manifest.get("objects", [])
     )
 
 
@@ -232,6 +249,9 @@ def select(
     selection = Selection()
     older: dict[str, dict[Identity, dict[str, str]]] = defaultdict(dict)
     recorded: set[str] = set()
+    completed: dict[str, list[tuple[str, str, dict]]] = defaultdict(list)
+    for entry in (entry for entries in completions.values() for entry in entries):
+        completed[entry[2]["collection"]].append(entry)
     for unit in sorted(set(completions) | set(stales)):
         found = [*completions.get(unit, []), *stales.get(unit, [])]
         collection = found[0][2]["collection"]
@@ -241,15 +261,18 @@ def select(
         recorded.add(collection)
         done = newest(completions[unit], "retrieved_at_utc", "completion", unit, names) if unit in completions else None
         late = newest(stales[unit], "attempted_at_utc", "stale", unit, names) if unit in stales else None
-        if done is not None and (late is None or moment(done[2]["retrieved_at_utc"], done[0]) > moment(late[2]["attempted_at_utc"], late[0])):
+        current = done is not None and (late is None or moment(done[2]["retrieved_at_utc"], done[0]) > moment(late[2]["attempted_at_utc"], late[0]))
+        if not current and done is not None and late is not None:
+            refuse_older_pointer(done, late, unit, names)
+        admitted, pointed = admitted_manifests(storage, bucket, completed[collection], late, (collection, unit, names), manifests_of)
+        selection.admitted[collection].update(admitted)
+        if current and done is not None:
             chosen = done
             take_completion(storage, bucket, selection, collection, done)
         elif late is not None:
-            if done is not None:
-                refuse_older_pointer(done, late, unit, names)
             chosen = late
             parts = completion_record.key_payload(done[0], RAW_ROOT, unit) if done is not None else None
-            take_stale(storage, bucket, selection, collection, late, names, manifests_of, parts[1] if parts else None)
+            take_stale(selection, collection, late, names, pointed, parts[1] if parts else None)
         for entry in found:
             if entry is not chosen:
                 for identity in named_objects(entry[2]):
@@ -280,6 +303,55 @@ def select(
     for collection, identities in older.items():
         selection.superseded[collection] = {identity: info for identity, info in identities.items() if identity not in selection.named[collection]}
     return selection
+
+
+def admitted_manifests(
+    storage: Storage,
+    bucket: str,
+    completions: list[tuple[str, str, dict]],
+    selected: tuple[str, str, dict] | None,
+    where: tuple[str, str, str],
+    manifests_of: ManifestLister,
+) -> tuple[set[Identity], dict[Identity, dict[Identity, bytes]]]:
+    """The one place that maps record pointers to manifests. ``completions`` are every completion record of the collection, of any unit; ``selected`` is the
+    unit's newest stale record, the one bronze loads unless a newer completion exists, or None; ``where`` is the collection, the unit and its table names.
+
+    Returns the admitted manifests and, for each pointer of the selected stale record, the manifests that pointer resolves to. Every manifest a completion
+    record names is admitted. An older stale record admits and resolves nothing, so its named objects stay superseded history. A pointer to an object some
+    completion record names resolves only to the manifests those completion records name that list it, read by their exact version, so a manifest the listing
+    omits still loads and another manifest that lists the same object version is never admitted. Only a pointer to an object no completion record names
+    searches the listing, and exactly one listed manifest must list it, or the run stops. An unverified selected record admits nothing.
+    """
+    collection, unit, names = where
+    admitted = {(ref["key"], ref["version_id"]) for _, _, record in completions for ref in record["manifests"]}
+    naming: dict[Identity, list[tuple[str, dict]]] = defaultdict(list)
+    for key, _, record in completions:
+        for identity in named_objects(record):
+            naming[identity].append((key, record))
+    pointed: dict[Identity, dict[Identity, bytes]] = {}
+    if selected is None or not selected[2]["last_capture_verified"]:
+        return admitted, pointed
+    key, _, record = selected
+    for pointer in record["last_capture"]:
+        identity = (pointer["key"], pointer["version_id"])
+        if identity in naming:
+            fetched = {
+                (ref["key"], ref["version_id"]): fetch_manifest(storage, bucket, collection, ref, done)
+                for done, body in naming[identity]
+                for ref in body["manifests"]
+            }
+            found = {manifest: raw for manifest, raw in fetched.items() if exact_holder(storage, bucket, collection, manifest[0], raw, pointer)}
+        else:
+            pool = manifests_of(f"{pointer['read_root']}{collection}/")
+            found = {manifest: raw for manifest, raw in pool.items() if exact_holder(storage, bucket, collection, manifest[0], raw, pointer)}
+            if len(found) != 1:
+                raise BronzeError(
+                    f"{names}: the last capture of unit {unit} ({key}) names {identity[0]}, which no completion record names and"
+                    f" {len(found)} listed manifests list; exactly one must"
+                )
+        pointed[identity] = found
+        admitted.update(found)
+    return admitted, pointed
 
 
 def keep_predecessor(selection: Selection, collection: str, identity: Identity, kept: bootstrap_supersession.Kept, record_key: str) -> None:
@@ -344,28 +416,25 @@ def take_completion(storage: Storage, bucket: str, selection: Selection, collect
 
 
 def take_stale(
-    storage: Storage,
-    bucket: str,
     selection: Selection,
     collection: str,
     late: tuple[str, str, dict],
     names: str,
-    manifests_of: ManifestLister,
+    pointed: dict[Identity, dict[Identity, bytes]],
     reversion_run: str | None = None,
 ) -> None:
-    """Take a stale record's last capture. A pointer to the objects of the unit's newest completion carries that completion's reversion run, if it is one."""
+    """Take a stale record's last capture through the manifests ``admitted_manifests`` resolved its pointers to. A pointer to the objects of the unit's newest
+    completion carries that completion's reversion run, if it is one."""
     key, version, record = late
     missing = f"{names}: the last capture of unit {record['unit_key']} is missing or unverified ({key}), so nothing can be loaded"
     if not record["last_capture_verified"] or not record["last_capture"]:
         raise BronzeError(missing)
     for pointer in record["last_capture"]:
         guard_key(pointer["key"], key)
-        pool = manifests_of(f"{pointer['read_root']}{collection}/")
-        holders = {identity: raw for identity, raw in pool.items() if holds(json.loads(raw), pointer)}
-        if not holders:
-            raise BronzeError(missing)
-        selection.manifests[collection].update(holders)
         identity = (pointer["key"], pointer["version_id"])
+        if not pointed.get(identity):
+            raise BronzeError(missing)
+        selection.manifests[collection].update(pointed[identity])
         if identity not in selection.named[collection]:
             selection.declare(
                 collection,

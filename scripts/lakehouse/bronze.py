@@ -292,7 +292,7 @@ def single_document(storage: Storage, bucket: str, collection: str, manifest_key
     """
     digest, role = manifest["sha256"], manifest["role"]
     scope = manifest.get("scope_exception")
-    if scope is not None and (scope.get("allowed_document_sha256") != digest or scope.get("allowed_role") != role):
+    if scope is not None and (not isinstance(scope, dict) or scope.get("allowed_document_sha256") != digest or scope.get("allowed_role") != role):
         raise BronzeError(f"{manifest_key}: the scope exception does not allow this document and role")
     root = manifest_key[: len(manifest_key) - len(strip_root(manifest_key))]
     found = [(key, version) for key, version in storage.list_current(bucket, f"{root}{collection}/") if f"/{digest}/" in key and "/manifests/" not in key]
@@ -310,6 +310,28 @@ def single_document(storage: Storage, bucket: str, collection: str, manifest_key
         "object": {"bucket": bucket, "key": key, "version_id": version, "sha256": digest, "byte_count": manifest["byte_count"]},
     }
     return {"snapshot_id": capture, "source_id": manifest["source_id"], "release_id": capture, "objects": [stored]}
+
+
+def resolved_manifest(storage: Storage, bucket: str, collection: str, manifest_key: str, manifest: dict[str, Any]) -> dict[str, Any]:
+    """A manifest with its objects listed, the one way bronze reads every manifest: a single-document manifest lists its one object by its SHA-256
+    (``single_document``), and any other manifest is read as stored."""
+    if "objects" not in manifest and set(manifest) >= SINGLE_DOCUMENT:
+        return single_document(storage, bucket, collection, manifest_key, manifest)
+    return manifest
+
+
+def names_version(storage: Storage, bucket: str, collection: str, manifests: dict[tuple[str, str], bytes], identity: tuple[str, str], digest: str) -> bool:
+    """True when one of the listed manifests names this exact object version with this SHA-256; a manifest that cannot be read names nothing."""
+    for (manifest_key, _), raw in manifests.items():
+        try:
+            manifest = resolved_manifest(storage, bucket, collection, manifest_key, json.loads(raw))
+        except (BronzeError, ValueError):
+            continue
+        for stored in manifest.get("objects", []):
+            target = stored.get("object", {})
+            if (target.get("key", ""), target.get("version_id", "")) == identity and target.get("sha256") == digest:
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -512,16 +534,24 @@ def discover(
     retired_before: dict[str, str | None] | None = None,
     previous_observations: Iterable[dict[str, Any]] = (),
     count_superseded: bool = False,
+    staging: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """List the chosen tables' inputs from the S3 manifests under each read root; return them with the unselected data objects.
 
     Objects keep the exact key and version ID they were stored with, whichever root holds them.
 
     With the raw read capability on, the newest record of each unit chooses the loaded objects. Manifests are still listed, so the observation
-    history stays: an object only an older record names becomes a retired observation, and one no record names stops its table.
+    history stays: an object only an older record names becomes a retired observation. Before any manifest is read for observations, failed attempts or
+    corrections, the selection decides once whether a record admits it (``Selection.admits``). A raw manifest no record admits, such as the one a capture leaves
+    when it stops before its record, adds nothing: it is reported as an unrecorded manifest by its collection and key. One that holds an observation an
+    earlier generation published (``previous_observations``), such as a capture an older stale record admitted, is read for retirement only: its published
+    observations stay as retired history, and it loads, confirms and admits nothing. An object that no record names, in an admitted manifest or under the
+    bucket root, stops its table. Every manifest entry that a table selects and a record names must agree with the record's SHA-256 and length, whatever the
+    manifest's status (``Selection.agree``).
 
     Objects on the retired list are skipped and reported as retired, matched on key, version and SHA-256; every list
-    entry under a discovered collection must match a manifest object [146] to [148].
+    entry under a discovered collection must match a manifest object [146] to [148]. Stage (``staging``) has no published history, so there an entry
+    matches when any listed manifest names its exact version and SHA-256; the load, which has the history, keeps the full rule.
 
     A matching copy that a later manifest supersedes is returned only when an earlier generation published it (``published_observations``), so a load never
     adds an observation of a copy that was replaced before it was ever loaded. With ``count_superseded`` every matching superseded copy is returned, whatever
@@ -538,6 +568,7 @@ def discover(
     for row in previous_observations:
         history[(row["manifest_key"], row["manifest_version_id"], row["s3_key"], row["s3_version_id"], row["manifest_entry_json"])].append(row)
     published_keys = {row["observation_id"]: row["_object_key"] for row in previous_observations}
+    published_manifests = {(row["manifest_key"], row["manifest_version_id"]) for row in previous_observations}
     tables = {table["table"]: table for table in config["tables"]}
     chosen = [tables[name] for name in names]
     by_collection: dict[str, list[dict[str, Any]]] = {}
@@ -578,20 +609,21 @@ def discover(
         superseded_copies: list[tuple[dict[str, Any], str, str, str | None]] = []
         listed = {identity: digest for identity, digest in retired.checksums.items() if identity[0].startswith(prefixes)}
         matched: set[tuple[str, str]] = set()
-        stored_manifests = {identity: raw for prefix in prefixes for identity, raw in manifests_of(prefix).items()} | named_manifests
+        listed_manifests = {identity: raw for prefix in prefixes for identity, raw in manifests_of(prefix).items()} | named_manifests
+        stored_manifests = {identity: raw for identity, raw in listed_manifests.items() if selection is None or selection.admits(collection, identity)}
+        retiring = {identity: raw for identity, raw in listed_manifests.items() if identity not in stored_manifests and identity in published_manifests}
+        unrecorded = sorted({key for key, version in listed_manifests if (key, version) not in stored_manifests and (key, version) not in retiring})
         skipped = superseded(stored_manifests)
-        for (manifest_key, manifest_version), raw in stored_manifests.items():
+        for (manifest_key, manifest_version), raw in (stored_manifests | retiring).items():
             replacement = skipped.get((manifest_key, manifest_version))
-            manifest = json.loads(raw)
-            if "objects" not in manifest and set(manifest) >= SINGLE_DOCUMENT:
-                manifest = single_document(storage, bucket, collection, manifest_key, manifest)
+            manifest = resolved_manifest(storage, bucket, collection, manifest_key, json.loads(raw))
             if not {"objects", "snapshot_id", "source_id"} <= set(manifest):
                 raise BronzeError(f"{manifest_key}: not a storage manifest")
             for entry_index, stored in enumerate(manifest["objects"]):
                 role = stored.get("role")
                 identity = (stored["object"].get("key", ""), stored["object"].get("version_id", ""))
                 if selection is not None and (manifest_key, manifest_version) in named_manifests:
-                    selection.confirm(collection, identity, stored)
+                    selection.confirm(collection, identity, stored, manifest_key)
                 is_retired = identity in listed
                 if is_retired:
                     if listed[identity] != stored["object"].get("sha256"):
@@ -606,6 +638,8 @@ def discover(
                 matches = [table for table in candidates if select(table, stored.get("dataset_id", ""), chain[-1], manifest["snapshot_id"])]
                 if len(matches) > 1:
                     raise BronzeError(f"{target['key']}: selected by two tables ({', '.join(table['table'] for table in matches)})")
+                if matches and selection is not None and identity in named:
+                    selection.agree(collection, identity, stored, manifest_key)
                 if replacement and matches:
                     item = input_item(matches[0], manifest, manifest_key, manifest_version, raw, target, stored, chain, entry_index)
                     if item["observation_id"] not in published_observations and not count_superseded:
@@ -616,6 +650,11 @@ def discover(
                         {"collection": collection, "dataset_id": stored.get("dataset_id", ""), "file_name": file_name, "superseded": True, "copy": item}
                     )
                     continue
+                if is_retired and matches and (manifest_key, manifest_version) in retiring:
+                    # A manifest read only to retire it retires its previously published observations and adds no other lineage.
+                    copy = input_item(matches[0], manifest, manifest_key, manifest_version, raw, target, stored, chain, entry_index)
+                    if copy["observation_id"] not in published_observations:
+                        continue
                 if is_retired:
                     entry = {"collection": collection, "dataset_id": stored.get("dataset_id", ""), "file_name": file_name, "role": role, "retired": True}
                     # A retired copy of a table's file is still listed with its lineage, never loaded [206].
@@ -626,6 +665,14 @@ def discover(
                             "retirement_record_json": retired.records[identity],
                         }
                     unselected.append(entry)
+                    continue
+                if (manifest_key, manifest_version) in retiring:
+                    if matches and selection is not None:
+                        published = input_item(matches[0], manifest, manifest_key, manifest_version, raw, target, stored, chain, entry_index)
+                        if published["observation_id"] in published_observations:
+                            prior = selection.superseded[collection].get(identity, {})
+                            retirement = retirement_for(prior, identity, target["sha256"], retired_before.get(published["observation_id"], ""))
+                            superseded_copies.append((published, retirement, file_name, role))
                     continue
                 if not matches:
                     if role == "data" and not replacement:
@@ -660,6 +707,10 @@ def discover(
             unselected.append({"collection": collection, "dataset_id": item["dataset_id"], "file_name": file_name, "role": role, "retired": True, "copy": copy})
             older = selection.superseded[collection].get((item["key"], item["version_id"])) if selection is not None else None
             retire_siblings(history, item, None, older, unselected, (collection, file_name, role))
+        if staging:
+            matched |= {
+                identity for identity in set(listed) - matched if names_version(storage, bucket, collection, listed_manifests, identity, listed[identity])
+            }
         stale = sorted(identity[0] for identity in set(listed) - matched)
         if stale:
             raise BronzeError(f"{stale[0]}: the retired list entry matches no manifest object ({len(stale)} such entries)")
@@ -669,6 +720,7 @@ def discover(
             if selection is not None and absent in selection.aliases[collection]:
                 raise BronzeError(f"{named[absent]['record']}: the record's SHA-256, length or role for {absent[0]} differs from its manifest")
             raise BronzeError(f"{named[absent]['record']}: the record names {absent[0]}, which no manifest it names lists ({len(unlisted)} such objects)")
+        unselected.extend({"collection": collection, "manifest_key": key, "unrecorded_manifest": True} for key in unrecorded)
         if unnamed:
             table_name, keys = min(unnamed.items())
             raise BronzeError(
@@ -715,7 +767,7 @@ def discover(
         if identity in canonical_keys and item["object_key"] != canonical_keys[identity]:
             raise BronzeError(f"{identity[0]}: immutable canonical key {canonical_keys[identity]} is absent or retired; reviewed mapping required")
     inputs = [item for item in inputs if kept[(item["table"], item["sha256"])] is item]
-    unselected.sort(key=lambda entry: (entry["collection"], entry["dataset_id"], entry["file_name"]))
+    unselected.sort(key=lambda entry: (entry["collection"], entry.get("dataset_id", ""), entry.get("file_name", ""), entry.get("manifest_key", "")))
     if selection is not None:
         from scripts.lakehouse import bootstrap_supersession
 
@@ -1435,6 +1487,7 @@ def check_unsourced(
     unsourced: list[str],
     previous: list[dict[str, Any]],
     retired: RetiredObjects | None = None,
+    staging: bool = False,
 ) -> None:
     """Refuse a table the run leaves out unless it is a table of the map, not requested, never published and has no source object in the pinned inventory.
 
@@ -1454,7 +1507,7 @@ def check_unsourced(
             raise BronzeError(f"{name}: has published observations, so it cannot be left out of the load")
     if not unsourced:
         return
-    found, excluded = discover(storage, bucket, config, unsourced, retired)
+    found, excluded = discover(storage, bucket, config, unsourced, retired, staging=staging)
     if found:
         raise BronzeError(
             f"{found[0]['table']}: a source object exists for this table ({len(found)} found), so it cannot be left out of the load: "
@@ -1649,7 +1702,10 @@ def main(argv: list[str] | None = None) -> int:
     unloaded: dict[str, int] = {}
     for entry in unselected:
         kind = " identical copy" if entry.get("identical_copy") else f" retired {entry['role']}" if entry.get("retired") else ""
-        label = f"{entry['collection']} {entry['dataset_id']} .{entry['file_name'].rsplit('.', 1)[-1].lower()}{kind}"
+        if entry.get("unrecorded_manifest"):
+            label = f"{entry['collection']} unrecorded manifest {entry['manifest_key']}"
+        else:
+            label = f"{entry['collection']} {entry['dataset_id']} .{entry['file_name'].rsplit('.', 1)[-1].lower()}{kind}"
         unloaded[label] = unloaded.get(label, 0) + 1
     passed = all(check["passed"] for check in checks.values())
     for check in checks.values():

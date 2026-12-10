@@ -119,7 +119,9 @@ def _audited_successor(row: dict[str, Any], rule: dict[str, Any], *, keeps_key: 
 
     A replacement that carries the same bytes takes the canonical key through an audited retirement (``canonical_transfer``). The object row and its
     observation must keep that key (``keeps_key``). Any other observation of the bytes, such as the identical copy a later completion lists, must be the owner
-    table's and have the same length. The reviewed observations themselves stay exactly as listed, and no other table joins the group.
+    table's and have the same length, and the caller also requires an audited retirement chain from the reviewed canonical observation to it
+    (``_linked_to_anchor``) or that it is an unloaded copy of the moved holder's exact version (``_copy_of_moved_holder``). The reviewed observations themselves
+    stay exactly as listed, no other table joins the group, and any other unaudited observation of the owner table needs a reviewed map update.
     """
     canonical = rule["canonical"]
     same = (row["table_name"], row["byte_count"]) == (canonical["table_name"], canonical["byte_count"])
@@ -146,6 +148,16 @@ def _linked_to_anchor(row: dict[str, Any], observations: dict[str, dict[str, Any
     return any(
         earlier is not row and audited_move(earlier, row, observations) and _linked_to_anchor(earlier, observations, rule, depth + 1)
         for earlier in observations.values()
+    )
+
+
+def _copy_of_moved_holder(row: dict[str, Any], obj: dict[str, Any], rule: dict[str, Any]) -> bool:
+    """Whether the observation is an unloaded copy of the exact physical version that an audited move gave the canonical key, such as the same object version
+    a later completion lists again. Discovery admits such a copy only from a manifest that a completion record names."""
+    return (
+        obj["observation_id"] != rule["canonical"]["observation_id"]
+        and not row["loaded"]
+        and all(row[field] == obj[field] for field in ("table_name", "bucket", "s3_key", "s3_version_id", "byte_count"))
     )
 
 
@@ -199,7 +211,7 @@ def _reviewed_group(matches: list[dict[str, Any]], obj: dict[str, Any] | None, r
     for row in matches:
         expected = rule["by_observation"].get(row["observation_id"])
         if expected is None:
-            if not _audited_successor(row, rule, keeps_key=False):
+            if not _audited_successor(row, rule, keeps_key=False) or not (_linked_to_anchor(row, by_id, rule) or _copy_of_moved_holder(row, obj, rule)):
                 return False
         elif any(row[field] != expected[field] for field in BOOTSTRAP_REFERENCE_FIELDS):
             return False
@@ -312,6 +324,11 @@ def validate(rows: list[dict[str, Any]]) -> None:
     objects = [row for row in rows if row["kind"] == "object"]
     if any(row["generation_row_count"] != len(rows) or row["generation_object_count"] != len(objects) for row in rows):
         raise MetadataError("metadata generation row counts are incomplete")
+    if any(_predates_manifest_identity(row) for row in rows):
+        raise MetadataError(
+            "a retirement audit names its replacement object but not the manifest that lists it, as audits written before that field did;"
+            " such a generation is not read and needs a fresh bootstrap"
+        )
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     identities = set()
     for row in rows:
@@ -362,10 +379,34 @@ def validate(rows: list[dict[str, Any]]) -> None:
 
 
 LOGICAL_IDENTITY = ("table_name", "_object_key", "sha256", "byte_count", "publication_date")
+REPLACEMENT = {
+    "replacement_key": "s3_key",
+    "replacement_version_id": "s3_version_id",
+    "replacement_sha256": "sha256",
+    "replacement_manifest_key": "manifest_key",
+    "replacement_manifest_version_id": "manifest_version_id",
+}
+
+
+def _predates_manifest_identity(row: dict[str, Any]) -> bool:
+    """Whether an observation's retirement audit names a replacement object without every replacement field, such as the manifest that lists it."""
+    if row["kind"] != "observation" or not row["retirement_record_json"]:
+        return False
+    try:
+        audit = json.loads(row["retirement_record_json"])
+    except ValueError:
+        return False
+    return isinstance(audit, dict) and "replacement_key" in audit and not REPLACEMENT.keys() <= audit.keys()
+
+
+def names_replacement(audit: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Whether a retirement audit names this observation row as the replacement: its exact object version and checksum, listed by the manifest that the
+    completion record names for it. Another manifest that lists the same object version is not the replacement."""
+    return audit.get("reason") == "superseded_by_newer_record" and all(audit.get(field) == row[column] for field, column in REPLACEMENT.items())
 
 
 def audited_move(old: dict[str, Any], new: dict[str, Any], observations: dict[str, dict[str, Any]]) -> bool:
-    """Whether the retired predecessor observation of a canonical object names this observation, by exact version, as its replacement.
+    """Whether the retired predecessor observation of a canonical object names this observation, by exact version and manifest, as its replacement.
 
     The audit comes from a completion record that replaced the predecessor with a capture of the same bytes, so the physical object may move from the bucket
     root to the raw root while its checksum, key, dates and every observation stay.
@@ -377,8 +418,7 @@ def audited_move(old: dict[str, Any], new: dict[str, Any], observations: dict[st
         audit = json.loads(prior["retirement_record_json"])
     except ValueError:
         return False
-    named = (audit.get("replacement_key"), audit.get("replacement_version_id"), audit.get("replacement_sha256"))
-    return audit.get("reason") == "superseded_by_newer_record" and named == (new["s3_key"], new["s3_version_id"], new["sha256"])
+    return names_replacement(audit, new)
 
 
 def canonical_transfer(old: dict[str, Any], new: dict[str, Any], observations: dict[str, dict[str, Any]]) -> bool:

@@ -14,6 +14,7 @@ from botocore.exceptions import ClientError
 from orchestration import ecs_preflight
 from scripts.lakehouse import bronze, bronze_pin, bronze_run
 from tests.support import check
+from tests.test_bronze_completion_records import Lake
 
 RUN = "bronze_3f9a1c07"
 BUCKET = "example-bucket"
@@ -91,7 +92,11 @@ def test_the_stage_reads_the_sources_with_the_task_identity_for_every_table_and_
     store = Store()
     setup = Setup(monkeypatch, store)
     done = stage(store)
-    check(len(setup.builds) == 1 and setup.builds[0] == (setup.task_storage, BUCKET, ["alpha_data", "beta_data"]), f"{setup.builds}")
+    check(len(setup.builds) == 1 and setup.builds[0][1:] == (BUCKET, ["alpha_data", "beta_data"]), f"{setup.builds}")
+    check(
+        isinstance(setup.builds[0][0], bronze_pin.Recorder) and setup.builds[0][0].inner is setup.task_storage,
+        "the stage reads through its one recorder of the task identity",
+    )
     check(
         [put["Key"] for put in store.puts] == [INVENTORY_KEY, REPORT_KEY, REQUEST_KEY],
         "the inventory, then the report, then the request last, and nothing else",
@@ -315,3 +320,18 @@ def test_a_table_with_stored_objects_but_only_rejected_or_retired_observations_i
     with pytest.raises(bronze.BronzeError, match="beta_data.*rejected, retired or superseded observations"):
         stage(store)
     check(not store.puts, f"a refused stage wrote {[put['Key'] for put in store.puts]}")
+
+
+def test_an_unrecorded_manifest_report_is_no_source_of_a_table_for_the_stage_or_the_loaders_left_out_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discovery reports a raw manifest no record admits by its collection and key only. The stage leaves a table out that only such a manifest lists, and
+    the loader's left-out check lets it be left out, instead of failing on the entry."""
+    store = Store()
+    Setup(monkeypatch, store)
+    monkeypatch.setattr(bronze_pin, "build_inventory", lambda *arguments: ONE_TABLE)
+    unrecorded = {"collection": "c/beta", "manifest_key": "raw/c/beta/manifests/release_date=2026-01-01/x/manifest.json", "unrecorded_manifest": True}
+    monkeypatch.setattr(bronze, "discover", lambda *arguments, **keywords: ([], [unrecorded]))
+    stage(store)
+    report = json.loads(store.objects[REPORT_KEY])
+    check(report["skipped_tables"] == [{"table": "beta_data", "reason": "no source object"}], f"{report}")
+    config = {"tables": [{"table": "alpha_data"}, {"table": "beta_data"}]}
+    bronze.check_unsourced(Lake(), BUCKET, config, ["alpha_data"], ["beta_data"], [])

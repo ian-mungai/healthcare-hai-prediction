@@ -234,14 +234,15 @@ def stage_inputs(code: Path, bucket: str, tables: str, target: str, dry_run: boo
     config = table_map(code)
     names = check_dispatch(tables, target, collections_of(config))
     retired = bronze.load_retired(code / bronze.RETIRED)
-    inventory = bronze_pin.build_inventory(owner_storage(), bucket, config, list(names), retired)
+    source = bronze_pin.Recorder(owner_storage())
+    inventory = bronze_pin.build_inventory(source, bucket, config, list(names), retired)
     bronze_pin.require_objects(inventory)
     raw = bronze_pin.inventory_bytes(inventory)
     digest = hashlib.sha256(raw).hexdigest()
     others = [name for name in collections_of(config) if name not in names] if target == "real" else []
     skipped: list[str] = []
     if others:
-        found, excluded = bronze.discover(owner_storage(), bucket, config, others, retired)
+        found, excluded = bronze.discover(source, bucket, config, others, retired, staging=True)
         known = {item["table"] for item in found} | {entry["copy"]["table"] for entry in excluded if "copy" in entry}
         skipped = [name for name in others if name not in known]
     request = json.dumps(
@@ -285,12 +286,15 @@ def stage_run(code: Path, bucket: str, run: str) -> dict[str, Any]:
     names = check_dispatch(list(collections_of(config)), "real", collections_of(config))
     client = storage().client
     inventory_key, request_key = (STAGE_KEY.format(run=run, name=name) for name in (INVENTORY_FILE, REQUEST_FILE))
-    listed = bronze_pin.build_inventory(storage(), bucket, config, list(names), bronze.load_retired(code / bronze.RETIRED))
+    source = bronze_pin.Recorder(storage())
+    listed = bronze_pin.build_inventory(source, bucket, config, list(names), bronze.load_retired(code / bronze.RETIRED))
     present = {row[0] for row in listed["objects"]}
     left_out = [name for name in names if name not in present]
     if left_out and present:
         # A table with stored objects that only have rejected or retired observations has no loadable object but is not absent: it is never left out.
-        bronze.check_unsourced(storage(), bucket, config, [name for name in names if name in present], left_out, [], bronze.load_retired(code / bronze.RETIRED))
+        bronze.check_unsourced(
+            source, bucket, config, [name for name in names if name in present], left_out, [], bronze.load_retired(code / bronze.RETIRED), staging=True
+        )
         listed = {**listed, "tables": [name for name in listed["tables"] if name in present]}
     bronze_pin.require_objects(listed)
     raw = put_stage_object(client, bucket, inventory_key, bronze_pin.inventory_bytes(listed))

@@ -15,9 +15,10 @@ from typing import Any
 
 import pytest
 
-from scripts.lakehouse import bootstrap_supersession, bronze, bronze_metadata
+from scripts.lakehouse import bootstrap_supersession, bronze, bronze_metadata, bronze_pin, bronze_run, unit_records
 from tests.support import check
 from tests.test_bronze_bootstrap_supersession import entry, install
+from tests.test_bronze_completion_records import COLLECTION as COMPLETION_COLLECTION
 from tests.test_bronze_completion_records import (
     MID,
     NEW,
@@ -30,9 +31,12 @@ from tests.test_bronze_completion_records import (
     Lake,
     capture,
     pointer,
+    refused,
     write_completion,
     write_stale,
 )
+from tests.test_bronze_completion_records import config as completion_config
+from tests.test_bronze_completion_records import digest as content_digest
 
 BUCKET = "bucket"
 COLLECTION = "state/hospitals"
@@ -59,7 +63,14 @@ def data_inputs(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [item for item in inputs if item["table"] == "hospitals"]
 
 
-def step(lake: Lake, tables: dict[str, Any], previous: list[dict[str, Any]], leaving: tuple[str, ...] = ()) -> tuple[list[dict], list[dict], list[dict]]:
+def step(
+    lake: bronze.Storage,
+    tables: dict[str, Any],
+    previous: list[dict[str, Any]],
+    leaving: tuple[str, ...] = (),
+    retired: bronze.RetiredObjects | None = None,
+    chosen: tuple[str, ...] = tuple(NAMES),
+) -> tuple[list[dict], list[dict], list[dict]]:
     """One bronze run as the entry point makes it: discovery with the published history, the metadata build and the successor check."""
     keys = {(row["table_name"], row["sha256"]): row["_object_key"] for row in previous if row["kind"] == "object"}
     observed = {(row["table_name"], row["sha256"]): row["observation_id"] for row in previous if row["kind"] == "object"}
@@ -68,15 +79,15 @@ def step(lake: Lake, tables: dict[str, Any], previous: list[dict[str, Any]], lea
         lake,
         BUCKET,
         tables,
-        NAMES,
-        bronze.RetiredObjects(),
+        list(chosen),
+        retired or bronze.RetiredObjects(),
         keys,
         observed,
         {row["observation_id"] for row in previous if row["kind"] == "observation"},
         retired_before=retired_before,
         previous_observations=[row for row in previous if row["kind"] == "observation"],
     )
-    rows = bronze_metadata.build(NAMES, inputs, unselected, previous, NAMES, leaving=leaving)
+    rows = bronze_metadata.build(list(chosen), inputs, unselected, previous, NAMES, leaving=leaving)
     bronze_metadata.validate_successor(previous, rows)
     return inputs, unselected, rows
 
@@ -533,3 +544,925 @@ def test_standalone_validation_of_a_moved_reviewed_owner_requires_the_canonical_
     forged = regenerated([{**row, **change} if row["kind"] == "object" and row["table_name"] == "hospitals" else row for row in moved])
     with pytest.raises(bronze_metadata.MetadataError):
         bronze_metadata.validate(forged)
+
+
+def unlisted_copy(world: Published, genuine: dict[str, Any], snapshot: str) -> dict[str, Any]:
+    """Store a second raw manifest that lists the replacement's exact object versions and checksums. No completion record names it."""
+    extra = capture(world.lake, root="raw/", snapshot=snapshot, files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    check(extra["objects"] == genuine["objects"], "the unlisted manifest lists the same object keys, versions and checksums")
+    record = json.loads(next(data for (key, _), data in world.lake.objects.items() if key == world.record))
+    check([ref["key"] for ref in record["manifests"]] == [genuine["manifest"]["key"]], "the completion record names only the replacement's own manifest")
+    return extra
+
+
+ORDERS = [("CA__000_unlisted", False, True), ("CA__zzz_unlisted", False, True), ("CA__000_unlisted", True, True), ("CA__000_unlisted", False, False)]
+ORDER_IDS = [
+    "a reviewed owner, the unlisted manifest sorting first",
+    "a reviewed owner, the unlisted manifest sorting last",
+    "a reviewed owner, the unlisted manifest appearing after the recorded transfer",
+    "an unreviewed checksum, the unlisted manifest sorting first",
+]
+
+
+def reported_unrecorded(world: Published, previous: list[dict[str, Any]], manifest: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+    """Run bronze and check the unrecorded manifest is excluded and reported by its collection and key only, and that the record selection reads no manifest
+    it does not admit. Return the inputs and the generation."""
+    selections: list[unit_records.Selection] = []
+    real = unit_records.select
+
+    def recorded(*arguments: Any, **keywords: Any) -> unit_records.Selection:
+        selections.append(real(*arguments, **keywords))
+        return selections[-1]
+
+    with pytest.MonkeyPatch.context() as spy:
+        spy.setattr(unit_records, "select", recorded)
+        inputs, unselected, rows = world.run(previous)
+    check(
+        bool(selections) and all(selection.admits(name, held) for selection in selections for name, group in selection.manifests.items() for held in group),
+        "the record selection reads only manifests a record admits",
+    )
+    reports = [entry for entry in unselected if entry.get("unrecorded_manifest")]
+    check(
+        reports == [{"collection": COLLECTION, "manifest_key": manifest["key"], "unrecorded_manifest": True}],
+        f"the unrecorded manifest is reported by collection and key only: {reports}",
+    )
+    observed = [*inputs, *(entry["copy"] for entry in unselected if "copy" in entry)]
+    check(all(item["manifest_key"] != manifest["key"] for item in observed), "the unrecorded manifest adds no input or observation")
+    check(all(row["manifest_key"] != manifest["key"] for row in rows), "no metadata row comes from the unrecorded manifest")
+    return inputs, rows
+
+
+@pytest.mark.parametrize(("snapshot", "after_transfer", "reviewed"), ORDERS, ids=ORDER_IDS)
+def test_a_manifest_no_completion_record_names_that_lists_the_replacement_object_is_excluded_and_reported_in_every_listing_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, snapshot: str, after_transfer: bool, reviewed: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    if reviewed:
+        reviewed_owner(world, monkeypatch, tmp_path)
+    genuine = world.replace([("data", "data.csv", ROWS_OLD)], snapshot="CA__audited", retrieved=OLD)
+    previous = world.first
+    if after_transfer:
+        previous = world.run()[2]
+    without = world.run(previous)[2]
+    extra = unlisted_copy(world, genuine, snapshot)
+    check((extra["manifest"]["key"] < genuine["manifest"]["key"]) == snapshot.startswith("CA__000"), "the listing order is the one the case names")
+    inputs, rows = reported_unrecorded(world, previous, extra["manifest"])
+    check(rows == without, "the generation and its lineage are the ones the run makes without the unrecorded manifest")
+    moved = objects_of(rows)[world.old["objects"][0]["sha256"]]
+    named = (genuine["manifest"]["key"], genuine["manifest"]["version_id"])
+    check(
+        (moved["canonical_superseding_manifest_key"], moved["canonical_superseding_manifest_version_id"]) == named,
+        f"the canonical lineage names the completion record's manifest: {moved['canonical_superseding_manifest_key']}",
+    )
+    check(world.run(rows)[2] == rows, "an unchanged rerun keeps the same generation")
+
+
+def test_a_crashed_captures_manifest_that_lists_the_exact_data_version_of_the_retry_is_reported_and_bronze_completes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    crashed = capture(world.lake, root="raw/", snapshot="CA__crashed", files=with_notes([("data", "data.csv", ROWS_NEW)]))
+    retry = world.replace([("data", "data.csv", ROWS_NEW)], snapshot="CA__retry", retrieved=NEW)
+    check(crashed["objects"] == retry["objects"], "the retry reuses the crashed capture's stored data versions, as the acquisition retry does")
+    inputs, rows = reported_unrecorded(world, world.first, crashed["manifest"])
+    check(
+        [(item["manifest_key"], item["key"]) for item in data_inputs(inputs)] == [(retry["manifest"]["key"], retry["objects"][0]["key"])],
+        "the table loads the retry's capture through the manifest its completion record names",
+    )
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+
+
+def test_the_moved_object_credits_the_manifest_the_newest_completion_names_over_an_older_records_earlier_sorting_manifest_of_the_same_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    older = world.replace([("data", "data.csv", ROWS_OLD)], snapshot="CA__first", retrieved=OLD)
+    newest = world.replace([("data", "data.csv", ROWS_OLD)], snapshot="CA__second", retrieved=NEW)
+    check(older["objects"] == newest["objects"] and older["manifest"]["key"] < newest["manifest"]["key"], "both list one object version; the older sorts first")
+    inputs, _, rows = world.run()
+    moved = objects_of(rows)[world.old["objects"][0]["sha256"]]
+    named = (newest["manifest"]["key"], newest["manifest"]["version_id"])
+    check(
+        (moved["canonical_superseding_manifest_key"], moved["canonical_superseding_manifest_version_id"]) == named,
+        f"the canonical lineage names the newest completion's manifest: {moved['canonical_superseding_manifest_key']}",
+    )
+    check((data_inputs(inputs)[0]["manifest_key"], data_inputs(inputs)[0]["manifest_version_id"]) == named, "the loaded input comes from that manifest")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+    check(world.run(rows)[2] == rows, "an unchanged rerun keeps the same generation")
+
+
+def test_standalone_validation_refuses_a_moved_reviewed_owner_whose_holder_is_another_manifests_observation_of_the_audited_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    old = reviewed_owner(world, monkeypatch, tmp_path)
+    world.replace([("data", "data.csv", ROWS_OLD)], snapshot="CA__first", retrieved=OLD)
+    _, _, second = world.run()
+    later = capture(world.lake, root="raw/", snapshot="CA__second", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    write_completion(world.lake, later, UNIT_A, NEW)
+    _, _, third = world.run(second)
+    holder = objects_of(third)[old["sha256"]]
+    copy = next(
+        row
+        for row in third
+        if row["kind"] == "observation" and row["sha256"] == old["sha256"] and row["manifest_key"] == later["manifest"]["key"] and not row["loaded"]
+    )
+    check((copy["s3_key"], copy["s3_version_id"]) == (holder["s3_key"], holder["s3_version_id"]), "the later manifest lists the moved holder's version")
+    swapped = {
+        "observation_id": copy["observation_id"],
+        "canonical_superseding_manifest_key": copy["manifest_key"],
+        "canonical_superseding_manifest_version_id": copy["manifest_version_id"],
+    }
+    forged = []
+    for row in third:
+        if row["kind"] == "object" and row["sha256"] == old["sha256"]:
+            row = {**row, **swapped}
+        elif row["kind"] == "observation" and row["observation_id"] in {copy["observation_id"], holder["observation_id"]}:
+            row = {**row, "loaded": row["observation_id"] == copy["observation_id"], "_object_key": holder["_object_key"]}
+        forged.append(row)
+    with pytest.raises(bronze_metadata.MetadataError, match="reviewed bootstrap mapping differs"):
+        bronze_metadata.validate(regenerated(forged))
+
+
+def test_a_completion_record_whose_two_manifests_provide_the_same_replacement_file_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    first = capture(world.lake, root="raw/", snapshot="CA__first_copy", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    second = capture(world.lake, root="raw/", snapshot="CA__second_copy", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    check(first["objects"] == second["objects"], "both manifests list the same object versions and checksums")
+
+    def two_manifests(body: dict[str, Any]) -> None:
+        body["manifests"] = [{name: item[name] for name in ("key", "version_id", "sha256", "byte_count")} for item in (first["manifest"], second["manifest"])]
+
+    write_completion(world.lake, first, UNIT_A, OLD, change=two_manifests)
+    install(monkeypatch, tmp_path, [entry(UNIT_A, ["CA__old"])])
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    with pytest.raises(bronze.BronzeError, match="two manifests the completion record names provide"):
+        world.run()
+
+
+def test_a_replacement_manifest_that_lists_the_replacement_object_twice_for_the_table_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    stored = capture(world.lake, root="raw/", snapshot="CA__audited", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    ref = stored["manifest"]
+    manifest = json.loads(world.lake.objects.pop((ref["key"], ref["version_id"])))
+    manifest["objects"].append({**manifest["objects"][0], "dataset_id": "cb"})
+    raw = json.dumps(manifest).encode()
+    stored["manifest"] = {"key": ref["key"], "version_id": world.lake.put(ref["key"], raw), "sha256": hashlib.sha256(raw).hexdigest(), "byte_count": len(raw)}
+    write_completion(world.lake, stored, UNIT_A, OLD)
+    install(monkeypatch, tmp_path, [entry(UNIT_A, ["CA__old"])])
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    with pytest.raises(bronze.BronzeError, match="more than one observation of the replacement"):
+        world.run()
+
+
+def orphan_of(world: Published, genuine: dict[str, Any], snapshot: str, mode: str) -> dict[str, Any]:
+    """Store a raw manifest no completion record names beside the genuine one, in the shape the mode names, and return its reference.
+
+    ``stale_changed`` and ``stale_unchanged`` list the genuine capture's exact object versions; ``partial`` does too with a partial snapshot status;
+    ``correction`` is a role correction that supersedes the genuine manifest.
+    """
+    rows = ROWS_NEW if mode == "stale_changed" else ROWS_OLD
+    extra = capture(world.lake, root="raw/", snapshot=snapshot, files=with_notes([("data", "data.csv", rows)]))
+    check(extra["objects"] == genuine["objects"], "the orphan lists the genuine capture's object keys, versions and checksums")
+    ref = extra["manifest"]
+    if mode == "partial":
+        manifest = json.loads(world.lake.objects.pop((ref["key"], ref["version_id"])))
+        manifest["snapshot_status"] = "evidence_only_partial"
+    elif mode == "correction":
+        world.lake.objects.pop((ref["key"], ref["version_id"]))
+        real = genuine["manifest"]
+        manifest = json.loads(world.lake.objects[(real["key"], real["version_id"])])
+        manifest["supersedes"] = {name: real[name] for name in ("key", "version_id", "sha256")}
+        manifest["correction"] = {"changes": []}
+    else:
+        return ref
+    raw = json.dumps(manifest).encode()
+    return {"key": ref["key"], "version_id": world.lake.put(ref["key"], raw), "sha256": hashlib.sha256(raw).hexdigest(), "byte_count": len(raw)}
+
+
+ORPHAN_MODES = ["stale_changed", "stale_unchanged", "partial", "correction"]
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+@pytest.mark.parametrize("snapshot", ["CA__000_orphan", "CA__zzz_orphan"], ids=["orphan sorting first", "orphan sorting last"])
+@pytest.mark.parametrize("mode", ORPHAN_MODES)
+def test_a_raw_manifest_no_completion_record_names_is_reported_before_any_observation_whatever_its_shape_or_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, snapshot: str, after_transfer: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    if mode != "stale_changed":
+        reviewed_owner(world, monkeypatch, tmp_path)
+    genuine = world.replace([("data", "data.csv", ROWS_NEW if mode == "stale_changed" else ROWS_OLD)], snapshot="CA__audited", retrieved=OLD)
+    if mode.startswith("stale"):
+        write_stale(world.lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(item, OLD, "raw/") for item in genuine["objects"]])
+    previous = world.run()[2] if after_transfer else world.first
+    without = world.run(previous)[2]
+    orphan = orphan_of(world, genuine, snapshot, mode)
+    check((orphan["key"] < genuine["manifest"]["key"]) == snapshot.startswith("CA__000"), "the listing order is the one the case names")
+    inputs, rows = reported_unrecorded(world, previous, orphan)
+    check(
+        [(item["manifest_key"], item["manifest_version_id"]) for item in data_inputs(inputs)]
+        == [(genuine["manifest"]["key"], genuine["manifest"]["version_id"])],
+        "the table loads through the manifest the completion record names",
+    )
+    check(rows == without, "the generation is the one the run makes without the unrecorded manifest")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+    check(world.run(rows)[2] == rows, "an unchanged rerun keeps the same generation")
+
+
+def test_the_care_compare_generator_skips_the_unrecorded_manifest_report_and_writes_the_table_map(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.lakehouse import care_compare_tables, catalog
+    from tests.test_bronze_completion_records import config
+
+    lake = Lake()
+    collection = care_compare_tables.COLLECTION
+    files = [("data", "data.csv", ROWS_OLD), ("dictionary", "notes.csv", NOTES_OLD)]
+    genuine = capture(lake, root="raw/", snapshot="CA__retry", files=files, collection=collection)
+    write_completion(lake, genuine, UNIT_A, OLD)
+    orphan = capture(lake, root="raw/", snapshot="CA__orphan", files=files, collection=collection)
+    tables = config(tmp_path, collection=collection)
+    table_map_path = tmp_path / "table_map.json"
+    table_map_path.write_text(json.dumps({"version": 1, "namespace": "bronze", "tables": tables["tables"]}))
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    monkeypatch.setattr(bronze, "TABLE_MAP", table_map_path)
+    monkeypatch.setattr(bronze, "load_table_map", lambda: tables)
+    monkeypatch.setattr(bronze, "load_removed", lambda *arguments: [])
+    monkeypatch.setattr(bronze, "load_leaving", lambda *arguments: [])
+    monkeypatch.setattr(bronze, "load_retired", bronze.RetiredObjects)
+    monkeypatch.setattr(bronze, "S3Storage", lambda: lake)
+    monkeypatch.setattr(catalog, "deployment", lambda: {"aws_profile": "none_build", "aws_region": "us-west-2", "data_bucket_name": BUCKET})
+    monkeypatch.setattr(care_compare_tables, "departed_datasets", lambda *arguments: set())
+    _, unselected = bronze.discover(lake, BUCKET, tables, [table["table"] for table in tables["tables"]], bronze.RetiredObjects())
+    check(
+        [entry for entry in unselected if entry.get("unrecorded_manifest")]
+        == [{"collection": collection, "manifest_key": orphan["manifest"]["key"], "unrecorded_manifest": True}],
+        "real discovery reports the orphan by collection and key",
+    )
+    check(care_compare_tables.main() == 0, f"the generator failed: {capsys.readouterr().err}")
+    written = json.loads(table_map_path.read_text())
+    check(written["tables"] == tables["tables"], f"no table comes from the unrecorded manifest: {written['tables']}")
+
+
+def snapshot_sorting(loaded_key: str, first: bool) -> str:
+    """A snapshot ID whose data object key sorts before (``first``) or after the loaded object's key, so a copy of the same bytes from it would win or lose
+    the tie between identical copies."""
+    names = [f"CA__{number:03d}_orphan" for number in range(64)]
+    return next(name for name in names if (hashlib.sha256(f"{name}\x00{json.dumps(['data.csv'])}".encode()).hexdigest()[:32] < loaded_key) == first)
+
+
+SHARED_FILES = [("data", "data.csv", ROWS_NEW), ("dictionary", "notes.csv", b"x,y\n3,4\n")]
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+@pytest.mark.parametrize("first", [True, False], ids=["orphan copy sorting first", "orphan copy sorting last"])
+def test_an_older_stale_pointer_of_another_unit_to_a_completions_object_admits_no_unrecorded_manifest_that_lists_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first: bool, after_transfer: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, snapshot="CA__genuine", retrieved=OLD)
+    other = capture(world.lake, root="raw/", snapshot="CA__other_unit", files=[("data", "data.csv", ROWS_LEGACY)])
+    write_completion(world.lake, other, UNIT_B, NEW)
+    previous = world.run()[2] if after_transfer else world.first
+    clean = world.run(previous)[2]
+    loaded = next(row for row in clean if row["kind"] == "observation" and row["loaded"] and row["sha256"] == genuine["objects"][0]["sha256"])
+    orphan = capture(world.lake, root="raw/", snapshot=snapshot_sorting(loaded["_object_key"], first), files=SHARED_FILES)
+    check(orphan["objects"] == genuine["objects"], "the orphan lists the completion's exact object versions and checksums")
+    write_stale(world.lake, UNIT_B, "bronze_b1b1b1b1", MID, [pointer(genuine["objects"][0], OLD, "raw/")])
+    inputs, rows = reported_unrecorded(world, previous, orphan["manifest"])
+    check(
+        [(item["manifest_key"], item["manifest_version_id"]) for item in data_inputs(inputs) if item["sha256"] == genuine["objects"][0]["sha256"]]
+        == [(genuine["manifest"]["key"], genuine["manifest"]["version_id"])],
+        "the completion's own manifest loads the object",
+    )
+    check(rows == clean, "the generation is the one the run makes without the orphan and the older pointer")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+    check(world.run(rows)[2] == rows, "an unchanged rerun keeps the same generation")
+
+
+def test_an_older_unverified_stale_pointer_admits_no_unrecorded_partial_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace([("data", "data.csv", ROWS_NEW)], snapshot="CA__genuine", retrieved=NEW)
+    orphan = capture(world.lake, root="raw/", snapshot="CA__orphan", files=with_notes([("data", "data.csv", ROWS_LEGACY)]))
+    ref = orphan["manifest"]
+    manifest = json.loads(world.lake.objects.pop((ref["key"], ref["version_id"])))
+    manifest["snapshot_status"] = "evidence_only_partial"
+    raw = json.dumps(manifest).encode()
+    partial = {"key": ref["key"], "version_id": world.lake.put(ref["key"], raw), "sha256": hashlib.sha256(raw).hexdigest(), "byte_count": len(raw)}
+    clean = reported_unrecorded(world, world.first, partial)[1]
+    write_stale(world.lake, UNIT_A, "bronze_b1b1b1b1", MID, [pointer(orphan["objects"][0], OLD, "raw/")], verified=False)
+    inputs, rows = reported_unrecorded(world, world.first, partial)
+    check(data_inputs(inputs)[0]["manifest_key"] == genuine["manifest"]["key"], "the completion's capture loads")
+    check(rows == clean, "the unverified pointer changes nothing")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+def test_a_stale_pointer_to_a_completions_objects_loads_the_completions_exact_manifest_version_when_the_listing_omits_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, snapshot="CA__genuine", retrieved=OLD)
+    previous = world.run()[2] if after_transfer else world.first
+    orphan = capture(world.lake, root="raw/", snapshot="CA__orphan", files=SHARED_FILES)
+    write_stale(world.lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(item, OLD, "raw/") for item in genuine["objects"]])
+    listed = reported_unrecorded(world, previous, orphan["manifest"])[1]
+    ref = genuine["manifest"]
+    world.lake.unlisted.add((ref["key"], ref["version_id"]))
+    inputs, rows = reported_unrecorded(world, previous, orphan["manifest"])
+    check(
+        [(item["manifest_key"], item["manifest_version_id"], item["freshness"]) for item in data_inputs(inputs)] == [(ref["key"], ref["version_id"], "stale")],
+        "the stale pointer loads through the completion's exact manifest version",
+    )
+    check(rows == listed, "the generation is the one the run makes while the listing still shows the manifest")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "the diagnostic passes")
+    check(world.run(rows)[2] == rows, "an unchanged rerun keeps the same generation")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_stale_only_pointer_counts_a_single_document_manifest_only_when_it_resolves_to_the_pointed_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    lake = Lake()
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    genuine = capture(lake, root="", snapshot="CA__only_holder", files=[("data", "data.csv", ROWS_OLD)])
+    member = genuine["objects"][0]
+    old_ref = (member["key"], member["version_id"])
+    current_ref = (member["key"], "newer-version-of-identical-bytes")
+    lake.objects[current_ref] = lake.objects[old_ref]
+    original_current = lake.list_current
+    monkeypatch.setattr(lake, "list_current", lambda *args: [entry for entry in original_current(*args) if entry != old_ref])
+    if reverse:
+        original_listing = lake.list_keys
+        monkeypatch.setattr(lake, "list_keys", lambda *args: list(reversed(original_listing(*args))))
+    doc_key = f"{COMPLETION_COLLECTION}/manifests/capture_id=CA__newer_document/ca/manifest.json"
+    doc = {"source_id": "CA", "role": "methodology", "sha256": member["sha256"], "byte_count": member["byte_count"]}
+    lake.put(doc_key, json.dumps(doc).encode())
+    [document] = bronze.single_document(lake, BUCKET, COMPLETION_COLLECTION, doc_key, doc)["objects"]
+    check((document["object"]["key"], document["object"]["version_id"]) == current_ref, "the single document resolves to the current version")
+    write_stale(lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(member, OLD, "")])
+    inputs, _ = bronze.discover(lake, BUCKET, completion_config(tmp_path), ["hospitals"])
+    check(
+        [((item["key"], item["version_id"]), item["manifest_key"], item["freshness"]) for item in inputs] == [(old_ref, genuine["manifest"]["key"], "stale")],
+        "the only manifest that resolves to the pointed version loads it",
+    )
+
+
+@pytest.mark.parametrize("after_transfer", [False, True])
+@pytest.mark.parametrize("wrong_run, good_run", [("bronze_aaaaaaaa", "bronze_bbbbbbbb"), ("bronze_bbbbbbbb", "bronze_aaaaaaaa")])
+def test_an_older_stale_record_with_a_conflicting_digest_does_not_replace_the_newer_pointers_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool, wrong_run: str, good_run: str
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, retrieved=OLD)
+    previous = world.run()[2] if after_transfer else world.first
+    valid = pointer(genuine["objects"][0], OLD, "raw/")
+    invalid = {**valid, "sha256": hashlib.sha256(b"wrong synthetic digest").hexdigest()}
+    write_stale(world.lake, UNIT_A, wrong_run, MID, [invalid])
+    write_stale(world.lake, UNIT_A, good_run, NEW, [valid, pointer(genuine["objects"][1], OLD, "raw/")])
+    inputs, _, _ = world.run(previous)
+    check(data_inputs(inputs)[0]["freshness"] == "stale", "the newer verified pointer loads whatever the run keys' order")
+
+
+def test_a_single_document_manifest_bronze_cannot_resolve_holds_no_stale_pointer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    lake = Lake()
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    genuine = capture(lake, root="raw/", snapshot="CA__only_holder", files=[("data", "data.csv", ROWS_OLD)])
+    member = genuine["objects"][0]
+    original_current = lake.list_current
+    monkeypatch.setattr(lake, "list_current", lambda *args: [entry for entry in original_current(*args) if entry[0] != member["key"]])
+    doc_key = f"raw/{COMPLETION_COLLECTION}/manifests/capture_id=CA__unresolvable_document/ca/manifest.json"
+    doc = {"source_id": "CA", "role": "methodology", "sha256": member["sha256"], "byte_count": member["byte_count"]}
+    lake.put(doc_key, json.dumps(doc).encode())
+    with pytest.raises(bronze.BronzeError):
+        bronze.single_document(lake, BUCKET, COMPLETION_COLLECTION, doc_key, doc)
+    write_stale(lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(member, OLD, "raw/")])
+    inputs, _ = bronze.discover(lake, BUCKET, completion_config(tmp_path), ["hospitals"])
+    check(
+        [((item["key"], item["version_id"]), item["manifest_key"]) for item in inputs] == [((member["key"], member["version_id"]), genuine["manifest"]["key"])],
+        "a single document bronze cannot resolve is not a second holder",
+    )
+
+
+@pytest.mark.parametrize("after_transfer", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_an_older_stale_records_match_in_a_historical_manifest_never_joins_the_newest_records_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, retrieved=MID)
+    previous = world.run()[2] if after_transfer else world.first
+    exact = (genuine["manifest"]["key"], genuine["manifest"]["version_id"])
+    wrong_digest = content_digest(b"wrong synthetic checksum")
+    decoy_path = exact[0].replace("CA__", "CA__superseded_")
+    manifest = json.loads(world.lake.get(BUCKET, *exact))
+    manifest["objects"] = [manifest["objects"][0]]
+    manifest["objects"][0]["object"]["sha256"] = wrong_digest
+    blob = json.dumps(manifest).encode()
+    bad_manifest = {"key": decoy_path, "version_id": world.lake.put(decoy_path, blob), "sha256": content_digest(blob), "byte_count": len(blob)}
+    write_completion(world.lake, {**genuine, "manifest": bad_manifest}, UNIT_A, OLD, names=["data.csv"], run="bronze_bbbbbbbb")
+    world.lake.unlisted.add((bad_manifest["key"], bad_manifest["version_id"]))
+    if reverse:
+        listing = world.lake.list_current
+        monkeypatch.setattr(world.lake, "list_current", lambda *args: list(reversed(listing(*args))))
+    valid = [pointer(item, MID, "raw/") for item in genuine["objects"]]
+    write_stale(world.lake, UNIT_A, "bronze_aaaaaaaa", MID, [{**valid[0], "sha256": wrong_digest}])
+    good_stale = write_stale(world.lake, UNIT_A, "bronze_cccccccc", NEW, valid)
+    inputs, _, rows = world.run(previous)
+    check(data_inputs(inputs)[0]["stale_record"]["key"] == good_stale, "the newest stale record loads")
+    check(all(row["manifest_key"] != decoy_path for row in rows), "the historical manifest the older record matched stays out")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True and world.run(rows)[2] == rows, "diagnostics pass and a rerun keeps the generation")
+
+
+@pytest.mark.parametrize("scope", [[], "invalid"], ids=["list", "string"])
+def test_an_unrecorded_single_document_manifest_with_a_malformed_scope_exception_is_reported_not_raised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scope: Any
+) -> None:
+    lake = Lake()
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    genuine = capture(lake, root="raw/", snapshot="CA__only_holder", files=[("data", "data.csv", ROWS_OLD)])
+    member = genuine["objects"][0]
+    doc_key = f"raw/{COMPLETION_COLLECTION}/manifests/capture_id=CA__unrecorded/ca/manifest.json"
+    doc = {"source_id": "CA", "role": "methodology", "sha256": member["sha256"], "byte_count": member["byte_count"], "scope_exception": scope}
+    lake.put(doc_key, json.dumps(doc).encode())
+    write_stale(lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(member, OLD, "raw/")])
+    inputs, excluded = bronze.discover(lake, BUCKET, completion_config(tmp_path), ["hospitals"])
+    check([(item["key"], item["version_id"]) for item in data_inputs(inputs)] == [(member["key"], member["version_id"])], "the exact storage holder loads")
+    check(any(entry.get("unrecorded_manifest") and entry["manifest_key"] == doc_key for entry in excluded), "the malformed manifest is reported")
+
+
+def conflicting_copy(lake: Lake, stored: dict[str, Any], snapshot: str) -> tuple[dict[str, Any], str]:
+    """Store a listed historical manifest that lists the first object of ``stored`` at its exact version with another checksum. Return its ref and that
+    checksum."""
+    wrong = content_digest(b"wrong synthetic checksum")
+    manifest = json.loads(lake.get(BUCKET, stored["manifest"]["key"], stored["manifest"]["version_id"]))
+    manifest["snapshot_id"] = snapshot
+    manifest["objects"] = [manifest["objects"][0]]
+    manifest["objects"][0]["object"]["sha256"] = wrong
+    blob = json.dumps(manifest).encode()
+    key = stored["manifest"]["key"].replace(stored["manifest"]["key"].split("/")[-3], snapshot)
+    check(key != stored["manifest"]["key"], "the historical manifest has its own key")
+    return {"key": key, "version_id": lake.put(key, blob), "sha256": content_digest(blob), "byte_count": len(blob)}, wrong
+
+
+def reversed_listings(lake: Lake, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("list_keys", "list_current"):
+        listing = getattr(lake, name)
+        monkeypatch.setattr(lake, name, lambda *args, listing=listing: list(reversed(listing(*args))))
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_an_older_stale_records_match_in_a_listed_historical_manifest_with_a_conflicting_checksum_gives_the_newest_load_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    previous = world.run()[2] if after_transfer else world.first
+    stale_only = capture(world.lake, root="raw/", snapshot="CA__unit_b", files=[("data", "data.csv", ROWS_LEGACY)])
+    historical, wrong = conflicting_copy(world.lake, stale_only, "CA__historical")
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    valid = pointer(stale_only["objects"][0], OLD, "raw/")
+    newest = write_stale(world.lake, UNIT_B, "bronze_cccccccc", NEW, [valid])
+    clean_inputs, rows = reported_unrecorded(world, previous, historical)
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", MID, [{**valid, "sha256": wrong}])
+    inputs, with_older = reported_unrecorded(world, previous, historical)
+    check(inputs == clean_inputs, "the older record adds, removes and relabels no load input")
+    check(
+        [(item["sha256"], item["stale_record"]["key"]) for item in data_inputs(inputs) if item["key"] == valid["key"]] == [(valid["sha256"], newest)],
+        "only the newest record's checksum loads, labelled with the newest record",
+    )
+    check(with_older == rows, "the generation is the one the run makes without the older record")
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True and world.run(rows)[2] == rows, "diagnostics pass and a rerun keeps the generation")
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+@pytest.mark.parametrize("older", [False, True], ids=["no older stale record", "an older stale record matching it"])
+def test_a_listed_manifest_a_completion_names_that_conflicts_with_the_loaded_checksum_stops_naming_the_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool, reverse: bool, older: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, retrieved=MID)
+    previous = world.run()[2] if after_transfer else world.first
+    historical, wrong = conflicting_copy(world.lake, genuine, "CA__superseded")
+    write_completion(world.lake, {**genuine, "manifest": historical}, UNIT_A, OLD, names=["data.csv"], run="bronze_bbbbbbbb")
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    valid = [pointer(item, MID, "raw/") for item in genuine["objects"]]
+    if older:
+        write_stale(world.lake, UNIT_A, "bronze_aaaaaaaa", MID, [{**valid[0], "sha256": wrong}])
+    newest = write_stale(world.lake, UNIT_A, "bronze_cccccccc", NEW, valid)
+    check(
+        refused(lambda: world.run(previous), newest, "differs from its manifest", historical["key"]),
+        "the conflicting checksum stops the run naming the loaded record and the manifest",
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+@pytest.mark.parametrize("storage_listed", [False, True], ids=["the document is the one holder", "a storage manifest is a second holder"])
+def test_a_single_document_manifest_with_a_null_scope_exception_holds_a_stale_pointer_exactly_as_bronze_reads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool, storage_listed: bool
+) -> None:
+    lake = Lake()
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    genuine = capture(lake, root="raw/", snapshot="CA__storage", files=[("data", "data.csv", ROWS_OLD)])
+    member = genuine["objects"][0]
+    doc_key = f"raw/{COMPLETION_COLLECTION}/manifests/capture_id=CA__document/ca/manifest.json"
+    doc = {"source_id": "CA", "role": "data", "sha256": member["sha256"], "byte_count": member["byte_count"], "scope_exception": None}
+    doc_version = lake.put(doc_key, json.dumps(doc).encode())
+    [document] = bronze.single_document(lake, BUCKET, COMPLETION_COLLECTION, doc_key, doc)["objects"]
+    check((document["object"]["key"], document["object"]["version_id"]) == (member["key"], member["version_id"]), "bronze reads null as no scope")
+    if not storage_listed:
+        lake.unlisted.add((genuine["manifest"]["key"], genuine["manifest"]["version_id"]))
+    if reverse:
+        reversed_listings(lake, monkeypatch)
+    record = write_stale(lake, UNIT_A, "bronze_b1b1b1b1", NEW, [pointer(member, OLD, "raw/")])
+    tables = completion_config(tmp_path)
+    if storage_listed:
+        check(refused(lambda: bronze.discover(lake, BUCKET, tables, ["hospitals"]), record, "2 listed manifests"), "two exact holders stop the run")
+        return
+    inputs, _ = bronze.discover(lake, BUCKET, tables, ["hospitals"])
+    check(
+        [(item["manifest_key"], item["manifest_version_id"], item["key"], item["version_id"]) for item in inputs]
+        == [(doc_key, doc_version, member["key"], member["version_id"])],
+        "the single document is the one holder and loads",
+    )
+
+
+@pytest.mark.parametrize("after_transfer", [False, True], ids=["before the first raw generation", "after the first raw generation"])
+@pytest.mark.parametrize("snapshot", ["CA__000_historical", "CA__zzz_historical"], ids=["historical sorting first", "historical sorting last"])
+def test_a_valid_older_stale_record_that_would_admit_a_manifest_changes_neither_the_generation_nor_its_retired_observations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_transfer: bool, snapshot: str
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, snapshot="CA__new", retrieved=MID)
+    previous = world.run()[2] if after_transfer else world.first
+    write_stale(world.lake, UNIT_A, "bronze_cccccccc", NEW, [pointer(item, MID, "raw/") for item in genuine["objects"]])
+    historical = capture(
+        world.lake, root="raw/", snapshot=snapshot, files=[SHARED_FILES[0], ("dictionary", "notes.csv", b"dictionary,description\nolder,capture\n")]
+    )
+    check(historical["objects"][0] == genuine["objects"][0], "the historical capture shares the loaded data object")
+    clean_inputs, clean = reported_unrecorded(world, previous, historical["manifest"])
+    write_stale(world.lake, UNIT_A, "bronze_aaaaaaaa", OLD, [pointer(item, OLD, "raw/") for item in historical["objects"]])
+    inputs, rows = reported_unrecorded(world, previous, historical["manifest"])
+    check(inputs == clean_inputs and rows == clean, "the older record changes no input and no generation row")
+    check(
+        [row for row in rows if row["kind"] == "observation" and row["retired"]] == [row for row in clean if row["kind"] == "observation" and row["retired"]],
+        "the retired observations are the ones the run makes without the older record",
+    )
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True and world.run(rows)[2] == rows, "diagnostics pass and a rerun keeps the generation")
+
+
+def published_stale_only(world: Published, monkeypatch: pytest.MonkeyPatch, reverse: bool) -> tuple[dict[str, Any], str, list[dict], dict[str, Any]]:
+    """Publish a raw capture through its unit's only record, a verified stale record that no completion record backs. Return the capture, the record key,
+    the generation and the capture's published observation."""
+    first = capture(world.lake, root="raw/", snapshot="CA__stale_first", files=[("data", "data.csv", ROWS_LEGACY)])
+    record = write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", MID, [pointer(first["objects"][0], OLD, "raw/")])
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    published = world.run()[2]
+    check(world.run(published)[2] == published, "an unchanged rerun keeps the published generation")
+    observed = next(row for row in published if row["kind"] == "observation" and row["manifest_key"] == first["manifest"]["key"])
+    check(observed["loaded"] and not observed["retired"], "the stale-only capture is the loaded observation")
+    return first, record, published, observed
+
+
+@pytest.mark.parametrize("successor", ["stale", "completion"], ids=["a newer stale record", "a newer completion record"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_a_newer_record_retires_a_published_stale_only_capture_whose_manifest_is_read_for_retirement_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, successor: str, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    first, record, published, observed = published_stale_only(world, monkeypatch, reverse)
+    new = capture(world.lake, root="raw/", snapshot="CA__stale_second", files=[("data", "data.csv", b"facility,value\nthird,9\n")])
+    if successor == "stale":
+        write_stale(world.lake, UNIT_B, "bronze_bbbbbbbb", NEW, [pointer(new["objects"][0], OLD, "raw/")])
+    else:
+        write_completion(world.lake, new, UNIT_B, NEW, run="bronze_bbbbbbbb")
+    inputs, unselected, rows = world.run(published)
+    retired = next(row for row in rows if row["observation_id"] == observed["observation_id"])
+    check(retired["retired"] and not retired["loaded"], "the published observation stays in the history, retired")
+    check(json.loads(retired["retirement_record_json"])["record_key"] == record, "its audit names the older record that admitted it")
+    check(
+        [item["manifest_key"] for item in data_inputs(inputs) if item["key"] in {first["objects"][0]["key"], new["objects"][0]["key"]}]
+        == [new["manifest"]["key"]],
+        "the unit loads only the newer record's capture",
+    )
+    check(all(item["manifest_key"] != first["manifest"]["key"] for item in inputs), "the published manifest adds no load input")
+    check(
+        not any(entry.get("unrecorded_manifest") and entry["manifest_key"] == first["manifest"]["key"] for entry in unselected),
+        "the published manifest is read for retirement, not reported as unrecorded",
+    )
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True and world.run(rows)[2] == rows, "diagnostics pass and a rerun keeps the generation")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_a_published_stale_only_manifest_never_loads_again_when_a_newer_completion_lists_the_same_version_through_its_own_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    first, _, published, _ = published_stale_only(world, monkeypatch, reverse)
+    again = capture(world.lake, root="raw/", snapshot="CA__completion", files=[("data", "data.csv", ROWS_LEGACY)])
+    check(again["objects"] == first["objects"], "the completion's manifest lists the published object version again")
+    write_completion(world.lake, again, UNIT_B, NEW, run="bronze_bbbbbbbb")
+    check(
+        refused(lambda: world.run(published), "immutable canonical key", "reviewed mapping required"),
+        "the published manifest is not a load input, so the unaudited key change stops the run",
+    )
+
+
+@pytest.mark.parametrize("status", sorted(bronze.FAILED_SNAPSHOT_STATUSES))
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_a_failed_attempt_manifest_a_completion_names_that_conflicts_with_the_loaded_checksum_stops_naming_the_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    genuine = world.replace(SHARED_FILES, retrieved=MID)
+    previous = world.run()[2]
+    historical, _ = conflicting_copy(world.lake, genuine, "CA__superseded")
+    manifest = json.loads(world.lake.get(BUCKET, historical["key"], historical["version_id"]))
+    manifest["snapshot_status"] = status
+    blob = json.dumps(manifest).encode()
+    historical.update(version_id=world.lake.put(historical["key"], blob), sha256=content_digest(blob), byte_count=len(blob))
+    write_completion(world.lake, {**genuine, "manifest": historical}, UNIT_A, OLD, names=["data.csv"], run="bronze_bbbbbbbb")
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    newest = write_stale(world.lake, UNIT_A, "bronze_cccccccc", NEW, [pointer(item, MID, "raw/") for item in genuine["objects"]])
+    check(
+        refused(lambda: world.run(previous), newest, "differs from its manifest", historical["key"]),
+        "the failed attempt's conflicting checksum stops the run naming the loaded record and the manifest",
+    )
+
+
+def without_manifest_identity(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with a retirement audit as it was written before the audit named the replacement's manifest."""
+    if row["kind"] != "observation" or not row["retirement_record_json"] or "replacement_key" not in json.loads(row["retirement_record_json"]):
+        return row
+    audit = json.loads(row["retirement_record_json"])
+    return {**row, "retirement_record_json": json.dumps({k: v for k, v in audit.items() if not k.startswith("replacement_manifest_")}, sort_keys=True)}
+
+
+@pytest.mark.parametrize("reviewed", [False, True], ids=["an unreviewed checksum", "a reviewed owner"])
+def test_a_generation_whose_replacement_audit_predates_the_manifest_identity_is_refused_naming_the_fresh_bootstrap_requirement(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reviewed: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    if reviewed:
+        reviewed_owner(world, monkeypatch, tmp_path)
+    world.replace([("data", "data.csv", ROWS_OLD)], snapshot="CA__first", retrieved=OLD)
+    current = world.run()[2]
+    bronze_metadata.validate(current)
+    legacy = regenerated([without_manifest_identity(row) for row in current])
+    check(legacy != current, "the generation holds a replacement audit")
+    with pytest.raises(bronze_metadata.MetadataError, match="needs a fresh bootstrap") as stopped:
+        bronze_metadata.validate(legacy)
+    check(all(row["s3_key"] not in str(stopped.value) for row in legacy), "the message names no stored value")
+    check("needs a fresh bootstrap" in bronze_metadata.diagnose_rows(legacy)["error"], "the diagnostic reports the same requirement")
+    with pytest.raises(bronze_metadata.MetadataError, match="needs a fresh bootstrap"):
+        world.run(legacy)
+
+
+@pytest.mark.parametrize("successor", ["stale", "completion", "both"], ids=["a newer stale record", "a newer completion record", "a stale and a completion"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_a_staged_run_retires_a_published_single_document_capture_through_its_pinned_inventory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, successor: str, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    first = capture(world.lake, root="raw/", snapshot="CA__first_stale", files=[("data", "data.csv", ROWS_LEGACY)])
+    member = first["objects"][0]
+    world.lake.unlisted.add((first["manifest"]["key"], first["manifest"]["version_id"]))
+    key = f"raw/{COMPLETION_COLLECTION}/manifests/capture_id=CA__single_document/ca/manifest.json"
+    document = {"source_id": "CA", "role": "data", "sha256": member["sha256"], "byte_count": member["byte_count"]}
+    version = world.lake.put(key, json.dumps(document).encode())
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", OLD, [pointer(member, OLD, "raw/")])
+    published = world.run()[2]
+    before = next(row for row in published if row["kind"] == "observation" and row["manifest_key"] == key)
+    check(before["loaded"] and before["manifest_version_id"] == version, "the single-document capture is the loaded observation")
+    new = capture(world.lake, root="raw/", snapshot="CA__second", files=[("data", "data.csv", b"facility,value\nnew,9\n")])
+    if successor in {"stale", "both"}:
+        write_stale(world.lake, UNIT_B, "bronze_bbbbbbbb", MID if successor == "both" else NEW, [pointer(new["objects"][0], MID, "raw/")])
+    if successor in {"completion", "both"}:
+        write_completion(world.lake, new, UNIT_B, NEW, run="bronze_cccccccc")
+    direct_inputs, _, direct = world.run(published)
+    calls = stage_listings(world, monkeypatch)
+    inventory = bronze_pin.read_inventory(bronze_pin.inventory_bytes(bronze_pin.build_inventory(world.lake, BUCKET, world.tables, NAMES)))
+    check(all(prefix.startswith(granted_prefixes(world.tables)) for prefix in calls), f"stage lists only the granted prefixes: {calls}")
+    check(len(calls) == len(set(calls)), f"stage lists each prefix once: {calls}")
+    check([member["key"], member["version_id"]] in inventory["documents"], "stage pins the document of the retirement-only single-document manifest")
+    inputs, _, rows = step(bronze_pin.PinnedStorage(world.lake, inventory), world.tables, published)
+    bronze_pin.verify_replay(inventory, inputs)
+    check(inputs == direct_inputs and rows == direct, "the staged run agrees with the direct run")
+    after = next(row for row in rows if row["observation_id"] == before["observation_id"])
+    check(after["retired"] and not after["loaded"], "the published observation is kept, retired")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_an_explicit_retirement_through_a_retirement_only_manifest_adds_no_observation_that_was_never_published(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    seeded = world.run()[2]
+    files = [("data", "data.csv", ROWS_LEGACY), ("dictionary", "notes.csv", b"notes,definition\nnew,synthetic\n")]
+    first = capture(world.lake, root="raw/", snapshot="CA__partial_table_run", files=files)
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", MID, [pointer(member, OLD, "raw/") for member in first["objects"]])
+    prior = step(world.lake, world.tables, seeded, chosen=("hospitals",))[2]
+    published = [row for row in prior if row["kind"] == "observation" and row["manifest_key"] == first["manifest"]["key"]]
+    check([row["table_name"] for row in published] == ["hospitals"], "the partial run publishes only the data entry")
+    new = capture(world.lake, root="raw/", snapshot="CA__second_stale", files=[("data", "data.csv", b"facility,value\nnew,9\n")])
+    write_stale(world.lake, UNIT_B, "bronze_bbbbbbbb", NEW, [pointer(new["objects"][0], OLD, "raw/")])
+    dictionary = first["objects"][1]
+    listed = tmp_path / "retired.json"
+    listed.write_text(json.dumps({"objects": [dictionary]}))
+    inputs, _, rows = step(world.lake, world.tables, prior, retired=bronze.load_retired(listed))
+    check(all(item["manifest_key"] != first["manifest"]["key"] for item in inputs), "the old manifest adds no load input")
+    check(
+        [row["table_name"] for row in rows if row["kind"] == "observation" and row["manifest_key"] == first["manifest"]["key"]] == ["hospitals"],
+        "the old manifest emits only its published observation, retired",
+    )
+    check(bronze_metadata.diagnose_rows(rows)["passed"] is True, "diagnostics pass")
+
+
+def granted_prefixes(tables: dict[str, Any]) -> tuple[str, ...]:
+    """The prefixes the bronze role may list: each mapped collection at each read root and the record folders (infra/iam/bronze_writer.tf)."""
+    collections = {table["collection"] for table in tables["tables"]}
+    return (
+        *(prefix for collection in sorted(collections) for prefix in bronze.source_roots(collection, ("", "raw/"))),
+        *(f"raw/{f}" for f in bronze.RECORD_FOLDERS),
+    )
+
+
+def stage_listings(world: Published, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every current-version listing the lake answers from now on."""
+    calls: list[str] = []
+    inner = world.lake.list_current
+
+    def recorded(bucket: str, prefix: str) -> list[tuple[str, str]]:
+        calls.append(prefix)
+        return inner(bucket, prefix)
+
+    monkeypatch.setattr(world.lake, "list_current", recorded)
+    return calls
+
+
+def test_a_same_content_version_written_while_stage_runs_never_splits_the_pinned_inventory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "false")
+    lake, tables = Lake(), table_map(tmp_path)
+    holder = capture(lake, root="", snapshot="CA__holder", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    member = holder["objects"][0]
+    lake.unlisted.add((holder["manifest"]["key"], holder["manifest"]["version_id"]))
+    lake.put(
+        f"{COLLECTION}/manifests/capture_id=CA__one/ca/manifest.json",
+        json.dumps({"source_id": "CA", "role": "data", "sha256": member["sha256"], "byte_count": member["byte_count"]}).encode(),
+    )
+    lake.put(
+        f"{COLLECTION}/manifests/capture_id=CA__two/ca/manifest.json",
+        json.dumps(
+            {"source_id": "CA", "role": "dictionary", "sha256": holder["objects"][1]["sha256"], "byte_count": holder["objects"][1]["byte_count"]}
+        ).encode(),
+    )
+    inner, calls = lake.list_current, []
+
+    def overwritten(bucket: str, prefix: str) -> list[tuple[str, str]]:
+        """A same-content version of the data object lands after the first listing of its collection."""
+        calls.append(prefix)
+        if len(calls) > 1:
+            lake.objects[(member["key"], "v-overwrite")] = lake.objects[(member["key"], member["version_id"])]
+        want = "v-overwrite" if (member["key"], "v-overwrite") in lake.objects else member["version_id"]
+        return [(k, v) for k, v in inner(bucket, prefix) if k != member["key"] or v == want]
+
+    monkeypatch.setattr(lake, "list_current", overwritten)
+    inventory = bronze_pin.read_inventory(bronze_pin.inventory_bytes(bronze_pin.build_inventory(lake, BUCKET, tables, NAMES)))
+    check(calls == [f"{COLLECTION}/"], f"stage lists the collection once: {calls}")
+    inputs, _ = bronze.discover(bronze_pin.PinnedStorage(lake, inventory), BUCKET, tables, NAMES)
+    bronze_pin.verify_replay(inventory, inputs)
+    check([member["key"], member["version_id"]] in inventory["documents"], "stage pins the version its own listing returned")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_stage_accepts_an_explicit_retirement_of_a_published_stale_only_object_that_the_history_aware_load_retires(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    previous = capture(world.lake, root="raw/", snapshot="CA__old_stale", files=[("data", "data.csv", ROWS_LEGACY)])
+    old = previous["objects"][0]
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", MID, [pointer(old, OLD, "raw/")])
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    published = world.run()[2]
+    before = next(row for row in published if row["kind"] == "observation" and row["s3_key"] == old["key"])
+    new = capture(world.lake, root="raw/", snapshot="CA__new_stale", files=[("data", "data.csv", b"facility,value\nnew,9\n")])
+    write_stale(world.lake, UNIT_B, "bronze_bbbbbbbb", NEW, [pointer(new["objects"][0], OLD, "raw/")])
+    listed = tmp_path / "retired.json"
+    listed.write_text(json.dumps({"objects": [old]}))
+    retired = bronze.load_retired(listed)
+    direct_inputs, _, direct = step(world.lake, world.tables, published, retired=retired)
+    inventory = bronze_pin.read_inventory(bronze_pin.inventory_bytes(bronze_pin.build_inventory(world.lake, BUCKET, world.tables, NAMES, retired)))
+    inputs, _, rows = step(bronze_pin.PinnedStorage(world.lake, inventory), world.tables, published, retired=retired)
+    bronze_pin.verify_replay(inventory, inputs)
+    check(inputs == direct_inputs and rows == direct, "the staged run agrees with the direct run")
+    after = next(row for row in rows if row["observation_id"] == before["observation_id"])
+    check(after["retired"] and json.loads(after["retirement_record_json"]) == old, "the published observation is retired with the explicit audit")
+    for wrong in ({"version_id": "v-not-stored"}, {"sha256": "0" * 64}):
+        typo = tmp_path / "typo.json"
+        typo.write_text(json.dumps({"objects": [{**old, **wrong}]}))
+        with pytest.raises(bronze.BronzeError, match="matches no manifest object"):
+            bronze_pin.build_inventory(world.lake, BUCKET, world.tables, NAMES, bronze.load_retired(typo))
+
+
+def test_the_load_still_refuses_a_retired_list_entry_that_only_an_unrecorded_manifest_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    published = world.run()[2]
+    orphan = capture(world.lake, root="raw/", snapshot="CA__unrecorded", files=[("data", "data.csv", b"facility,value\norphan,1\n")])
+    listed = tmp_path / "retired.json"
+    listed.write_text(json.dumps({"objects": [orphan["objects"][0]]}))
+    retired = bronze.load_retired(listed)
+    inventory = bronze_pin.build_inventory(world.lake, BUCKET, world.tables, NAMES, retired)
+    check(
+        [orphan["manifest"]["key"], orphan["manifest"]["version_id"]] in [row[:2] for row in inventory["manifests"]],
+        "stage lists and pins the unrecorded manifest",
+    )
+    with pytest.raises(bronze.BronzeError, match="matches no manifest object"):
+        step(world.lake, world.tables, published, retired=retired)
+
+
+def stage_entry(world: Published, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> Any:
+    """Point the stage entry points at the synthetic lake and a put-recording bucket client."""
+    from tests.test_bronze_stage import Store
+
+    store = Store()
+    monkeypatch.setattr(world.lake, "client", store, raising=False)
+    monkeypatch.setattr(bronze_run, "table_map", lambda _code: config)
+    monkeypatch.setattr(bronze_run, "storage", lambda: world.lake)
+    monkeypatch.setattr(bronze_run, "owner_storage", lambda: world.lake)
+    monkeypatch.setattr(bronze_run.metrics_push, "add", lambda *_args: None)
+    return store
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_an_owner_partial_stage_accepts_the_explicit_retirement_that_the_history_aware_partial_load_accepts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    earlier = capture(world.lake, root="raw/", snapshot="CA__old_stale", files=[("data", "data.csv", ROWS_LEGACY)])
+    old = earlier["objects"][0]
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", MID, [pointer(old, OLD, "raw/")])
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    published = world.run()[2]
+    current = capture(world.lake, root="raw/", snapshot="CA__new_stale", files=[("data", "data.csv", b"facility,value\nnew,9\n")])
+    write_stale(world.lake, UNIT_B, "bronze_bbbbbbbb", NEW, [pointer(current["objects"][0], MID, "raw/")])
+    listed = tmp_path / "retired.json"
+    listed.write_text(json.dumps({"objects": [old]}))
+    monkeypatch.setattr(bronze, "RETIRED", listed)
+    check(step(world.lake, world.tables, published, retired=bronze.load_retired(listed), chosen=(NAMES[1],))[0], "the partial load accepts the retirement")
+    stage_entry(world, monkeypatch, world.tables)
+    out = tmp_path / "owner"
+    bronze_run.stage_inputs(tmp_path, BUCKET, NAMES[1], "real", False, out, "bronze_cccccccc")
+    check(json.loads((out / bronze_run.REQUEST_FILE).read_bytes())["tables"] == [NAMES[1]], "the owner stages the partial run")
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listing in key order", "listing reversed"])
+def test_a_stage_that_leaves_out_an_empty_table_lists_each_prefix_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    dictionary = world.old["objects"][1]
+    manifest = {"source_id": "CA", "role": "dictionary", "sha256": dictionary["sha256"], "byte_count": dictionary["byte_count"]}
+    world.lake.put(f"{COLLECTION}/manifests/capture_id=ZZ__single/ca/manifest.json", json.dumps(manifest).encode())
+    config = {**world.tables, "tables": [*world.tables["tables"], {**world.tables["tables"][0], "table": "hospital_unused", "member_pattern": r"absent\.csv$"}]}
+    store = stage_entry(world, monkeypatch, config)
+    if reverse:
+        reversed_listings(world.lake, monkeypatch)
+    inner, seen = world.lake.list_current, []
+
+    def arriving(bucket: str, prefix: str) -> list[tuple[str, str]]:
+        """An equal-checksum document lands after the first listing of the collection."""
+        seen.append(prefix)
+        if len(seen) == 2:
+            extra = dictionary["key"].replace("/release_date=2026-01-01/", "/release_date=2026-02-01/")
+            world.lake.put(extra, world.lake.objects[(dictionary["key"], dictionary["version_id"])])
+        return inner(bucket, prefix)
+
+    monkeypatch.setattr(world.lake, "list_current", arriving)
+    world.lake.listed.clear()
+    result = bronze_run.stage_run(tmp_path, BUCKET, "bronze_cccccccc")
+    check(result["skipped_count"] == 1 and len(store.puts) == 3, "the stage leaves out the empty table and writes its three objects")
+    check(seen == [f"{COLLECTION}/"], f"the collection is listed once: {seen}")
+    check(len(world.lake.listed) == len(set(world.lake.listed)), f"each prefix is listed once: {world.lake.listed}")
