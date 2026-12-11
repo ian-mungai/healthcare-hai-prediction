@@ -730,6 +730,16 @@
       "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
     },
     {
+      "role": "project_user",
+      "action": "ssm:GetParameter",
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}"
+    },
+    {
+      "role": "project_user",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/research/example_run/research_HAI_1.json"
+    },
+    {
       "role": "airflow_launch",
       "action": "s3:PutObject",
       "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/${AIRFLOW_LAUNCH_RECORD_PREFIX}example_run/train/0/intent.json",

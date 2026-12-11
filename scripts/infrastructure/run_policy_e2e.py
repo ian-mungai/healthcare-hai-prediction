@@ -14,12 +14,14 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from infra.iam.scripts.render_policy import MAX_POLICY_CHARACTERS, non_whitespace_length, render_template, template_service, terraform_names
 from scripts.infrastructure import policy_cases, secret_store
+from scripts.infrastructure.policy_cases import Case, coverage_requests
 from scripts.infrastructure.policy_evaluator import Decision, Request, allowed_actions, as_list, decide, decide_bounded, load_policies
 from scripts.infrastructure.policy_script_defects import run_script_defects
 from scripts.process import run_command
@@ -407,6 +409,8 @@ AWS_PAIRS = ("ssm", "SetUpAwsPolarisPairs")
 OPENMETADATA_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.OPENMETADATA_PASSWORDS)
 OPENMETADATA_PASSWORDS = ("ssm", policy_cases.OPENMETADATA_STATEMENT)
 OPENMETADATA_DENY = ("ssm", policy_cases.OPENMETADATA_DENY)
+MLFLOW_READER_PLACEHOLDER = "MLFLOW_METADATA_READER_PASSWORD_NAME"
+MLFLOW_READER = ("ssm", policy_cases.MLFLOW_READER_STATEMENT)
 HOST_LAUNCH_HOLD_PLACEHOLDER = "HOST_LAUNCH_HOLD_PARAMETER_NAME"
 HOST_LAUNCH_HOLD = ("ssmcap", policy_cases.HOST_LAUNCH_HOLD_STATEMENT)
 SERVICES_APPLY_LOCK_PLACEHOLDER = "SERVICES_APPLY_LOCK_PARAMETER_NAME"
@@ -431,6 +435,7 @@ def expected_grants(names: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
         AWS_PAIRS: {parameter_arn(names[key]) for key in AWS_POLARIS_PLACEHOLDERS},
         OPENMETADATA_PASSWORDS: {parameter_arn(names[key]) for key in OPENMETADATA_PLACEHOLDERS},
         OPENMETADATA_DENY: {parameter_arn(names[key]) for key in OPENMETADATA_PLACEHOLDERS},
+        MLFLOW_READER: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         HOST_LAUNCH_HOLD: {parameter_arn(names[HOST_LAUNCH_HOLD_PLACEHOLDER])},
         SERVICES_APPLY_LOCK: {parameter_arn(names[SERVICES_APPLY_LOCK_PLACEHOLDER])},
     }
@@ -515,6 +520,7 @@ def check_names(documents: dict[str, dict[str, Any]], variables: Path = VARIABLE
         approved[placeholder] = {folder + name}
     for placeholder, name in zip(OPENMETADATA_PLACEHOLDERS, policy_cases.OPENMETADATA_PASSWORDS, strict=True):
         approved[placeholder] = {folder + name}
+    approved[MLFLOW_READER_PLACEHOLDER] = {folder + policy_cases.MLFLOW_READER_PARAMETER}
     approved[HOST_LAUNCH_HOLD_PLACEHOLDER] = {folder + policy_cases.HOST_LAUNCH_HOLD}
     approved[SERVICES_APPLY_LOCK_PLACEHOLDER] = {folder + policy_cases.SERVICES_APPLY_LOCK}
     for placeholder, expected_names in approved.items():
@@ -558,6 +564,7 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
         | expected[INJECT]
         | expected[AWS_PAIRS]
         | expected[OPENMETADATA_PASSWORDS]
+        | expected[MLFLOW_READER]
         | expected[HOST_LAUNCH_HOLD]
         | expected[SERVICES_APPLY_LOCK]
     )
@@ -581,7 +588,7 @@ def check_roles(directory: Path = ROLE_DIRECTORY, variables: Path = VARIABLES, p
     names = terraform_names(variables)
     real = load_policies(policies, policy_cases.VALUES, names=names)
     problems = difference("sts AssumeLakehouseRolesOnly against the role name variables", statement_resources(real, STS), expected_grants(names)[STS])
-    held = allowed_actions([real["healthcare_hai_prediction_s3_policy"]])
+    held = allowed_actions([real["healthcare_hai_prediction_s3_policy"], real["healthcare_hai_prediction_s3content_policy"]])
     for name in ("reader", "writer"):
         text = (directory / f"{name}.json").read_text(encoding="utf-8")
         actions = {action for block in re.findall(r'"Action":\s*(\[[^\]]*\]|"[^"]*")', text) for action in re.findall(r'"([a-z0-9]+:[A-Za-z0-9*]+)"', block)}
@@ -638,6 +645,14 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     record(
         "a catalog password name in its grant drifts from its variable default",
         check_names(drift(documents, "ssm", policy_cases.OPENMETADATA_STATEMENT, "openmetadata_admin_password", "openmetadata_admin_passwd")),
+    )
+    record(
+        "the registry reader password is missing from its grant",
+        check_names(dropped(documents, "ssm", policy_cases.MLFLOW_READER_STATEMENT, "mlflow_metadata_reader_password")),
+    )
+    record(
+        "the registry reader password name in its grant drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.MLFLOW_READER_STATEMENT, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
     )
     record("a shared API key is missing from the Secrets Manager grant", check_names(dropped(documents, "secretsmanager", "ReadSharedApiKeys", "jev_api_key")))
     record(
@@ -769,7 +784,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         document["Statement"].append({"Sid": "Padding", "Effect": "Deny", "Action": "sns:Publish", "Resource": "x" * room})
         (padded_deploy / DEPLOY_BOUNDARY_FILE).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("a deploy boundary fits the old fixture but is over the limit at the longest names the variables accept", check_boundary_sizes(padded_deploy))
-        results[-1]["missed_by_the_longest_fixture"] = not check_sizes(padded)
+        results[-1]["missed_by_the_longest_fixture"] = not check_sizes(padded, values=LONGEST_VALUES)
         # The project ECS policy with a statement that fits the 25 character fixture and passes the limit at the longest names, in either environment.
         padded_ecs = root / "padded_ecs_policy"
         padded_ecs.mkdir()
@@ -779,7 +794,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         document["Statement"][-1]["Resource"] = "x" * (MAX_POLICY_CHARACTERS - empty - 100)
         (padded_ecs / ECS_POLICY_FILE).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("the project ECS policy fits the old fixture but is over the limit at the longest names the variables accept", check_ecs_policy_size(padded_ecs))
-        results[-1]["missed_by_the_longest_fixture"] = not check_sizes(policy_directory=padded_ecs)
+        results[-1]["missed_by_the_longest_fixture"] = not check_sizes(policy_directory=padded_ecs, values=LONGEST_VALUES)
         oidc = root / "github_oidc.tf"
         original_oidc = GITHUB_OIDC.read_text(encoding="utf-8")
         oidc.write_text(
@@ -800,16 +815,93 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return results
 
 
-def check_sizes(boundary_directory: Path = BOUNDARY_DIRECTORY, policy_directory: Path = POLICY_DIRECTORY) -> list[str]:
-    """Each project user policy and the boundary, rendered with the longest values of the real deployment, stay under the managed policy limit."""
-    rendered = load_policies(policy_directory, LONGEST_VALUES)
-    for path in sorted(boundary_directory.glob("*.json")):
-        rendered[path.stem] = render_template(path.read_text(encoding="utf-8"), LONGEST_VALUES)
+def check_sizes(boundary_directory: Path = BOUNDARY_DIRECTORY, policy_directory: Path = POLICY_DIRECTORY, values: Mapping[str, str] | None = None) -> list[str]:
+    """Each project user policy and the boundary, rendered with the longest names the variables accept, stay under the managed policy limit.
+
+    ``values`` replaces those names; a planted defect passes ``LONGEST_VALUES``, the one older fixture, to show that it would have missed the defect.
+    """
+    values = name_bounds() if values is None else values
+    rendered = {
+        path.stem: render_template(path.read_text(encoding="utf-8"), values, check_size=False)
+        for directory in (policy_directory, boundary_directory)
+        for path in sorted(directory.glob("*.json"))
+    }
     return [
         f"{name}: {non_whitespace_length(document)} characters over the {MAX_POLICY_CHARACTERS} limit"
         for name, document in rendered.items()
         if non_whitespace_length(document) > MAX_POLICY_CHARACTERS
     ]
+
+
+BASELINE_S3_POLICY = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_s3_policy_3852222.json"
+S3_SPLIT = ("healthcare_hai_prediction_s3_policy", "healthcare_hai_prediction_s3content_policy")
+
+
+def baseline_documents(documents: dict[str, dict[str, Any]], baseline: Path = BASELINE_S3_POLICY) -> dict[str, dict[str, Any]]:
+    """The documents with the one S3 policy of commit 3852222 in place of the S3 policy and the single-copy policy that replaced it."""
+    old = {name: document for name, document in documents.items() if name != S3_SPLIT[1]}
+    old[S3_SPLIT[0]] = render_template(baseline.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    return old
+
+
+def check_same_decisions_as_baseline(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case], baseline: Path = BASELINE_S3_POLICY) -> list[str]:
+    """The split S3 policies give the same effect (allow, explicit deny or implicit deny) as the one policy of commit 3852222 did, for every project user
+    case and for a request built from each action and resource of every statement of either version."""
+    old = baseline_documents(documents, baseline)
+    probes = [case for case in cases if case.principal == "user"]
+    for version, source in (("new", documents), ("old", old)):
+        for name in S3_SPLIT:
+            if name in source:
+                for statement in source[name]["Statement"]:
+                    probes += [Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True) for item in coverage_requests(statement, {})]
+    held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
+    return [
+        f"{case.label}: {decide(held_new, case.request).effect} now, {decide(held_old, case.request).effect} before"
+        for case in probes
+        if decide(held_new, case.request).effect != decide(held_old, case.request).effect
+    ]
+
+
+def element_items(statement: Mapping[str, Any], element: str) -> list[tuple[str, Any]]:
+    """The statement's ``Action`` or ``Resource`` items one by one; a ``Not`` list stays whole, because splitting it would change what it means."""
+    if f"Not{element}" in statement:
+        return [(f"Not{element}", sorted(as_list(statement[f"Not{element}"])))]
+    return [(element, item) for item in as_list(statement[element])]
+
+
+def statement_rows(documents: Iterable[Mapping[str, Any]]) -> set[str]:
+    """One row for each version, effect, action, resource and condition of the statements, in a normal form that ignores identifiers, order and the
+    scalar or list spelling."""
+    named = ("Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition")
+    rows = set()
+    for document in documents:
+        for statement in document["Statement"]:
+            condition = {
+                operator: {key: sorted(str(value) for value in as_list(values)) for key, values in keys.items()}
+                for operator, keys in statement.get("Condition", {}).items()
+            }
+            other = {key: value for key, value in statement.items() if key not in named}
+            for action in element_items(statement, "Action"):
+                for resource in element_items(statement, "Resource"):
+                    rows.add(json.dumps([document.get("Version"), statement["Effect"], action, resource, condition, other], sort_keys=True))
+    return rows
+
+
+def check_same_rows_as_baseline(documents: dict[str, dict[str, Any]], baseline: Path = BASELINE_S3_POLICY) -> list[str]:
+    """The split S3 policies hold the same effect, action, resource and condition rows as the one policy of commit 3852222. The request cases cannot see a
+    condition on a key that no case sends, such as one added to a deny with ``BoolIfExists``; the rows can."""
+    now = statement_rows(documents[name] for name in S3_SPLIT if name in documents)
+    before = statement_rows([baseline_documents(documents, baseline)[S3_SPLIT[0]]])
+    return [f"a row only in the split S3 policies: {row}" for row in sorted(now - before)] + [
+        f"a row only in the S3 policy of commit 3852222: {row}" for row in sorted(before - now)
+    ]
+
+
+def check_cases_repeat(operations: dict[str, list[Any]]) -> list[str]:
+    """A second call of the case generators yields the same cases as the first: a module-level generator is spent after one pass."""
+    first = [case.label for case in policy_cases.all_cases(operations)]
+    second = [case.label for case in policy_cases.all_cases(operations)]
+    return [] if first == second else [f"the case generators yield {len(first)} cases on the first call and {len(second)} on the second"]
 
 
 def name_bounds(variables: Path = VARIABLES) -> dict[str, str]:
@@ -896,6 +988,9 @@ def run_suite(output: Path) -> dict[str, Any]:
     problems = (
         check_inventory(documents, operations)
         + check_sizes()
+        + check_cases_repeat(operations)
+        + check_same_decisions_as_baseline(documents, cases)
+        + check_same_rows_as_baseline(documents)
         + check_boundary_sizes()
         + check_ecs_policy_size()
         + check_names(documents)
@@ -904,6 +999,24 @@ def run_suite(output: Path) -> dict[str, Any]:
         + check_delivery_roles()
     )
     name_checks = name_defects(documents)
+    # The comparison with the old one-file policy must see a lost deny, a lost allow, a widened resource and a changed condition of the split policies.
+    split_defects = {}
+    for description, edit in {
+        "the percent sign deny is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "DenyPercentSignInSingleCopyKeys"),
+        "the single-copy read is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "ReadSingleCopyContentObjects"),
+        "the percent sign deny applies only with the if-none-match header": lambda copy_: policy_cases.by_sid(
+            copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+        ).update(Condition={"Null": {"s3:if-none-match": "false"}}),
+        "a single-copy read widens to the bucket": lambda copy_: policy_cases.by_sid(copy_, "s3content", "ReadSingleCopyContentObjects").update(
+            Resource=f"arn:aws:s3:::{policy_cases.B}/*"
+        ),
+        "the percent sign deny applies only without secure transport": lambda copy_: policy_cases.by_sid(
+            copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+        ).update(Condition={"BoolIfExists": {"aws:SecureTransport": "false"}}),
+    }.items():
+        changed = copy.deepcopy(documents)
+        edit(changed)
+        split_defects[description] = bool(check_same_decisions_as_baseline(changed, cases) or check_same_rows_as_baseline(changed))
     defects = []
     for description, (label_prefix, mutation) in policy_cases.planted_defects().items():
         mutated = copy.deepcopy(documents)
@@ -934,7 +1047,13 @@ def run_suite(output: Path) -> dict[str, Any]:
         for item in name_checks
     )
     passed = (
-        not failures and not problems and all(item["caught"] for item in defects) and names_ok and scripts_ok and all(item["passed"] for item in context_checks)
+        all(split_defects.values())
+        and not failures
+        and not problems
+        and all(item["caught"] for item in defects)
+        and names_ok
+        and scripts_ok
+        and all(item["passed"] for item in context_checks)
     )
     status = "passed" if passed else "failed"
     report = {
@@ -964,6 +1083,7 @@ def run_suite(output: Path) -> dict[str, Any]:
         "ecs_policy_sizes_at_the_name_bounds": {"limit": MAX_POLICY_CHARACTERS, "characters": ecs_policy_sizes()},
         "planted_defects": defects,
         "planted_name_defects": name_checks,
+        "baseline_comparison_defects_caught": split_defects,
         "script_tests": script_report,
         "seconds": round(time.perf_counter() - started, 2),
         "limits": (

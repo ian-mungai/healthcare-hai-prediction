@@ -2,15 +2,15 @@
 
 A template holds ``${AWS_REGION}``, ``${AWS_ACCOUNT_ID}``, ``${PROJECT_NAME}``, ``${ENVIRONMENT}`` and ``${DATA_BUCKET_NAME}``; IAM policy variables such as
 ``${aws:username}`` stay. An unresolved or unknown placeholder, a document that is not a policy and a policy over the managed policy size limit stop the render.
-The S3 policy repeats the bucket name, so for a bucket name of 51 to 63 characters (the validators accept 3 to 63) it is over the 6,144 character limit and the
-render refuses it with a size error.
+The S3 policies repeat the bucket name. The single-copy statements are in their own s3content policy, so that both S3 policies stay under the 6,144 character
+limit for every bucket name the validators accept (3 to 63 characters). A policy over the limit stops the render with a size error.
 
 The secret, parameter and lakehouse role names are not in any template. A list element that holds ``${SHARED_SECRET_NAME}``, ``${READ_PARAMETER_NAME}``
 or ``${MANAGED_PARAMETER_NAME}`` is repeated once per name. A single name is a placeholder that is its variable's name in upper case, for example
 ``${LAKEHOUSE_READER_ROLE_NAME}`` or ``${POSTGRES_PASSWORD_NAME}``. All of them are the defaults of the root variables in ``infra/iam/variables.tf``, the same
 variables the Terraform stack and ``scripts/infrastructure/secret_store.py`` use. Add a secret there and its policy follows.
-The two catalog password names and the two features pair names are the defaults of the IAM variable files beside it (``secret_store.openmetadata_names``
-and ``secret_store.features_pair_names``).
+The two catalog password names, the registry reader password name and the two features pair names are the defaults of the IAM variable files beside it
+(``secret_store.openmetadata_names`` and ``secret_store.features_pair_names``).
 """
 
 from __future__ import annotations

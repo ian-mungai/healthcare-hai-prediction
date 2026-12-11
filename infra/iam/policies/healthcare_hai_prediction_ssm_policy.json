@@ -23,6 +23,16 @@
       ]
     },
     {
+      "Sid": "ReadMlflowMetadataReaderPassword",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}"
+      ]
+    },
+    {
       "Sid": "ReadPublicEcsParameters",
       "Effect": "Allow",
       "Action": [

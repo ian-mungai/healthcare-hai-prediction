@@ -223,6 +223,8 @@ def python_module(arguments: list[str], state: dict[str, Any]) -> int:
         if option(rest, "--admin-profile") is None:
             return fail("--admin-profile is required", 2)
         digest = state.get("digest", DIGEST)
+        if state.get("policy_exit"):
+            return fail("the stand-in policy tool refuses this run", int(state["policy_exit"]))
         if rest[0] == "plan":
             sys.stdout.write(
                 f"NOTE the project user holds grants outside this plan on arn:aws:iam::{ACCOUNT}:user/example_project\n"

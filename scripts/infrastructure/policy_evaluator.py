@@ -129,11 +129,11 @@ def condition_holds(operator: str, key: str, expected: Any, context: Mapping[str
     base = base.removesuffix("IfExists")
     present = context.get(key.lower())
     if base == "Null":
-        return (present is None) == (str(as_list(expected)[0]).lower() == "true")
+        return any((present is None) == (str(item).lower() == "true") for item in as_list(expected))
     if base == "Bool":
         if present is None:
             return if_exists
-        return any(value.lower() == str(as_list(expected)[0]).lower() for value in present)
+        return any(value.lower() == str(item).lower() for value in present for item in as_list(expected))
     if base not in BASE_OPERATORS:
         raise UnsupportedPolicyElement(f"condition operator {operator} is not modeled")
     matches, negated = BASE_OPERATORS[base]

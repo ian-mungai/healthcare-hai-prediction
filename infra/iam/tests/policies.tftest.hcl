@@ -239,6 +239,51 @@ run "budget_topic_is_named_in_the_project_sns_policy" {
   }
 }
 
+# The project profile reads the research records (public research results) and the registry reader password, with nothing else added to either grant: object reads
+# only under research/, and one parameter read whose name is the variable default. The templates are rendered with the stack's own values and compared as whole statements.
+run "project_user_reads_research_records_and_the_registry_reader_password" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name)).Statement : statement
+      if statement.Sid == "ReadPromotionAndResearchRecords"
+      ]) == {
+      Sid      = "ReadPromotionAndResearchRecords"
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = ["arn:aws:s3:::${var.data_bucket_name}/promote/*", "arn:aws:s3:::${var.data_bucket_name}/research/*"]
+    }
+    error_message = "The project user's S3 policy reads the objects under promote/ and research/ only: s3:GetObject, no version, write, delete or tag action, no wider resource."
+  }
+
+  assert {
+    condition = !anytrue([
+      for statement in jsondecode(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name)).Statement :
+      anytrue([for resource in flatten([statement.Resource]) : strcontains(resource, "/research")]) && statement.Sid != "ReadPromotionAndResearchRecords"
+    ])
+    error_message = "Only the one read statement names research/ in the project user's S3 policy."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${MLFLOW_METADATA_READER_PASSWORD_NAME}", var.mlflow_metadata_reader_password_name)).Statement : statement
+      if statement.Sid == "ReadMlflowMetadataReaderPassword"
+      ]) == {
+      Sid      = "ReadMlflowMetadataReaderPassword"
+      Effect   = "Allow"
+      Action   = ["ssm:GetParameter"]
+      Resource = ["arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_metadata_reader_password_name}"]
+    }
+    error_message = "The project user's SSM policy reads the registry reader password with ssm:GetParameter on that one parameter ARN, with no write, no listing and no wildcard."
+  }
+
+  assert {
+    condition     = !strcontains(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "kms:") && !strcontains(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "kms:")
+    error_message = "The registry reader password uses the default Parameter Store key, so neither policy grants a key action."
+  }
+}
+
 # The cost budget belongs to this stack too, with its own alert topic that the project user's sns policy does not name.
 run "budget_and_alert_topic" {
   command = plan
@@ -828,6 +873,11 @@ run "project_secret_names" {
   assert {
     condition     = output.project_secret_names.openmetadata_passwords == ["/healthcare_hai_prediction/openmetadata_admin_password", "/healthcare_hai_prediction/openmetadata_db_password"]
     error_message = "The project user sets up exactly the two catalog password names, admin first, under /healthcare_hai_prediction/."
+  }
+
+  assert {
+    condition     = output.project_secret_names.mlflow_metadata_reader_password == "/healthcare_hai_prediction/mlflow_metadata_reader_password"
+    error_message = "The project user reads exactly one more parameter: the password of the read-only MLflow login, under /healthcare_hai_prediction/."
   }
 
   assert {

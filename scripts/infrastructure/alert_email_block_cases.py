@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from infra.iam.scripts import manage_policies
 from scripts.infrastructure import alert_email
 from scripts.infrastructure import owner_list_stand_ins as world
 from scripts.process import CompletedProcess, run_command
@@ -368,7 +369,7 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
             code == 1 and output == "plan digest: unexpected\n" and not called,
         )
 
-    # The policy plan must hold the SNS policy only; a step for anything else stops it and stores no digest.
+    # A step that changes another policy stops the plan and stores no digest.
     with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
         scratch = scratch_for(folder, policy_steps=["ATTACH POLICY    healthcare_hai_prediction_iam_policy -> some_group"])
         code, output, called = scratch.run(policy_plan)
@@ -377,6 +378,135 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
             "a policy plan with a step for another policy stops and stores no digest",
             code == 1 and output == "policy: unexpected\n" and not (scratch.root / "plans/alert_email/policy_digest.txt").exists(),
         )
+
+    # A scoped plan prints the full plan: every other policy appears unchanged, and any other step for another policy stops it.
+    keeps = [f"KEEP POLICY      healthcare_hai_prediction_{service}_policy" for service in ("ecr", "s3", "s3content", "ssm")]
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, policy_steps=["UPDATE POLICY    healthcare_hai_prediction_sns_policy", *keeps])
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        case(
+            "a policy plan that updates the SNS policy and keeps every other policy stores the digest and is planned",
+            code == 0 and output == "plan digest: saved\npolicy: planned\n" and (scratch.root / "plans/alert_email/policy_digest.txt").is_file(),
+        )
+    for label, line in (
+        ("a policy plan that updates another policy", "UPDATE POLICY    healthcare_hai_prediction_ssm_policy"),
+        ("a policy plan that keeps a policy of another project", "KEEP POLICY      other_project_ssm_policy"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+            scratch = scratch_for(folder, policy_steps=["KEEP POLICY      healthcare_hai_prediction_sns_policy", *keeps, line])
+            code, output, called = scratch.run(policy_plan)
+            calls += called
+            case(
+                f"{label} stops and stores no digest",
+                code == 1 and output == "policy: unexpected\n" and not (scratch.root / "plans/alert_email/policy_digest.txt").exists(),
+            )
+
+    # A scoped plan may detach the redundant direct attachment of the SNS policy from the project user (the group path is in place); no other detach passes.
+    detach = "DETACH USER      healthcare_hai_prediction_sns_policy -> example_project_dev"
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, policy_steps=["KEEP POLICY      healthcare_hai_prediction_sns_policy", detach])
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        case(
+            "a policy plan with the reviewed detach of the SNS policy from the project user stores the digest and is planned",
+            code == 0 and output == "plan digest: saved\npolicy: planned\n" and (scratch.root / "plans/alert_email/policy_digest.txt").is_file(),
+        )
+    for label, line in (
+        ("a policy plan that detaches the SNS policy from another user", "DETACH USER      healthcare_hai_prediction_sns_policy -> example_other_user"),
+        ("a policy plan that detaches another policy from the project user", "DETACH USER      healthcare_hai_prediction_iam_policy -> example_project_dev"),
+        ("a policy plan that detaches the SNS policy from a group", "DETACH GROUP     healthcare_hai_prediction_sns_policy -> example_project_dev"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+            scratch = scratch_for(folder, policy_steps=[line])
+            code, output, called = scratch.run(policy_plan)
+            calls += called
+            case(
+                f"{label} stops and stores no digest",
+                code == 1 and output == "policy: unexpected\n" and not (scratch.root / "plans/alert_email/policy_digest.txt").exists(),
+            )
+
+    # A contained plan of the SNS policy may create it, narrow it, update it and attach it to the platform group; the same steps for another policy or group,
+    # a group creation and a join stop it.
+    sns_steps = [
+        "CREATE POLICY    healthcare_hai_prediction_sns_policy (denies only)",
+        "NARROW POLICY    healthcare_hai_prediction_sns_policy (shared allows and every deny) (deletes version v9)",
+        "ATTACH POLICY    healthcare_hai_prediction_sns_policy -> example_project_platform_dev",
+        "UPDATE POLICY    healthcare_hai_prediction_sns_policy (deletes version v10)",
+    ]
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, policy_steps=[*sns_steps, *keeps])
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        case(
+            "a policy plan that creates, narrows, attaches and updates the SNS policy stores the digest and is planned",
+            code == 0 and output == "plan digest: saved\npolicy: planned\n" and (scratch.root / "plans/alert_email/policy_digest.txt").is_file(),
+        )
+    # The manager prints version IDs with a suffix (v8.review-1); the wrapper reads the same grammar.
+    suffixed_steps = [
+        "NARROW POLICY    healthcare_hai_prediction_sns_policy (denies only) (deletes version v8.review-1)",
+        "UPDATE POLICY    healthcare_hai_prediction_sns_policy (deletes versions v2, v8.review-1)",
+    ]
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, policy_steps=[*suffixed_steps, *keeps])
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        case(
+            "a policy plan that narrows and updates the SNS policy and deletes suffixed versions is planned",
+            code == 0 and output == "plan digest: saved\npolicy: planned\n" and (scratch.root / "plans/alert_email/policy_digest.txt").is_file(),
+        )
+    for label, line in (
+        ("a policy plan that deletes version v0", "UPDATE POLICY    healthcare_hai_prediction_sns_policy (deletes version v0)"),
+        ("a policy plan that deletes a version with a dot in its suffix", "UPDATE POLICY    healthcare_hai_prediction_sns_policy (deletes version v8.a.b)"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+            scratch = scratch_for(folder, policy_steps=[line])
+            code, output, called = scratch.run(policy_plan)
+            calls += called
+            case(f"{label} stops and stores no digest", code == 1 and not (scratch.root / "plans/alert_email/policy_digest.txt").exists())
+    for label, line in (
+        ("a policy plan that attaches the SNS policy to another group", "ATTACH POLICY    healthcare_hai_prediction_sns_policy -> example_project_data_dev"),
+        (
+            "a policy plan that attaches another policy to the platform group",
+            "ATTACH POLICY    healthcare_hai_prediction_ecr_policy -> example_project_platform_dev",
+        ),
+        ("a policy plan that narrows another policy", "NARROW POLICY    healthcare_hai_prediction_ssm_policy (denies only)"),
+        ("a policy plan that creates the platform group", "CREATE GROUP     example_project_platform_dev"),
+        ("a policy plan that joins the project user to the platform group", "ADD USER         example_project_dev -> example_project_platform_dev"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+            scratch = scratch_for(folder, policy_steps=[*sns_steps, line])
+            code, output, called = scratch.run(policy_plan)
+            calls += called
+            case(
+                f"{label} stops and stores no digest",
+                code == 1 and output == "policy: unexpected\n" and not (scratch.root / "plans/alert_email/policy_digest.txt").exists(),
+            )
+
+    # The policy tool refuses a scoped run whose full plan changes another policy with its own exit code: the owner is told to run the full IAM plan.
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, policy_exit=manage_policies.SCOPED_REFUSAL_EXIT)
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        case(
+            "a scoped refusal of the policy plan tells the owner to run the full IAM plan and stores no digest",
+            code == 1 and output == "policy: run the full IAM plan\n" and not (scratch.root / "plans/alert_email/policy_digest.txt").exists(),
+        )
+        scratch.set(policy_exit=0)
+        code, output, called = scratch.run(policy_plan)
+        calls += called
+        scratch.set(policy_exit=manage_policies.SCOPED_REFUSAL_EXIT)
+        code, output, called = scratch.run(policy_apply)
+        calls += called
+        case(
+            "a scoped refusal of the policy apply tells the owner to run the full IAM plan and applies nothing",
+            code == 1 and output == "policy: run the full IAM plan\n" and not scratch.read()["policy_applied"],
+        )
+        scratch.set(policy_exit=2)
+        code, output, called = scratch.run(policy_apply)
+        calls += called
+        case("any other refusal of the policy tool stays a plain failure", code == 1 and output == "policy: failed\n" and not scratch.read()["policy_applied"])
+        case("the exit code the helper maps is the one the policy tool uses", alert_email.EXIT_FULL_PLAN == manage_policies.SCOPED_REFUSAL_EXIT)
 
     # The round 4 reads: an empty or wrongly typed topic output stops the block before any AWS call.
     for label, extra in (
@@ -812,7 +942,39 @@ MUTANTS = (
         '    note(f"{identity} exit {result.returncode}")\n',
         '    sys.stdout.write(result.stdout)\n    note(f"{identity} exit {result.returncode}")\n',
     ),
-    ("a policy step for another policy is accepted", "    if not all(POLICY_STEP.fullmatch(line) for line in steps):", "    if False:"),
+    ("a policy step for another policy is accepted", "    if not all(reviewed_policy_step(line, config) for line in steps):", "    if False:"),
+    (
+        "the reviewed detach of the SNS policy is refused",
+        "        or (detach is not None and detach.group(1) == config.user)\n",
+        "",
+    ),
+    (
+        "a detach for another user is accepted",
+        "(detach is not None and detach.group(1) == config.user)",
+        "detach is not None",
+    ),
+    ("a detach of another policy is accepted", 'healthcare_hai_prediction_sns_policy -> (\\S+)$")', 'healthcare_hai_prediction_[a-z0-9_]+_policy -> (\\S+)$")'),
+    (
+        "the reviewed attach of the SNS policy is refused",
+        '        or (attach is not None and attach.group("group") == config.platform_group)\n',
+        "",
+    ),
+    ("an attach to another group is accepted", '(attach is not None and attach.group("group") == config.platform_group)', "attach is not None"),
+    (
+        "an attach of another policy is accepted",
+        'healthcare_hai_prediction_sns_policy -> (?P<group>\\S+)$")',
+        'healthcare_hai_prediction_[a-z0-9_]+_policy -> (?P<group>\\S+)$")',
+    ),
+    ("a narrowed version of any policy passes unchecked", 'STEP_WORDS = re.compile(r"^(CREATE|NARROW|', 'STEP_WORDS = re.compile(r"^(CREATE|'),
+    ("a scoped refusal is reported as a plain failure", "    if result.returncode == EXIT_FULL_PLAN:", "    if False:"),
+    ("an unchanged other policy stops the plan", "        or KEEP_STEP.fullmatch(line) is not None\n", ""),
+    ("any step of another policy passes as unchanged", 'KEEP_STEP = re.compile(r"^KEEP POLICY', 'KEEP_STEP = re.compile(r"^[A-Z]+ POLICY'),
+    ("a keep of any project's policy passes", 'POLICY {1,12}healthcare_hai_prediction_[a-z0-9]+_policy$")', 'POLICY {1,12}[a-z0-9_]+_policy$")'),
+    (
+        "a failed policy tool does not stop the step",
+        "    if result.returncode != 0:\n        raise Stop(Subject.POLICY, Status.FAILED)",
+        "    if False:\n        raise Stop(Subject.POLICY, Status.FAILED)",
+    ),
     (
         "a list failure other than the no-state one counts as an absent state",
         "        if made_up_empty_state(document) and NO_STATE_TEXT in listing.stderr:",

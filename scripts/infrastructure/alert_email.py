@@ -34,11 +34,26 @@ DIGEST_FILE = RECORD / "policy_digest.txt"
 TIMEOUT_SECONDS = 600
 EXIT_STOPPED = 1
 EXIT_PENDING = 3
+# The exit code of infra/iam/scripts/manage_policies.py when the full plan of a run with --policy changes another policy.
+EXIT_FULL_PLAN = 4
 ADMIN_PROFILE = re.compile(r"[A-Za-z0-9_.@+=,-]{1,128}")
 DIGEST_LINE = re.compile(r"^Plan digest: ([0-9a-f]{64})$", re.MULTILINE)
 APPLIED_LINE = re.compile(r"^Applied \d+ step\(s\)\.$", re.MULTILINE)
-POLICY_STEP = re.compile(r"^(CREATE|KEEP|UPDATE) POLICY {1,12}healthcare_hai_prediction_sns_policy(?: \(deletes versions? [v0-9, ]+\))?$")
-STEP_WORDS = re.compile(r"^(CREATE|KEEP|UPDATE|RETIRE|ATTACH|DETACH|ADD) [A-Z]+ ")
+# The steps of the SNS policy in a contained plan: its creation (with denies only when an update follows), its narrowed version and its final version.
+VERSION = r"v[1-9][0-9]*(?:\.[A-Za-z0-9-]*)?"
+DELETES = rf"(?: \(deletes versions? {VERSION}(?:, {VERSION})*\))?"
+POLICY_STEP = re.compile(
+    r"^(?:CREATE POLICY {1,12}healthcare_hai_prediction_sns_policy(?: \(denies only\))?"
+    rf"|NARROW POLICY {{1,12}}healthcare_hai_prediction_sns_policy \((?:denies only|shared allows and every deny)\){DELETES}"
+    rf"|UPDATE POLICY {{1,12}}healthcare_hai_prediction_sns_policy{DELETES})$"
+)
+# A scoped plan of the SNS policy may also attach it to the platform group.
+ATTACH_STEP = re.compile(r"^ATTACH POLICY {1,12}healthcare_hai_prediction_sns_policy -> (?P<group>\S+)$")
+# A scoped plan of the SNS policy may also detach its redundant direct attachment from the project user.
+DETACH_STEP = re.compile(r"^DETACH USER {1,12}healthcare_hai_prediction_sns_policy -> (\S+)$")
+# A scoped plan prints the full plan: every other policy of the project may appear only unchanged.
+KEEP_STEP = re.compile(r"^KEEP POLICY {1,12}healthcare_hai_prediction_[a-z0-9]+_policy$")
+STEP_WORDS = re.compile(r"^(CREATE|NARROW|KEEP|UPDATE|RETIRE|ATTACH|DETACH|ADD) [A-Z]+ ")
 SUBSCRIPTION_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 FORMAT_VERSION = re.compile(r"1\.\d+")
 ALERTS_ADDRESS = 'aws_sns_topic_subscription.email["alerts"]'
@@ -86,6 +101,7 @@ class Status(StrEnum):
     FAILED = "failed"
     UNEXPECTED = "unexpected"
     STOPPED = "stopped"
+    FULL_PLAN = "run the full IAM plan"
 
 
 class Stop(Exception):
@@ -139,6 +155,8 @@ class Settings:
     """What ``.env`` says, validated: the project profile and region, the topic ARNs that Terraform must report, and the address."""
 
     profile: str
+    user: str
+    platform_group: str
     region: str
     address: str
     alerts_topic: str
@@ -156,6 +174,8 @@ def settings() -> Settings:
     prefix = f"arn:aws:sns:{storage['aws_region']}:{storage['expected_account_id']}:{storage['project_name']}"
     return Settings(
         profile=storage["aws_profile"],
+        user=f"{storage['project_name']}_{storage['environment']}",
+        platform_group=f"{storage['project_name']}_platform_{storage['environment']}",
         region=storage["aws_region"],
         address=address,
         alerts_topic=f"{prefix}_alerts_{storage['environment']}",
@@ -307,16 +327,42 @@ def stack_subject(stack: str) -> Subject:
     return Subject.PLATFORM if stack == "platform" else Subject.ALERTS
 
 
+def policy_command(args: list[str], *, env: dict[str, str] | None = None) -> str:
+    """Run the policy tool and return its standard output. A scoped run whose full plan changes another policy gets its own status: the owner runs the full
+    IAM plan; any other failure stops with the usual status."""
+    result = attempt(Subject.POLICY, ".venv/bin/python", ["-m", "infra.iam.scripts.manage_policies", *args, "--policy", "sns"], env=env)
+    if result.returncode == EXIT_FULL_PLAN:
+        raise Stop(Subject.POLICY, Status.FULL_PLAN)
+    if result.returncode != 0:
+        raise Stop(Subject.POLICY, Status.FAILED)
+    return result.stdout
+
+
+def reviewed_policy_step(line: str, config: Settings) -> bool:
+    """A step that a contained plan of the SNS policy holds: the creation, narrowed or final version of the SNS policy, its attachment to the platform
+    group, the detach of its direct attachment from the project user, or a policy of the project kept unchanged. A group creation or a join gives every
+    platform policy, so the policy tool refuses a scoped plan that holds one, and so does this check."""
+    attach = ATTACH_STEP.fullmatch(line)
+    detach = DETACH_STEP.fullmatch(line)
+    return (
+        POLICY_STEP.fullmatch(line) is not None
+        or KEEP_STEP.fullmatch(line) is not None
+        or (attach is not None and attach.group("group") == config.platform_group)
+        or (detach is not None and detach.group(1) == config.user)
+    )
+
+
 def command_policy_plan(arguments: argparse.Namespace) -> int:
     profile = admin_profile(arguments.admin_profile)
-    if profile == settings().profile:
+    config = settings()
+    if profile == config.profile:
         raise Stop(Subject.ADMIN, Status.UNEXPECTED)
-    output = run(Subject.POLICY, ".venv/bin/python", ["-m", "infra.iam.scripts.manage_policies", "plan", "--admin-profile", profile, "--policy", "sns"])
+    output = policy_command(["plan", "--admin-profile", profile])
     digests = DIGEST_LINE.findall(output)
     steps = [line for line in output.splitlines() if STEP_WORDS.match(line)]
     if len(digests) != 1:
         raise Stop(Subject.DIGEST, Status.UNEXPECTED)
-    if not all(POLICY_STEP.fullmatch(line) for line in steps):
+    if not all(reviewed_policy_step(line, config) for line in steps):
         raise Stop(Subject.POLICY, Status.UNEXPECTED)
     DIGEST_FILE.parent.mkdir(parents=True, exist_ok=True)
     DIGEST_FILE.write_text(digests[0] + "\n", encoding="utf-8")
@@ -336,12 +382,7 @@ def command_policy_apply(arguments: argparse.Namespace) -> int:
     if not re.fullmatch(r"[0-9a-f]{64}\n?", saved):
         raise Stop(Subject.DIGEST, Status.UNEXPECTED)
     environment = {"CONFIRM_IAM_POLICIES": "apply-healthcare-hai-prediction-policies"}
-    output = run(
-        Subject.POLICY,
-        ".venv/bin/python",
-        ["-m", "infra.iam.scripts.manage_policies", "apply", "--admin-profile", profile, "--digest", saved.strip(), "--policy", "sns"],
-        env=environment,
-    )
+    output = policy_command(["apply", "--admin-profile", profile, "--digest", saved.strip()], env=environment)
     if len(APPLIED_LINE.findall(output)) != 1:
         raise Stop(Subject.POLICY, Status.UNEXPECTED)
     say(Subject.POLICY, Status.APPLIED)

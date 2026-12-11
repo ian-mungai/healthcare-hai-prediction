@@ -87,8 +87,9 @@ AWS_POLARIS_VARIABLES = (
     *(f"aws_polaris_{identity}_client_{part}_name" for identity in ("e2e", "bronze", "silver", "gold", "serving") for part in ("id", "secret")),
 )
 ROLE_VARIABLES = ("lakehouse_reader_role_name", "lakehouse_writer_role_name")
-# The two catalog password names are declared beside the catalog's own IAM variables, not in variables.tf. Only the setup that creates them writes them.
-OPENMETADATA_VARIABLES = ("openmetadata_admin_password_name", "openmetadata_db_password_name")
+# The two catalog password names and the registry reader password name are declared beside the catalog's own IAM variables, not in variables.tf. Only the setup
+# that creates each one writes it. The project user reads the registry reader password and nothing more.
+OPENMETADATA_VARIABLES = ("openmetadata_admin_password_name", "openmetadata_db_password_name", "mlflow_metadata_reader_password_name")
 OPENMETADATA_FILES = ("openmetadata.tf", "openmetadata_persistent.tf")
 # The launch hold and apply lock parameter names are declared beside the Airflow launch role, which reads them; the services apply command manages them as the
 # project user.
@@ -216,7 +217,7 @@ def beside_names(variables: Path, files: tuple[str, ...], wanted: tuple[str, ...
 
 
 def openmetadata_names(variables: Path) -> dict[str, str]:
-    """The two catalog password names by placeholder, read from the catalog's IAM variable files beside ``variables.tf``.
+    """The two catalog password names and the registry reader password name by placeholder, read from the catalog's IAM variable files beside ``variables.tf``.
 
     Only the policy renderer needs them (``render_policy.terraform_names``), so ``variable_names`` stays readable from a lone ``variables.tf``.
     """

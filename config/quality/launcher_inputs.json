@@ -1371,6 +1371,7 @@
     "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
     "infra/iam/policies/healthcare_hai_prediction_logs_policy.json",
     "infra/iam/policies/healthcare_hai_prediction_s3_policy.json",
+    "infra/iam/policies/healthcare_hai_prediction_s3content_policy.json",
     "infra/iam/policies/healthcare_hai_prediction_secretsmanager_policy.json",
     "infra/iam/policies/healthcare_hai_prediction_sns_policy.json",
     "infra/iam/policies/healthcare_hai_prediction_ssm_policy.json",

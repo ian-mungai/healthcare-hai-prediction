@@ -18,8 +18,26 @@ R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-
 VALUES = {"AWS_REGION": R, "AWS_ACCOUNT_ID": A, "PROJECT_NAME": P, "ENVIRONMENT": E, "DATA_BUCKET_NAME": B}
 TAG = {"Project": P}
 # The policy files of the project user, by the service part of their name. ssmcap holds the services apply command's grants on the launch hold and apply lock.
+# s3content holds the single-copy content object statements, apart from s3 to stay under the managed policy limit at a 63 character bucket name.
 # ssmforward holds the Session Manager documents that forward a port, apart from ssm to stay under the managed policy size limit.
-SERVICES = ("autoscaling", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "iam", "logs", "s3", "secretsmanager", "sns", "ssm", "ssmcap", "ssmforward", "sts")
+SERVICES = (
+    "autoscaling",
+    "cloudwatch",
+    "dlm",
+    "ec2",
+    "ecr",
+    "ecs",
+    "iam",
+    "logs",
+    "s3",
+    "s3content",
+    "secretsmanager",
+    "sns",
+    "ssm",
+    "ssmcap",
+    "ssmforward",
+    "sts",
+)
 USER = "example_project_dev"
 LEAF = "0" * 64
 
@@ -476,6 +494,32 @@ def promote_cases() -> Iterator[Case]:
         yield s3_case(f"promote records: GetObject outside promote/ {name} refused", "GetObject", name, False, False)
         for header in (True, False):
             yield s3_case(f"promote records: PutObject outside promote/ {name} header={header} refused", "PutObject", name, header, False)
+
+
+# Project work (owner, Dec 8 2026): the project user reads the research records, which are public research results, so the lead need not use the administrator
+# profile. The read shares a statement with the promotion records. The listing comes from the whole-bucket ``s3:ListBucket``, as for the promotion records.
+RESEARCH_READ_STATEMENT = "ReadPromotionAndResearchRecords"
+RESEARCH_READ_KEYS = tuple(f"research/research_ea260ed0/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice"))
+RESEARCH_READ_OTHER_KEYS = ("researched/x.json", "research", "other/research/x.json", "unlisted/x.json")
+
+
+def research_read_cases() -> Iterator[Case]:
+    """The project user reads the research records under research/ and nothing else there: no write, no delete, no version or tag action."""
+    for name in RESEARCH_READ_KEYS:
+        yield Case(f"owner research read: GetObject {name}", request("s3:GetObject", f"{BUCKET}/{name}", region=None), True, RESEARCH_READ_STATEMENT)
+        yield Case(f"owner research read: GetObject {name} in another bucket refused", request("s3:GetObject", f"{BUCKET}-other/{name}", region=None), False)
+        for header in (True, False):
+            for action in ("PutObject", "DeleteObject", "DeleteObjectVersion", "GetObjectVersion", "PutObjectTagging", "PutObjectAcl", "AbortMultipartUpload"):
+                yield s3_case(f"owner research read: {action} {name} header={header} refused", action, name, header, False)
+    for name in RESEARCH_READ_OTHER_KEYS:
+        yield s3_case(f"owner research read: GetObject outside research/ {name} refused", "GetObject", name, False, False)
+    for prefix in ("research/", "research/research_ea260ed0/"):
+        yield Case(
+            f"owner research read: list under {prefix}",
+            request("s3:ListBucket", BUCKET, extra={"s3:prefix": (prefix,)}, region=None),
+            True,
+            "ReadApprovedBucketConfiguration",
+        )
 
 
 TRAIN_TASK = "job_train_task"
@@ -1534,6 +1578,50 @@ def openmetadata_password_cases() -> Iterator[Case]:
     key = arn("kms", "key/00000000-0000-0000-0000-000000000000")
     for action in ("Decrypt", "Encrypt", "GenerateDataKey"):
         yield Case(f"openmetadata passwords: refuse kms:{action}", request(f"kms:{action}", key), False)
+
+
+# Project work (owner, Dec 8 2026): the project user reads the password of the read-only MLflow login that mlflow_reader_setup.py creates,
+# so the lead reads MLflow through the forward without the administrator profile. The parameter is a SecureString under the default Parameter Store key, so
+# the read needs no key grant: it is exactly one name, read only, and no key action.
+MLFLOW_READER_PARAMETER = "mlflow_metadata_reader_password"
+MLFLOW_READER_STATEMENT = "ReadMlflowMetadataReaderPassword"
+MLFLOW_READER_NEIGHBORS = ("mlflow_metadata_reader", "mlflow_metadata_reader_passwords", "mlflow_reader_password", "mlflow_admin_password_reader")
+
+
+def mlflow_reader_password_cases() -> Iterator[Case]:
+    """The project user reads exactly the registry reader password: GetParameter on that name, nothing wider, no write, no listing and no key use."""
+    name = MLFLOW_READER_PARAMETER
+    yield Case(f"mlflow reader password: GetParameter {name}", request("ssm:GetParameter", parameter(name), region=None), True, MLFLOW_READER_STATEMENT)
+    for action in (
+        "PutParameter",
+        "GetParameters",
+        "GetParametersByPath",
+        "GetParameterHistory",
+        "DeleteParameter",
+        "DeleteParameters",
+        "LabelParameterVersion",
+        "AddTagsToResource",
+        "RemoveTagsFromResource",
+    ):
+        yield Case(f"mlflow reader password: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+    yield Case(
+        f"mlflow reader password: refuse overwrite of {name}",
+        request("ssm:PutParameter", parameter(name), extra={"ssm:Overwrite": "true"}, region=None),
+        False,
+    )
+    for suffix in ("_extra", "/child"):
+        yield Case(f"mlflow reader password: refuse GetParameter {name}{suffix}", request("ssm:GetParameter", parameter(name + suffix), region=None), False)
+    for label, resource in (
+        ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
+        ("another account", parameter(name).replace(f":{A}:", ":222222222222:")),
+        ("another folder", parameter(name).replace(f"/{PARAMETER_FOLDER}/", "/another_project/")),
+    ):
+        yield Case(f"mlflow reader password: refuse GetParameter {name} in {label}", request("ssm:GetParameter", resource, region=None), False)
+    for neighbor in MLFLOW_READER_NEIGHBORS:
+        yield Case(f"mlflow reader password: refuse GetParameter {neighbor}", request("ssm:GetParameter", parameter(neighbor), region=None), False)
+    key = arn("kms", "key/00000000-0000-0000-0000-000000000000")
+    for action in ("Decrypt", "Encrypt", "GenerateDataKey"):
+        yield Case(f"mlflow reader password: refuse kms:{action}", request(f"kms:{action}", key), False)
 
 
 FORBIDDEN = {
@@ -2658,6 +2746,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from scope_cases({"s3": bucket_requests()})
     yield from single_copy_cases()
     yield from promote_cases()
+    yield from research_read_cases()
     yield from research_cases()
     yield from logging_bucket_cases()
     yield from tag_cases()
@@ -2670,6 +2759,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from project_parameter_grid_cases()
     yield from aws_polaris_pair_cases()
     yield from openmetadata_password_cases()
+    yield from mlflow_reader_password_cases()
     yield from launch_hold_cases()
     yield from alert_subscription_cases()
     yield from forbidden_cases()
@@ -2681,6 +2771,7 @@ def approved_actions(operations: dict[str, list[Request]]) -> dict[str, set[str]
     """The approved action set per service: the actions of the approved requests plus the S3 bucket and object actions."""
     found = {service: {item.action for item in requests} for service, requests in operations.items()}
     found["s3"] = {item.action for item in bucket_requests()} | {"s3:DeleteObject"}
+    found["s3content"] = {"s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"}
     found["sns"] = {ALERT_WILDCARD_ACTION}
     return found
 
@@ -2903,10 +2994,10 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "sts", "AssumeLakehouseRolesOnly")["Resource"] = f"arn:aws:iam::{A}:role/*"
 
     def logging_any_bucket(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "SetAccessLoggingOnApprovedBucket")["Resource"] = "arn:aws:s3:::*"
+        by_sid(documents, "s3", "ManageApprovedBucketSecurity")["Resource"] = "arn:aws:s3:::*"
 
     def logging_on_logging_bucket(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "s3", "SetAccessLoggingOnApprovedBucket")
+        statement = by_sid(documents, "s3", "ManageApprovedBucketSecurity")
         statement["Resource"] = [statement["Resource"], f"arn:aws:s3:::{B}-logs"]
 
     def logging_bucket_objects(documents: dict[str, dict[str, Any]]) -> None:
@@ -2990,20 +3081,47 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del by_sid(documents, "s3", "CreatePromotionRecords")["Condition"]
 
     def promote_read_whole_bucket(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ReadPromotionRecords")["Resource"] = f"arn:aws:s3:::{B}/*"
+        by_sid(documents, "s3", RESEARCH_READ_STATEMENT)["Resource"] = f"arn:aws:s3:::{B}/*"
 
     def promote_records_deleted(documents: dict[str, dict[str, Any]]) -> None:
         statement = by_sid(documents, "s3", "CreatePromotionRecords")
         statement["Action"] = [*as_list(statement["Action"]), "s3:DeleteObject"]
 
+    def research_read_whole_bucket(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", RESEARCH_READ_STATEMENT)["Resource"] = [f"arn:aws:s3:::{B}/promote/*", f"arn:aws:s3:::{B}/*"]
+
+    def research_read_writes(documents: dict[str, dict[str, Any]]) -> None:
+        add_action(documents, "s3", RESEARCH_READ_STATEMENT, "s3:PutObject")
+
+    def research_read_deletes(documents: dict[str, dict[str, Any]]) -> None:
+        add_action(documents, "s3", RESEARCH_READ_STATEMENT, "s3:DeleteObject")
+
+    def research_read_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "s3", RESEARCH_READ_STATEMENT)["Resource"] = f"arn:aws:s3:::{B}/promote/*"
+
+    def mlflow_reader_writes(documents: dict[str, dict[str, Any]]) -> None:
+        add_action(documents, "ssm", MLFLOW_READER_STATEMENT, "ssm:PutParameter")
+
+    def mlflow_reader_lists(documents: dict[str, dict[str, Any]]) -> None:
+        add_action(documents, "ssm", MLFLOW_READER_STATEMENT, "ssm:GetParametersByPath")
+
+    def mlflow_reader_folder(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", MLFLOW_READER_STATEMENT)["Resource"] = [parameter("*")]
+
+    def mlflow_reader_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "ssm", MLFLOW_READER_STATEMENT)
+
+    def mlflow_reader_key_use(documents: dict[str, dict[str, Any]]) -> None:
+        documents["healthcare_hai_prediction_ssm_policy"]["Statement"].append({"Sid": "UseKey", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*"})
+
     def percent_deny_missing(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3", "DenyPercentSignInSingleCopyKeys")
+        drop(documents, "s3content", "DenyPercentSignInSingleCopyKeys")
 
     def older_grants_deny_missing(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3", "DenyOlderGrantsInSingleCopyFolders")
+        drop(documents, "s3content", "DenyOlderGrantsInSingleCopyFolders")
 
     def create_once_unconditional(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "s3", "CreateSingleCopyContentObjectsOnce")["Condition"]
+        del by_sid(documents, "s3content", "CreateSingleCopyContentObjectsOnce")["Condition"]
 
     def tags_after_create(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "ec2", "DenyTaggingAfterCreate")
@@ -4238,6 +4356,18 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the promotion create loses its header condition": ("promote records: overwrite", promote_create_unconditional),
         "the promotion read reaches the whole bucket": ("promote records: GetObject outside promote/", promote_read_whole_bucket),
         "the promotion records may be deleted": ("promote records: DeleteObject", promote_records_deleted),
+        "the research read reaches the whole bucket": ("owner research read: GetObject outside research/", research_read_whole_bucket),
+        "the research read allows writes": ("owner research read: PutObject", research_read_writes),
+        "the research read allows deletes": ("owner research read: DeleteObject", research_read_deletes),
+        "the research read is missing": ("owner research read: GetObject research/", research_read_dropped),
+        "the registry reader password grant allows writes": ("mlflow reader password: refuse PutParameter", mlflow_reader_writes),
+        "the registry reader password grant allows listing": ("mlflow reader password: refuse GetParametersByPath", mlflow_reader_lists),
+        "the registry reader password grant reaches the folder": (
+            "mlflow reader password: refuse GetParameter mlflow_metadata_reader_password_extra",
+            mlflow_reader_folder,
+        ),
+        "the registry reader password grant is missing": ("mlflow reader password: GetParameter mlflow_metadata_reader_password", mlflow_reader_dropped),
+        "the registry reader password grant comes with key use": ("mlflow reader password: refuse kms:Decrypt", mlflow_reader_key_use),
         "the percent-sign deny is missing": ("single copy: PutObject leaf", percent_deny_missing),
         "the older-grants deny is missing": ("single copy: PutObject bronze_objects", older_grants_deny_missing),
         "the single-copy create loses its header condition": ("single copy: create without the header", create_once_unconditional),

@@ -6,7 +6,8 @@
 # every command (never their output) go to the ignored file plans/alert_email/last_run.log.
 # Set ADMIN_PROFILE to the administrator profile name first (export ADMIN_PROFILE=...). Before this step, set ALERT_EMAIL=<one address> in .env (step 1): one plain address, no name,
 # no list, no spaces. An empty or missing ALERT_EMAIL creates no subscription, so skip the rest of the bootstrap. The address reaches only the alerts root.
-# The helper stops if the plan holds a step for any policy but the SNS policy and stores the Plan digest exactly as the plan printed it in plans/alert_email/policy_digest.txt.
+# The plan with --policy sns is the full IAM plan. The helper stops if it changes any policy but the SNS policy (its creation, narrowed or final version, its attachment to the platform group or the detach of its direct attachment from the project user; every other policy may only be kept) and stores the Plan digest exactly as the plan printed it in plans/alert_email/policy_digest.txt.
+# It stops with "policy: run the full IAM plan" when the full IAM plan changes another policy, such as a stale policy, an attachment of another policy, a group creation or the join: run the full IAM plan then.
 set -euo pipefail
 trap 'echo "step: stopped"' ERR
 cd "$(dirname "$0")/../../.."
