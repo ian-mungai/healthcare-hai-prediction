@@ -33,28 +33,34 @@
       "basis": "estimate, the lock export and its planted defects; measure it on the first complete hosted run"
     },
     {
-      "job": "Repository Hooks (samples, shard 1 of 4)",
-      "measured_minutes": 18,
+      "job": "Repository Hooks (samples, shard 1 of 5)",
+      "measured_minutes": 16,
       "timeout_minutes": 30,
-      "basis": "hosted run 44930295246 (Nov 21 2026): the four shards took 22.6, 15.4, 15.8 and 16.2 minutes (1257, 825, 866 and 875 s of test-checks); repacked by the measured case seconds (3818 s in all) the estimate is about 955 s plus 100 s of setup"
+      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
-      "job": "Repository Hooks (samples, shard 2 of 4)",
-      "measured_minutes": 18,
+      "job": "Repository Hooks (samples, shard 2 of 5)",
+      "measured_minutes": 16,
       "timeout_minutes": 30,
-      "basis": "hosted run 44930295246 (Nov 21 2026): the four shards took 22.6, 15.4, 15.8 and 16.2 minutes (1257, 825, 866 and 875 s of test-checks); repacked by the measured case seconds (3818 s in all) the estimate is about 955 s plus 100 s of setup"
+      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
-      "job": "Repository Hooks (samples, shard 3 of 4)",
-      "measured_minutes": 18,
+      "job": "Repository Hooks (samples, shard 3 of 5)",
+      "measured_minutes": 16,
       "timeout_minutes": 30,
-      "basis": "hosted run 44930295246 (Nov 21 2026): the four shards took 22.6, 15.4, 15.8 and 16.2 minutes (1257, 825, 866 and 875 s of test-checks); repacked by the measured case seconds (3818 s in all) the estimate is about 955 s plus 100 s of setup"
+      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
-      "job": "Repository Hooks (samples, shard 4 of 4)",
-      "measured_minutes": 18,
+      "job": "Repository Hooks (samples, shard 4 of 5)",
+      "measured_minutes": 16,
       "timeout_minutes": 30,
-      "basis": "hosted run 44930295246 (Nov 21 2026): the four shards took 22.6, 15.4, 15.8 and 16.2 minutes (1257, 825, 866 and 875 s of test-checks); repacked by the measured case seconds (3818 s in all) the estimate is about 955 s plus 100 s of setup"
+      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+    },
+    {
+      "job": "Repository Hooks (samples, shard 5 of 5)",
+      "measured_minutes": 16,
+      "timeout_minutes": 30,
+      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
       "job": "Repository Hooks (samples)",

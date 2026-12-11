@@ -2585,7 +2585,7 @@ def feature_weight_cases() -> list[dict[str, Any]]:
     return results
 
 
-# The four samples shards (the test-checks hook) are packed by the saved case seconds (config/quality/shard_costs.json): no shard is over this bound.
+# The five samples shards (the test-checks hook) are packed by the saved case seconds (config/quality/shard_costs.json): no shard is over this bound.
 SAMPLES_SHARD_BOUND = 1000.0
 
 
@@ -2600,7 +2600,7 @@ def sample_weight_cases() -> list[dict[str, Any]]:
     return [
         {
             "case": "samples_shards_are_weighted_by_the_saved_costs",
-            "passed": count == 4 and sorted(case for shard in shards for case in shard) == sorted(names) and max(loads) <= SAMPLES_SHARD_BOUND,
+            "passed": count == 5 and sorted(case for shard in shards for case in shard) == sorted(names) and max(loads) <= SAMPLES_SHARD_BOUND,
             "shards": count,
             "loads": loads,
         }
@@ -3195,6 +3195,7 @@ HOOK_COMBINE_LABEL = f"repository hooks: samples combine/{HOOK_SAMPLE_SHARDS}"
 HOOK_EXCLUSIVE_LABELS = [*HOOK_SHARD_LABELS, "repository hooks: lock"]
 CHECKS_SUITE = "run_checks_e2e"
 # The saved costs are hosted seconds from run 44930295246 (3,818 s in all, about 955 s per shard of 4); 1050 s is about 1.1 times that load.
+# With the 18 privacy cases of run 48651851039 four shards held about 1,020 s each, so the hook runs five shards of about 816 s.
 CHECKS_SHARD_BUDGET_SECONDS = 1050
 
 # A pre-commit stand-in for the sharded samples group: it records each call with the shard environment that the hook entry reads, takes a second, and then
@@ -3290,17 +3291,17 @@ def hook_shard_combine_cases(scratch: Path, inventory: list[str], count: int) ->
         return None
 
     combine("complete_run_passes", nothing_damaged, True, "")
-    combine("a_missing_case_fails", rewrite(2, lambda chosen, rows: (chosen, rows[1:])), False, "shard 2/4")
-    combine("a_doubled_case_fails", rewrite(3, lambda chosen, rows: (chosen, [*rows, rows[0]])), False, "shard 3/4")
+    combine("a_missing_case_fails", rewrite(2, lambda chosen, rows: (chosen, rows[1:])), False, f"shard 2/{count}")
+    combine("a_doubled_case_fails", rewrite(3, lambda chosen, rows: (chosen, [*rows, rows[0]])), False, f"shard 3/{count}")
     combine(
         "a_case_of_another_shard_fails",
         rewrite(1, lambda chosen, rows: (chosen, [*rows, {"case": inventory[0], "ok": True, "seconds": 1.0}])),
         False,
-        "shard 1/4",
+        f"shard 1/{count}",
     )
-    combine("a_failed_case_fails", rewrite(4, lambda chosen, rows: (chosen, [{**rows[0], "ok": False}, *rows[1:]])), False, "shard 4/4")
-    combine("a_missing_shard_fails", lambda base: shutil.rmtree(base / "shard_3"), False, "shard 3/4")
-    combine("an_empty_shard_folder_fails", lambda base: (base / "shard_2" / "manifest.json").unlink(), False, "shard 2/4")
+    combine("a_failed_case_fails", rewrite(4, lambda chosen, rows: (chosen, [{**rows[0], "ok": False}, *rows[1:]])), False, f"shard 4/{count}")
+    combine("a_missing_shard_fails", lambda base: shutil.rmtree(base / "shard_3"), False, f"shard 3/{count}")
+    combine("an_empty_shard_folder_fails", lambda base: (base / "shard_2" / "manifest.json").unlink(), False, f"shard 2/{count}")
     combine("every_shard_skipped_passes", skip_shards(1), True, "")
     combine("one_shard_ran_and_the_others_skipped_fails", skip_shards(2), False, "skipped")
     combine("a_count_other_than_the_configuration_fails", nothing_damaged, False, "count", ("--count", "3"))
@@ -3671,7 +3672,7 @@ def hook_shard_input_cases(scratch: Path) -> list[dict[str, Any]]:
 
 
 def hook_shard_cases(scratch: Path) -> list[dict[str, Any]]:
-    """The test-checks hook is four shards that together run every run_checks_e2e case once, beside a lock group, and a combining step proves it."""
+    """The test-checks hook is five shards that together run every run_checks_e2e case once, beside a lock group, and a combining step proves it."""
     config = json.loads((ROOT / "config/quality/ci_groups.json").read_text(encoding="utf-8"))
     count = config.get("hook_shards", {}).get("samples", 0)
     inventory = checks_listing()
@@ -3681,8 +3682,8 @@ def hook_shard_cases(scratch: Path) -> list[dict[str, Any]]:
     loads = [sum(costs.get(name, 0) for name in names) for names in selections]
     results = [
         {
-            "case": "hook_samples_is_four_test_checks_shards_and_the_lock_group_is_its_own",
-            "passed": count == 4 and config["hook_groups"].get("samples") == ["test-checks"] and config["hook_groups"].get("lock") == ["test-lock"],
+            "case": "hook_samples_is_five_test_checks_shards_and_the_lock_group_is_its_own",
+            "passed": count == 5 and config["hook_groups"].get("samples") == ["test-checks"] and config["hook_groups"].get("lock") == ["test-lock"],
             "shards": count,
             "groups": {name: config["hook_groups"].get(name) for name in ("samples", "lock")},
         },
@@ -4943,7 +4944,7 @@ def planted_workflows() -> dict[str, dict[str, Any]]:
     drifts["hook_samples_shard"] = hook_shard
     hook_combine = copy.deepcopy(workflow_document())
     for step in hook_combine["jobs"]["hook_samples_combine"]["steps"]:
-        step["run"] = str(step.get("run", "")).replace("--combine --count 4", "--combine --count 3")
+        step["run"] = str(step.get("run", "")).replace("--combine --count 5", "--combine --count 4")
     drifts["hook_samples_combine_count"] = hook_combine
     launcher = copy.deepcopy(workflow_document())
     launcher["jobs"]["launcher"]["strategy"]["matrix"]["shard"].pop()

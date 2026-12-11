@@ -205,14 +205,14 @@ jobs:
   # cases took 3,818 seconds in total on hosted runners (run 44930295246, 845 cases). Each shard writes the manifest of the cases it ran. The combining job
   # below is the "Repository Hooks (samples)" gate: it fails when a shard job did not succeed, a case ran in no shard or in two, or a case failed.
   hook_samples:
-    name: Repository Hooks (samples, shard ${{ matrix.shard }} of 4)
+    name: Repository Hooks (samples, shard ${{ matrix.shard }} of 5)
     runs-on: ubuntu-24.04
     # Hosted run 44930295246 (Nov 21 2026) took 22.6, 15.4, 15.8 and 16.2 minutes per shard. Its per-case seconds balance the shards at about 955 s of cases (18 minutes with setup).
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Record hook job start
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -249,7 +249,7 @@ jobs:
         run: .venv/bin/python -m scripts.quality.install_lint_tools --tool import-linter
 
       - name: Run this shard of the test-checks hook
-        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --shard '${{ matrix.shard }}/4'
+        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --shard '${{ matrix.shard }}/5'
 
       - name: Retain the shard manifest and hook evidence
         if: ${{ always() }}
@@ -319,7 +319,7 @@ jobs:
           merge-multiple: true
 
       - name: Combine the manifests and require every case in exactly one shard
-        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --combine --count 4
+        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --combine --count 5
 
       - name: Retain the combined evidence
         if: ${{ always() }}

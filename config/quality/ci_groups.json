@@ -418,7 +418,7 @@
     ]
   },
   "hook_shards": {
-    "samples": 4
+    "samples": 5
   },
   "hooks_run_by_groups": {
     "model-metadata": "lakehouse_gold"
@@ -579,7 +579,7 @@
       "cores": 1
     },
     "hook_samples": {
-      "job": "Repository Hooks (samples, shard 1 of 4)",
+      "job": "Repository Hooks (samples, shard 1 of 5)",
       "minutes": 30,
       "cores": 2
     },

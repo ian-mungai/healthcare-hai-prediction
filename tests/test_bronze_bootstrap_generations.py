@@ -795,6 +795,9 @@ def test_the_care_compare_generator_skips_the_unrecorded_manifest_report_and_wri
     monkeypatch.setattr(bronze, "S3Storage", lambda: lake)
     monkeypatch.setattr(catalog, "deployment", lambda: {"aws_profile": "none_build", "aws_region": "us-west-2", "data_bucket_name": BUCKET})
     monkeypatch.setattr(care_compare_tables, "departed_datasets", lambda *arguments: set())
+    # main() sets AWS_PROFILE and AWS_REGION with setdefault; setting them here lets monkeypatch restore both, so no later test sees this profile.
+    monkeypatch.setenv("AWS_PROFILE", "none_build")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
     _, unselected = bronze.discover(lake, BUCKET, tables, [table["table"] for table in tables["tables"]], bronze.RetiredObjects())
     check(
         [entry for entry in unselected if entry.get("unrecorded_manifest")]

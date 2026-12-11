@@ -1,5 +1,5 @@
 {
-  "note": "Saved cost in seconds of each case of a sharded suite, by suite name and case name, taken from the case timings of the last gate or hosted run (run_checks_e2e: the four hosted samples shards of run 44930295246, Nov 21 2026). scripts/quality/case_shards.py packs the cases of a suite into its shards by these costs, heaviest first, each case into the lightest shard. A case without a cost is packed with the median cost, and a suite without costs goes round robin in inventory order. A cost changes only the balance, never which cases run. The costs of run_checks_e2e are the seconds of the cases rows in the shard manifests (manifest.json) of hosted CI run 44930295246 of Nov 21 2026 (pull request 97, four shard jobs on separate hosted runners, 845 hosted measurements, 3,818 seconds in all); the other 21 cases (the shared folder and local file address cases of the privacy scan that combine/round2-20261121 added) have no hosted measurement yet and carry 4.014 s, the median of the 65 hosted costs of the cases of that shape, until a hosted run measures them; the 866 costs come to 3,902 seconds in all. The costs of the earlier runs (run 43730985805: 7,662 seconds; a Mac validation run: 4,361 seconds) no longer apply. The 25 cases that the commit-gap and importer checks of round 3 added carry the seconds of the cases rows in the shard manifests of hosted CI run 45547677850 of Nov 24 2026 (downloaded with gh run download, artifacts hook_samples_shard_1 to 4). The two importer plants that the dependency-bound file samples need (changed dependency-bound files are checked; dependency-bound importers are checked at any depth) and the importers-of-a-changed-module plant, whose samples changed, have no hosted measurement yet and carry the seconds of one local run (22.4, 21.6 and 42.5), until a hosted run measures them. The four shards come to 983.8 to 984.2 s.",
+  "note": "Saved cost in seconds of each case of a sharded suite, by suite name and case name, taken from the case timings of the last gate or hosted run (run_checks_e2e: the four hosted samples shards of run 44930295246, Nov 21 2026). scripts/quality/case_shards.py packs the cases of a suite into its shards by these costs, heaviest first, each case into the lightest shard. A case without a cost is packed with the median cost, and a suite without costs goes round robin in inventory order. A cost changes only the balance, never which cases run. The costs of run_checks_e2e are the seconds of the cases rows in the shard manifests (manifest.json) of hosted CI run 44930295246 of Nov 21 2026 (pull request 97, four shard jobs on separate hosted runners, 845 hosted measurements, 3,818 seconds in all); the other 21 cases (the shared folder and local file address cases of the privacy scan that combine/round2-20261121 added) have no hosted measurement yet and carry 4.014 s, the median of the 65 hosted costs of the cases of that shape, until a hosted run measures them; the 866 costs come to 3,902 seconds in all. The costs of the earlier runs (run 43730985805: 7,662 seconds; a Mac validation run: 4,361 seconds) no longer apply. The 25 cases that the commit-gap and importer checks of round 3 added carry the seconds of the cases rows in the shard manifests of hosted CI run 45547677850 of Nov 24 2026 (downloaded with gh run download, artifacts hook_samples_shard_1 to 4). The two importer plants that the dependency-bound file samples need (changed dependency-bound files are checked; dependency-bound importers are checked at any depth) and the importers-of-a-changed-module plant, whose samples changed, have no hosted measurement yet and carry the seconds of one local run (22.4, 21.6 and 42.5), until a hosted run measures them. The four shards come to 983.8 to 984.2 s. The 18 cases that the privacy scan inline comment handling added (integrate/round11 d261ed7) carry the seconds of the cases rows in the shard manifests of hosted CI run 48651851039 of Dec 10 2026 (gh run download, artifacts hook_samples_shard_1 to 4). With them the four shards came to 1,020 s, over the 1,000 s bound, so the samples hook runs as five shards (hook_shards in config/quality/ci_groups.json), which come to 816.0 to 816.4 s.",
   "suites": {
     "run_checks_e2e": {
       "clean file": 1.016,
@@ -904,7 +904,25 @@
       "planted regressions of changed dependency-bound files are checked: samples 1 to 2": 22.4,
       "planted regressions of dependency-bound importers are checked at any depth: samples 1 to 2": 21.6,
       "planted regressions of the launcher list is checked when its group is selected or a file is added or deleted: samples 1 to 7": 5.037,
-      "planted regressions of the launcher list is compared with the computed list: samples 1 to 1": 1.088
+      "planted regressions of the launcher list is compared with the computed list: samples 1 to 1": 1.088,
+      "bucket declared in .env with an inline comment": 5.005,
+      "bucket line inside a malformed quoted note does not block": 4.996,
+      "byte-order mark before a malformed identifying key keeps dotenv's key": 4.939,
+      "byte-order mark before export keeps dotenv's key": 7.977,
+      "dashed identifying key with an unclosed value blocks the scan": 5.072,
+      "exported multiline project name exempts nothing": 8.011,
+      "identifying .env line that cannot be parsed blocks the scan": 4.957,
+      "identifying line after an unclosed note is still scanned": 5.008,
+      "malformed multiline note with a bucket key in a comment does not block": 5.341,
+      "profile equal to an exported project name": 8.001,
+      "project name after a form feed in a .env comment exempts nothing": 5.034,
+      "project name inside a quoted multiline .env value exempts nothing": 5.296,
+      "quoted bucket declared in .env with an inline comment": 7.972,
+      "quoted bucket with a hash declared in .env is kept whole": 5.068,
+      "single-quoted identifying key with an unclosed value blocks the scan": 5.018,
+      "unclosed note that names a bucket does not block": 5.055,
+      "unparsed identifying line after blank lines names its own line": 7.954,
+      "unreadable .env key blocks the scan": 5.007
     }
   }
 }
