@@ -35,31 +35,31 @@
     {
       "job": "Repository Hooks (samples, shard 1 of 5)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 35,
       "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
       "job": "Repository Hooks (samples, shard 2 of 5)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 35,
       "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
       "job": "Repository Hooks (samples, shard 3 of 5)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 35,
       "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
       "job": "Repository Hooks (samples, shard 4 of 5)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 35,
       "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {
       "job": "Repository Hooks (samples, shard 5 of 5)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 35,
       "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
     },
     {

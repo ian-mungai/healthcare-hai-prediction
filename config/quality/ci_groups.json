@@ -580,7 +580,7 @@
     },
     "hook_samples": {
       "job": "Repository Hooks (samples, shard 1 of 5)",
-      "minutes": 30,
+      "minutes": 35,
       "cores": 2
     },
     "hook_samples_combine": {

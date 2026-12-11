@@ -207,8 +207,9 @@ jobs:
   hook_samples:
     name: Repository Hooks (samples, shard ${{ matrix.shard }} of 5)
     runs-on: ubuntu-24.04
-    # Hosted run 44930295246 (Nov 21 2026) took 22.6, 15.4, 15.8 and 16.2 minutes per shard. Its per-case seconds balance the shards at about 955 s of cases (18 minutes with setup).
-    timeout-minutes: 30
+    # Hosted run 44930295246 (Nov 21 2026) took 22.6, 15.4, 15.8 and 16.2 minutes per shard with four shards. With the privacy cases of run 48651851039 the saved
+    # case seconds balance five shards at about 816 s of cases (about 16 minutes with setup); 35 minutes is about 2.2 times that.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
