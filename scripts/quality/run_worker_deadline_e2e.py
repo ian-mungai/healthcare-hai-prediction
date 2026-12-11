@@ -1101,9 +1101,15 @@ def hook_document() -> dict[str, Any]:
     return document
 
 
+def sample_shards() -> list[str]:
+    """The samples shard items of the recorded config (hook_shards samples in config/quality/ci_groups.json), so every case covers every shard."""
+    count = int(json.loads((ROOT / "config/quality/ci_groups.json").read_text(encoding="utf-8"))["hook_shards"]["samples"])
+    return [f"hook_samples_{index}" for index in range(1, count + 1)]
+
+
 def run_hook_items(sandbox: Sandbox, fail_shard: bool) -> tuple[dict[str, Any], dict[str, tuple[float, float]]]:
     """The hook items of part all (the shards, the lock group, the combining step) with the real config; each stand-in item runs 1 s."""
-    queue_settings(sandbox, seconds={f"hook_samples_{index}": 1.0 for index in range(1, 5)}, exit={"hook_samples_2": 3} if fail_shard else {})
+    queue_settings(sandbox, seconds=dict.fromkeys(sample_shards(), 1.0), exit={"hook_samples_2": 3} if fail_shard else {})
     run = sandbox.run(groups="repository_hooks", CI_PART="all", CI_WORKER_LIMIT_SECONDS="60")
     return run, queue_spans(sandbox)
 
@@ -1111,12 +1117,12 @@ def run_hook_items(sandbox: Sandbox, fail_shard: bool) -> tuple[dict[str, Any], 
 def hook_combine_waits_for_its_shards(base: Path) -> dict[str, Any]:
     def body(sandbox: Sandbox) -> dict[str, bool | str | float]:
         run, spans = run_hook_items(sandbox, fail_shard=False)
-        shards = [f"hook_samples_{index}" for index in range(1, 5)]
+        shards = sample_shards()
         return {
             "exit_zero": run["exit"] == 0,
             "every_shard_and_the_combining_step_ran": all(name in spans for name in (*shards, "hook_samples_combine", "hook_lock")),
             "combine_started_after_every_shard_ended": "hook_samples_combine" in spans
-            and all(spans["hook_samples_combine"][0] >= spans[name][1] for name in shards),
+            and all(name in spans and spans["hook_samples_combine"][0] >= spans[name][1] for name in shards),
         }
 
     return case("hook_samples_combine_runs_after_its_shards", base, body, config=hook_document())
@@ -1130,7 +1136,9 @@ def hook_combine_skipped_after_a_failed_shard(base: Path) -> dict[str, Any]:
             "failed_shard_named": "Local CI failed in: hook_samples_2" in run["text"],
             "combine_did_not_run": "hook_samples_combine" not in spans,
             "combine_reported_as_not_started": "not started: hook_samples_combine" in run["text"],
-            "other_items_still_ran": all(name in spans for name in ("hook_samples_1", "hook_samples_3", "hook_samples_4", "hook_lock", "hook_code")),
+            "other_items_still_ran": all(
+                name in spans for name in (*(shard for shard in sample_shards() if shard != "hook_samples_2"), "hook_lock", "hook_code")
+            ),
         }
 
     return case("hook_samples_combine_does_not_run_after_a_failed_shard", base, body, config=hook_document())
@@ -1349,6 +1357,16 @@ PLANTS: dict[str, tuple[tuple[tuple[str, str], ...], dict[str, str]]] = {
     "combine_without_its_shards": (
         (("'%s' \"${hook_shard_items[*]}\"", "'%s' \"\""),),
         {"hook_samples_combine_runs_after_its_shards": "combine_started_after_every_shard_ended"},
+    ),
+    # The last shard is left out of the plan: the combining case must see that one shard did not run.
+    "last_shard_left_out": (
+        (
+            (
+                "for ((hook_index = 1; hook_index <= hook_sample_shards; hook_index++)); do",
+                "for ((hook_index = 1; hook_index < hook_sample_shards; hook_index++)); do",
+            ),
+        ),
+        {"hook_samples_combine_runs_after_its_shards": "every_shard_and_the_combining_step_ran"},
     ),
     # The queue goes on after a stop that is not confirmed (the review reproduction): the waiting worker starts beside the surviving member.
     "admission_after_an_unconfirmed_stop": (
