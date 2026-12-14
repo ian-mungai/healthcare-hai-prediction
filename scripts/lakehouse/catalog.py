@@ -38,6 +38,7 @@ import sys
 import time
 import urllib.parse
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -113,8 +114,16 @@ def system_environment() -> dict[str, str]:
     return {name: os.environ[name] for name in ("PATH", "HOME")}
 
 
-def request(method: str, path: str, token: str | None = None, body: dict[str, Any] | None = None, form: dict[str, str] | None = None) -> tuple[int, Any]:
-    """Call the local Polaris API and return the status code and decoded JSON body."""
+def request(
+    method: str,
+    path: str,
+    token: str | None = None,
+    body: dict[str, Any] | None = None,
+    form: dict[str, str] | None = None,
+    *,
+    decode: Callable[[str], Any] = json.loads,
+) -> tuple[int, Any]:
+    """Call the local Polaris API and return the status code and the JSON body, decoded by ``decode`` (a caller may name a stricter decoder)."""
     headers = {"Accept": "application/json", "Polaris-Realm": "POLARIS"}
     data = None
     if token:
@@ -134,7 +143,7 @@ def request(method: str, path: str, token: str | None = None, body: dict[str, An
         connection.close()
     if response.status >= 400:
         return response.status, None
-    return response.status, json.loads(text) if text else None
+    return response.status, decode(text) if text else None
 
 
 def token(secret: dict[str, str]) -> str:

@@ -38,9 +38,9 @@ alone.
 when ``--run-id`` is absent). ``--start-from`` names the first stage to run (one of ``orchestration.training_contract.PIPELINE_STAGES``, ``ingestion`` by
 default), and ``--run-kind`` and ``--capture-root`` reach its ingestion stage, checked as for ``ingestion_dag`` (the capture root of a test names an
 ``ingestion_<hex>`` folder). It takes no producer run: its stages derive their run IDs from its own. The wait ends at ``--wait-seconds``, at most four hours,
-and the run goes on in Airflow after it. A hand start first unpauses every DAG of the pipeline (``orchestration.training_contract.PIPELINE_ACTIVE_DAGS``, the
-children before the first DAG), because a fresh deployment creates every DAG paused. It names a DAG that cannot be activated and creates no run. The first DAG
-itself refuses a run while one of those DAGs is paused.
+and the run goes on in Airflow after it. A hand start first activates every DAG of the pipeline (``orchestration.training_contract.PIPELINE_ACTIVE_DAGS``, the
+children before the first DAG), because a fresh deployment creates every DAG paused: it unpauses each DAG that reads paused, once, and reads its pause state
+again. It names a DAG that cannot be activated and creates no run. The first DAG itself refuses a run while one of those DAGs is paused.
 
 ``drift_live_check_dag`` starts the on-demand live drift check of the Production baseline of ``--model`` and ``--hai-type``. Its form is the run ID (a new
 ``drift_<model>_<hex>`` when absent), the mode ``real``, the model and the type, and no other option. The run runs the code staged for its own run
@@ -66,8 +66,24 @@ form's parameters and no run ID. Both are checked as the launch preflight checks
 hand-started retry starts no pipeline run. No other workflow takes these options.
 
 A trigger creates the run before it polls, so a trigger that fails after the create can leave a queued or running run behind. ``--status`` reads the state of
-one run (``absent`` when Airflow holds none) and its task states, and changes nothing. ``--settle`` pauses the DAG, so the scheduler starts nothing more of
-it, marks a run that has not ended failed and reads it again until it is terminal; an absent or ended run is left as it is. Both end at ``--wait-seconds``.
+one run (``absent`` when Airflow holds none), its task states and its note, and changes nothing. ``--settle`` pauses the DAG, so the scheduler starts nothing
+more of it, marks a run that has not ended failed and reads it again until it is terminal; an absent or ended run is left as it is. Both end at
+``--wait-seconds``.
+
+``--marker`` stores a note on the new run, which a run read (``--status``) returns, so that a reader can tell the run from one that another actor created
+with the same run ID (that request meets HTTP 409). ``--require-active`` makes a start refuse a DAG that reads paused, and never unpauses one. ``--active``
+reads whether the DAG (every DAG of the pipeline for the first DAG) reads active and changes nothing. ``--runs`` reads the same and lists every run of the
+DAG with its state, note and submitted conf, and the audit log rows that can record a change of its pause state (``pause_events``: the rows of the closed
+list ``PAUSE_EVENTS`` whatever DAG or DAG regex they name), and changes nothing. A listing or filter that cannot be read whole, a run of another DAG and a
+row of an event its filter does not name are left out and named in ``unread`` (the closed list ``unread_reasons``); every row read is still printed.
+``--runs`` prints ``audit_id``: with ``--since`` and ``--after-id`` (always together) the runs changed in the window from ``--since`` and the audit log
+rows whose row ID is above ``--after-id``, whatever their time; with neither, every run and the audit log rows after the ID of the audit log's newest row,
+which it reads first of all (the ID it prints). The audit log's row ID is its own order: a time never places an audit row. A filter's newest page that does
+not reach ``--after-id`` is not read whole. ``--runs`` also prints ``clock``: each reply the command received, with its Date header's text (null when it held
+none or more than one) and this machine's wall clock when it came, so that a reader can measure whether the server's clock and this machine's agree (this
+command trusts neither).
+``--activate`` is the operator's activation alone: it unpauses each of those DAGs that reads paused, once, creates no run and exits 1 when its final read
+of any of them reads paused.
 
 ``--clear-failed`` runs the failed tasks of one failed run again, in the same run. A launch that the preflight refuses (a launch hold, a code archive that is
 not staged yet) writes no claim, so the run and job launch when the cause is gone; a launch that was claimed and ended is terminal and needs a new run
@@ -93,6 +109,9 @@ import json
 import re
 import sys
 import time
+from collections import Counter
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +147,7 @@ from orchestration.training_contract import (
 )
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts.infrastructure import secret_store
-from scripts.orchestration.airflow_api import TERMINAL_RUN_STATES, AirflowApi, AirflowApiError
+from scripts.orchestration.airflow_api import TERMINAL_RUN_STATES, AirflowApi, AirflowApiError, PartialListing
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLATFORM_FILE = REPO_ROOT / "config/orchestration/platform.json"
@@ -204,6 +223,8 @@ MODES = ("real",)
 # The form defaults of ingestion_dag, which stand for an option that is left out when the pair is checked.
 PUBLISHER_DEFAULTS = {"run_kind": "bootstrap", "capture_root": "raw/"}
 RUN_ID = re.compile(RUN_ID_PATTERN)
+MARKER = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
+SINCE_FORM = "%Y-%m-%dT%H:%M:%SZ"  # the window start of --runs, a UTC time to the second
 # The Airflow run ID of a run is its run ID (the research DAG's run that a training run triggers is research_<model>_<hex>, which is a run ID of the form too).
 AIRFLOW_RUN_ID = RUN_ID
 MAX_WAIT_SECONDS = 4 * 3600
@@ -514,24 +535,242 @@ def require_accepted_options(dag: str, given: set[str]) -> None:
         )
 
 
+def since_form(value: str) -> bool:
+    try:
+        return datetime.strptime(value, SINCE_FORM).strftime(SINCE_FORM) == value
+    except ValueError:
+        return False
+
+
+def not_activated(dag_id: str, cause: str) -> TriggerError:
+    return TriggerError(f"refused: {dag_id} cannot be activated ({cause}), so no run was created")
+
+
+BINDINGS: dict[str, tuple[tuple[str, str, str], ...]] = {  # each reply's members that must echo its request: (member, the request value, how)
+    "DAG record": (("dag_id", "dag", "equals"),),
+    "DAG run row": (("dag_id", "dag", "equals"),),
+    "audit row": (("event", "filter", "holds"),),  # the audit log's event filter matches a part of an event name
+}
+RELATIONS: dict[str, Callable[[Any, str], bool]] = {
+    "equals": lambda got, want: got == want,
+    "holds": lambda got, want: isinstance(got, str) and want in got,
+}
+
+
+def unbound(kind: str, reply: dict[str, Any], asked: dict[str, str]) -> list[str]:
+    """The members of one reply of ``kind`` that do not meet the request it answers (``BINDINGS``), by name: never a value."""
+    return [f"the {kind}'s {member} does not meet the {want}" for member, want, how in BINDINGS[kind] if not RELATIONS[how](reply.get(member), asked[want])]
+
+
+def reads_paused(api: AirflowApi, dag_id: str) -> bool:
+    """The DAG's pause state as Airflow reads it now, from a record bound to the DAG asked for (a record of another DAG is refused)."""
+    record: Any = api.dag(dag_id)
+    if record is not None and not isinstance(record, dict):
+        raise not_activated(dag_id, "Airflow answered the read of it with no DAG record")
+    if record is not None and unbound("DAG record", record, {"dag": dag_id}):
+        raise not_activated(dag_id, "Airflow answered the read of it with the record of another DAG")
+    paused = None if record is None else record.get("is_paused")
+    if not isinstance(paused, bool):
+        raise not_activated(dag_id, "Airflow reads no pause state of it")
+    return paused
+
+
 def activate(api: AirflowApi, dags: tuple[str, ...]) -> None:
-    """Unpause each DAG in turn. A DAG that Airflow cannot activate (not parsed, refused) is named and nothing is created after it."""
+    """Activate each DAG in turn. Only a DAG that reads paused is unpaused, with one request, and the pause state read afterwards decides what that request
+    did, whatever it answered. A DAG that cannot be read or still reads paused is named and nothing is created after it."""
     for dag_id in dags:
         try:
-            api.unpause(dag_id)
+            if not reads_paused(api, dag_id):
+                continue
+            cause = "it still reads paused"
+            try:
+                api.unpause(dag_id)
+            except AirflowApiError as error:
+                cause = safe_cause(error)
+            if reads_paused(api, dag_id):
+                raise not_activated(dag_id, cause)
         except AirflowApiError as error:
-            raise TriggerError(f"refused: {dag_id} cannot be activated ({safe_cause(error)}), so no run was created") from None
+            raise not_activated(dag_id, safe_cause(error)) from None
 
 
-def trigger(dag: str, conf: dict[str, Any], deadline: float, wait_seconds: float, api: AirflowApi) -> dict[str, object]:
-    """Unpause the workflow, start the run, wait until it ends or the deadline passes, and return its end state and task states. The retry DAG's form has no
-    run ID parameter, so its run ID names the Airflow run and is left out of the conf it gets."""
+def activation_command(dag: str) -> str:
+    return f".venv/bin/python -m scripts.orchestration.trigger_dag --dag {dag} --activate --wait-seconds 60"
+
+
+def require_active(api: AirflowApi, dag: str, dags: tuple[str, ...]) -> None:
+    """Refuse, and change no pause state, when a DAG reads paused or cannot be read."""
+    for dag_id in dags:
+        try:
+            paused = reads_paused(api, dag_id)
+        except AirflowApiError as error:
+            raise not_activated(dag_id, safe_cause(error)) from None
+        if paused:
+            raise TriggerError(
+                f"refused: {dag_id} reads paused and --require-active never unpauses it, so no run was created; activate it first: {activation_command(dag)}"
+            )
+
+
+PAUSE_EVENTS = ("patch_dag", "patch_dags", "bulk_dags", "cli_dag_pause", "cli_dag_unpause")  # Airflow 3.4.0: the routes and CLI commands that set is_paused
+
+
+RUNS_UNREAD = "the DAG run listing was not read whole"
+RUNS_OTHER_DAG = "the DAG run listing answered a run of another DAG"
+PAUSE_UNREAD = "the pause state of the DAG was not read"
+
+
+def filter_unread(name: str) -> str:
+    return f"the audit log filter {name} was not read whole"
+
+
+def filter_other_event(name: str) -> str:
+    return f"the audit log filter {name} answered a row of an event it does not name"
+
+
+def filter_row_twice(name: str) -> str:
+    return f"the audit log filter {name} answered one row ID twice"
+
+
+FILTERS_APART = "the audit log filters answered one row ID as different rows"
+
+
+def unread_reasons() -> tuple[str, ...]:
+    """Every reason ``--runs`` can name in ``unread``: its reader takes these and no other."""
+    return (
+        RUNS_UNREAD,
+        RUNS_OTHER_DAG,
+        PAUSE_UNREAD,
+        *(filter_unread(name) for name in PAUSE_EVENTS),
+        *(filter_other_event(name) for name in PAUSE_EVENTS),
+        *(filter_row_twice(name) for name in PAUSE_EVENTS),
+        FILTERS_APART,
+    )
+
+
+def answered_rows(read: Any, unread: list[str], why: str) -> list[Any]:
+    """The rows of one listing's one page: all of them, or those of a page that could not be shown complete, with ``why`` added to ``unread``."""
+    try:
+        found: list[Any] = read()
+    except PartialListing as error:
+        unread.append(why)
+        return error.rows
+    return found
+
+
+def row_identity(row: object) -> str:
+    """One answered row as its canonical JSON text: the same members with the same JSON types (``1`` is not ``true`` or ``1.0``, which Python's ``==`` and
+    ``in`` read as equal), whatever the order of its keys."""
+    return json.dumps(row, sort_keys=True, separators=(",", ":"))
+
+
+def pause_events(api: AirflowApi, unread: list[str], after_id: int) -> list[object]:
+    """The audit log rows whose event is one of the closed list ``PAUSE_EVENTS`` (the API's ``patch_dag``, ``patch_dags`` and ``bulk_dags``, the CLI's
+    ``dags pause`` and ``dags unpause``), whatever DAG, DAG regex or none each names (the reader judges which can change its DAG), oldest first, that were
+    written after the row ``after_id``: those whose row ID is above it, whatever their time (the ID is the log's own order, so a clock that stepped back
+    leaves no row out). The audit log's event filter matches a part of a name, and each filter reads its newest page (``AirflowApi.events``). Each filter's
+    answer is checked for row identity on its raw rows first, before any row is left out: one row ID in two rows names the filter in ``unread``. Each row is
+    then bound to its filter (``unbound``): a row whose event the filter does not name is left out and the filter named in ``unread``, as is a filter
+    whose page is not read whole or does not reach ``after_id`` (its rows read are kept). A row at or below ``after_id`` is the page's proof of reach and
+    is left out. A row bound to its filter whose event is a text outside the closed list is no pause row and is left out. A row that an earlier filter
+    answered alike is printed once; a row that one filter answers more than once is printed each time, so its reader refuses the repeat. One row ID that
+    two filters answer as different rows (compared on the raw rows of all filters, before any is left out, as canonical JSON with the JSON types:
+    ``try_number`` 1 and true are different rows; identical copies from overlapping filters agree) names ``FILTERS_APART`` in ``unread``. No other row is
+    dropped: a row that is not an object, lacks a field or repeats another row's ID is printed as answered, so its reader counts it as one unread row."""
+    found: list[object] = []
+    raw: dict[int, str] = {}
+    for name in PAUSE_EVENTS:
+        answered = answered_rows(lambda name=name: api.events(name, after_id=after_id), unread, filter_unread(name))
+        ids = [item["event_log_id"] for item in answered if isinstance(item, dict) and type(item.get("event_log_id")) is int]
+        if len(set(ids)) < len(ids):
+            unread.append(filter_row_twice(name))
+        identities = [row_identity(item) for item in answered]
+        for item, identity in zip(answered, identities, strict=True):
+            if isinstance(item, dict) and type(item.get("event_log_id")) is int and raw.setdefault(item["event_log_id"], identity) != identity:
+                unread.append(FILTERS_APART)
+        earlier = {row_identity(item) for item in found}
+        copies = Counter(identities)
+        for item, identity in zip(answered, identities, strict=True):
+            event = item.get("event") if isinstance(item, dict) else None
+            if isinstance(event, str) and unbound("audit row", item, {"filter": name}):
+                unread.append(filter_other_event(name))
+                continue
+            if isinstance(item, dict) and type(item.get("event_log_id")) is int and item["event_log_id"] <= after_id:
+                continue
+            if isinstance(event, str) and event not in PAUSE_EVENTS:
+                continue
+            if copies[identity] > 1 or identity not in earlier:
+                found.append(item)
+    fields = {"id": "event_log_id", "when": "when", "event": "event", "dag_id": "dag_id", "extra": "extra"}
+    rows = [listed_row(item, fields) if isinstance(item, dict) else item for item in found]
+    return sorted(rows, key=lambda row: (0, row["id"]) if isinstance(row, dict) and type(row.get("id")) is int else (1, 0))
+
+
+def pause_state(api: AirflowApi, dags: tuple[str, ...], unread: list[str]) -> bool | None:
+    """Whether every DAG reads active, or None with ``PAUSE_UNREAD`` in ``unread`` when a pause state cannot be read (a record of another DAG, no pause state,
+    a failed read): the runs and the audit log are still read, so what they show is kept."""
+    try:
+        return not any(reads_paused(api, dag_id) for dag_id in dags)
+    except (TriggerError, AirflowApiError):
+        unread.append(PAUSE_UNREAD)
+        return None
+
+
+def listed_row(item: dict[str, Any], fields: dict[str, str]) -> dict[str, object]:
+    """One row of the listing as the API answered it, each named field present only when the answer holds it: a row that lacks one is printed without
+    it, so its reader refuses that row alone and still reads every other row."""
+    return {name: item[key] for name, key in fields.items() if key in item}
+
+
+def activity(action: str, dag: str, api: AirflowApi, since: str | None = None, after_id: int | None = None) -> dict[str, object]:
+    """``active`` reads whether every DAG a start of ``dag`` needs reads active. ``activate`` first unpauses each one that reads paused. ``runs`` also lists
+    the runs of ``dag`` with their states, notes and submitted confs, and the audit log rows that can record a change of its pause state. With ``since``
+    (always given with ``after_id``), only the runs changed in the window from it are read: the runs are read whole without it. The audit log is read by
+    its own row IDs and never by time: ``audit_id`` prints the ID after which its rows are read, ``after_id``, or with none the ID of the audit log's newest
+    row, read first of every request (``AirflowApi.newest_event_id``; 0 for an empty log), so every row written after this read has a greater ID.
+    ``window_start`` prints the window of the runs: ``since``, the server's own time of its first reply (``AirflowApi.window_start``), or null when that
+    reply gave no usable time. ``clock`` prints every reply's Date header and this machine's wall clock (``AirflowApi.clock_readings``)."""
+    dags = ACTIVATION.get(dag, (dag,))
+    try:
+        if action == "activate":
+            activate(api, dags)
+        if action != "runs":
+            return {"dag": dag, "active": not any(reads_paused(api, dag_id) for dag_id in dags)}
+        unread: list[str] = []
+        audit_id = after_id if after_id is not None else api.newest_event_id()  # the first read: every row written after it has a greater ID
+        found: dict[str, object] = {"dag": dag, "active": pause_state(api, dags, unread), "audit_id": audit_id}
+        window = since if since is not None else api.window_start()  # read before any listing request: the first reply came before every row it can name
+        found["window_start"] = window
+        rows = answered_rows((lambda: api.runs(dag)) if since is None else (lambda: api.runs(dag, since=since)), unread, RUNS_UNREAD)
+        if any(isinstance(item, dict) and unbound("DAG run row", item, {"dag": dag}) for item in rows):
+            unread.append(RUNS_OTHER_DAG)
+        found["runs"] = [  # a row that is not an object is printed as answered: its reader counts it as one unread row
+            listed_row(item, {"run_id": "dag_run_id", "state": "state", "note": "note", "conf": "conf"}) if isinstance(item, dict) else item
+            for item in rows
+            if not isinstance(item, dict) or not unbound("DAG run row", item, {"dag": dag})
+        ]
+        found["pause_events"] = pause_events(api, unread, audit_id)
+        found["clock"] = api.clock_readings()  # after every reply of the command: each reply's Date header and this machine's wall clock when it came
+        if unread:
+            found["unread"] = list(dict.fromkeys(unread))
+        return found
+    except AirflowApiError as error:
+        raise TriggerError(f"{dag}: {action}: {safe_cause(error)}") from None
+
+
+def trigger(
+    dag: str, conf: dict[str, Any], deadline: float, wait_seconds: float, api: AirflowApi, note: str | None = None, *, must_be_active: bool = False
+) -> dict[str, object]:
+    """Activate the workflow (or, with ``must_be_active``, require it active and leave every pause state alone), start the run with its note, wait until it
+    ends or the deadline passes, and return its end state and task states. The retry DAG's form has no run ID parameter, so its run ID names the Airflow run
+    and is left out of the conf it gets."""
     started = time.monotonic()
     run_id = conf["run_id"]
     form = {name: value for name, value in conf.items() if name != "run_id"} if dag == RETRY_DAG else conf
     try:
-        activate(api, ACTIVATION.get(dag, (dag,)))
-        api.trigger(dag, run_id, form)
+        if must_be_active:
+            require_active(api, dag, ACTIVATION.get(dag, (dag,)))
+        else:
+            activate(api, ACTIVATION.get(dag, (dag,)))
+        api.trigger(dag, run_id, form, **({} if note is None else {"note": note}))
         run = wait_for_end(api, dag, run_id, deadline, wait_seconds)
         tasks = api.task_states(dag, run_id)
     except AirflowApiError as error:
@@ -542,14 +781,14 @@ def trigger(dag: str, conf: dict[str, Any], deadline: float, wait_seconds: float
 
 
 def run_state(api: AirflowApi, dag: str, run_id: str) -> dict[str, object]:
-    """The run's state and task states, or the state ``absent`` when Airflow answers that it holds no such run."""
+    """The run's state, task states and note, or the state ``absent`` when Airflow answers that it holds no such run."""
     try:
         record = api.run(dag, run_id)
     except AirflowApiError as error:
         if "status 404" in str(error):
-            return {"dag": dag, "run_id": run_id, "state": "absent", "tasks": {}}
+            return {"dag": dag, "run_id": run_id, "state": "absent", "tasks": {}, "note": None}
         raise
-    return {"dag": dag, "run_id": run_id, "state": record["state"], "tasks": api.task_states(dag, run_id)}
+    return {"dag": dag, "run_id": run_id, "state": record["state"], "tasks": api.task_states(dag, run_id), "note": record.get("note")}
 
 
 def settle(api: AirflowApi, dag: str, run_id: str, deadline: float, wait_seconds: float) -> dict[str, object]:
@@ -642,17 +881,41 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_argument("--promotion-mode", choices=("promote", "rollback"))
     cli.add_argument("--deploy-mode", help="serving_deploy_dag only, required: canary or stable")
     cli.add_argument("--research-run", help="serving_deploy_dag canary only, required: the research run (a run ID) whose record names the challenger")
+    cli.add_argument("--marker", help="a trigger only: a note stored on the new run, which a run read returns (letters, digits and _ : . -, at most 200)")
+    cli.add_argument("--require-active", action="store_true", help="a trigger only: refuse when a DAG that the start needs reads paused, and never unpause one")
     cli.add_argument("--wait-seconds", type=float, required=True, help=f"the deadline of the whole wait, at most {MAX_WAIT_SECONDS} s")
     action = cli.add_mutually_exclusive_group()
     action.add_argument("--status", action="store_true", help="read the state of the run --run-id and change nothing")
     action.add_argument("--settle", action="store_true", help="pause the DAG and mark the run --run-id failed unless it is absent or has ended")
     action.add_argument("--clear-failed", action="store_true", help="run the failed tasks of the failed run --run-id again in the same run")
+    action.add_argument(
+        "--active", action="store_true", help="read whether the DAG (every DAG of the pipeline for the first DAG) reads active and change nothing"
+    )
+    action.add_argument("--activate", action="store_true", help="unpause each DAG a start of --dag needs that reads paused, and create no run")
+    action.add_argument(
+        "--runs", action="store_true", help="read the pause state, every run of --dag with its state, note and conf, and its pause events; change nothing"
+    )
+    cli.add_argument("--since", help="--runs only, with --after-id: read only the runs changed from this UTC time, YYYY-MM-DDTHH:MM:SSZ")
+    cli.add_argument("--after-id", type=int, help="--runs only, with --since: read only the audit log rows whose row ID is above this one, whatever their time")
     args = cli.parse_args(argv)
     given = {name for name in OPTION_NAMES if getattr(args, name) is not None}
     for name, value in OPTION_DEFAULTS.items():
         if getattr(args, name) is None:
             setattr(args, name, value)
     inspecting = "status" if args.status else "settle" if args.settle else "clear" if args.clear_failed else None
+    checking = "active" if args.active else "activate" if args.activate else "runs" if args.runs else None
+    if checking and (given or args.mode is not None or args.marker is not None or args.require_active):
+        cli.error(f"--{checking} takes only --dag and --wait-seconds" + (" (and --since with --after-id)" if checking == "runs" else ""))
+    if (args.since is not None or args.after_id is not None) and not args.runs:
+        cli.error("--since and --after-id are taken only with --runs")
+    if (args.since is None) != (args.after_id is None):
+        cli.error("--since and --after-id are taken together: the window of the runs and the audit log's last row ID of the same plan")
+    if args.since is not None and not since_form(args.since):
+        cli.error("--since is a UTC time of the form YYYY-MM-DDTHH:MM:SSZ")
+    if args.after_id is not None and args.after_id < 0:
+        cli.error("--after-id is a row ID of 0 or more")
+    if inspecting and (args.marker is not None or args.require_active):
+        cli.error(f"--{inspecting} takes no --marker and no --require-active")
     if inspecting and (
         args.run_id is None
         or args.mode is not None
@@ -667,12 +930,20 @@ def main(argv: list[str] | None = None) -> int:
             f"--{inspecting} needs --run-id and takes no --mode, no --run-kind, no --capture-root, no --drift-attempt, no --start-from, no --original-run "
             "and no --day"
         )
-    if not inspecting and args.mode is None:
+    if not inspecting and not checking and args.mode is None:
         cli.error("a trigger needs --mode")
     try:
         if not 0 < args.wait_seconds <= MAX_WAIT_SECONDS:
             raise TriggerError(f"refused: --wait-seconds must be above 0 and at most {MAX_WAIT_SECONDS}")
         deadline = time.monotonic() + args.wait_seconds
+        if args.marker is not None and not MARKER.fullmatch(args.marker):
+            raise TriggerError("refused: --marker is letters, digits and _ : . - only, 1 to 200 characters")
+        if checking:
+            found = activity(checking, args.dag, AirflowApi(api_port(), read_token_secret(deadline), deadline=deadline), args.since, args.after_id)
+            if checking == "activate" and found["active"] is not True:
+                raise TriggerError(f"refused: {args.dag} reads paused after the activation, so it is not active")
+            sys.stdout.write(json.dumps(found) + "\n")
+            return 0
         if args.drift_attempt is not None and args.dag != DRIFT_DAG:
             raise TriggerError(f"refused: {args.dag} takes no drift attempt, only {DRIFT_DAG} does")
         if not inspecting and args.dag == DRIFT_DAG and args.drift_attempt in (None, 1):
@@ -695,7 +966,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.dag == DRIFT_DAG:
             conf = drift_attempt_conf(args)
             require_accepted_options(args.dag, given)
-            result = trigger(args.dag, conf, deadline, args.wait_seconds, AirflowApi(api_port(), read_token_secret(deadline), deadline=deadline))
+            api = AirflowApi(api_port(), read_token_secret(deadline), deadline=deadline)
+            result = trigger(args.dag, conf, deadline, args.wait_seconds, api, args.marker, must_be_active=args.require_active)
             sys.stdout.write(json.dumps(result) + "\n")
             return 0 if result["state"] == "success" else 1
         if args.dag != "training_dag" and args.features_run is not None:
@@ -735,7 +1007,15 @@ def main(argv: list[str] | None = None) -> int:
         conf |= extra
         require_accepted_options(args.dag, given)
         token_secret = read_token_secret(deadline)
-        result = trigger(args.dag, conf, deadline, args.wait_seconds, AirflowApi(api_port(), token_secret, deadline=deadline))
+        result = trigger(
+            args.dag,
+            conf,
+            deadline,
+            args.wait_seconds,
+            AirflowApi(api_port(), token_secret, deadline=deadline),
+            args.marker,
+            must_be_active=args.require_active,
+        )
     except (TriggerError, secret_store.SecretStoreError) as error:
         sys.stderr.write(f"trigger_dag: {error}\n")
         return 1

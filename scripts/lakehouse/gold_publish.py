@@ -31,7 +31,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from scripts.lakehouse import glue_mirror
 from scripts.lakehouse.gold_publish_record import (
@@ -57,6 +57,7 @@ BACKUP_NAME = re.compile(rf"catalog_backup_{RUN_ID_PATTERN}\.json")
 COMMITTED_NAME = re.compile(rf"catalog_committed_{RUN_ID_PATTERN}\.json")
 SCHEMA = 1
 COMMITTED_SCHEMA = 2
+SNAPSHOT_IDS = range(1, 2**63)  # Iceberg's snapshot ID: a positive signed 64-bit long (the table spec's long)
 # The fingerprint formula of ``fingerprint_sql``, the scan that binds a fingerprint to its snapshot ID and the schema check of that snapshot. The candidates and
 # reconcile records name it, and a record of another version is not reused: version 2 scanned the branch by name, so its fingerprint may belong to another
 # snapshot than its ID, and version 3 matched columns by name, so its snapshot may hold a renamed, replaced or missing field.
@@ -764,6 +765,27 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
     return {"step": "reconcile", "tables": len(tables), "record_sha256": sha}
 
 
+class SnapshotRow(NamedTuple):
+    """One snapshot of a table in the catalog backup, written as a JSON array of these three fields in this order."""
+
+    snapshot_id: int
+    parent_id: int | None
+    operation: str
+
+    @classmethod
+    def of(cls, value: Any) -> SnapshotRow:
+        """The row that a backup document holds, or ``ValueError`` unless it is exactly three fields of these types in this order (a boolean is no
+        integer), each ID in ``SNAPSHOT_IDS``."""
+        if type(value) is not list or len(value) != len(cls._fields):
+            raise ValueError("a snapshot row is not a list of three fields")
+        snapshot, parent, operation = value
+        if type(snapshot) is not int or (parent is not None and type(parent) is not int) or type(operation) is not str:
+            raise ValueError("a snapshot row is not a snapshot ID, a parent ID or none and an operation")
+        if snapshot not in SNAPSHOT_IDS or (parent is not None and parent not in SNAPSHOT_IDS):
+            raise ValueError("a snapshot row's snapshot ID or parent ID is outside Iceberg's positive signed 64-bit range")
+        return cls(snapshot, parent, operation)
+
+
 def catalog_state(ctx: Context) -> dict[str, Any]:
     """The catalog pointers of the namespace's gold tables: metadata file, refs and snapshot lineage. No row values."""
     state: dict[str, Any] = {}
@@ -776,7 +798,7 @@ def catalog_state(ctx: Context) -> dict[str, Any]:
         state[name] = {
             "metadata_file": str(log[0][0]) if log else None,
             "refs": dict(sorted(table_refs(ctx, name).items())),
-            "snapshots": sorted([int(row[0]), None if row[1] is None else int(row[1]), str(row[2])] for row in snapshots),
+            "snapshots": sorted(SnapshotRow(int(row[0]), None if row[1] is None else int(row[1]), str(row[2])) for row in snapshots),
         }
     return state
 

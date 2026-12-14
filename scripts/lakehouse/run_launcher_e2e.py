@@ -8636,7 +8636,13 @@ def catalog_client(env: Env) -> dict[str, bool]:
     reader_seen: list[int] = []
 
     def fake_request(
-        method: str, path: str, token: str | None = None, body: dict[str, Any] | None = None, form: dict[str, str] | None = None
+        method: str,
+        path: str,
+        token: str | None = None,
+        body: dict[str, Any] | None = None,
+        form: dict[str, str] | None = None,
+        *,
+        decode: Callable[[str], Any] = json.loads,
     ) -> tuple[int, Any]:
         if path.endswith("/oauth/tokens"):
             return (401, None) if (form or {}).get("client_id", "").startswith("stale-") else (200, {"access_token": "t"})

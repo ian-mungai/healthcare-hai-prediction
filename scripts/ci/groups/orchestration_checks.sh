@@ -15,6 +15,7 @@ orchestration_checks() {
   timed "orchestration_checks: layer driver E2E" "$python_bin" -m scripts.lakehouse.run_layer_run_e2e
   timed "orchestration_checks: code archive E2E" "$python_bin" -m scripts.lakehouse.run_code_archive_e2e
   timed "orchestration_checks: bronze driver E2E" "$python_bin" -m scripts.lakehouse.run_bronze_run_e2e
+  timed "orchestration_checks: publish fault test E2E" "$python_bin" -m scripts.orchestration.run_publish_fault_e2e --out "$quality_output/publish_fault"
   timed "orchestration_checks: publish contracts" "$python_bin" -m scripts.orchestration.run_publish_contracts
   timed "orchestration_checks: light pipeline" "$python_bin" -m scripts.orchestration.run_pipeline_light
   # The offline checks skip the built Airflow image, which a CI runner does not have.

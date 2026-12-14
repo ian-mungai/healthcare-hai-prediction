@@ -18,6 +18,7 @@ host = [
   # Held on Linux at the versions the host had before the Airflow 3.4.0 constraints: the resolver otherwise gives the host the newer versions that the image pins.
   "distlib==0.4.3; sys_platform == 'linux'",
   "duckdb==1.5.6",
+  "fastavro==1.13.1",
   # Held on Linux at filelock 4.3.3, a release that fixes the filelock advisories (fixed in 4.3.0): the resolver otherwise keeps filelock 3.32.6 and the older virtualenv that needs it.
   "filelock==4.3.3; sys_platform == 'linux'",
   "jinja2==3.1.6",

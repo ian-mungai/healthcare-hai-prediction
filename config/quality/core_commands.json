@@ -51,6 +51,7 @@
     "\"$python_bin\" -m scripts.orchestration.run_ecs_launch_e2e",
     "\"$python_bin\" -m scripts.orchestration.run_ecs_lineage_e2e",
     "\"$python_bin\" -m scripts.orchestration.run_job_catalog_e2e",
+    "\"$python_bin\" -m scripts.orchestration.run_publish_fault_e2e --out \"$quality_output/publish_fault\"",
     "\"$python_bin\" -m scripts.orchestration.run_lineage_e2e",
     "\"$python_bin\" -m scripts.orchestration.run_pipeline_light",
     "\"$python_bin\" -m scripts.orchestration.run_publish_contracts",
