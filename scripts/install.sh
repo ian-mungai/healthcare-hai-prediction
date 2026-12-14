@@ -2,6 +2,7 @@
 # Install this checkout: the environment, the pinned tools, the hash-locked host dependencies, the hooks, the push gate and a first .env file.
 #
 #   bash scripts/install.sh
+#   bash scripts/install.sh --native-only  # Standalone tools and the TFLint AWS plugin only.
 #
 # Safe to run again: an installed checkout changes nothing and the script succeeds. Each step stops the script and names itself when it fails. It never
 # overwrites an existing .env. It checks its prerequisites first and names every one that is missing. HAI_DOCKER_APP names another Docker Desktop folder (the
@@ -56,6 +57,19 @@ if [[ "$tool_state" != "ok" ]]; then
   unusable python3.12
 elif [[ "$tool_output" != "Python 3.12."* ]]; then
   missing+=("python3.12 (found ${tool_output:-no version})")
+fi
+
+if (( $# )); then
+  if [[ $# != 1 || "$1" != --native-only ]]; then
+    printf 'Usage: bash scripts/install.sh [--native-only]\n' >&2
+    exit 2
+  fi
+  if (( ${#missing[@]} )); then
+    printf 'install: missing prerequisite: %s\n' "${missing[0]}" >&2
+    exit 1
+  fi
+  python3.12 scripts/quality/install_tools.py
+  exec .tools/bin/tflint --init --config .tflint.hcl
 fi
 
 probe git --version

@@ -323,3 +323,32 @@ def test_the_install_script_reached_through_a_symbolic_link_installs_its_own_che
     check(result.returncode == 0, f"a linked install must succeed: {result.returncode} {result.stdout + result.stderr}")
     check((checkout.root / ".venv" / "bin" / "python").exists() and (checkout.root / ".env").exists(), "the target checkout must be the one installed")
     check(not (tools / ".venv").exists() and not (tools / ".env").exists() and not (tmp_path / ".venv").exists(), "nothing may be installed beside the link")
+
+
+def test_standalone_install_stops_at_each_failure_and_never_runs_full_setup(tmp_path: Path) -> None:
+    checkout = Checkout(tmp_path)
+    checkout.remove_tool("aws")
+    checkout.tool("python3.12", '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo "Python 3.12.7"; exit 0; fi\n' + PYTHON_STAND_IN)
+    env = {"PATH": f"{checkout.bin}:/usr/bin:/bin", "STAND_IN_LOG": str(checkout.log), "FAIL_ON": ""}
+
+    def native() -> CompletedProcess[str]:
+        return run_command("/bin/bash", ["scripts/install.sh", "--native-only"], cwd=checkout.root, env=env, timeout=60)
+
+    tool = checkout.root / ".tools" / "bin" / "tflint"
+    tool.parent.mkdir(parents=True)
+    tool.write_text(PYTHON_STAND_IN)
+    tool.chmod(0o755)
+    expected = ["scripts/quality/install_tools.py", "--init --config .tflint.hcl"]
+    for failure in ("install_tools.py", "--init", "", ""):
+        checkout.log.write_text("")
+        env["FAIL_ON"] = failure
+        result = native()
+        check((result.returncode == 0) == (not failure), f"unexpected native install status for {failure}: {result.stderr}")
+        check(checkout.calls() == (expected[:1] if failure == "install_tools.py" else expected), f"wrong native commands: {checkout.calls()}")
+    checkout.log.write_text("")
+    extra = run_command("/bin/bash", ["scripts/install.sh", "--native-only", "extra"], cwd=checkout.root, env=env, timeout=60)
+    unknown = run_command("/bin/bash", ["scripts/install.sh", "--native"], cwd=checkout.root, env=env, timeout=60)
+    check(extra.returncode == unknown.returncode == 2 and not checkout.calls(), "unexpected arguments started the installer")
+    checkout.remove_tool("python3.12")
+    check(native().returncode != 0 and not checkout.calls(), "missing interpreter started a step")
+    check(not (checkout.root / ".env").exists() and not (checkout.root / ".venv").exists(), "native install changed the Python environment")

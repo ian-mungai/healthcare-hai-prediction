@@ -6,6 +6,14 @@ Predicts hospital healthcare-associated infection rates from public CMS, Census,
 
 ## Install
 
+On an Intel Mac, use the repository for source review and standalone checks only. The Python lock excludes Intel macOS. With Python 3.12 on your path, run this command from the repository root to install the pinned native tools in `.tools/bin` and initialize the AWS ruleset for TFLint.
+
+```sh
+bash scripts/install.sh --native-only
+```
+
+Use Apple silicon for Python suites, container runs and image builds.
+
 Prerequisites: macOS on Apple silicon, Python 3.12, Git 2.54 or later, Terraform 1.16.1 or a later 1.16 release, AWS CLI v2, the AWS Session Manager plugin (it opens the web interfaces), Node.js 22 or later and Docker Desktop.
 
 1. Create the environment and install the pinned tools, the hash-locked host dependencies, the hooks and the push gate. The script also copies `.env.example` to `.env`. It checks the prerequisites first and names any that is missing. A rerun on an installed checkout changes nothing and never overwrites `.env`. The `check-tools` hook runs before every commit and push. It compares the copy of its lock group that the installer of SQLFluff, DVC, import-linter or check-jsonschema saved in `.tools/<tool>` (DVC saves two) with the export of that group of `uv.lock` now. It does not inspect the installed packages. It fails when a saved copy differs, is missing or cannot be read, when the lock cannot be read or when an export does not finish within its own timeout (120 s). Its message names the command to rerun, for example `.venv/bin/python -m scripts.quality.install_dvc`. It also asks the yamllint that the lint command runs for its version, always, even when `.tools/bin/yamllint` exists. Both commands pick it with one function (`yamllint_environment` in `scripts/quality/lint_sources.py`): the `.tools/yamllint` python when that path exists (executable or not), else the `.venv` python. The check fails when that yamllint is not the pinned one. For `.venv` the fix is `bash scripts/install.sh`. No installer creates `.tools/yamllint` (the host lock installs yamllint in `.venv`), so a `.tools/yamllint` that fails is a leftover: the fix is to remove `.tools/yamllint` and rerun `bash scripts/install.sh`. When the stop of the probe process is not confirmed (for example `/bin/ps` is blocked), the check names that problem and the process still ends with status 70. To install everything:
