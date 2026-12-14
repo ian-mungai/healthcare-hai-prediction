@@ -1,0 +1,14 @@
+{
+  "airflow_launch_task": "launch",
+  "athena_reader": "catalog",
+  "ecs_host": "host",
+  "host_catalog_setup_task": "launch",
+  "job_openmetadata_task": "catalog",
+  "job_publisher_task": "ingest",
+  "job_write_bronze_task": "catalog",
+  "job_write_features_task": "catalog",
+  "job_write_gold_task": "catalog",
+  "job_write_silver_task": "catalog",
+  "openmetadata_host_task": "catalog",
+  "snapshots": "host"
+}

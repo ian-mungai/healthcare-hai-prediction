@@ -1461,3 +1461,30 @@ run "no_other_delivery_role_can_put_a_parameter_or_a_code_file" {
     error_message = "Only the code staging role and its own boundary may put the code run parameter or a code file."
   }
 }
+
+# The provider that the delivery roles trust is the GitHub provider of this account, never one in another account.
+run "a_github_provider_of_another_account_is_refused" {
+  command = plan
+
+  variables {
+    github_oidc_enabled = true
+    # A fake account ID of another owner (twelve 2s), built at run time like the fake IDs of scripts/quality/run_checks_e2e.py; the privacy scan exempts only the synthetic 111111111111.
+    github_oidc_provider_arn = "arn:aws:iam::${join("", [for digit in range(12) : "2"])}:oidc-provider/token.actions.githubusercontent.com"
+  }
+
+  expect_failures = [var.github_oidc_provider_arn]
+}
+
+run "the_github_provider_of_this_account_is_trusted" {
+  command = plan
+
+  variables {
+    github_oidc_enabled      = true
+    github_oidc_provider_arn = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+  }
+
+  assert {
+    condition     = length(aws_iam_openid_connect_provider.github) == 0 && strcontains(aws_iam_role.github["image_push"].assume_role_policy, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")
+    error_message = "An existing provider of this account is trusted and no second provider is created."
+  }
+}

@@ -60,6 +60,7 @@ resource "aws_iam_role" "restore_after_teardown" {
   for_each = local.restore_after_teardown_roles
 
   name                 = format(local.platform_name, "${each.key}_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "${each.key}_task"), local.project_boundary_arn.role)
   description          = each.value.description
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

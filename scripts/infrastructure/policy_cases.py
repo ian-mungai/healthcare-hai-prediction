@@ -8,8 +8,10 @@ cases name actions that the project profile must never hold, each with the most 
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as_list, build_request
@@ -524,7 +526,7 @@ def research_read_cases() -> Iterator[Case]:
 
 TRAIN_TASK = "job_train_task"
 LAUNCH_TASK = "airflow_launch_task"
-UNBOUNDED_ROLES = (TRAIN_TASK, LAUNCH_TASK)
+RESEARCH_ROLES = (TRAIN_TASK, LAUNCH_TASK)
 RESEARCH_RUN = "research_ea260ed0"
 RESEARCH_KEYS = tuple(f"research/{RESEARCH_RUN}/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice"))
 RESEARCH_OTHER_KEYS = ("researched/x.json", "research", "other/research/x.json", "promote/x.json", "lakehouse/gold/x.parquet", "unlisted/x.json")
@@ -1850,10 +1852,27 @@ FORBIDDEN = {
 }
 
 
-ROLE_BOUNDARY = f"arn:aws:iam::{A}:policy/{P}_role_boundary"
+ROLE_BOUNDARY = f"arn:aws:iam::{A}:policy/{P}_{E}_role_boundary"
 
 
 BOUNDARY = "role_boundary"
+# The other family boundaries of infra/iam/project_boundaries.tf, keyed like the role boundary. The role family is the default of every role.
+HOST_BOUNDARY = "host_boundary"
+LAUNCH_BOUNDARY = "launch_boundary"
+CATALOG_BOUNDARY = "catalog_boundary"
+INGEST_BOUNDARY = "ingest_boundary"
+FAMILY_BOUNDARIES = {"role": BOUNDARY, "host": HOST_BOUNDARY, "launch": LAUNCH_BOUNDARY, "catalog": CATALOG_BOUNDARY, "ingest": INGEST_BOUNDARY}
+ROLE_FAMILIES_FILE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "iam_role_families.json"
+
+
+def role_families() -> dict[str, str]:
+    """The family of each role that has one besides the role family. The plan test project_role_boundaries holds the file to the output project_role_family."""
+    families = json.loads(ROLE_FAMILIES_FILE.read_text(encoding="utf-8"))
+    if not isinstance(families, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in families.items()):
+        raise RuntimeError(f"{ROLE_FAMILIES_FILE.name} must map each role key to its family")
+    return families
+
+
 # The roles the IAM stack creates, by the name part between the project and the environment. Each holds the documents keyed
 # ``role/<name>/<policy>``, or ``owner_<name>`` for the snapshot and task execution roles, and runs under the boundary.
 # The control-plane task role has no policy.
@@ -1871,6 +1890,12 @@ ROLES = (
     "job_write_e2e_task",
 )
 WIDE_ROLE = "wide_role"
+# One wide role per other family boundary: each holds the wide policy under the boundary of its family, so only that boundary decides.
+WIDE_HOST = "wide_host"
+WIDE_LAUNCH = "wide_launch"
+WIDE_CATALOG = "wide_catalog"
+WIDE_INGEST = "wide_ingest"
+WIDE_FAMILY_ROLES = {"host": WIDE_HOST, "launch": WIDE_LAUNCH, "catalog": WIDE_CATALOG, "ingest": WIDE_INGEST}
 SESSION_USER_ID = "AROAEXAMPLEEXAMPLE:task"
 # A role whose own policy grants far more than any project role: only the boundary stands between it and the account.
 WIDE_ROLE_POLICY = {
@@ -1890,8 +1915,26 @@ WIDE_ROLE_POLICY = {
                 "s3:GetObject",
                 "s3:GetObjectVersion",
                 "s3:PutObject",
+                "ssm:GetParameter",
                 "ssm:GetParameters",
+                "ssm:PutParameter",
+                "ssm:DeleteParameter",
                 "ssm:UpdateInstanceInformation",
+                "sns:Publish",
+                "ecr:GetAuthorizationToken",
+                "ecs:RunTask",
+                "ecs:StopTask",
+                "ecs:ListTasks",
+                "ecs:ListServices",
+                "ecs:ListContainerInstances",
+                "ecs:DescribeContainerInstances",
+                "ecs:DescribeServices",
+                "ecs:DescribeTasks",
+                "glue:CreateTable",
+                "glue:DeleteTable",
+                "glue:GetTable",
+                "athena:StartQueryExecution",
+                "secretsmanager:GetSecretValue",
                 "ec2:AssociateAddress",
                 "ec2:AttachVolume",
                 "ec2:CreateSnapshot",
@@ -1945,21 +1988,29 @@ def boundary_scope_cases(case: Callable[..., Case]) -> Iterator[Case]:
         yield case(f"wide role {action} on a source object", action, source, False)
         yield case(f"wide role {action} on a lakehouse object", action, f"{BUCKET}/lakehouse/silver/x", True)
     yield case("wide role reads a source object version", "s3:GetObjectVersion", source, True)
+
+
+def host_boundary_scope_cases() -> Iterator[Case]:
+    """The host boundary allows the host's own volume, address, interface and snapshots and nothing else; the wide host role sends each request."""
+
+    def case(label: str, action: str, resource: str, allowed: bool, sid: str | None = None, extra: dict[str, str] | None = None) -> Case:
+        return Case(f"bounded host: {label}", request(action, resource, extra=extra), allowed, sid, WIDE_HOST)
+
     data = {"aws:ResourceTag/Project": P, "aws:ResourceTag/Name": DATA_VOLUME_NAME}
     scheduled = {**data, "aws:ResourceTag/aws:dlm:lifecycle-schedule-name": "daily"}
-    yield case("wide role deletes a scheduled data snapshot", "ec2:DeleteSnapshot", SNAPSHOT, True, extra=scheduled)
+    yield case("wide host role deletes a scheduled data snapshot", "ec2:DeleteSnapshot", SNAPSHOT, True, extra=scheduled)
     for label, context in (
         ("a manual project snapshot", {"aws:ResourceTag/Project": P, "aws:ResourceTag/Name": f"{P}_manual_backup_{E}"}),
         ("an unscheduled data snapshot", data),
         ("a weekly data snapshot", {**data, "aws:ResourceTag/aws:dlm:lifecycle-schedule-name": "weekly"}),
         ("a daily snapshot named for another volume", {**scheduled, "aws:ResourceTag/Name": f"{P}_other_volume_{E}"}),
     ):
-        yield case(f"wide role deletes {label}", "ec2:DeleteSnapshot", SNAPSHOT, False, extra=context)
+        yield case(f"wide host role deletes {label}", "ec2:DeleteSnapshot", SNAPSHOT, False, extra=context)
     other_volume = {**data, "aws:ResourceTag/Name": f"{P}_other_volume_{E}"}
-    yield case("wide role snapshots the data volume", "ec2:CreateSnapshot", VOLUME, True, extra=data)
-    yield case("wide role snapshots a project volume with another Name", "ec2:CreateSnapshot", VOLUME, False, extra=other_volume)
-    yield case("wide role attaches the data volume", "ec2:AttachVolume", VOLUME, True, extra=data)
-    yield case("wide role attaches a project volume with another Name", "ec2:AttachVolume", VOLUME, False, extra=other_volume)
+    yield case("wide host role snapshots the data volume", "ec2:CreateSnapshot", VOLUME, True, extra=data)
+    yield case("wide host role snapshots a project volume with another Name", "ec2:CreateSnapshot", VOLUME, False, extra=other_volume)
+    yield case("wide host role attaches the data volume", "ec2:AttachVolume", VOLUME, True, extra=data)
+    yield case("wide host role attaches a project volume with another Name", "ec2:AttachVolume", VOLUME, False, extra=other_volume)
     other_host = {**HOST_TAGS, "aws:ResourceTag/Name": f"{P}_other_{E}"}
     for action, kind, resource in (
         ("ec2:AttachVolume", "instance", INSTANCE),
@@ -1967,12 +2018,116 @@ def boundary_scope_cases(case: Callable[..., Case]) -> Iterator[Case]:
         ("ec2:AssociateAddress", "address", ADDRESS),
         ("ec2:AssociateAddress", "network interface", arn("ec2", "network-interface/eni-0123456789abcdef0")),
     ):
-        yield case(f"wide role {action} on the host {kind}", action, resource, True, extra=HOST_TAGS)
-        yield case(f"wide role {action} on a project {kind} with another Name", action, resource, False, extra=other_host)
+        yield case(f"wide host role {action} on the host {kind}", action, resource, True, extra=HOST_TAGS)
+        yield case(f"wide host role {action} on a project {kind} with another Name", action, resource, False, extra=other_host)
     register = "ssm:UpdateInstanceInformation"
     host = {"ssm:resourceTag/Project": P, "ssm:resourceTag/Name": f"{P}_host_{E}"}
-    yield case("wide role registers the host with Session Manager", register, INSTANCE, True, extra=host)
-    yield case("wide role registers a project instance with another Name", register, INSTANCE, False, extra={**host, "ssm:resourceTag/Name": f"{P}_other_{E}"})
+    yield case("wide host role registers the host with Session Manager", register, INSTANCE, True, extra=host)
+    yield case(
+        "wide host role registers a project instance with another Name", register, INSTANCE, False, extra={**host, "ssm:resourceTag/Name": f"{P}_other_{E}"}
+    )
+
+    yield case("wide host role reads a lakehouse object", "s3:GetObject", f"{BUCKET}/lakehouse/silver/x", False)
+    yield case("wide host role changes IAM", "iam:CreateRole", f"arn:aws:iam::{A}:role/{P}_x", False, "DenyIamOrganizationsAccountAndBudgets")
+    yield case(
+        "wide host role assumes a role outside the project", "sts:AssumeRole", f"arn:aws:iam::{A}:role/administrator", False, "DenyAssumeRoleOutsideProject"
+    )
+
+
+def family_boundary_scope_cases() -> Iterator[Case]:
+    """What each family boundary allows beyond the role boundary and what it still refuses. The wide role of the family sends each request, so only the
+    boundary decides it. The role family is the wide role of ``bounded_role_cases``."""
+
+    def role_case(label: str, action: str, resource: str, allowed: bool, extra: dict[str, str] | None = None) -> Case:
+        return Case(f"bounded role family: {label}", request(action, resource, extra=extra), allowed, None, WIDE_ROLE)
+
+    once = {"s3:if-none-match": "*"}
+    for prefix in ("dvc", "mlflow"):
+        for action in ("s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"):
+            yield role_case(f"{action} on {prefix}/", action, f"{BUCKET}/{prefix}/files/x", True)
+        yield role_case(f"s3:DeleteObject on {prefix}/", "s3:DeleteObject", f"{BUCKET}/{prefix}/files/x", False)
+    for prefix in ("promote", "research", "drift_demo", "pg_backups", "prometheus/blocks"):
+        yield role_case(f"a create-once object under {prefix}/", "s3:PutObject", f"{BUCKET}/{prefix}/x.json", True, once)
+        yield role_case(f"an overwrite under {prefix}/", "s3:PutObject", f"{BUCKET}/{prefix}/x.json", False)
+        yield role_case(f"a read under {prefix}/", "s3:GetObject", f"{BUCKET}/{prefix}/x.json", True)
+        yield role_case(f"a delete under {prefix}/", "s3:DeleteObject", f"{BUCKET}/{prefix}/x.json", False)
+    yield role_case("a write of the deployment records", "s3:PutObject", f"{BUCKET}/serving/deployments/m1.json", True)
+    yield role_case("a delete of the deployment records", "s3:DeleteObject", f"{BUCKET}/serving/deployments/m1.json", False)
+    yield role_case("a write under metadata/dbt/", "s3:PutObject", f"{BUCKET}/metadata/dbt/gold/run1/manifest.json", False)
+    yield role_case("a read under metadata/dbt/", "s3:GetObject", f"{BUCKET}/metadata/dbt/gold/run1/manifest.json", True)
+    yield role_case("a write under raw/", "s3:PutObject", f"{BUCKET}/raw/x.csv", False, once)
+    yield role_case("a read of a project parameter", "ssm:GetParameter", arn("ssm", f"parameter/{P}/redis_password"), True)
+    yield role_case("a write of a project parameter", "ssm:PutParameter", arn("ssm", f"parameter/{P}/redis_password"), False)
+    yield role_case("a read of a parameter outside the project", "ssm:GetParameter", arn("ssm", "parameter/other_project/token"), False)
+    yield role_case("a publish to the alerts topic", "sns:Publish", TOPIC, True)
+    yield role_case("a publish to another topic", "sns:Publish", arn("sns", "other_topic"), False)
+    state = {"ecs:cluster": CLUSTER}
+    elsewhere = {"ecs:cluster": arn("ecs", "cluster/other")}
+    for action, resource, context in (
+        ("ecs:ListTasks", "*", state),
+        ("ecs:ListServices", "*", state),
+        ("ecs:ListContainerInstances", CLUSTER, None),
+        ("ecs:DescribeContainerInstances", arn("ecs", f"container-instance/{P}_cluster_{E}/0123456789abcdef"), state),
+        ("ecs:DescribeServices", arn("ecs", f"service/{P}_cluster_{E}/x"), state),
+        ("ecs:DescribeTasks", TASK, state),
+    ):
+        yield role_case(f"the host state read {action}", action, resource, True, context)
+    yield role_case("a container instance list of another cluster", "ecs:ListContainerInstances", arn("ecs", "cluster/other"), False)
+    yield role_case("a task list of another cluster", "ecs:ListTasks", "*", False, elsewhere)
+    yield role_case("a service list of another cluster", "ecs:ListServices", "*", False, elsewhere)
+    yield role_case("a task read of another cluster", "ecs:DescribeTasks", arn("ecs", "task/other/0123456789abcdef"), False, elsewhere)
+    yield role_case("a task stop", "ecs:StopTask", TASK, False, state)
+    yield role_case("a Glue table change", "glue:CreateTable", arn("glue", "table/silver/x"), False)
+    yield role_case("an Athena query", "athena:StartQueryExecution", arn("athena", "workgroup/hai_mirror"), False)
+    yield role_case("a read of an API key", "secretsmanager:GetSecretValue", arn("secretsmanager", "secret:census_api_key-AbCdEf"), False)
+    yield role_case("a task run", "ecs:RunTask", arn("ecs", f"task-definition/{P}_x:1"), False)
+
+    def family_case(family: str, label: str, action: str, resource: str, allowed: bool, extra: dict[str, str] | None = None) -> Case:
+        return Case(f"bounded {family} family: {label}", request(action, resource, extra=extra), allowed, None, WIDE_FAMILY_ROLES[family])
+
+    cluster = {"ecs:cluster": CLUSTER}
+    task_definition = arn("ecs", f"task-definition/{P}_{E}_train:3")
+    yield family_case("launch", "runs a project task on the project cluster", "ecs:RunTask", task_definition, True, cluster)
+    yield family_case("launch", "runs a project task on another cluster", "ecs:RunTask", task_definition, False, {"ecs:cluster": arn("ecs", "cluster/other")})
+    yield family_case("launch", "runs a task definition of another project", "ecs:RunTask", arn("ecs", "task-definition/other_x:1"), False, cluster)
+    yield family_case("launch", "stops a task of the project cluster", "ecs:StopTask", TASK, True)
+    yield family_case("launch", "stops a task of another cluster", "ecs:StopTask", arn("ecs", "task/other/0123456789abcdef"), False)
+    passed = {"iam:PassedToService": "ecs-tasks.amazonaws.com"}
+    project_role = f"arn:aws:iam::{A}:role/{P}_job_train_task_{E}"
+    yield family_case("launch", "passes a project role to ECS tasks", "iam:PassRole", project_role, True, passed)
+    yield family_case("launch", "passes a project role to Lambda", "iam:PassRole", project_role, False, {"iam:PassedToService": "lambda.amazonaws.com"})
+    yield family_case("launch", "passes a role outside the project", "iam:PassRole", f"arn:aws:iam::{A}:role/administrator", False, passed)
+    yield family_case("launch", "creates a role", "iam:CreateRole", project_role, False)
+    yield family_case("launch", "writes a launch parameter", "ssm:PutParameter", arn("ssm", f"parameter/{P}/host_launch_hold"), True)
+    yield family_case("launch", "deletes a catalog setup record", "s3:DeleteObject", f"{BUCKET}/lakehouse/catalog_setup/x.json", True)
+    yield family_case("launch", "deletes a lakehouse table object", "s3:DeleteObject", f"{BUCKET}/lakehouse/silver/x", False)
+    yield family_case("launch", "reads a Glue table", "glue:GetTable", arn("glue", "table/silver/x"), False)
+    glue = {"database": "silver", "table": "silver/x"}
+    yield family_case("catalog", "creates a table in a mirror database", "glue:CreateTable", arn("glue", f"table/{glue['table']}"), True)
+    yield family_case("catalog", "creates a table in another database", "glue:CreateTable", arn("glue", "table/other/x"), False)
+    yield family_case("catalog", "deletes a mirror table", "glue:DeleteTable", arn("glue", f"table/{glue['table']}"), False)
+    yield family_case("catalog", "starts a query in the mirror workgroup", "athena:StartQueryExecution", arn("athena", "workgroup/hai_mirror"), True)
+    yield family_case("catalog", "starts a query in another workgroup", "athena:StartQueryExecution", arn("athena", "workgroup/primary"), False)
+    yield family_case("catalog", "copies a dbt file of a layer", "s3:PutObject", f"{BUCKET}/metadata/dbt/silver/run1/manifest.json", True)
+    yield family_case("catalog", "copies the fixed dbt manifest", "s3:PutObject", f"{BUCKET}/metadata/dbt/manifest.json", True)
+    yield family_case("catalog", "copies a dbt file of no layer", "s3:PutObject", f"{BUCKET}/metadata/dbt/other/manifest.json", False)
+    bot_token = arn("ssm", f"parameter/{PARAMETER_FOLDER}/openmetadata_bot_lineage")
+    yield family_case("catalog", "writes a bot token", "ssm:PutParameter", bot_token, True)
+    yield family_case("catalog", "writes a parameter that only looks like a bot token", "ssm:PutParameter", f"{bot_token}_copy", False)
+    yield family_case("catalog", "publishes a notice to the alerts topic", "sns:Publish", TOPIC, True)
+    yield family_case("catalog", "publishes to another topic", "sns:Publish", arn("sns", "other_topic"), False)
+    yield family_case("catalog", "writes another parameter", "ssm:PutParameter", arn("ssm", f"parameter/{P}/redis_password"), False)
+    yield family_case("catalog", "runs a task", "ecs:RunTask", task_definition, False, cluster)
+    yield family_case("ingest", "creates a raw object once", "s3:PutObject", f"{BUCKET}/raw/x.csv", True, once)
+    yield family_case("ingest", "overwrites a raw object", "s3:PutObject", f"{BUCKET}/raw/x.csv", False)
+    yield family_case("ingest", "deletes a raw object", "s3:DeleteObject", f"{BUCKET}/raw/x.csv", False)
+    yield family_case(
+        "ingest", "reads a key of the shared secrets", "secretsmanager:GetSecretValue", arn("secretsmanager", "secret:census_api_key-AbCdEf"), True
+    )
+    yield family_case("ingest", "reads another secret", "secretsmanager:GetSecretValue", arn("secretsmanager", "secret:other_key-AbCdEf"), False)
+    yield family_case("ingest", "reads the Jev key", "secretsmanager:GetSecretValue", arn("secretsmanager", "secret:jev_api_key-AbCdEf"), False)
+    yield family_case("ingest", "writes a lakehouse object", "s3:PutObject", f"{BUCKET}/lakehouse/silver/x", False)
+    yield family_case("ingest", "reads a project parameter", "ssm:GetParameter", arn("ssm", f"parameter/{P}/redis_password"), False)
 
 
 # The three GitHub delivery roles (infra/iam/github_oidc.tf) hold the delivery boundary, a second managed policy beside the role boundary:
@@ -2735,6 +2890,8 @@ def all_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     current = list(current_cases(operations))
     yield from current
     yield from bounded_role_cases()
+    yield from host_boundary_scope_cases()
+    yield from family_boundary_scope_cases()
     yield from delivery_cases()
     yield from code_staging_cases()
     yield from serving_execution_cases()
@@ -2779,17 +2936,46 @@ def approved_actions(operations: dict[str, list[Request]]) -> dict[str, set[str]
 Mutation = Callable[[dict[str, dict[str, Any]]], None]
 
 
+class TargetNotFound(LookupError):
+    """A planted defect or a case names a statement that the policy does not hold."""
+
+
+def policy_document(documents: dict[str, dict[str, Any]], key: str, name: str) -> dict[str, Any]:
+    """The rendered policy under ``key``; a policy that is absent raises ``TargetNotFound``, as a statement that is absent does."""
+    found = documents.get(key)
+    if found is None:
+        raise TargetNotFound(f"target not found: {name} is not among the policies")
+    return found
+
+
 def statements(documents: dict[str, dict[str, Any]], service: str) -> list[dict[str, Any]]:
-    return list(documents[f"healthcare_hai_prediction_{service}_policy"]["Statement"])
+    return list(policy_document(documents, f"healthcare_hai_prediction_{service}_policy", f"the {service} policy")["Statement"])
+
+
+def statement_named(policy: dict[str, Any], name: str, sid: str) -> dict[str, Any]:
+    """The statement of a rendered policy with this Sid; a policy without it raises ``TargetNotFound``."""
+    found = next((statement for statement in policy["Statement"] if statement["Sid"] == sid), None)
+    if found is None:
+        raise TargetNotFound(f"target not found: {name} holds no statement {sid}")
+    return found
 
 
 def by_sid(documents: dict[str, dict[str, Any]], service: str, sid: str) -> dict[str, Any]:
-    return next(statement for statement in documents[f"healthcare_hai_prediction_{service}_policy"]["Statement"] if statement["Sid"] == sid)
+    name = f"the {service} policy"
+    return statement_named(policy_document(documents, f"healthcare_hai_prediction_{service}_policy", name), name, sid)
+
+
+def remove_statements(policy: dict[str, Any], name: str, *sids: str) -> None:
+    """Remove the statements with these Sids from a rendered policy; a Sid that the policy does not hold raises ``TargetNotFound``."""
+    missing = [sid for sid in sids if all(statement["Sid"] != sid for statement in policy["Statement"])]
+    if missing:
+        raise TargetNotFound(f"target not found: {name} holds no statement {', '.join(missing)}")
+    policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] not in sids]
 
 
 def drop(documents: dict[str, dict[str, Any]], service: str, *sids: str) -> None:
-    key = f"healthcare_hai_prediction_{service}_policy"
-    documents[key]["Statement"] = [statement for statement in documents[key]["Statement"] if statement["Sid"] not in sids]
+    name = f"the {service} policy"
+    remove_statements(policy_document(documents, f"healthcare_hai_prediction_{service}_policy", name), name, *sids)
 
 
 def add_action(documents: dict[str, dict[str, Any]], service: str, sid: str, *actions: str) -> None:
@@ -2797,11 +2983,11 @@ def add_action(documents: dict[str, dict[str, Any]], service: str, sid: str, *ac
 
 
 def owner_statement(documents: dict[str, dict[str, Any]], name: str, sid: str) -> dict[str, Any]:
-    return next(statement for statement in documents[f"owner_{name}"]["Statement"] if statement["Sid"] == sid)
+    return statement_named(policy_document(documents, f"owner_{name}", f"the owner {name} policy"), f"the owner {name} policy", sid)
 
 
 def drop_owner(documents: dict[str, dict[str, Any]], name: str, *sids: str) -> None:
-    documents[f"owner_{name}"]["Statement"] = [statement for statement in documents[f"owner_{name}"]["Statement"] if statement["Sid"] not in sids]
+    remove_statements(policy_document(documents, f"owner_{name}", f"the owner {name} policy"), f"the owner {name} policy", *sids)
 
 
 def principals(documents: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -2811,16 +2997,16 @@ def principals(documents: dict[str, dict[str, Any]]) -> dict[str, list[dict[str,
     roles = {name: [document for key, document in documents.items() if key.startswith(f"role/{name}/")] for name in ROLES}
     # A delivery role holds its inline policy and every policy attached to it. None is attached today; ``check_delivery_roles`` fails when one is.
     delivery = {f"delivery_{name}": [document for key, document in documents.items() if key.startswith(f"delivery/{name}/")] for name in DELIVERY_ROLES}
-    unbounded = {name: [document for key, document in documents.items() if key.startswith(f"role/{name}/")] for name in UNBOUNDED_ROLES}
+    research = {name: [document for key, document in documents.items() if key.startswith(f"role/{name}/")] for name in RESEARCH_ROLES}
     return {
         **roles,
-        **unbounded,
+        **research,
         "user": user,
         "snapshots": [documents["owner_snapshots"]],
         "execution": [documents["owner_task_execution"]],
         "task_execution": [documents["owner_task_execution"]],
         SERVING_EXECUTION: [documents["owner_serving_execution"]],
-        WIDE_ROLE: [WIDE_ROLE_POLICY],
+        **{name: [WIDE_ROLE_POLICY] for name in (WIDE_ROLE, *WIDE_FAMILY_ROLES.values())},
         **delivery,
         DELIVERY_WIDE: [DELIVERY_WIDE_POLICY],
         DEPLOY_WIDE: [DELIVERY_WIDE_POLICY],
@@ -2832,9 +3018,14 @@ DELIVERY_BOUNDARIES = {"deploy": DEPLOY_BOUNDARY, "code_staging": CODE_STAGING_B
 
 
 def boundaries(documents: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """The permissions boundary of each bounded principal: every role, never the project user. The delivery roles hold the delivery boundary."""
+    """The permissions boundary of each bounded principal: every role, never the project user. A role holds the boundary of its family in
+    ``project_role_family`` and the role boundary when it has none. The delivery roles hold the delivery boundaries."""
+    families = role_families()
+    own = {name: [documents[FAMILY_BOUNDARIES[families.get(name, "role")]]] for name in ("snapshots", "execution", *ROLES, *RESEARCH_ROLES)}
     return {
-        **{name: [documents[BOUNDARY]] for name in ("snapshots", "execution", *ROLES, WIDE_ROLE)},
+        **own,
+        WIDE_ROLE: [documents[BOUNDARY]],
+        **{wide: [documents[FAMILY_BOUNDARIES[family]]] for family, wide in WIDE_FAMILY_ROLES.items()},
         **{f"delivery_{name}": [documents[DELIVERY_BOUNDARIES.get(name, DELIVERY_BOUNDARY)]] for name in DELIVERY_ROLES},
         DELIVERY_WIDE: [documents[DELIVERY_BOUNDARY]],
         DEPLOY_WIDE: [documents[DEPLOY_BOUNDARY]],
@@ -3048,7 +3239,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "s3", "InspectApprovedAcquisitionBucket")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-logs"]
 
     def logging_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3", "SetAccessLoggingOnApprovedBucket")
+        statement = by_sid(documents, "s3", "ManageApprovedBucketSecurity")
+        statement["Action"] = [action for action in as_list(statement["Action"]) if action != "s3:PutBucketLogging"]
 
     def logging_bucket_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "s3", "ManageLogBucketSecurity")
@@ -3507,8 +3699,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         }
     )
 
-    def boundary_statement(documents: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
-        return next(statement for statement in documents[BOUNDARY]["Statement"] if statement["Sid"] == sid)
+    def boundary_statement(documents: dict[str, dict[str, Any]], sid: str, boundary: str = BOUNDARY) -> dict[str, Any]:
+        return statement_named(documents[boundary], f"the boundary {boundary}", sid)
 
     def boundary_shared_prefix(documents: dict[str, dict[str, Any]]) -> None:
         boundary_statement(documents, "DenyAssumeRoleOutsideProject")["NotResource"] = f"arn:aws:iam::{A}:role/healthcare_*"
@@ -3517,25 +3709,56 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         documents[BOUNDARY]["Statement"].append({"Sid": "ReadEverything", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"})
 
     def boundary_without_host_action(documents: dict[str, dict[str, Any]]) -> None:
-        statement = boundary_statement(documents, "JoinProjectCluster")
+        statement = boundary_statement(documents, "JoinProjectCluster", HOST_BOUNDARY)
         statement["Action"] = [action for action in statement["Action"] if action != "ecs:RegisterContainerInstance"]
 
     def boundary_without_iam_deny(documents: dict[str, dict[str, Any]]) -> None:
-        documents[BOUNDARY]["Statement"] = [
-            statement for statement in documents[BOUNDARY]["Statement"] if statement["Sid"] != "DenyIamOrganizationsAccountAndBudgets"
-        ]
+        remove_statements(documents[BOUNDARY], "the role boundary", "DenyIamOrganizationsAccountAndBudgets")
 
     def boundary_only_project_tag(sid: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
-            boundary_statement(documents, sid)["Condition"] = {"StringEquals": {"aws:ResourceTag/Project": P}}
+            boundary_statement(documents, sid, HOST_BOUNDARY)["Condition"] = {"StringEquals": {"aws:ResourceTag/Project": P}}
 
         return mutation
+
+    def boundary_edit(boundary: str, sid: str, change: Callable[[dict[str, Any]], None]) -> Mutation:
+        def mutation(documents: dict[str, dict[str, Any]]) -> None:
+            change(boundary_statement(documents, sid, boundary))
+
+        return mutation
+
+    def without_resource(fragment: str) -> Callable[[dict[str, Any]], None]:
+        def change(statement: dict[str, Any]) -> None:
+            statement["Resource"] = [item for item in as_list(statement["Resource"]) if fragment not in item]
+
+        return change
+
+    def with_action(action: str) -> Callable[[dict[str, Any]], None]:
+        def change(statement: dict[str, Any]) -> None:
+            statement["Action"] = [*as_list(statement["Action"]), action]
+
+        return change
+
+    def with_resource(resource: str) -> Callable[[dict[str, Any]], None]:
+        def change(statement: dict[str, Any]) -> None:
+            statement["Resource"] = [*as_list(statement["Resource"]), resource]
+
+        return change
+
+    def without_condition(statement: dict[str, Any]) -> None:
+        del statement["Condition"]
 
     def boundary_writes_every_object(documents: dict[str, dict[str, Any]]) -> None:
         boundary_statement(documents, "ProjectLakehouseObjects")["Resource"] = f"{BUCKET}/*"
 
+    def boundary_without(boundary: str, sid: str) -> Mutation:
+        def mutation(documents: dict[str, dict[str, Any]]) -> None:
+            remove_statements(documents[boundary], f"the boundary {boundary}", sid)
+
+        return mutation
+
     def delivery_statement(documents: dict[str, dict[str, Any]], sid: str, boundary: str = DELIVERY_BOUNDARY) -> dict[str, Any]:
-        return next(statement for statement in documents[boundary]["Statement"] if statement["Sid"] == sid)
+        return statement_named(documents[boundary], f"the boundary {boundary}", sid)
 
     def delivery_without_action(sid: str, action: str, boundary: str = DELIVERY_BOUNDARY) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
@@ -3588,10 +3811,10 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         delivery_extra_statement("PassAgain", "iam:PassRole", shared, {"StringEquals": {"iam:PassedToService": ECS_TASKS}}, DEPLOY_BOUNDARY)(documents)
 
     def delivery_without_iam_deny(documents: dict[str, dict[str, Any]]) -> None:
-        documents[DEPLOY_BOUNDARY]["Statement"] = [statement for statement in documents[DEPLOY_BOUNDARY]["Statement"] if statement["Sid"] != "DenyIam"]
+        remove_statements(documents[DEPLOY_BOUNDARY], "the deploy boundary", "DenyIam")
 
     def deploy_statement(documents: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
-        return next(statement for statement in documents[f"delivery/{DELIVERY_ROLES[1]}/access"]["Statement"] if statement["Sid"] == sid)
+        return statement_named(documents[f"delivery/{DELIVERY_ROLES[1]}/access"], "the deploy role policy", sid)
 
     def deploy_resource(sid: str, resource: str | list[str]) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
@@ -3601,8 +3824,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def deploy_drops(*sids: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
-            policy = documents[f"delivery/{DELIVERY_ROLES[1]}/access"]
-            policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] not in sids]
+            remove_statements(documents[f"delivery/{DELIVERY_ROLES[1]}/access"], "the deploy role policy", *sids)
 
         return mutation
 
@@ -3647,8 +3869,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         statement["Condition"] = {"StringLike": {"ecs:CreateAction": "*"}}
 
     def one_unconditional_statement(documents: dict[str, dict[str, Any]]) -> None:
-        statements = documents[DEPLOY_BOUNDARY]["Statement"]
-        documents[DEPLOY_BOUNDARY]["Statement"] = [item for item in statements if item["Sid"] != "TagRegisteredTaskDefinitions"]
+        remove_statements(documents[DEPLOY_BOUNDARY], "the deploy boundary", "TagRegisteredTaskDefinitions")
         joined = delivery_statement(documents, "RegisterServingTaskDefinitions", DEPLOY_BOUNDARY)
         joined["Action"] = ["ecs:RegisterTaskDefinition", "ecs:TagResource"]
         del joined["Condition"]
@@ -3855,9 +4076,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "code staging defect: the role policy drops the once condition": (
             "delivery refused: code staging puts a code file without the once condition (delivery_code_staging)",
-            lambda documents: next(item for item in documents["delivery/code_staging/access"]["Statement"] if item["Sid"] == "StageCodeFilesOnce").pop(
-                "Condition"
-            ),
+            lambda documents: statement_named(documents["delivery/code_staging/access"], "the code staging role policy", "StageCodeFilesOnce").pop("Condition"),
         ),
         "code staging defect: the boundary lets the role read a code file": (
             "delivery refused: code staging uses s3:GetObject on a code file",
@@ -3888,12 +4107,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     }
 
     def plan_role_statement(documents: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
-        return next(statement for statement in documents[f"delivery/{DELIVERY_ROLES[2]}/access"]["Statement"] if statement["Sid"] == sid)
+        return statement_named(documents[f"delivery/{DELIVERY_ROLES[2]}/access"], "the plan role policy", sid)
 
     def plan_role_drops(*sids: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
-            policy = documents[f"delivery/{DELIVERY_ROLES[2]}/access"]
-            policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] not in sids]
+            remove_statements(documents[f"delivery/{DELIVERY_ROLES[2]}/access"], "the plan role policy", *sids)
 
         return mutation
 
@@ -3997,7 +4215,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     }
 
     def serving_statement(documents: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
-        return next(statement for statement in documents["owner_serving_execution"]["Statement"] if statement["Sid"] == sid)
+        return statement_named(documents["owner_serving_execution"], "the serving execution policy", sid)
 
     def serving_adds_resource(sid: str, resource: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
@@ -4021,8 +4239,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def serving_drops(*sids: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
-            policy = documents["owner_serving_execution"]
-            policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] not in sids]
+            remove_statements(documents["owner_serving_execution"], "the serving execution policy", *sids)
 
         return mutation
 
@@ -4098,7 +4315,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     }
 
     def research_statement(documents: dict[str, dict[str, Any]], key: str, sid: str) -> dict[str, Any]:
-        return next(statement for statement in documents[key]["Statement"] if statement["Sid"] == sid)
+        return statement_named(documents[key], f"the policy {key}", sid)
 
     def research_sets(key: str, sid: str, field: str, value: Any) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
@@ -4121,7 +4338,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def research_removes(key: str, sid: str) -> Mutation:
         def mutation(documents: dict[str, dict[str, Any]]) -> None:
-            documents[key]["Statement"] = [statement for statement in documents[key]["Statement"] if statement["Sid"] != sid]
+            remove_statements(documents[key], f"the policy {key}", sid)
 
         return mutation
 
@@ -4343,7 +4560,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the logging bucket create grant is removed": ("s3:CreateBucket on example-project-ci-bucket-logs", logging_bucket_create_removed),
         "the logging bucket configuration reads are removed": ("s3:GetBucketLogging on example-project-ci-bucket-logs", logging_bucket_reads_removed),
         "the logging read of the project bucket is removed": ("s3:GetBucketLogging on example-project-ci-bucket", logging_read_removed),
-        "the logging setting statement is removed": ("s3:PutBucketLogging on example-project-ci-bucket", logging_statement_removed),
+        "the logging setting is removed from the bucket security statement": ("s3:PutBucketLogging on example-project-ci-bucket", logging_statement_removed),
         "the logging bucket management statement is removed": ("s3:PutBucketPolicy on example-project-ci-bucket-logs", logging_bucket_statement_removed),
         "the Athena statement reaches every role": ("AssumeRole administrator", athena_roles_wildcard),
         "the Athena statement reaches every Athena role": ("AssumeRole another athena role", athena_role_prefix),
@@ -4402,15 +4619,91 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             boundary_writes_every_object,
         ),
         "the boundary deletes project snapshots the schedule did not make": (
-            "bounded: wide role deletes a manual project snapshot",
+            "bounded host: wide host role deletes a manual project snapshot",
             boundary_only_project_tag("DeleteScheduledSnapshots"),
         ),
         "the boundary attaches any project volume": (
-            "bounded: wide role attaches a project volume with another Name",
+            "bounded host: wide host role attaches a project volume with another Name",
             boundary_only_project_tag("AttachAndSnapshotDataVolume"),
         ),
         "the boundary associates addresses with any project instance": (
-            "bounded: wide role ec2:AssociateAddress on a project instance with another Name",
+            "bounded host: wide host role ec2:AssociateAddress on a project instance with another Name",
             boundary_only_project_tag("HostAttachments"),
+        ),
+        "the role boundary lacks the research read the training role needs": (
+            "research records: GetObject research/",
+            boundary_edit(BOUNDARY, "ProjectRecordObjectsRead", without_resource("/research/")),
+        ),
+        "the launch boundary lacks the research read the launch role needs": (
+            "launch research read: GetObject research/",
+            boundary_edit(LAUNCH_BOUNDARY, "ReadLaunchRecords", without_resource("/research/")),
+        ),
+        "the role boundary deletes objects of the DVC prefix": (
+            "bounded role family: s3:DeleteObject on dvc/",
+            boundary_edit(BOUNDARY, "ProjectRecordObjectsWrite", with_action("s3:DeleteObject")),
+        ),
+        "the role boundary lets a create-once prefix be overwritten": (
+            "bounded role family: an overwrite under promote/",
+            boundary_edit(BOUNDARY, "ProjectRecordObjectsCreateOnce", without_condition),
+        ),
+        "the role boundary writes project parameters": (
+            "bounded role family: a write of a project parameter",
+            boundary_edit(BOUNDARY, "ReadProjectParameters", with_action("ssm:PutParameter")),
+        ),
+        "the catalog boundary registers tables in every database": (
+            "bounded catalog family: creates a table in another database",
+            boundary_edit(CATALOG_BOUNDARY, "ProjectCatalogTables", with_resource(arn("glue", "table/*"))),
+        ),
+        "the catalog boundary writes every project parameter": (
+            "bounded catalog family: writes another parameter",
+            boundary_edit(CATALOG_BOUNDARY, "WriteBotTokenParameters", with_resource(arn("ssm", f"parameter/{P}/*"))),
+        ),
+        "the launch boundary passes project roles to any service": (
+            "bounded launch family: passes a project role to Lambda",
+            boundary_edit(LAUNCH_BOUNDARY, "PassProjectRolesToTasks", without_condition),
+        ),
+        "the launch boundary runs tasks on any cluster": (
+            "bounded launch family: runs a project task on another cluster",
+            boundary_edit(LAUNCH_BOUNDARY, "RunProjectTaskDefinitions", without_condition),
+        ),
+        "the ingest boundary reads every secret": (
+            "bounded ingest family: reads another secret",
+            boundary_edit(INGEST_BOUNDARY, "ReadPublisherApiKeys", with_resource(arn("secretsmanager", "secret:*"))),
+        ),
+        "the ingest boundary admits the Jev key": (
+            "bounded ingest family: reads the Jev key",
+            boundary_edit(INGEST_BOUNDARY, "ReadPublisherApiKeys", with_resource(arn("secretsmanager", "secret:jev_api_key-??????"))),
+        ),
+        "the role boundary cuts the host state reads of the control plane": (
+            "bounded role family: the host state read ecs:DescribeTasks",
+            boundary_without(BOUNDARY, "DescribeProjectClusterState"),
+        ),
+        "the role boundary lists the tasks of any cluster": (
+            "bounded role family: a task list of another cluster",
+            boundary_edit(BOUNDARY, "ListProjectClusterState", without_condition),
+        ),
+        "the role boundary lists the container instances of any cluster": (
+            "bounded role family: a container instance list of another cluster",
+            boundary_edit(BOUNDARY, "ListProjectClusterInstances", lambda statement: statement.update({"Resource": "*"})),
+        ),
+        "the catalog boundary publishes to every topic": (
+            "bounded catalog family: publishes to another topic",
+            boundary_edit(CATALOG_BOUNDARY, "PublishProjectNotices", with_resource(arn("sns", "*"))),
+        ),
+        "the catalog boundary cuts the bronze notice": (
+            "bounded catalog family: publishes a notice to the alerts topic",
+            boundary_without(CATALOG_BOUNDARY, "PublishProjectNotices"),
+        ),
+        "the catalog boundary writes every parameter that begins like a bot token": (
+            "bounded catalog family: writes a parameter that only looks like a bot token",
+            boundary_edit(CATALOG_BOUNDARY, "WriteBotTokenParameters", with_resource(arn("ssm", f"parameter/{PARAMETER_FOLDER}/openmetadata_bot_*"))),
+        ),
+        "the ingest boundary lets raw objects be overwritten": (
+            "bounded ingest family: overwrites a raw object",
+            boundary_edit(INGEST_BOUNDARY, "CreateRawObjectsOnce", without_condition),
+        ),
+        "the host boundary lacks the snapshot tag condition of the data volume": (
+            "bounded host: wide host role snapshots a project volume with another Name",
+            boundary_edit(HOST_BOUNDARY, "AttachAndSnapshotDataVolume", without_condition),
         ),
     }

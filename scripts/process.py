@@ -48,6 +48,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -70,6 +71,7 @@ __all__ = [
     "StopOutcome",
     "SubprocessError",
     "TimeoutExpired",
+    "STOP_RECORD_VARIABLE",
     "UNCONFIRMED_EXIT_STATUS",
     "clear_git_environment",
     "find_program",
@@ -133,6 +135,11 @@ CANCEL_WAIT_SECONDS = 2 * (STOP_GRACE_SECONDS + CONFIRM_SECONDS + LISTING_SECOND
 
 # The exit status of a process that ends with an unconfirmed stop on record (EX_SOFTWARE); the record is printed to standard error as well.
 UNCONFIRMED_EXIT_STATUS = 70
+# A parent passes its child an open descriptor of a record file (``pass_fds``) and names its number in this variable, so it can tell the child's unconfirmed
+# stops from a status 70 of another cause. The child takes the variable out of its environment here, so no program that it starts inherits a number whose
+# descriptor it does not hold.
+STOP_RECORD_VARIABLE = "PROCESS_STOP_RECORD_FD"
+STOP_RECORD_DESCRIPTOR = os.environ.pop(STOP_RECORD_VARIABLE, None)
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -213,11 +220,18 @@ UNCONFIRMED_LOCK = threading.Lock()
 
 
 def note_unconfirmed(text: str) -> None:
-    """Keep an unconfirmed stop for the process (see ``take_unconfirmed``) and print it to standard error at once."""
+    """Keep an unconfirmed stop for the process (see ``take_unconfirmed``), print it to standard error at once and add it to the parent's stop record."""
     with UNCONFIRMED_LOCK:
         UNCONFIRMED.append((os.getpid(), text))
+    line = f"process launcher: {text}\n".encode(errors="replace")
     with contextlib.suppress(OSError):
-        os.write(2, f"process launcher: {text}\n".encode(errors="replace"))
+        os.write(2, line)
+    if STOP_RECORD_DESCRIPTOR is not None:
+        # Only an open regular file is written: a pipe could block the launcher, and a number that is closed or not a number is ignored.
+        with contextlib.suppress(OSError, ValueError, OverflowError):
+            descriptor = int(STOP_RECORD_DESCRIPTOR)
+            if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.write(descriptor, line)
 
 
 def program_name(command: Any) -> str:

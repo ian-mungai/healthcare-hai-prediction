@@ -1,0 +1,86 @@
+{
+  "role": {
+    "ProjectRecordObjectsRead": [
+      "arn:aws:s3:::example-data-bucket/dvc/*",
+      "arn:aws:s3:::example-data-bucket/mlflow/*",
+      "arn:aws:s3:::example-data-bucket/drift/*",
+      "arn:aws:s3:::example-data-bucket/drift_demo/*",
+      "arn:aws:s3:::example-data-bucket/serving/deployments/*",
+      "arn:aws:s3:::example-data-bucket/lakehouse/feast/registry.pb",
+      "arn:aws:s3:::example-data-bucket/research/*",
+      "arn:aws:s3:::example-data-bucket/promote/*",
+      "arn:aws:s3:::example-data-bucket/metadata/dbt/*",
+      "arn:aws:s3:::example-data-bucket/raw/*",
+      "arn:aws:s3:::example-data-bucket/pg_backups/*",
+      "arn:aws:s3:::example-data-bucket/prometheus/blocks/*"
+    ],
+    "ProjectRecordObjectsWrite": [
+      "arn:aws:s3:::example-data-bucket/dvc/*",
+      "arn:aws:s3:::example-data-bucket/mlflow/*",
+      "arn:aws:s3:::example-data-bucket/drift/*",
+      "arn:aws:s3:::example-data-bucket/serving/deployments/*"
+    ],
+    "ReadProjectParameters": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*"
+    ],
+    "PublishProjectAlerts": [
+      "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
+    ]
+  },
+  "host": {
+    "InjectProjectParameters": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*"
+    ]
+  },
+  "launch": {
+    "ReadProjectParameters": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*"
+    ],
+    "ProjectLakehouseRecords": [
+      "arn:aws:s3:::example-data-bucket/lakehouse/*",
+      "arn:aws:s3:::example-data-bucket/lakehouse/launch_records/*"
+    ]
+  },
+  "catalog": {
+    "AthenaQueryResults": [
+      "arn:aws:s3:::example-data-bucket/athena/results/*"
+    ],
+    "QueryProjectWorkgroup": [
+      "arn:aws:athena:us-west-2:111111111111:workgroup/hai_mirror"
+    ],
+    "ProjectCatalogTables": [
+      "arn:aws:glue:us-west-2:111111111111:catalog",
+      "arn:aws:glue:us-west-2:111111111111:database/bronze",
+      "arn:aws:glue:us-west-2:111111111111:database/bronze_dictionary",
+      "arn:aws:glue:us-west-2:111111111111:database/features",
+      "arn:aws:glue:us-west-2:111111111111:database/gold",
+      "arn:aws:glue:us-west-2:111111111111:database/silver",
+      "arn:aws:glue:us-west-2:111111111111:table/bronze/*",
+      "arn:aws:glue:us-west-2:111111111111:table/bronze_dictionary/*",
+      "arn:aws:glue:us-west-2:111111111111:table/features/*",
+      "arn:aws:glue:us-west-2:111111111111:table/gold/*",
+      "arn:aws:glue:us-west-2:111111111111:table/silver/*"
+    ],
+    "ReadProjectParameters": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*"
+    ],
+    "WriteBotTokenParameters": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_ingestion",
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_lineage"
+    ],
+    "PublishProjectNotices": [
+      "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
+    ]
+  },
+  "ingest": {
+    "ReadPublisherApiKeys": [
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????"
+    ]
+  }
+}

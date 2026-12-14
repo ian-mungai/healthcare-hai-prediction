@@ -16,17 +16,17 @@ variable "publisher_keys_enabled" {
 # documents it in the IAM policy examples, "Example: Wildcards"; never "-*"). The grant matches the secret of that name only. A secret that is deleted and
 # created again under the same name keeps the access, because the six characters change and the wildcard still matches.
 variable "publisher_secret_arns" {
-  description = "The ARNs of census_api_key, bls_api_key and hud_api_key by name, each ending in the six-character wildcard -?????? for the suffix Secrets Manager appends. Empty until publisher_keys_enabled is true."
+  description = "The ARNs of census_api_key, bls_api_key and hud_api_key by name, each ending in the six-character wildcard -?????? for the suffix Secrets Manager appends, in this account and region. Empty until publisher_keys_enabled is true."
   type        = map(string)
   default     = {}
   nullable    = false
 
   validation {
-    condition = !var.publisher_keys_enabled || (
-      toset(keys(var.publisher_secret_arns)) == toset(["bls_api_key", "census_api_key", "hud_api_key"]) &&
-      alltrue([for name, arn in var.publisher_secret_arns : can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:${name}-[?]{6}$", arn))])
+    condition = (
+      alltrue([for name, arn in var.publisher_secret_arns : arn == "arn:aws:secretsmanager:${var.aws_region}:${var.expected_account_id}:secret:${name}-??????"]) &&
+      (!var.publisher_keys_enabled || toset(keys(var.publisher_secret_arns)) == toset(["bls_api_key", "census_api_key", "hud_api_key"]))
     )
-    error_message = "Name exactly census_api_key, bls_api_key and hud_api_key, each as an ARN of its own name ending in -?????? (six question marks) and never -*."
+    error_message = "Name exactly census_api_key, bls_api_key and hud_api_key, each as an ARN of its own name in this account and region ending in -?????? (six question marks) and never -*."
   }
 }
 
@@ -51,6 +51,7 @@ resource "aws_iam_role" "job_publisher" {
   count = var.publisher_job_enabled ? 1 : 0
 
   name                 = local.publisher_job_role_name
+  permissions_boundary = lookup(local.project_role_boundary, local.publisher_job_role_name, local.project_boundary_arn.role)
   description          = "Run 3 publisher downloads. Creates objects once under raw and never deletes."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

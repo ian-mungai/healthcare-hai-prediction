@@ -334,7 +334,7 @@ jobs:
   core:
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    # The former Local CI Core job is fourteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
+    # The former Local CI Core job is fifteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
     # suites of its groups and splits no command and no scenario; config/quality/core_commands.json lists every command and the CI groups E2E fails on a dropped or a
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
@@ -356,10 +356,13 @@ jobs:
             timeout: 30  # wall time 17 min, estimate: services stack 352 s and jobs stack 435 s hosted (Nov 21 2026) plus their static checks and about 3 minutes of setup and gates
           - part: core_configuration
             title: Core Configuration Checks
-            timeout: 30  # wall time 17 min, estimate: 10 commands, 760 s hosted (Nov 21 2026: infrastructure E2E 406 s); the policy, monitoring, DVC, drift and pytest commands are Core Configuration Policy Checks
+            timeout: 30  # wall time 17 min, estimate: 10 commands, 760 s hosted (Nov 21 2026: infrastructure E2E 406 s); the policy, monitoring, DVC and drift commands are Core Configuration Policy Checks and the pytest run is Core Configuration Pytest Checks
           - part: core_configuration_policy
             title: Core Configuration Policy Checks
-            timeout: 30  # wall time 17 min, estimate: 10 commands, about 790 s hosted (Nov 21 2026: policy E2E 350 s, monitoring files E2E 146 s); the ingestion registry tests are Core Registry Checks, and run 45859948234 (Nov 26 2026), before those tests, took 16.9 min
+            timeout: 80  # wall time 36 min, estimate: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (Core Configuration Pytest Checks) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: registry tests 646 s on the Mac, about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay here; 2.2 times the 36 minute estimate
+          - part: core_configuration_pytest
+            title: Core Configuration Pytest Checks
+            timeout: 84  # wall time 38 min, estimate: pytest with coverage took 1,020 s wall and 1,462 CPU s for 4,878 tests on the Mac (Dec 11 2026, load average 20 to 200; serial), about 2,040 s hosted at 2.0 times the Mac time; about 4 minutes of setup and gates; under the 45 minute target; 2.2 times the 38 minute estimate; it moved out of Core Configuration Policy Checks
           - part: core_configuration_host
             title: Core Configuration Host Checks
             timeout: 30  # wall time 16 min, estimate: 10 commands, 757 s hosted (Nov 21 2026: IAM preflight E2E 698 s); the owner scripts, host session plants, catalog and Glue mirror E2Es are Core Configuration Owner and Catalog Checks
@@ -435,6 +438,10 @@ jobs:
       - name: Run this part of local CI without the launcher E2E
         env:
           CI_PART: ${{ matrix.part }}
+          # The policy E2E leaves its planted script defects and its role boundary check and defects to the policy_script_defects and policy_role_boundaries shard jobs; local CI runs them inside the policy E2E.
+          POLICY_SCRIPT_DEFECTS: sharded
+          # Likewise the role boundary check and its planted defects run in the policy_role_boundaries shard jobs.
+          POLICY_ROLE_BOUNDARIES: sharded
           E2E_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/configuration
           POLICY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/policies
           QUALITY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/quality
@@ -453,9 +460,381 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # The planted script defects of the policy E2E (scripts/infrastructure/policy_script_defects.py) run as 2 shards that split the defects by their saved costs
+  # (suite policy_script_defects of config/quality/shard_costs.json, packed by scripts/quality/case_shards.py). Each shard copies the IAM policy scripts once,
+  # checks that the full script test file passes on the copy, then plants each defect in its own copy and runs its named test, two at a time. Each writes
+  # the manifest of the defects it ran. The combining job below is the "Policy Script Defects" gate: it fails when a shard job did not succeed, a shard
+  # manifest is missing, a defect ran in no shard or in two, or a defect was not caught. Core Configuration Policy Checks runs the rest of the policy E2E.
+  policy_script_defects:
+    name: Policy Script Defects (Shard ${{ matrix.shard }} of 2)
+    runs-on: ubuntu-24.04
+    # Estimate (no hosted run yet): each shard ran its 55 defects, with the whole script test file as the baseline, in 211 s and 212 s on the Mac with two workers
+    # (Dec 11 2026); hosted at 2.0 times that is 7.1 minutes, plus about 1.5 minutes of setup (84 s on hosted run 48822406501): 8.5 and 8.6 minutes. 19 minutes is 2.2 times that.
+    timeout-minutes: 19
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # uv.lock is stored with Git LFS (.gitattributes); the dependency export reads it.
+          lfs: true
+
+      - *setup_tf
+
+      - *setup_py
+
+      - *setup_tf_cache
+
+      - *setup_env_cache
+
+      # The script tests need only the Python environment and Terraform (with its provider cache), not the lint tools or the dbt archive of the shared install.
+      - name: Install the Python environment
+        shell: bash
+        env:
+          ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+        run: |
+          python scripts/quality/install_tools.py --tool uv
+          bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Run this shard of the policy script defects
+        run: .venv/bin/python -m scripts.infrastructure.policy_script_defects run --shard '${{ matrix.shard }}/2' --directory data/e2e/policy_script_defects --workers 2
+
+      - name: Retain the shard manifest and report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The name holds no attempt: a rerun of one shard replaces its artifact (overwrite) and the combine job reads the newest artifact of every shard of the run.
+          name: policy_script_defects_shard_${{ matrix.shard }}_${{ github.run_id }}
+          overwrite: true
+          path: data/e2e/policy_script_defects/
+          if-no-files-found: warn
+          retention-days: 14
+
+  policy_script_defects_combine:
+    name: Policy Script Defects
+    needs: policy_script_defects
+    # Runs after a failed shard too, so that the failure shows here and a skipped gate never counts as a pass; a cancelled run needs no verdict.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # Estimate from measured parts (no hosted run yet): the same steps as Repository Hooks (samples) took 0.8 minutes on hosted run 43730985805 (Nov 15 2026) and the combine took 0.05 s on the Mac, before it also collected the script tests (0.3 s on the Mac, Dec 14 2026);
+    # with 20 s allowed for the downloads and the upload that is 1.2 minutes, and 3 minutes is 2.5 times that.
+    timeout-minutes: 3
+    steps:
+      - name: Require every shard job to have succeeded
+        env:
+          SHARDS: ${{ needs.policy_script_defects.result }}
+        run: |
+          if [[ "$SHARDS" != "success" ]]; then
+            echo "The policy script defect shard jobs finished with result '$SHARDS', not 'success'; the gate fails." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # uv.lock is stored with Git LFS (.gitattributes); the dependency export below reads it.
+          lfs: true
+
+      - *setup_py
+
+      - *setup_env_cache
+
+      - name: Install the Python environment
+        shell: bash
+        env:
+          ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+        run: |
+          python scripts/quality/install_tools.py --tool uv
+          bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
+
+      - name: Download the shard manifests of this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: policy_script_defects_shard_*_${{ github.run_id }}
+          path: data/e2e/policy_script_defects
+          merge-multiple: true
+
+      - name: Combine the manifests and require every defect caught in exactly one shard
+        run: .venv/bin/python -m scripts.infrastructure.policy_script_defects combine --count 2 --directory data/e2e/policy_script_defects
+
+      - name: Retain the combined evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy_script_defects_combined_${{ github.run_id }}_${{ github.run_attempt }}
+          path: data/e2e/policy_script_defects/combined.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The role boundary check and its planted defects of the policy E2E (scripts/infrastructure/role_boundary_shards.py) run as 25 shard jobs in two suites of
+  # config/quality/shard_costs.json: role_boundary_checks (8 shards: the graph, the names and one item for each declared activation case) and
+  # role_boundary_defects (17 shards, the longest item alone in the first: the baseline and one item for each planted defect), packed by their saved costs (scripts/quality/case_shards.py). Each shard
+  # initializes the stacks once, copies that workspace for each of its items, and runs each item in its own process with its own deadline, two at a time. Each writes the
+  # manifest of its items. The combining job below is the "Policy Role Boundaries" gate: it fails when a shard job did not succeed, a shard manifest is missing, an
+  # item ran in no shard or in two, an item failed or a decided IAM resource is created by no case. Core Configuration Policy Checks runs the rest of the policy E2E.
+  # Estimate (no hosted run yet), per leg below and in config/quality/job_durations.json: the hosted wall time of a shard is the larger of 2.0 times its measured Mac wall time (hosted run 46065260865 ran the registry tests at 2.0 times the Mac) and its CPU seconds on the two hosted cores at 2.0 times the Mac CPU time (the sum of its saved item costs, or its measured CPU seconds when that is larger; five shards were sampled on the Mac on Dec 11 2026), plus 3 minutes of setup; each timeout is 2.2 times that estimate. The item deadline of 1,500 s (role_boundary_shards.ITEM_SECONDS) stays under every timeout.
+  policy_role_boundaries:
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: role_boundary_checks
+            shard: 1
+            count: 8
+            title: Policy Role Boundary Checks (Shard 1 of 8)
+            timeout: 41  # 18.5 min: 8 items, 928 s saved cost
+          - suite: role_boundary_checks
+            shard: 2
+            count: 8
+            title: Policy Role Boundary Checks (Shard 2 of 8)
+            timeout: 40  # 18.1 min: 8 items, 904 s saved cost
+          - suite: role_boundary_checks
+            shard: 3
+            count: 8
+            title: Policy Role Boundary Checks (Shard 3 of 8)
+            timeout: 41  # 18.2 min: 9 items, 911 s saved cost
+          - suite: role_boundary_checks
+            shard: 4
+            count: 8
+            title: Policy Role Boundary Checks (Shard 4 of 8)
+            timeout: 40  # 18.1 min: 10 items, 906 s saved cost
+          - suite: role_boundary_checks
+            shard: 5
+            count: 8
+            title: Policy Role Boundary Checks (Shard 5 of 8)
+            timeout: 41  # 18.2 min: 10 items, 912 s saved cost
+          - suite: role_boundary_checks
+            shard: 6
+            count: 8
+            title: Policy Role Boundary Checks (Shard 6 of 8)
+            timeout: 41  # 18.5 min: 8 items, 928 s saved cost
+          - suite: role_boundary_checks
+            shard: 7
+            count: 8
+            title: Policy Role Boundary Checks (Shard 7 of 8)
+            timeout: 41  # 18.4 min: 8 items, 926 s saved cost
+          - suite: role_boundary_checks
+            shard: 8
+            count: 8
+            title: Policy Role Boundary Checks (Shard 8 of 8)
+            timeout: 40  # 18.1 min: 9 items, 908 s saved cost
+          - suite: role_boundary_defects
+            shard: 1
+            count: 17
+            title: Policy Role Boundary Defects (Shard 1 of 17)
+            timeout: 40  # 18.0 min: 1 item, 900 s saved cost
+          - suite: role_boundary_defects
+            shard: 2
+            count: 17
+            title: Policy Role Boundary Defects (Shard 2 of 17)
+            timeout: 39  # 17.4 min: 5 items, 866 s saved cost
+          - suite: role_boundary_defects
+            shard: 3
+            count: 17
+            title: Policy Role Boundary Defects (Shard 3 of 17)
+            timeout: 39  # 17.4 min: 4 items, 865 s saved cost
+          - suite: role_boundary_defects
+            shard: 4
+            count: 17
+            title: Policy Role Boundary Defects (Shard 4 of 17)
+            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+          - suite: role_boundary_defects
+            shard: 5
+            count: 17
+            title: Policy Role Boundary Defects (Shard 5 of 17)
+            timeout: 39  # 17.5 min: 4 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 6
+            count: 17
+            title: Policy Role Boundary Defects (Shard 6 of 17)
+            timeout: 39  # 17.4 min: 5 items, 866 s saved cost
+          - suite: role_boundary_defects
+            shard: 7
+            count: 17
+            title: Policy Role Boundary Defects (Shard 7 of 17)
+            timeout: 39  # 17.6 min: 4 items, 875 s saved cost
+          - suite: role_boundary_defects
+            shard: 8
+            count: 17
+            title: Policy Role Boundary Defects (Shard 8 of 17)
+            timeout: 39  # 17.7 min: 4 items, 880 s saved cost
+          - suite: role_boundary_defects
+            shard: 9
+            count: 17
+            title: Policy Role Boundary Defects (Shard 9 of 17)
+            timeout: 43  # 19.2 min: 4 items, 889 s saved cost
+          - suite: role_boundary_defects
+            shard: 10
+            count: 17
+            title: Policy Role Boundary Defects (Shard 10 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 11
+            count: 17
+            title: Policy Role Boundary Defects (Shard 11 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 12
+            count: 17
+            title: Policy Role Boundary Defects (Shard 12 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 13
+            count: 17
+            title: Policy Role Boundary Defects (Shard 13 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 14
+            count: 17
+            title: Policy Role Boundary Defects (Shard 14 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 15
+            count: 17
+            title: Policy Role Boundary Defects (Shard 15 of 17)
+            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+          - suite: role_boundary_defects
+            shard: 16
+            count: 17
+            title: Policy Role Boundary Defects (Shard 16 of 17)
+            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+          - suite: role_boundary_defects
+            shard: 17
+            count: 17
+            title: Policy Role Boundary Defects (Shard 17 of 17)
+            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # uv.lock is stored with Git LFS (.gitattributes); the dependency export reads it.
+          lfs: true
+
+      - *setup_tf
+
+      - *setup_py
+
+      - *setup_tf_cache
+
+      - *setup_env_cache
+
+      # The items need only the Python environment and Terraform (with its provider cache), not the lint tools or the dbt archive of the shared install.
+      - name: Install the Python environment
+        shell: bash
+        env:
+          ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+        run: |
+          python scripts/quality/install_tools.py --tool uv
+          bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Run this shard of the role boundary items
+        run: .venv/bin/python -m scripts.infrastructure.role_boundary_shards run --suite '${{ matrix.suite }}' --shard '${{ matrix.shard }}/${{ matrix.count }}' --directory data/e2e/policy_role_boundaries/${{ matrix.suite }} --workers 2
+
+      - name: Retain the shard manifest and report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The name holds no attempt: a rerun of one shard replaces its artifact (overwrite) and the combine job reads the newest artifact of every shard of the run.
+          name: policy_role_boundaries_${{ matrix.suite }}_${{ matrix.shard }}_${{ github.run_id }}
+          overwrite: true
+          path: data/e2e/policy_role_boundaries/
+          if-no-files-found: warn
+          retention-days: 14
+
+  policy_role_boundaries_combine:
+    name: Policy Role Boundaries
+    needs: policy_role_boundaries
+    # Runs after a failed shard too, so that the failure shows here and a skipped gate never counts as a pass; a cancelled run needs no verdict.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # The combine of the checks also initializes the IAM stack to read its environments, builds the IAM workspace and runs the graph; those steps are unmeasured, and the estimate does not count them.
+    # Estimate from measured parts (no hosted run yet): the same steps as Repository Hooks (samples) took 0.8 minutes on hosted run 43730985805 (Nov 15 2026) and the combines took 0.2 s on the Mac;
+    # with 20 s allowed for the downloads and the upload that is 1.2 minutes, and 3 minutes is 2.5 times that.
+    timeout-minutes: 3
+    steps:
+      - name: Require every shard job to have succeeded
+        env:
+          SHARDS: ${{ needs.policy_role_boundaries.result }}
+        run: |
+          if [[ "$SHARDS" != "success" ]]; then
+            echo "The policy role boundary shard jobs finished with result '$SHARDS', not 'success'; the gate fails." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # uv.lock is stored with Git LFS (.gitattributes); the dependency export below reads it.
+          lfs: true
+
+      - *setup_tf
+
+      - *setup_py
+
+      - *setup_tf_cache
+
+      - *setup_env_cache
+
+      - name: Install the Python environment
+        shell: bash
+        env:
+          ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+        run: |
+          python scripts/quality/install_tools.py --tool uv
+          bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Download the shard manifests of this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: policy_role_boundaries_*_${{ github.run_id }}
+          path: data/e2e/policy_role_boundaries
+          merge-multiple: true
+
+      - name: Combine the manifests of the checks and require every item once and passed
+        run: .venv/bin/python -m scripts.infrastructure.role_boundary_shards combine --suite role_boundary_checks --count 8 --directory data/e2e/policy_role_boundaries/role_boundary_checks
+
+      - name: Combine the manifests of the defects and require every defect caught once
+        if: ${{ !cancelled() }}
+        run: .venv/bin/python -m scripts.infrastructure.role_boundary_shards combine --suite role_boundary_defects --count 17 --directory data/e2e/policy_role_boundaries/role_boundary_defects
+
+      - name: Retain the combined evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy_role_boundaries_combined_${{ github.run_id }}_${{ github.run_attempt }}
+          path: |
+            data/e2e/policy_role_boundaries/role_boundary_checks/combined.json
+            data/e2e/policy_role_boundaries/role_boundary_defects/combined.json
+          if-no-files-found: warn
+          retention-days: 14
+
   ci_gate:
     name: CI Checks
-    needs: [hooks, hook_samples, hook_samples_combine, core, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, acquisition_shard, acquisition]
+    needs: [hooks, hook_samples, hook_samples_combine, core, policy_script_defects, policy_script_defects_combine, policy_role_boundaries, policy_role_boundaries_combine, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, acquisition_shard, acquisition]
     # The one context the owner lists in the required checks. It waits for every other job of this workflow (Core parts, hooks, samples, gate stage tests, lakehouse,
     # feature, gold metadata, launcher and acquisition jobs), so a new job or a split needs no change to the protection. GitHub counts a skipped required job as passing, so it runs
     # always(): a failed, cancelled or skipped dependency, or a cancelled run, fails it instead of skipping it. Every run is a full run, so every job must have succeeded.

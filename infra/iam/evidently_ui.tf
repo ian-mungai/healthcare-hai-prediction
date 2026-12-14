@@ -12,6 +12,7 @@ resource "aws_iam_role" "evidently_ui_task" {
   count = var.evidently_ui_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "evidently_ui_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "evidently_ui_task"), local.project_boundary_arn.role)
   description          = "Evidently UI on the container host: serves the live drift check snapshots from a read-only host folder. Its restore step reads and lists drift_demo/ and nothing else."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

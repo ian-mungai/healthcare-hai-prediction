@@ -10,6 +10,7 @@ resource "aws_iam_role" "host_code_fetch_task" {
   count = var.host_code_fetch_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "host_code_fetch_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "host_code_fetch_task"), local.project_boundary_arn.role)
   description          = "Code one-shot on the container host: reads lakehouse/run_stage/*/inputs/code.tar.gz and nothing else."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

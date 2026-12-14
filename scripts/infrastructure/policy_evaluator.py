@@ -157,12 +157,18 @@ def condition_holds(operator: str, key: str, expected: Any, context: Mapping[str
 
 
 def statement_matches(statement: Mapping[str, Any], request: Request) -> bool:
-    """True when the statement's action, resource and every condition match the request; ``NotResource`` matches every resource it does not name."""
-    unsupported = {"NotAction", "Principal", "NotPrincipal"} & statement.keys()
+    """True when the statement's action, resource and every condition match the request.
+
+    ``NotAction`` and ``NotResource`` match every action and resource they do not name.
+    """
+    unsupported = {"Principal", "NotPrincipal"} & statement.keys()
     if unsupported:
         raise UnsupportedPolicyElement(f"statement {statement.get('Sid')} uses {', '.join(sorted(unsupported))}")
     context = {key.lower(): value for key, value in request.context.items()}
-    if not any(glob_match(action, request.action, ignore_case=True) for action in as_list(statement.get("Action", []))):
+    if "NotAction" in statement:
+        if any(glob_match(action, request.action, ignore_case=True) for action in as_list(statement["NotAction"])):
+            return False
+    elif not any(glob_match(action, request.action, ignore_case=True) for action in as_list(statement.get("Action", []))):
         return False
     if "NotResource" in statement:
         if any(glob_match(substitute(resource, context), request.resource) for resource in as_list(statement["NotResource"])):

@@ -1,0 +1,78 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ProjectRawObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/raw/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/ingestion_test/*"
+      ]
+    },
+    {
+      "Sid": "CreateRawObjectsOnce",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/raw/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/ingestion_test/*"
+      ],
+      "Condition": {
+        "Null": {
+          "s3:if-none-match": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ReadStoredPayloadVersions",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/*"
+    },
+    {
+      "Sid": "ReadStagedRunInputs",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/run_stage/*"
+    },
+    {
+      "Sid": "ProjectBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListBucketVersions"
+      ],
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}"
+    },
+    {
+      "Sid": "ReadPublisherApiKeys",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": [
+        "${BOUNDARY_PUBLISHER_SECRET_ARN}"
+      ]
+    },
+    {
+      "Sid": "DenyIamOrganizationsAccountAndBudgets",
+      "Effect": "Deny",
+      "Action": [
+        "iam:*",
+        "organizations:*",
+        "account:*",
+        "budgets:*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyAssumeRoleOutsideProject",
+      "Effect": "Deny",
+      "Action": "sts:AssumeRole",
+      "NotResource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
+    }
+  ]
+}

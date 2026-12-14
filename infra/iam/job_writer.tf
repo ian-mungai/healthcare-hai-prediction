@@ -17,6 +17,7 @@ resource "aws_iam_role" "job_write_e2e_task" {
   count = var.job_writer_e2e_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "job_write_e2e_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "job_write_e2e_task"), local.project_boundary_arn.role)
   description          = "Qualification writer: seven test namespaces and versioned reads of one selected source collection."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
@@ -113,6 +114,7 @@ resource "aws_iam_role" "job_write_layer_task" {
   for_each = var.job_writer_layers_prepared ? local.job_writer_layer_definitions : {}
 
   name                 = format(local.platform_name, "job_write_${each.key}_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "job_write_${each.key}_task"), local.project_boundary_arn.role)
   description          = "${title(each.key)} table and backup access. Catalog writes remain separately gated."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

@@ -97,6 +97,7 @@
       "^(monitoring|scripts/training)/aws_run\\.py$",
       "^dags/gold_transform_dag\\.py$",
       "^scripts/ci/groups/lakehouse_features\\.sh$",
+      "^scripts/quality/case_shards\\.py$",
       "^config/quality/feature_cases\\.json$",
       "^feature_store/",
       "^scripts/features/",
@@ -242,6 +243,23 @@
       "^orchestration/layer_report\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_policy_checks\\.sh$"
+    ],
+    "configuration_pytest_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_pytest_checks\\.sh$"
     ],
     "configuration_host_checks": [
       "^scripts/(infrastructure|quality|training)/",
@@ -450,7 +468,12 @@
     },
     "configuration_policy_checks": {
       "job": "Core Configuration Policy Checks",
-      "minutes": 30,
+      "minutes": 80,
+      "cores": 2
+    },
+    "configuration_pytest_checks": {
+      "job": "Core Configuration Pytest Checks",
+      "minutes": 84,
       "cores": 2
     },
     "configuration_host_checks": {
@@ -633,6 +656,9 @@
     ],
     "core_configuration_policy": [
       "configuration_policy_checks"
+    ],
+    "core_configuration_pytest": [
+      "configuration_pytest_checks"
     ],
     "core_configuration_host": [
       "configuration_host_checks"

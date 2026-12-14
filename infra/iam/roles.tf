@@ -60,6 +60,7 @@ locals {
 
 resource "aws_iam_role" "lakehouse_reader" {
   name                 = var.lakehouse_reader_role_name
+  permissions_boundary = lookup(local.project_role_boundary, var.lakehouse_reader_role_name, local.project_boundary_arn.role)
   description          = "Read-only access to the lakehouse tables for pipeline read jobs; assumed for one job by the project user."
   max_session_duration = var.lakehouse_session_max_seconds
   assume_role_policy   = templatefile("${path.module}/role_policies/trust.json", local.role_policy_inputs)
@@ -77,6 +78,7 @@ resource "aws_iam_role_policy" "lakehouse_reader" {
 
 resource "aws_iam_role" "lakehouse_writer" {
   name                 = var.lakehouse_writer_role_name
+  permissions_boundary = lookup(local.project_role_boundary, var.lakehouse_writer_role_name, local.project_boundary_arn.role)
   description          = "Write access to the silver, gold and catalog backup prefixes for pipeline write jobs; assumed for one job by the project user."
   max_session_duration = var.lakehouse_session_max_seconds
   assume_role_policy   = templatefile("${path.module}/role_policies/trust.json", local.role_policy_inputs)
@@ -105,8 +107,9 @@ resource "aws_iam_role_policy" "lakehouse_writer" {
 # so image pulls and awslogs use that role instead (the boot script turns on the agent's awslogs override). A Resource of
 # "*" stays only where the Service Authorization Reference lists no resource type for the action.
 resource "aws_iam_role" "ecs_host" {
-  name        = format(local.platform_name, "ecs_host")
-  description = "Container host: ECS agent for the project cluster, Session Manager and boot-time attachment of its data volume and Elastic IP."
+  name                 = format(local.platform_name, "ecs_host")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "ecs_host"), local.project_boundary_arn.role)
+  description          = "Container host: ECS agent for the project cluster, Session Manager and boot-time attachment of its data volume and Elastic IP."
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -124,19 +127,20 @@ resource "aws_iam_instance_profile" "ecs_host" {
 
 resource "aws_iam_role_policy" "ecs_host" {
   name   = "container_host"
-  role   = aws_iam_role.ecs_host.id
+  role   = aws_iam_role.ecs_host.name
   policy = templatefile("${path.module}/owner_policies/ecs_host.json", local.owner_policy_values)
 }
 
 resource "aws_iam_role" "task_execution" {
-  name               = format(local.platform_name, "task_execution")
-  description        = "ECS task execution: pulls project images, writes project logs and injects the control plane's named parameters."
-  assume_role_policy = local.ecs_tasks_trust
+  name                 = format(local.platform_name, "task_execution")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "task_execution"), local.project_boundary_arn.role)
+  description          = "ECS task execution: pulls project images, writes project logs and injects the control plane's named parameters."
+  assume_role_policy   = local.ecs_tasks_trust
 }
 
 resource "aws_iam_role_policy" "task_execution" {
   name   = "task_execution"
-  role   = aws_iam_role.task_execution.id
+  role   = aws_iam_role.task_execution.name
   policy = templatefile("${path.module}/owner_policies/task_execution.json", local.owner_policy_values)
 }
 
@@ -145,7 +149,7 @@ resource "aws_iam_role_policy" "task_execution_monitoring" {
   count = var.monitoring_enabled ? 1 : 0
 
   name   = "task_execution_monitoring"
-  role   = aws_iam_role.task_execution.id
+  role   = aws_iam_role.task_execution.name
   policy = templatefile("${path.module}/owner_policies/task_execution_monitoring.json", local.owner_policy_values)
 }
 
@@ -179,27 +183,30 @@ resource "aws_iam_role_policy" "task_execution_redis_acl" {
 }
 
 resource "aws_iam_role" "polaris_task" {
-  name               = format(local.platform_name, "polaris_task")
-  description        = "Polaris catalog service: Iceberg files under lakehouse/ only."
-  assume_role_policy = local.ecs_tasks_trust
+  name                 = format(local.platform_name, "polaris_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "polaris_task"), local.project_boundary_arn.role)
+  description          = "Polaris catalog service: Iceberg files under lakehouse/ only."
+  assume_role_policy   = local.ecs_tasks_trust
 }
 
 resource "aws_iam_role_policy" "polaris_task" {
   name   = "polaris_task"
-  role   = aws_iam_role.polaris_task.id
+  role   = aws_iam_role.polaris_task.name
   policy = templatefile("${path.module}/owner_policies/polaris_task.json", merge(local.owner_policy_values, { DATA_BUCKET_NAME = var.data_bucket_name }))
 }
 
 # Postgres, Redis and Airflow need no AWS access of their own: the role has no policy.
 resource "aws_iam_role" "control_plane_task" {
-  name               = format(local.platform_name, "control_plane_task")
-  description        = "Control-plane services other than Polaris: no AWS permissions."
-  assume_role_policy = local.ecs_tasks_trust
+  name                 = format(local.platform_name, "control_plane_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "control_plane_task"), local.project_boundary_arn.role)
+  description          = "Control-plane services other than Polaris: no AWS permissions."
+  assume_role_policy   = local.ecs_tasks_trust
 }
 
 resource "aws_iam_role" "snapshots" {
-  name        = format(local.platform_name, "snapshots")
-  description = "Data Lifecycle Manager: daily snapshots of the container host data volume."
+  name                 = format(local.platform_name, "snapshots")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "snapshots"), local.project_boundary_arn.role)
+  description          = "Data Lifecycle Manager: daily snapshots of the container host data volume."
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -220,6 +227,6 @@ resource "aws_iam_role" "snapshots" {
 # request tags, so a deny on every resource refused each scheduled snapshot of the tagged data volume.
 resource "aws_iam_role_policy" "snapshots" {
   name   = "snapshots"
-  role   = aws_iam_role.snapshots.id
+  role   = aws_iam_role.snapshots.name
   policy = templatefile("${path.module}/owner_policies/snapshots.json", local.owner_policy_values)
 }

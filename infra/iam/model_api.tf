@@ -16,6 +16,7 @@ resource "aws_iam_role" "model_api_task" {
   count = var.model_api_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "model_api_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "model_api_task"), local.project_boundary_arn.role)
   description          = "Private model API: reads the Feast registry and the deployment records. Writes only the prediction table objects, and only when model_api_prediction_writes is true."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
@@ -43,6 +44,7 @@ resource "aws_iam_role" "streamlit_task" {
   count = var.model_api_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "streamlit_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "streamlit_task"), local.project_boundary_arn.role)
   description          = "Streamlit page: calls the model API over the host loopback and no AWS service. It holds no policy."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

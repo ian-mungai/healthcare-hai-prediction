@@ -232,6 +232,7 @@ CORE = [
     "ci_tooling_runtime",
     "configuration_checks",
     "configuration_policy_checks",
+    "configuration_pytest_checks",
     "configuration_host_checks",
     "configuration_owner_checks",
     "registry_checks",
@@ -247,6 +248,7 @@ SPLIT_FROM = {
     "ci_tooling_runtime": "ci_tooling_checks",
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
+    "configuration_pytest_checks": "configuration_policy_checks",
     "configuration_owner_checks": "configuration_host_checks",
     "registry_checks": "configuration_policy_checks",
     "terraform_services_checks": "terraform_checks",
@@ -2422,7 +2424,7 @@ def registry_split_case() -> dict[str, Any]:
     def pytest_words(group: str) -> list[str]:
         return [word for command in groups.get(group, []) if " -m pytest " in command for word in shlex.split(command)]
 
-    ignored = [word.removeprefix("--ignore-glob=") for word in pytest_words("configuration_policy_checks") if word.startswith("--ignore-glob=")]
+    ignored = [word.removeprefix("--ignore-glob=") for word in pytest_words("configuration_pytest_checks") if word.startswith("--ignore-glob=")]
     named = [word for word in pytest_words("registry_checks") if word.startswith("tests/")]
     left_out = sorted(path.relative_to(ROOT).as_posix() for pattern in ignored for path in ROOT.glob(pattern))
     run = sorted(path.relative_to(ROOT).as_posix() for pattern in named for path in ROOT.glob(pattern))
@@ -2430,7 +2432,7 @@ def registry_split_case() -> dict[str, Any]:
 
 
 def core_command_cases() -> list[dict[str, Any]]:
-    """Every Core command runs once, in one of the fourteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
+    """Every Core command runs once, in one of the fifteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
     cases: list[dict[str, Any]] = [
         {"case": "core_commands_run_exactly_once", "passed": not core_commands.findings(ROOT), "findings": core_commands.findings(ROOT)}
     ]
@@ -2459,8 +2461,8 @@ def core_command_cases() -> list[dict[str, Any]]:
     )
     cases.append(
         {
-            "case": "fourteen_hosted_core_jobs_run_the_fourteen_parts",
-            "passed": len(config.get("parts", {})) == 14 and hosted == sorted(config.get("parts", {})),
+            "case": "fifteen_hosted_core_jobs_run_the_fifteen_parts",
+            "passed": len(config.get("parts", {})) == 15 and hosted == sorted(config.get("parts", {})),
             "parts": sorted(config.get("parts", {})),
             "hosted": hosted,
         }
@@ -4212,6 +4214,7 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "ci_tooling_runtime",
                 "configuration_checks",
                 "configuration_policy_checks",
+                "configuration_pytest_checks",
                 "configuration_host_checks",
                 "configuration_owner_checks",
                 "registry_checks",
@@ -4475,6 +4478,7 @@ BODY_SELECTION = {
     "ci_tooling_runtime": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_checks": ["configuration_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_policy_checks": ["configuration_policy_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_pytest_checks": ["configuration_pytest_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_host_checks": ["configuration_host_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_owner_checks": ["configuration_owner_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "registry_checks": ["registry_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
@@ -7386,6 +7390,8 @@ EXPECTED_CONTROLS = (
     "RANGE_END",
     "LAUNCHER_SHARD",
     "FEATURE_SHARD",
+    "POLICY_SCRIPT_DEFECTS",
+    "POLICY_ROLE_BOUNDARIES",
     "ACQUISITION_PART",
     "ACQUISITION_SHARD",
     "ACQUISITION_SHARD_DIR",

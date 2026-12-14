@@ -14,6 +14,57 @@
       "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/*"
     },
     {
+      "Sid": "ProjectRecordObjectsRead",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/dvc/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/mlflow/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/drift/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/drift_demo/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/${BOUNDARY_DEPLOYMENT_PREFIX}/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/${BOUNDARY_REGISTRY_KEY}",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/research/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/promote/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/raw/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/pg_backups/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/prometheus/blocks/*"
+      ]
+    },
+    {
+      "Sid": "ProjectRecordObjectsWrite",
+      "Effect": "Allow",
+      "Action": [
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/dvc/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/mlflow/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/drift/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/${BOUNDARY_DEPLOYMENT_PREFIX}/*"
+      ]
+    },
+    {
+      "Sid": "ProjectRecordObjectsCreateOnce",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/promote/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/research/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/drift_demo/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/pg_backups/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/prometheus/blocks/*"
+      ],
+      "Condition": {
+        "Null": {
+          "s3:if-none-match": "false"
+        }
+      }
+    },
+    {
       "Sid": "ProjectObjectVersions",
       "Effect": "Allow",
       "Action": "s3:GetObjectVersion",
@@ -30,13 +81,76 @@
       "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}"
     },
     {
-      "Sid": "InjectProjectParameters",
+      "Sid": "ReadProjectParameters",
       "Effect": "Allow",
-      "Action": "ssm:GetParameters",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
       "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/${PROJECT_NAME}/*",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/healthcare_hai_prediction/*"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${BOUNDARY_PARAMETER_PATH}"
       ]
+    },
+    {
+      "Sid": "PublishProjectAlerts",
+      "Effect": "Allow",
+      "Action": [
+        "sns:GetTopicAttributes",
+        "sns:Publish"
+      ],
+      "Resource": [
+        "${BOUNDARY_ALERTS_TOPIC}"
+      ]
+    },
+    {
+      "Sid": "ListProjectClusterState",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:ListServices",
+        "ecs:ListTasks"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+        }
+      }
+    },
+    {
+      "Sid": "ListProjectClusterInstances",
+      "Effect": "Allow",
+      "Action": "ecs:ListContainerInstances",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+    },
+    {
+      "Sid": "DescribeProjectClusterState",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeContainerInstances",
+        "ecs:DescribeServices",
+        "ecs:DescribeTasks"
+      ],
+      "Resource": [
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:container-instance/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*"
+      ],
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+        }
+      }
+    },
+    {
+      "Sid": "EcrAuthorizationToken",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${AWS_REGION}"
+        }
+      }
     },
     {
       "Sid": "PullProjectImages",
@@ -56,167 +170,6 @@
         "logs:PutLogEvents"
       ],
       "Resource": "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:${PROJECT_NAME}_*:log-stream:*"
-    },
-    {
-      "Sid": "JoinProjectCluster",
-      "Effect": "Allow",
-      "Action": [
-        "ecs:DeregisterContainerInstance",
-        "ecs:RegisterContainerInstance",
-        "ecs:SubmitAttachmentStateChanges",
-        "ecs:SubmitContainerStateChange",
-        "ecs:SubmitTaskStateChange"
-      ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
-    },
-    {
-      "Sid": "ProjectAgentSessions",
-      "Effect": "Allow",
-      "Action": [
-        "ecs:Poll",
-        "ecs:StartTelemetrySession"
-      ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:container-instance/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*"
-    },
-    {
-      "Sid": "ProjectHostSessionManager",
-      "Effect": "Allow",
-      "Action": "ssm:UpdateInstanceInformation",
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
-      "Condition": {
-        "StringEquals": {
-          "ssm:resourceTag/Name": "${PROJECT_NAME}_host_${ENVIRONMENT}",
-          "ssm:resourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "RegionalCallsWithoutResource",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:DescribeAddresses",
-        "ec2:DescribeInstances",
-        "ec2:DescribeNetworkInterfaces",
-        "ec2:DescribeSnapshots",
-        "ec2:DescribeVolumes",
-        "ecr:GetAuthorizationToken",
-        "ecs:DiscoverPollEndpoint",
-        "ssmmessages:CreateControlChannel",
-        "ssmmessages:CreateDataChannel",
-        "ssmmessages:OpenControlChannel",
-        "ssmmessages:OpenDataChannel"
-      ],
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "${AWS_REGION}"
-        }
-      }
-    },
-    {
-      "Sid": "HostAttachments",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:AssociateAddress",
-        "ec2:AttachVolume"
-      ],
-      "Resource": [
-        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:elastic-ip/*",
-        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
-        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:network-interface/*"
-      ],
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "AttachHostAddressInterface",
-      "Effect": "Allow",
-      "Action": "ec2:AttachNetworkInterface",
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:network-interface/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_address_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "AttachInterfaceToProjectHost",
-      "Effect": "Allow",
-      "Action": "ec2:AttachNetworkInterface",
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "AttachAndSnapshotDataVolume",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:AttachVolume",
-        "ec2:CreateSnapshot"
-      ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_data_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "AttachScratchVolume",
-      "Effect": "Allow",
-      "Action": "ec2:AttachVolume",
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_scratch_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "CreateProjectSnapshots",
-      "Effect": "Allow",
-      "Action": "ec2:CreateSnapshot",
-      "Resource": "arn:aws:ec2:${AWS_REGION}::snapshot/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/Project": "${PROJECT_NAME}"
-        }
-      }
-    },
-    {
-      "Sid": "TagSnapshotsWhenCreated",
-      "Effect": "Allow",
-      "Action": "ec2:CreateTags",
-      "Resource": "arn:aws:ec2:${AWS_REGION}::snapshot/*",
-      "Condition": {
-        "StringEquals": {
-          "ec2:CreateAction": "CreateSnapshot"
-        }
-      }
-    },
-    {
-      "Sid": "DeleteScheduledSnapshots",
-      "Effect": "Allow",
-      "Action": "ec2:DeleteSnapshot",
-      "Resource": "arn:aws:ec2:${AWS_REGION}::snapshot/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_data_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}",
-          "aws:ResourceTag/aws:dlm:lifecycle-schedule-name": "daily"
-        }
-      }
     },
     {
       "Sid": "DenyIamOrganizationsAccountAndBudgets",

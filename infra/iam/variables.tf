@@ -60,13 +60,18 @@ variable "aws_profile" {
   }
 }
 
+locals {
+  # The environments the stack supports. scripts/infrastructure/role_boundary_matrix.py plans every case of config/iam/activation_cases.json in each one.
+  supported_environments = ["dev", "prod"]
+}
+
 variable "environment" {
   description = "Deployment environment; also the suffix of the project profile and its IAM user."
   type        = string
   nullable    = false
 
   validation {
-    condition     = contains(["dev", "prod"], var.environment)
+    condition     = contains(local.supported_environments, var.environment)
     error_message = "ENVIRONMENT must be dev or prod."
   }
 }

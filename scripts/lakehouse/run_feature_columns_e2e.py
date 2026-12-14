@@ -183,6 +183,7 @@ def case_names() -> list[str]:
 
 def run(output: Path, only: list[str] | None = None, shard: str = "") -> dict[str, Any]:
     """Run the selected cases and return their report with exact shard membership."""
+    feature_shards.write_unfinished(output, "report.json", {"suite": "columns", "shard": shard or "1/1"})
     inventory = case_names()
     selected = feature_shards.select(inventory, shard, only, "columns")
     before = feature_shards.snapshot("columns")
@@ -289,6 +290,7 @@ def main() -> int:
     parser.add_argument("--only", action="append", help="run only cases whose name contains this text (repeatable)")
     parser.add_argument("--shard", default="", help="run every Nth case as K/N, with 1 <= K <= N")
     parser.add_argument("--list-cases", action="store_true", help="print the selected case names as JSON without running them")
+    feature_shards.fail_early("columns")
     args = parser.parse_args()
     try:
         selected = feature_shards.select(case_names(), args.shard, args.only, "columns")

@@ -106,12 +106,46 @@ def group_deadline_seconds(root: Path, group: str) -> int:
     return max(0, seconds - (now - started))
 
 
+def write_started(output: Path, group: str | None, shard: str) -> None:
+    """Fail a shard folder until its attempt has a result: an earlier attempt's evidence must not stand for this one, whatever this one reaches."""
+    case_shards.replace_text(output / "report.json", json.dumps({"group": group, "shard": shard, "hooks": [], "status": "fail"}) + "\n")
+    (output / "manifest.json").unlink(missing_ok=True)
+
+
+def fail_early() -> None:
+    """Write the failed result of the shard run or the combine step that the command line names, before anything can refuse the line.
+
+    A named output folder is failed as it stands. The default folder is derived only from a group that the hook partition of the root holds.
+    """
+    options = ("--root", "--group", "--from", "--to", "--output-directory", "--shard", "--count")
+    read = case_shards.known_arguments(None, options, ("--list", "--combine"))
+    if read is None or read[0].list or not (read[0].combine or read[0].shard is not None):
+        return
+    known = read[0]
+    if known.output_directory is not None:
+        folder = Path(known.output_directory)
+    else:
+        root = Path(known.root or Path.cwd())
+        try:
+            if known.group not in groups(root):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        folder = root / "data/e2e/hooks" / known.group
+    if known.combine:
+        case_shards.write_unfinished(folder, {"group": known.group, "shards": known.count})
+    elif re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", known.shard):
+        write_started(folder / f"shard_{known.shard.split('/')[0]}", known.group, known.shard)
+
+
 def run(root: Path, group: str, hooks: list[str], output: Path, start: str, end: str, shard: str = "") -> int:
     """Run unchanged hook entries within the workflow's group deadline and retain failures, including partial timeout output.
 
     With ``shard`` (K/N of a sharded group) the hook entry runs only that shard of its cases and writes its manifest to ``output``.
     """
     output.mkdir(parents=True, exist_ok=True)
+    if shard:
+        write_started(output, group, shard)
     environment = os.environ.copy()
     for name in (SHARD_VARIABLE, SHARD_DIRECTORY_VARIABLE):
         environment.pop(name, None)
@@ -194,12 +228,13 @@ def combine(group: str, count: int, directory: Path) -> int:
     """Require every shard of a sharded group to have run exactly its cases, once each in all, or every shard to have skipped. Writes combined.json."""
     from scripts.quality import run_checks_e2e  # the case list of the suite that the shards split
 
+    case_shards.write_unfinished(directory, {"group": group, "shards": count})
     folders = shard_folders(directory, count)
     skipped = [shard_skipped(folder) for folder in folders]
     directory.mkdir(parents=True, exist_ok=True)
     if all(skipped):
         result: dict[str, Any] = {"group": group, "shards": count, "skipped": True, "problems": [], "status": "pass"}
-        (directory / "combined.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        case_shards.write_combined(directory, result)
         sys.stdout.write(f"Hook group {group}: every one of the {count} shards skipped, because no file of the checked range matches the hook's filter.\n")
         return 0
     if any(skipped):
@@ -209,7 +244,7 @@ def combine(group: str, count: int, directory: Path) -> int:
             if flag
         ]
         result = {"group": group, "shards": count, "problems": problems, "status": "fail"}
-        (directory / "combined.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        case_shards.write_combined(directory, result)
     else:
         suite = SHARD_SUITES[group]
         result = case_shards.combine(suite, run_checks_e2e.inventory(), count, directory, case_shards.saved_costs(suite))
@@ -268,6 +303,7 @@ def cli() -> int:
     )
     parser.add_argument("--combine", action="store_true", help="check the shard folders under the output directory of a sharded group instead of running it")
     parser.add_argument("--count", type=int, help="with --combine: the number of shards that the workflow ran")
+    fail_early()
     args = parser.parse_args()
     try:
         partitions = groups(args.root)

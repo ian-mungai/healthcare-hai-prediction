@@ -1,0 +1,519 @@
+{
+  "schema_version": 1,
+  "about": "The input states of the IAM stack (infra/iam) that scripts/infrastructure/role_boundary_matrix.py plans, in every environment that the stack supports. See the docstring of that module.",
+  "derived_from": [
+    "infra/iam/variables.tf and the *_variables.tf files, airflow_launch.tf, athena_mirror_variables.tf, bronze_writer_variables.tf, drift.tf, github_oidc_variables.tf, job_publisher.tf, job_writer_variables.tf, model_api_variables.tf, openmetadata.tf, openmetadata_persistent.tf, serve.tf, training_variables.tf: the type and default of each input and its validations (a flag that another needs, a value that a flag requires)",
+    "infra/iam/*.tf count and for_each expressions, as Terraform reports them: each input in inputs is one that a plan with the input unknown cannot count (Invalid count argument or Invalid for_each argument), found with every flag on",
+    "config/aws/iam_preparation.json: the reviewed flags that the profile reviewed_preparation follows, as scripts/infrastructure/render_project_config.py renders them with the identity of the plan tests (the Athena owner user and the alerts topic of example_project in dev; the plan of each environment takes the values that render builds for that environment); tests/test_iam_activation_cases.py holds the two equal in every environment"
+  ],
+  "inputs": {
+    "airflow_launch_families": [
+      [
+        "train"
+      ],
+      [
+        "bronze",
+        "bronze_stage",
+        "drift",
+        "features",
+        "gold",
+        "metadata",
+        "promote",
+        "publisher",
+        "serve",
+        "silver",
+        "train"
+      ],
+      [
+        "serve",
+        "train"
+      ],
+      [
+        "bronze"
+      ],
+      [
+        "bronze_stage"
+      ],
+      [
+        "drift"
+      ],
+      [
+        "features"
+      ],
+      [
+        "gold"
+      ],
+      [
+        "metadata"
+      ],
+      [
+        "promote"
+      ],
+      [
+        "publisher"
+      ],
+      [
+        "serve"
+      ],
+      [
+        "silver"
+      ]
+    ],
+    "airflow_launch_prepared": [
+      false,
+      true
+    ],
+    "airflow_lineage_prepared": [
+      false,
+      true
+    ],
+    "alerts_topic_arn": [
+      null,
+      "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
+    ],
+    "athena_mirror_prepared": [
+      false,
+      true
+    ],
+    "athena_owner_user": [
+      "",
+      "example_project_dev"
+    ],
+    "bronze_writer_prepared": [
+      false,
+      true
+    ],
+    "drift_prepared": [
+      false,
+      true
+    ],
+    "evidently_ui_prepared": [
+      false,
+      true
+    ],
+    "github_oidc_enabled": [
+      false,
+      true
+    ],
+    "github_oidc_plan_role_enabled": [
+      false,
+      true
+    ],
+    "github_oidc_provider_arn": [
+      "",
+      "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+    ],
+    "host_catalog_setup_prepared": [
+      false,
+      true
+    ],
+    "host_code_fetch_prepared": [
+      false,
+      true
+    ],
+    "host_ingress_ports": [
+      [],
+      [
+        8443
+      ],
+      [
+        8443,
+        8444
+      ]
+    ],
+    "job_endpoints_enabled": [
+      false,
+      true
+    ],
+    "job_features_image_prepared": [
+      false,
+      true
+    ],
+    "job_layer_runs_prepared": [
+      false,
+      true
+    ],
+    "job_lineage_prepared": [
+      false,
+      true
+    ],
+    "job_writer_e2e_prepared": [
+      false,
+      true
+    ],
+    "job_writer_layers_prepared": [
+      false,
+      true
+    ],
+    "model_api_prediction_writes": [
+      false,
+      true
+    ],
+    "model_api_prepared": [
+      false,
+      true
+    ],
+    "monitoring_enabled": [
+      false,
+      true
+    ],
+    "openmetadata_persistent_prepared": [
+      false,
+      true
+    ],
+    "openmetadata_prepared": [
+      false,
+      true
+    ],
+    "owner_ip_cidrs": [
+      [],
+      [
+        "192.0.2.10/32"
+      ],
+      [
+        "192.0.2.10/32",
+        "198.51.100.7/32"
+      ]
+    ],
+    "prometheus_history_prepared": [
+      false,
+      true
+    ],
+    "publisher_job_enabled": [
+      false,
+      true
+    ],
+    "publisher_keys_enabled": [
+      false,
+      true
+    ],
+    "restore_after_teardown_prepared": [
+      false,
+      true
+    ],
+    "serve_prepared": [
+      false,
+      true
+    ],
+    "source_raw_root_enabled": [
+      false,
+      true
+    ],
+    "training_prepared": [
+      false,
+      true
+    ]
+  },
+  "profiles": {
+    "defaults": {
+      "about": "The smallest plan: every input at its default, so each feature is off and only the delivery roles and the base roles exist.",
+      "set": {}
+    },
+    "every_flag": {
+      "about": "The largest plan: every preparation and enable flag on and every optional input set. The base of the single value cases.",
+      "set": {
+        "airflow_launch_families": [
+          "bronze",
+          "bronze_stage",
+          "drift",
+          "features",
+          "gold",
+          "metadata",
+          "promote",
+          "publisher",
+          "serve",
+          "silver",
+          "train"
+        ],
+        "airflow_launch_prepared": true,
+        "airflow_lineage_prepared": true,
+        "alerts_topic_arn": "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev",
+        "athena_mirror_prepared": true,
+        "athena_owner_user": "example_project_dev",
+        "bronze_live_locations": {
+          "bronze": "s3://example-data-bucket/lakehouse/bronze/",
+          "bronze_dictionary": "s3://example-data-bucket/lakehouse/bronze_dictionary/"
+        },
+        "bronze_qualification_collection": "cms/hospitals",
+        "bronze_writer_prepared": true,
+        "drift_mlflow_admin_password_name": "/example_project/mlflow_admin_password",
+        "drift_prepared": true,
+        "evidently_ui_prepared": true,
+        "github_oidc_enabled": true,
+        "github_oidc_plan_role_enabled": true,
+        "github_oidc_provider_arn": "",
+        "host_catalog_setup_prepared": true,
+        "host_code_fetch_prepared": true,
+        "host_ingress_ports": [
+          8443
+        ],
+        "job_endpoints_enabled": true,
+        "job_features_image_prepared": true,
+        "job_layer_runs_prepared": true,
+        "job_lineage_prepared": true,
+        "job_writer_e2e_prepared": true,
+        "job_writer_layers_prepared": true,
+        "model_api_manifest_prefix": "serving/deployments",
+        "model_api_prediction_writes": true,
+        "model_api_prepared": true,
+        "model_api_registry_key": "lakehouse/feast/registry.pb",
+        "monitoring_enabled": true,
+        "openmetadata_admin_password_name": "/example_project/openmetadata_admin_password",
+        "openmetadata_persistent_prepared": true,
+        "openmetadata_prepared": true,
+        "owner_ip_cidrs": [
+          "192.0.2.10/32"
+        ],
+        "prometheus_history_prepared": true,
+        "publisher_job_enabled": true,
+        "publisher_keys_enabled": true,
+        "publisher_secret_arns": {
+          "bls_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+          "census_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+          "hud_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????"
+        },
+        "restore_after_teardown_prepared": true,
+        "serve_prepared": true,
+        "source_raw_root_enabled": true,
+        "training_prepared": true
+      }
+    },
+    "optional_inputs_off": {
+      "about": "Every flag on with the optional inputs that add instances left out: the alerts topic, the Athena owner user, the publisher keys and their secrets, the raw source root, the prediction writes and every launch family but train.",
+      "extends": "every_flag",
+      "set": {
+        "airflow_launch_families": [
+          "train"
+        ],
+        "alerts_topic_arn": null,
+        "athena_owner_user": "",
+        "model_api_prediction_writes": false,
+        "publisher_keys_enabled": false,
+        "publisher_secret_arns": {},
+        "source_raw_root_enabled": false
+      }
+    },
+    "reviewed_preparation": {
+      "about": "The flags of config/aws/iam_preparation.json at the time of this registry: every preparation on, job endpoints and the raw source root off, the reviewed qualification collection.",
+      "extends": "every_flag",
+      "set": {
+        "bronze_qualification_collection": "california_cdph/infection_prevention",
+        "job_endpoints_enabled": false,
+        "source_raw_root_enabled": false
+      }
+    },
+    "training_off": {
+      "about": "Training and serving off with the features image, the layer runs and the model API on: the features image grant is one instance whatever the training flag says.",
+      "extends": "every_flag",
+      "set": {
+        "serve_prepared": false,
+        "training_prepared": false
+      }
+    },
+    "layers_off": {
+      "about": "The silver, gold and features layer grants off, with the layer runs and the features image that belong to them.",
+      "extends": "every_flag",
+      "set": {
+        "job_features_image_prepared": false,
+        "job_layer_runs_prepared": false,
+        "job_writer_layers_prepared": false
+      }
+    },
+    "layer_runs_off": {
+      "about": "The layers prepared without their runs and without the features image.",
+      "extends": "every_flag",
+      "set": {
+        "job_features_image_prepared": false,
+        "job_layer_runs_prepared": false
+      }
+    },
+    "model_api_off": {
+      "about": "The model API off with its prediction writes.",
+      "extends": "every_flag",
+      "set": {
+        "model_api_prediction_writes": false,
+        "model_api_prepared": false
+      }
+    },
+    "lineage_off": {
+      "about": "The persistent catalog off with the Airflow and job lineage tokens that belong to it.",
+      "extends": "every_flag",
+      "set": {
+        "airflow_lineage_prepared": false,
+        "job_lineage_prepared": false,
+        "openmetadata_persistent_prepared": false
+      }
+    },
+    "persistent_catalog_without_lineage": {
+      "about": "The persistent catalog on with both lineage tokens off.",
+      "extends": "every_flag",
+      "set": {
+        "airflow_lineage_prepared": false,
+        "job_lineage_prepared": false
+      }
+    },
+    "ingress_pairs": {
+      "about": "Two owner addresses and two host ports: the host firewall rules are one instance for each pair of address and port.",
+      "extends": "every_flag",
+      "set": {
+        "host_ingress_ports": [
+          8443,
+          8444
+        ],
+        "owner_ip_cidrs": [
+          "192.0.2.10/32",
+          "198.51.100.7/32"
+        ]
+      }
+    },
+    "delivery_roles_only": {
+      "about": "The delivery roles with every project feature off and the plan role on.",
+      "set": {
+        "github_oidc_plan_role_enabled": true
+      }
+    },
+    "serving_only": {
+      "about": "The serving feature alone: training, the serve job and the model API with its prediction writes.",
+      "set": {
+        "model_api_manifest_prefix": "serving/deployments",
+        "model_api_prediction_writes": true,
+        "model_api_prepared": true,
+        "model_api_registry_key": "lakehouse/feast/registry.pb",
+        "serve_prepared": true,
+        "training_prepared": true
+      }
+    },
+    "training_only": {
+      "about": "Training alone, without the serve job.",
+      "set": {
+        "training_prepared": true
+      }
+    },
+    "bronze_only": {
+      "about": "The bronze writer and the qualification writer alone.",
+      "set": {
+        "bronze_live_locations": {
+          "bronze": "s3://example-data-bucket/lakehouse/bronze/",
+          "bronze_dictionary": "s3://example-data-bucket/lakehouse/bronze_dictionary/"
+        },
+        "bronze_qualification_collection": "cms/hospitals",
+        "bronze_writer_prepared": true,
+        "job_writer_e2e_prepared": true,
+        "source_raw_root_enabled": true
+      }
+    },
+    "layers_only": {
+      "about": "The silver, gold and features layers with their runs and the features image, without the bronze writer.",
+      "set": {
+        "job_features_image_prepared": true,
+        "job_layer_runs_prepared": true,
+        "job_writer_layers_prepared": true
+      }
+    },
+    "catalog_only": {
+      "about": "The Glue mirror and the catalog, persistent and with both lineage tokens, without the rest.",
+      "set": {
+        "airflow_lineage_prepared": true,
+        "athena_mirror_prepared": true,
+        "athena_owner_user": "example_project_dev",
+        "host_catalog_setup_prepared": true,
+        "job_lineage_prepared": true,
+        "openmetadata_admin_password_name": "/example_project/openmetadata_admin_password",
+        "openmetadata_persistent_prepared": true,
+        "openmetadata_prepared": true
+      }
+    },
+    "monitoring_only": {
+      "about": "Monitoring, the Prometheus history, the Evidently UI and drift, without the rest.",
+      "set": {
+        "drift_mlflow_admin_password_name": "/example_project/mlflow_admin_password",
+        "drift_prepared": true,
+        "evidently_ui_prepared": true,
+        "monitoring_enabled": true,
+        "prometheus_history_prepared": true
+      }
+    },
+    "launch_only": {
+      "about": "The Airflow launch role for every job family with job endpoints, without the jobs that it launches.",
+      "set": {
+        "airflow_launch_families": [
+          "bronze",
+          "bronze_stage",
+          "drift",
+          "features",
+          "gold",
+          "metadata",
+          "promote",
+          "publisher",
+          "serve",
+          "silver",
+          "train"
+        ],
+        "airflow_launch_prepared": true,
+        "job_endpoints_enabled": true
+      }
+    },
+    "publisher_only": {
+      "about": "The publisher job with its keys, its secrets and the alerts topic, without the rest.",
+      "set": {
+        "alerts_topic_arn": "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev",
+        "publisher_job_enabled": true,
+        "publisher_keys_enabled": true,
+        "publisher_secret_arns": {
+          "bls_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+          "census_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+          "hud_api_key": "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????"
+        }
+      }
+    },
+    "host_only": {
+      "about": "The host code fetch and the restore after teardown with the host's ports, without the rest.",
+      "set": {
+        "host_code_fetch_prepared": true,
+        "host_ingress_ports": [
+          8443
+        ],
+        "owner_ip_cidrs": [
+          "192.0.2.10/32"
+        ],
+        "restore_after_teardown_prepared": true
+      }
+    }
+  },
+  "single_value_cases": {
+    "base": "every_flag",
+    "about": "Each value of each input that the base profile does not take is planned alone on the base profile."
+  },
+  "refused": {
+    "job_layer_runs_prepared=false": {
+      "precondition": "set job_layer_runs_prepared as well",
+      "declared_in": "job_features_image_prepared in infra/iam/job_writer_variables.tf (variable validation)",
+      "why": "The features image grant belongs to the features layer job, so the image cannot stay on with the layer runs off. The profile layer_runs_off turns both off."
+    },
+    "job_writer_layers_prepared=false": {
+      "precondition": "set job_writer_layers_prepared as well",
+      "declared_in": "job_layer_runs_prepared in infra/iam/job_writer_variables.tf (variable validation)",
+      "why": "The layer run grants attach to the prepared silver, gold and features roles, so the layer runs cannot stay on with the layers off. The profile layers_off turns the layers, their runs and the image off."
+    },
+    "model_api_prepared=false": {
+      "precondition": "set model_api_prepared to true first",
+      "declared_in": "model_api_prediction_writes in infra/iam/model_api_variables.tf (variable validation)",
+      "why": "Prediction writes belong to the model API role, so they cannot stay on with the model API off. The profile model_api_off turns both off."
+    },
+    "openmetadata_persistent_prepared=false": {
+      "precondition": "needs openmetadata_persistent_prepared",
+      "declared_in": "airflow_lineage_prepared and job_lineage_prepared in infra/iam/openmetadata_persistent.tf (variable validations)",
+      "why": "The lineage bot token parameter belongs to the persistent catalog, so the Airflow and job lineage grants cannot stay on with it off. The profile lineage_off turns all three off."
+    },
+    "training_prepared=false": {
+      "precondition": "set training_prepared to true first",
+      "declared_in": "serve_prepared in infra/iam/serve.tf (variable validation)",
+      "why": "The serve job runs in the training image, network and execution role grants, so it cannot stay on with training off. The profile training_off turns both off."
+    }
+  },
+  "smoke": [
+    "defaults",
+    "every_flag",
+    "optional_inputs_off"
+  ]
+}

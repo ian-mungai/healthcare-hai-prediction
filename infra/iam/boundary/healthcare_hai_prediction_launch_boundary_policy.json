@@ -1,0 +1,162 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunProjectTaskDefinitions",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+        }
+      }
+    },
+    {
+      "Sid": "ManageProjectClusterTasks",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeTasks",
+        "ecs:StopTask",
+        "ecs:TagResource"
+      ],
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*"
+    },
+    {
+      "Sid": "DescribeProjectContainerInstances",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeContainerInstances",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:container-instance/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*"
+    },
+    {
+      "Sid": "ListProjectCluster",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:ListContainerInstances",
+        "ecs:ListTasks"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+        }
+      }
+    },
+    {
+      "Sid": "ListProjectClusterInstances",
+      "Effect": "Allow",
+      "Action": "ecs:ListContainerInstances",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
+    },
+    {
+      "Sid": "DescribeTaskDefinitionsAndHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:DescribeAutoScalingGroups",
+        "ecs:DescribeTaskDefinition"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${AWS_REGION}"
+        }
+      }
+    },
+    {
+      "Sid": "PassProjectRolesToTasks",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ReadProjectJobLogs",
+      "Effect": "Allow",
+      "Action": "logs:GetLogEvents",
+      "Resource": "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:${PROJECT_NAME}_*:log-stream:*"
+    },
+    {
+      "Sid": "ReadProjectParameters",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DeleteParameter",
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${BOUNDARY_PARAMETER_PATH}"
+      ]
+    },
+    {
+      "Sid": "ProjectLakehouseRecords",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/${BOUNDARY_LAUNCH_RECORD_PREFIX}*"
+      ]
+    },
+    {
+      "Sid": "ReadLaunchRecords",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/drift/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/research/*",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/features/*/table_inputs.json",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/gold/*/table_inputs.json",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/silver/*/table_inputs.json"
+      ]
+    },
+    {
+      "Sid": "DeleteCatalogSetupRecords",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/catalog_setup/*"
+    },
+    {
+      "Sid": "ProjectBucketList",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:ListBucketVersions"
+      ],
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}"
+    },
+    {
+      "Sid": "DenyOrganizationsAccountAndBudgets",
+      "Effect": "Deny",
+      "Action": [
+        "organizations:*",
+        "account:*",
+        "budgets:*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIamOutsideProjectRoles",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "NotResource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
+    },
+    {
+      "Sid": "DenyAllButPassRoleOnProjectRoles",
+      "Effect": "Deny",
+      "NotAction": "iam:PassRole",
+      "Resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
+    },
+    {
+      "Sid": "DenyAssumeRoleOutsideProject",
+      "Effect": "Deny",
+      "Action": "sts:AssumeRole",
+      "NotResource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
+    }
+  ]
+}

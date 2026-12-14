@@ -24,8 +24,8 @@ variable "model_api_registry_key" {
   nullable    = false
 
   validation {
-    condition     = !var.model_api_prepared || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_./-]{0,500}$", var.model_api_registry_key)) && !startswith(var.model_api_registry_key, "lakehouse/serving"))
-    error_message = "Set model_api_registry_key to one object key without wildcards or a leading slash, outside the prediction table prefix."
+    condition     = (!var.model_api_prepared && var.model_api_registry_key == "") || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_./-]{0,500}$", var.model_api_registry_key)) && !startswith(var.model_api_registry_key, "lakehouse/serving"))
+    error_message = "Set model_api_registry_key to one object key of letters, digits, underscores, dots, slashes and dashes, without a leading slash, outside the prediction table prefix; the boundary holds it even while the model API is off."
   }
 }
 
@@ -36,7 +36,7 @@ variable "model_api_manifest_prefix" {
   nullable    = false
 
   validation {
-    condition     = !var.model_api_prepared || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}[A-Za-z0-9_]$", var.model_api_manifest_prefix)) && !startswith(var.model_api_manifest_prefix, "lakehouse/serving"))
-    error_message = "Set model_api_manifest_prefix to one key prefix without wildcards, a leading slash or a trailing slash, outside the prediction table prefix."
+    condition     = (!var.model_api_prepared && var.model_api_manifest_prefix == "") || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}[A-Za-z0-9_]$", var.model_api_manifest_prefix)) && !startswith(var.model_api_manifest_prefix, "lakehouse/serving"))
+    error_message = "Set model_api_manifest_prefix to one key prefix of letters, digits, underscores, dots, slashes and dashes, without a leading or trailing slash, outside the prediction table prefix; the boundary holds it even while the model API is off."
   }
 }

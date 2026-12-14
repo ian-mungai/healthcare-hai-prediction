@@ -18,6 +18,7 @@ resource "aws_iam_role" "prometheus_history_task" {
   count = var.prometheus_history_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "prometheus_history_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "prometheus_history_task"), local.project_boundary_arn.role)
   description          = "Prometheus history shipper on the container host: creates each finished block once under prometheus/blocks/ of the data bucket and lists that prefix; no read, delete or overwrite."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
@@ -36,6 +37,7 @@ resource "aws_iam_role" "prometheus_restore_task" {
   count = var.prometheus_history_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "prometheus_restore_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "prometheus_restore_task"), local.project_boundary_arn.role)
   description          = "Prometheus history restore one-shot on the container host: reads and lists prometheus/blocks/ of the data bucket and nothing else."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

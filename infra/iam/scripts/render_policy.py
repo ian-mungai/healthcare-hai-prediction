@@ -11,6 +11,12 @@ or ``${MANAGED_PARAMETER_NAME}`` is repeated once per name. A single name is a p
 variables the Terraform stack and ``scripts/infrastructure/secret_store.py`` use. Add a secret there and its policy follows.
 The two catalog password names, the registry reader password name and the two features pair names are the defaults of the IAM variable files beside it
 (``secret_store.openmetadata_names`` and ``secret_store.features_pair_names``).
+
+A permissions boundary takes each name that an input of the IAM stack can move from that input: a ``${BOUNDARY_...}`` placeholder is repeated once per name
+of ``boundary_names``, and an Allow statement left without a resource is dropped. Terraform decides the names: ``boundary_names`` asks ``terraform console``
+for ``local.project_boundary_names`` of ``infra/iam/project_boundaries.tf`` with the inputs that ``config/aws/iam_preparation.json`` and ``.env`` build, so the
+parameter paths, the prefixes and every other name decode the way the plan of the stack decodes them. The stack folder must be initialized
+(``terraform init`` in ``infra/iam``); this script never reads Terraform source.
 """
 
 from __future__ import annotations
@@ -23,15 +29,36 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import (
+    PREPARATION_PATH,
+    REPO_ROOT,
+    ConfigurationError,
+    derive_environment_inputs,
+    load_configuration,
+    load_preparation,
+)
 from scripts.infrastructure.secret_store import SecretStoreError, features_pair_names, launch_hold_names, openmetadata_names, policy_names, variable_names
+from scripts.infrastructure.terraform_eval import TerraformError, console_json
 
 POLICIES_DIRECTORY = Path(__file__).resolve().parents[1] / "policies"
 VARIABLES_FILE = Path(__file__).resolve().parents[1] / "variables.tf"
+IAM_DIRECTORY = Path(__file__).resolve().parents[1]
+BOUNDARY_PLACEHOLDERS = (
+    "BOUNDARY_ALERTS_TOPIC",
+    "BOUNDARY_ATHENA_RESULTS_PREFIX",
+    "BOUNDARY_ATHENA_WORKGROUP",
+    "BOUNDARY_BOT_TOKEN_NAME",
+    "BOUNDARY_DEPLOYMENT_PREFIX",
+    "BOUNDARY_GLUE_DATABASE",
+    "BOUNDARY_LAUNCH_RECORD_PREFIX",
+    "BOUNDARY_PARAMETER_PATH",
+    "BOUNDARY_PUBLISHER_SECRET_ARN",
+    "BOUNDARY_REGISTRY_KEY",
+)
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 TEMPLATE_PREFIX = "healthcare_hai_prediction_"
 PLACEHOLDER_NAMES = ("AWS_REGION", "AWS_ACCOUNT_ID", "PROJECT_NAME", "ENVIRONMENT", "DATA_BUCKET_NAME")
-NAME_PLACEHOLDERS = ("SHARED_SECRET_NAME", "READ_PARAMETER_NAME", "MANAGED_PARAMETER_NAME")
+NAME_PLACEHOLDERS = ("SHARED_SECRET_NAME", "READ_PARAMETER_NAME", "MANAGED_PARAMETER_NAME", *BOUNDARY_PLACEHOLDERS)
 MAX_POLICY_CHARACTERS = 6144
 
 
@@ -69,6 +96,51 @@ def terraform_names(variables: Path = VARIABLES_FILE) -> dict[str, Sequence[str]
         raise PolicyRenderError(f"the names cannot be read from {variables.name}: {error}") from None
 
 
+def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The inputs of the IAM stack that the committed preparation and ``.env`` build, with the identity inputs and the ``overrides`` on top."""
+    identity = {
+        "aws_region": values["AWS_REGION"],
+        "expected_account_id": values["AWS_ACCOUNT_ID"],
+        "project_name": values["PROJECT_NAME"],
+        "environment": values["ENVIRONMENT"],
+    }
+    return {
+        **derive_environment_inputs(load_preparation(values["DATA_BUCKET_NAME"], preparation), identity),
+        **identity,
+        "data_bucket_name": values["DATA_BUCKET_NAME"],
+        "aws_profile": f"{identity['project_name']}_{identity['environment']}",
+        "admin_profile": "boundary_render_administrator",
+        **(overrides or {}),
+    }
+
+
+def boundary_names(
+    values: Mapping[str, str], directory: Path = IAM_DIRECTORY, preparation: Path = PREPARATION_PATH, overrides: Mapping[str, Any] | None = None
+) -> dict[str, Sequence[str]]:
+    """The names of each boundary placeholder, evaluated by Terraform in the initialized IAM stack folder ``directory``.
+
+    The inputs are ``stack_inputs``. The names are ``local.project_boundary_names``: the same locals that the boundaries of the plan use. ``overrides``
+    replace stack inputs, for values whose project is not the one that the variable defaults name (the validations tie the drift and catalog admin password
+    names to the project folder).
+    """
+    try:
+        names = console_json(directory, "local.project_boundary_names", stack_inputs(values, preparation, overrides))
+    except (OSError, ValueError, KeyError, ConfigurationError, TerraformError) as error:
+        raise PolicyRenderError(f"the boundary names cannot be evaluated by Terraform in {directory.name}: {type(error).__name__}: {error}") from None
+    listed = isinstance(names, dict) and all(isinstance(found, list) and all(isinstance(name, str) for name in found) for found in names.values())
+    if not listed or set(names) != set(BOUNDARY_PLACEHOLDERS):
+        raise PolicyRenderError(f"local.project_boundary_names of {directory.name} must hold a list of names for each of {', '.join(BOUNDARY_PLACEHOLDERS)}")
+    return names
+
+
+def check_boundary_placement(document: Any) -> None:
+    """A boundary name may only be a resource of an Allow: dropping an emptied one then narrows the policy and never widens it."""
+    for statement in document.get("Statement", []) if isinstance(document, dict) else []:
+        for key, child in statement.items():
+            if set(PLACEHOLDER.findall(json.dumps(child))) & set(BOUNDARY_PLACEHOLDERS) and (key != "Resource" or statement.get("Effect") != "Allow"):
+                raise PolicyRenderError("a boundary name must be a resource of an Allow statement")
+
+
 def expand_names(node: Any, names: Mapping[str, Sequence[str]]) -> Any:
     """Repeat every list element that holds a name placeholder once per name; a name placeholder anywhere else is refused."""
     if isinstance(node, dict):
@@ -85,22 +157,24 @@ def expand_names(node: Any, names: Mapping[str, Sequence[str]]) -> Any:
         if not used:
             expanded.append(expand_names(item, names))
             continue
-        if not names.get(used[0]):
+        if used[0] not in names or (not names[used[0]] and used[0] not in BOUNDARY_PLACEHOLDERS):
             raise PolicyRenderError(f"no names for: {used[0]}")
         expanded += [item.replace("${" + used[0] + "}", name) for name in names[used[0]]]
     return expanded
 
 
-def render_template(text: str, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None, *, check_size: bool = True) -> dict[str, Any]:
+def render_template(
+    text: str, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None, *, check_size: bool = True, stack: Path = IAM_DIRECTORY
+) -> dict[str, Any]:
     """Replace every upper-case ``${NAME}`` placeholder, repeat the list elements of the name placeholders and parse the policy.
 
-    ``names`` replaces the Terraform variable defaults as the source of the names; only a test passes it. ``check_size=False`` returns a policy over the size
-    limit instead of stopping, for a check that reports the size.
+    ``names`` replaces the Terraform variable defaults and the Terraform evaluation of ``stack`` as the source of the names; only a test passes it.
+    ``check_size=False`` returns a policy over the size limit instead of stopping, for a check that reports the size.
     """
     found = set(PLACEHOLDER.findall(text))
     scalars = found - set(PLACEHOLDER_NAMES) - set(NAME_PLACEHOLDERS)
-    if scalars or found & set(NAME_PLACEHOLDERS):
-        names = terraform_names() if names is None else names
+    if names is None and (scalars or found & set(NAME_PLACEHOLDERS)):
+        names = boundary_names(values, stack) if found & set(BOUNDARY_PLACEHOLDERS) else terraform_names()
     unknown = sorted(scalars - {key for key in (names or {}) if key not in NAME_PLACEHOLDERS})
     if unknown:
         raise PolicyRenderError(f"unknown placeholders: {', '.join(unknown)}")
@@ -114,19 +188,25 @@ def render_template(text: str, values: Mapping[str, str], names: Mapping[str, Se
             raise PolicyRenderError("a single name placeholder needs one name, not a list")
         single[name] = value
     document = json.loads(PLACEHOLDER.sub(lambda match: values.get(match.group(1)) or single.get(match.group(1)) or match.group(0), text))
+    if found & set(BOUNDARY_PLACEHOLDERS):
+        check_boundary_placement(document)
     if found & set(NAME_PLACEHOLDERS) and names is not None:
         document = expand_names(document, names)
     if not isinstance(document, dict) or not isinstance(document.get("Statement"), list):
         raise PolicyRenderError("a policy document must be a JSON object with a Statement list")
+    if found & set(BOUNDARY_PLACEHOLDERS):
+        document["Statement"] = [statement for statement in document["Statement"] if statement.get("Resource") != []]
     if check_size and non_whitespace_length(document) > MAX_POLICY_CHARACTERS:
         raise PolicyRenderError(f"the rendered policy has {non_whitespace_length(document)} characters; IAM allows {MAX_POLICY_CHARACTERS}")
     return document
 
 
-def render_policy_document(source: Path, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None) -> dict[str, Any]:
+def render_policy_document(
+    source: Path, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None, stack: Path = IAM_DIRECTORY
+) -> dict[str, Any]:
     """Render one template file."""
     try:
-        return render_template(source.read_text(encoding="utf-8"), values, names)
+        return render_template(source.read_text(encoding="utf-8"), values, names, stack=stack)
     except PolicyRenderError as error:
         raise PolicyRenderError(f"{source.name}: {error}") from None
 
@@ -141,6 +221,7 @@ def load_documents(
     services: set[str] | None = None,
     directory: Path = POLICIES_DIRECTORY,
     names: Mapping[str, Sequence[str]] | None = None,
+    stack: Path = IAM_DIRECTORY,
 ) -> dict[str, dict[str, Any]]:
     """Render every ``*_policy.json`` (or the selected services) in the directory, keyed by service."""
     paths = {template_service(path.stem): path for path in sorted(directory.glob(f"{TEMPLATE_PREFIX}*_policy.json"))}
@@ -150,7 +231,7 @@ def load_documents(
         unknown = services - paths.keys()
         if unknown:
             raise PolicyRenderError(f"unknown policy templates: {', '.join(sorted(unknown))}")
-    return {service: render_policy_document(path, values, names) for service, path in paths.items() if not services or service in services}
+    return {service: render_policy_document(path, values, names, stack) for service, path in paths.items() if not services or service in services}
 
 
 def main() -> None:
@@ -161,10 +242,26 @@ def main() -> None:
         "--output-directory", type=Path, required=True, help="Directory for the rendered policies; it holds account values, so keep it out of Git."
     )
     parser.add_argument("--policy", action="append", dest="policies", help="Limit the render to one service, for example sns. Repeat as needed.")
+    parser.add_argument(
+        "--boundary",
+        action="store_true",
+        help="Render the permissions boundaries of infra/iam/boundary/ instead; --policy then names a boundary, for example role_boundary.",
+    )
+    parser.add_argument(
+        "--stack",
+        type=Path,
+        default=IAM_DIRECTORY,
+        help="The initialized IAM stack folder that Terraform evaluates for the boundary names (default: infra/iam).",
+    )
     arguments = parser.parse_args()
     try:
         storage, _ = load_configuration(arguments.env_file)
-        documents = load_documents(placeholder_values(storage), set(arguments.policies) if arguments.policies else None)
+        documents = load_documents(
+            placeholder_values(storage),
+            set(arguments.policies) if arguments.policies else None,
+            arguments.stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
+            stack=arguments.stack,
+        )
     except (ConfigurationError, PolicyRenderError, OSError) as error:
         parser.error(str(error))
     output = arguments.output_directory.expanduser().absolute()

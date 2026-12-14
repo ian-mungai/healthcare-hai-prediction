@@ -1,21 +1,52 @@
 """Defects planted in copies of the owner's IAM policy scripts and the script tests that must catch each one.
 
-``run_script_defects`` copies the scripts, the policy templates and ``tests/test_iam_policy_scripts.py`` into a scratch workspace, records the passing
-baseline, then applies one text change at a time and runs the tests there. A defect counts as caught when a named test fails.
+``run_script_defects`` copies the scripts, the policy templates and ``tests/test_iam_policy_scripts.py`` into a scratch workspace, checks that the full
+script test file passes there, then plants each defect in its own copy. Its named test must fail and pytest must exit 1. Defects
+run in a bounded pool (``--workers``), each under a deadline; the report keeps the order of ``DEFECTS``. Hosted CI splits them into ``SHARDS`` jobs with
+``scripts/quality/case_shards.py`` (suite ``policy_script_defects``, costs in ``config/quality/shard_costs.json``). Run from the repository root:
+
+    .venv/bin/python -m scripts.infrastructure.policy_script_defects run --directory <NEW_FOLDER> [--shard K/N] [--workers W] [--deadline SECONDS]
+    .venv/bin/python -m scripts.infrastructure.policy_script_defects combine --count N --directory <FOLDER_OF_SHARD_FOLDERS>
+
+``combine`` writes ``combined.json``: the rows of the shards in inventory order, each with its defect row and its shard, and ``report``, the report of the
+serial run (the baseline and the defect rows). Every shard runs the whole script test file as its baseline, as the serial run does, and ``combine`` refuses
+shards whose baselines differ, failed or did not run exactly the tests that pytest collects from that file.
+
+Tests: ``tests/test_policy_script_defects.py``.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import re
 import shutil
 import sys
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scripts.process import TimeoutExpired, run_command
+from scripts.infrastructure.policy_workspace import require_confirmed_stop, stop_record, temporary_workspace, until_unconfirmed
+from scripts.infrastructure.terraform_eval import FILES_READ_ABOVE_STACKS, SKIPPED_FOLDERS
+from scripts.process import LaunchPool, ProcessGroupSurvived, TimeoutExpired, run_command
+from scripts.quality import case_shards
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+TESTS = "tests/test_iam_policy_scripts.py"
+SUITE = "policy_script_defects"
+# The shard jobs of .github/workflows/ci.yml (policy_script_defects) and the count of their combine step.
+SHARDS = 2
+# The longest defect took 23 s on the Mac (eight at once), about 46 s hosted; a test that hangs is stopped here and its defect counts as not caught.
+DEFECT_SECONDS = 180
+# The whole script test file runs once on the unchanged copy first, in the serial run and in each shard alike: about 3 minutes on the Mac.
+BASELINE_SECONDS = 1200
+COLLECT_SECONDS = 120
+# Every selected test must run and pass: a skipped, deselected or expected failure makes the baseline a partial one.
+PASSING_SUMMARY = re.compile(r"([1-9][0-9]*) passed(, [0-9]+ warnings?)?")
+PASSED_LINE = re.compile(rf"^PASSED ({re.escape(TESTS)}::.+)$", re.MULTILINE)
 COPIED = (
     "infra/iam/scripts/render_policy.py",
     "infra/iam/scripts/manage_policies.py",
@@ -36,6 +67,14 @@ COPIED = (
     "scripts/infrastructure/render_platform_config.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/stack_settings.py",
+    "config/aws/iam_preparation.json",
+    "config/lakehouse/athena_mirror.json",
+    "config/lakehouse/bronze_tables.json",
+    "tests/fixtures/iam_boundary_names.json",
+    "scripts/infrastructure/terraform_eval.py",
+    "scripts/infrastructure/policy_workspace.py",
+    "scripts/infrastructure/role_boundary_checks.py",
+    "scripts/infrastructure/role_boundary_matrix.py",
 )
 MANAGE, RENDER = COPIED[1], COPIED[0]
 SECRET_STORE, VARIABLES = COPIED[4], COPIED[5]
@@ -93,6 +132,8 @@ INTERMEDIATE_PROPERTY = "test_every_intermediate_state_of_a_plan_allows_nothing_
 READBACK = "test_a_write_whose_readback_differs_stops_the_run_before_the_final_version"
 # The line of principal_view that reads the held policies; held_by has the same line without the NO_VIEW return before it.
 VIEW_HELD = 'entry = state[USERS if kind == "user" else ROLES].get(name)\n    if entry is None:\n        return NO_VIEW\n    held = held_policies(state, '
+BOUNDARY_INPUTS = "test_the_boundaries_follow_the_inputs_of_the_grants"
+ONE_COMPONENT = "test_a_name_of_one_component_is_its_own_parameter_in_every_boundary"
 
 
 @dataclass(frozen=True)
@@ -330,6 +371,30 @@ DEFECTS = (
         'expanded += [item.replace("${" + used[0] + "}", name) for name in names[used[0]]]',
         'expanded += [item.replace("${" + used[0] + "}", name) for name in names[used[0]][:1]]',
         NAME_SOURCE,
+    ),
+    ScriptDefect(
+        "the boundary renderer reads the parameter paths from the text of the variable defaults",
+        RENDER,
+        'names = console_json(directory, "local.project_boundary_names", stack_inputs(values, preparation, overrides))',
+        'names = console_json(directory, "local.project_boundary_names", stack_inputs(values, preparation, overrides))\n'
+        '        defaults = "".join(path.read_text(encoding="utf-8") for path in directory.glob("*.tf"))\n'
+        '        folders = {found.removeprefix("/").split("/")[0] for found in re.findall(r\'default\\s*=\\s*"(/[^"]*)"\', defaults)}\n'
+        '        names["BOUNDARY_PARAMETER_PATH"] = sorted(f"/{folder}/*" for folder in folders)',
+        ONE_COMPONENT,
+    ),
+    ScriptDefect(
+        "the boundary renderer accepts a name outside the resources of an Allow",
+        RENDER,
+        "        check_boundary_placement(document)\n",
+        "        pass\n",
+        "test_a_boundary_name_is_only_a_resource_of_an_allow",
+    ),
+    ScriptDefect(
+        "the boundary renderer keeps a statement that has no resource",
+        RENDER,
+        'document["Statement"] = [statement for statement in document["Statement"] if statement.get("Resource") != []]',
+        'document["Statement"] = list(document["Statement"])',
+        BOUNDARY_INPUTS,
     ),
     ScriptDefect(
         "the renderer ignores the names it is given and reads the defaults",
@@ -829,41 +894,326 @@ DEFECTS = (
 )
 
 
-def run_tests(workspace: Path) -> tuple[int, str]:
-    """Run the script tests in the workspace and return the exit code and the output."""
-    try:
-        result = run_command(
-            sys.executable,
-            ["-m", "pytest", "tests/test_iam_policy_scripts.py", "-q", "-rf", "--no-header", "-p", "no:cacheprovider"],
-            cwd=workspace,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(workspace), "PYTHONDONTWRITEBYTECODE": "1", "AWS_EC2_METADATA_DISABLED": "true"},
-            timeout=240,
-        )
-    except TimeoutExpired:
-        return 124, "timed out"
+def test_environment(workspace: Path) -> dict[str, str]:
+    """A small environment for the script tests: the Terraform binary and its own provider settings, and no AWS setting."""
+    terraform = shutil.which("terraform")
+    path = ":".join(["/usr/bin", "/bin", *([str(Path(terraform).parent)] if terraform else [])])
+    settings = {name: os.environ[name] for name in ("TF_CLI_ARGS_init", "TF_PLUGIN_CACHE_DIR") if name in os.environ}
+    return {"PATH": path, "HOME": str(workspace), "PYTHONDONTWRITEBYTECODE": "1", "AWS_EC2_METADATA_DISABLED": "true", **settings}
+
+
+def run_tests(workspace: Path, test: str | Sequence[str] | None = None, timeout: float = DEFECT_SECONDS) -> tuple[int, str]:
+    """Run the script tests in the workspace, or the named tests, and return the exit code and the output (124 and a deadline message past ``timeout``).
+
+    The run leads a session of its own, also inside a launch, so at the deadline every process of the tests (Terraform and what it started) is stopped.
+    """
+    names = [test] if isinstance(test, str) else list(test or ())
+    selected = [f"{TESTS}::{name}" for name in names] or [TESTS]
+    with stop_record(workspace) as record:
+        try:
+            result = run_command(
+                sys.executable,
+                ["-m", "pytest", *selected, "-q", "-rfp", "--no-header", "-p", "no:cacheprovider"],
+                cwd=workspace,
+                env={**test_environment(workspace), **record.environment},
+                timeout=timeout,
+                own_session=True,
+                pass_fds=record.pass_fds,
+            )
+        except ProcessGroupSurvived:
+            raise
+        except TimeoutExpired:
+            require_confirmed_stop(None, record.path, "the script test run")
+            return 124, f"the tests ran past their deadline of {timeout:g} s and were stopped"
+        require_confirmed_stop(result.returncode, record.path, "the script test run")
     return result.returncode, result.stdout + result.stderr
 
 
-def run_script_defects(scratch: Path) -> dict[str, Any]:
-    """Record the baseline, then plant each defect in a fresh copy and name the tests that fail."""
-    baseline = scratch / "baseline"
+def executed_tests(output: str) -> list[str]:
+    """The IDs of the tests that the short summary of a run names as passed."""
+    return sorted(set(PASSED_LINE.findall(output.rpartition("short test summary info")[2])))
+
+
+def collected_tests(tests: Sequence[str] | None, home: Path) -> tuple[list[str], str]:
+    """The IDs that a baseline must run: what pytest collects from the script test file of the repository, or from the named ``tests`` of it.
+
+    Returns the IDs and no reason, or no ID and the reason that none could be collected.
+    """
+    selected = [f"{TESTS}::{name}" for name in tests or ()] or [TESTS]
+    with stop_record(home) as record:
+        try:
+            result = run_command(
+                sys.executable,
+                ["-m", "pytest", *selected, "--collect-only", "-q", "--no-header", "-p", "no:cacheprovider"],
+                cwd=REPO_ROOT,
+                env={**test_environment(home), **record.environment},
+                timeout=COLLECT_SECONDS,
+                own_session=True,
+                pass_fds=record.pass_fds,
+            )
+        except ProcessGroupSurvived:
+            raise
+        except TimeoutExpired:
+            require_confirmed_stop(None, record.path, "the collection of the script tests")
+            return [], f"the collection ran past its deadline of {COLLECT_SECONDS} s and was stopped"
+        require_confirmed_stop(result.returncode, record.path, "the collection of the script tests")
+    found = sorted(line for line in result.stdout.splitlines() if line.startswith(f"{TESTS}::"))
+    if result.returncode != 0 or not found:
+        return [], f"the collection exited with {result.returncode}: {summary_line(result.stdout + result.stderr)}"
+    return found, ""
+
+
+def build_baseline(baseline: Path) -> None:
+    """Copy the scripts, the policy templates and the script tests into ``baseline``."""
     for relative in COPIED:
         (baseline / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / relative, baseline / relative)
-    shutil.copytree(REPO_ROOT / "infra/iam/policies", baseline / "infra/iam/policies")
-    shutil.copytree(REPO_ROOT / "infra/iam/owner_policies", baseline / "infra/iam/owner_policies")
-    code, output = run_tests(baseline)
-    report: dict[str, Any] = {"baseline_passed": code == 0, "baseline_summary": output.strip().splitlines()[-1] if output.strip() else "", "defects": []}
-    for index, defect in enumerate(DEFECTS):
-        workspace = scratch / f"defect_{index:02d}"
-        shutil.copytree(baseline, workspace)
-        target = workspace / defect.path
-        text = target.read_text(encoding="utf-8")
-        if text.count(defect.old) != 1:
-            report["defects"].append({"defect": defect.name, "caught": False, "problem": "the planted text must occur once in the script"})
-            continue
-        target.write_text(text.replace(defect.old, defect.new), encoding="utf-8")
-        code, output = run_tests(workspace)
-        failed = sorted(set(re.findall(r"^FAILED tests/test_iam_policy_scripts\.py::(\w+)", output, flags=re.MULTILINE)))
-        report["defects"].append({"defect": defect.name, "expected_test": defect.test, "failed_tests": failed, "caught": defect.test in failed})
+    shutil.copytree(REPO_ROOT / "infra/iam", baseline / "infra/iam", ignore=shutil.ignore_patterns(*SKIPPED_FOLDERS, "tests", "scripts"), dirs_exist_ok=True)
+    for name in FILES_READ_ABOVE_STACKS:
+        if not (baseline / name).exists() and (REPO_ROOT / name).is_file():
+            (baseline / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / name, baseline / name)
+
+
+def summary_line(output: str) -> str:
+    """The last line of a pytest run without its run time, so two runs of the same tests give the same line."""
+    lines = output.strip().splitlines()
+    return re.sub(r" in [0-9.]+s( \([0-9:]+\))?$", "", lines[-1]) if lines else ""
+
+
+def run_defect(baseline: Path, workspace: Path, defect: ScriptDefect, deadline: float) -> dict[str, Any]:
+    """Plant one defect in a fresh copy of the baseline and run its named test there."""
+    shutil.copytree(baseline, workspace)
+    target = workspace / defect.path
+    text = target.read_text(encoding="utf-8")
+    if text.count(defect.old) != 1:
+        return {"defect": defect.name, "caught": False, "problem": "the planted text must occur once in the script"}
+    target.write_text(text.replace(defect.old, defect.new), encoding="utf-8")
+    code, output = run_tests(workspace, defect.test, deadline)
+    failed = sorted(set(re.findall(r"^FAILED tests/test_iam_policy_scripts\.py::(\w+)", output, flags=re.MULTILINE)))
+    row: dict[str, Any] = {"defect": defect.name, "expected_test": defect.test, "failed_tests": failed, "caught": True}
+    if code == 124:
+        row["problem"] = output
+    elif code != 1:
+        row["problem"] = f"the test run exited with {code}, not with the failure status 1 that a caught defect gives"
+    elif failed != [defect.test]:
+        row["problem"] = f"the failed tests are {failed}, not the named test alone"
+    row["caught"] = caught_defect(defect, row)
+    return row
+
+
+def default_workers() -> int:
+    """Half the processors, at least one: each defect runs one pytest process, and Terraform-backed tests start their own."""
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def run_script_defects(
+    scratch: Path,
+    defects: Sequence[ScriptDefect] | None = None,
+    workers: int = 1,
+    deadline: float = DEFECT_SECONDS,
+    baseline_tests: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Run the tests of the unchanged copy, then plant each of ``defects`` (every defect by default) in its own copy and name the tests that fail.
+
+    The baseline is the whole script test file unless ``baseline_tests`` names the tests to run. ``workers`` defects run at once, each in its own workspace;
+    the report lists them in the order of ``defects`` whatever the order they end in. A defect whose test runs past ``deadline`` seconds is stopped and
+    reported as not caught. ``defect_seconds`` holds the run time of each defect in the same order.
+    """
+    case_shards.check_deadline(deadline)
+    chosen = list(DEFECTS if defects is None else defects)
+    baseline = scratch / "baseline"
+    build_baseline(baseline)
+    code, output = run_tests(baseline, list(baseline_tests or ()), BASELINE_SECONDS)
+    summary, executed = summary_line(output), executed_tests(output)
+    report: dict[str, Any] = {
+        "baseline_passed": code == 0 and passing_summary(summary, executed),
+        "baseline_summary": summary,
+        "baseline_executed": executed,
+    }
+    indexes = {defect.name: index for index, defect in enumerate(DEFECTS)}
+
+    def one(position: int) -> tuple[dict[str, Any], float]:
+        defect = chosen[position]
+        started = time.perf_counter()
+        workspace = scratch / f"defect_{indexes.get(defect.name, len(DEFECTS) + position):03d}"
+        return run_defect(baseline, workspace, defect, deadline), round(time.perf_counter() - started, 2)
+
+    with LaunchPool(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(until_unconfirmed(one), range(len(chosen))))
+    report["defects"] = [row for row, _ in results]
+    report["defect_seconds"] = [seconds for _, seconds in results]
     return report
+
+
+def inventory() -> list[str]:
+    """The case names of the suite: the defect names in the order of ``DEFECTS``."""
+    return [defect.name for defect in DEFECTS]
+
+
+def passing_summary(summary: object, executed: object) -> bool:
+    """Whether a pytest summary line counts as passed exactly the tests that ``executed`` names once each, and no failed, skipped or deselected one."""
+    if not isinstance(summary, str) or not isinstance(executed, list) or not all(isinstance(item, str) for item in executed):
+        return False
+    found = PASSING_SUMMARY.fullmatch(summary)
+    return found is not None and int(found[1]) == len(executed) == len(set(executed))
+
+
+def baseline_ok(report: Mapping[str, Any]) -> bool:
+    return report.get("baseline_passed") is True and passing_summary(report.get("baseline_summary"), report.get("baseline_executed"))
+
+
+def baseline_selection_problem(executed: object, expected: Sequence[str]) -> str:
+    """Name the tests that the recorded baseline left out or added, the first three of each."""
+    ran = {item for item in executed if isinstance(item, str)} if isinstance(executed, list) else set()
+    missing, extra = sorted(set(expected) - ran), sorted(ran - set(expected))
+    counts = f"missing {len(missing)} ({missing[:3]}), unexpected {len(extra)} ({extra[:3]})"
+    return f"the baseline did not run exactly the {len(expected)} selected tests of {TESTS}: {counts}"
+
+
+def caught_defect(defect: ScriptDefect, result: object) -> bool:
+    """The named test alone ran for this defect, so its failure must account for the verdict."""
+    return (
+        isinstance(result, dict)
+        and result.get("defect") == defect.name
+        and result.get("caught") is True
+        and "problem" not in result
+        and result.get("expected_test") == defect.test
+        and result.get("failed_tests") == [defect.test]
+    )
+
+
+def run_shard(
+    directory: Path,
+    shard: str | None,
+    workers: int,
+    deadline: float,
+    defects: Sequence[ScriptDefect] | None = None,
+    baseline_tests: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Run every defect (or ``defects``), or those of one-based ``shard`` K/N, and write the report, and for a shard its manifest, under ``directory``.
+
+    Each manifest row holds the defect row of the serial report, and the manifest holds the baseline that every shard must share.
+    """
+    target = directory / f"shard_{case_shards.parse_shard(shard)[0]}" if shard else directory
+    if shard:
+        case_shards.write_started(target, SUITE, shard)
+    available = list(DEFECTS if defects is None else defects)
+    names = [defect.name for defect in available]
+    selected = case_shards.select(names, shard, case_shards.saved_costs(SUITE)) if shard else names
+    by_name = {defect.name: defect for defect in available}
+    with temporary_workspace("policy_script_defects_") as scratch:
+        report = run_script_defects(scratch, [by_name[name] for name in selected], workers, deadline, baseline_tests)
+    report.update(suite=SUITE, shard=shard or "all", workers=workers, deadline_seconds=deadline)
+    target.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"case": name, "ok": baseline_ok(report) and caught_defect(by_name[name], row), "seconds": seconds, "result": row}
+        for name, row, seconds in zip(selected, report["defects"], report["defect_seconds"], strict=True)
+    ]
+    if shard:
+        baseline = {key: report[key] for key in ("baseline_passed", "baseline_summary", "baseline_executed")}
+        report["manifest"] = case_shards.write_manifest(target, SUITE, shard, names, selected, rows, baseline)
+    (target / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def combine(count: int, directory: Path, defects: Sequence[ScriptDefect] | None = None, baseline_tests: Sequence[str] | None = None) -> dict[str, Any]:
+    """Combine the shard manifests: every shard passed with a passing baseline that the others share, every defect ran once, and the report is the serial one.
+
+    ``report`` is what ``run_script_defects`` gives for the same defects: the baseline and the defect rows and seconds in inventory order. The baseline
+    must have run the tests that pytest collects here for ``baseline_tests`` (the whole script test file by default). Until the attempt has its result,
+    ``combined.json`` says fail.
+    """
+    case_shards.write_unfinished(directory, {"suite": SUITE, "shards": count})
+    available = list(DEFECTS if defects is None else defects)
+    names = [defect.name for defect in available]
+    result = case_shards.collect(SUITE, names, count, directory, case_shards.saved_costs(SUITE))
+    shared = result["shared"]
+    if not baseline_ok(shared):
+        result["problems"].append("the shards hold no passing baseline run of the script tests")
+    executed = shared.get("baseline_executed")
+    if isinstance(executed, list) and not all(isinstance(item, str) for item in executed):
+        result["problems"].append("the baseline names a test ID that is not a string")
+    expected, reason = collected_tests(baseline_tests, directory)
+    if reason:
+        result["problems"].append(f"the tests that the baseline must run are not known: {reason}")
+    elif shared.get("baseline_executed") != expected:
+        result["problems"].append(baseline_selection_problem(shared.get("baseline_executed"), expected))
+    rows = result["cases"]
+    if not result["problems"]:
+        for defect, row in zip(available, rows, strict=True):
+            if not caught_defect(defect, row.get("result")):
+                result["problems"].append(f"{defect.name}: the result does not show that {defect.test} caught this defect")
+    if not all(case_shards.valid_seconds(row.get("seconds")) for row in rows):
+        result["problems"].append("a shard row holds missing or invalid seconds")
+    elif all(isinstance(row.get("result"), dict) for row in rows):
+        result["report"] = {
+            "baseline_passed": shared.get("baseline_passed"),
+            "baseline_summary": shared.get("baseline_summary"),
+            "baseline_executed": shared.get("baseline_executed"),
+            "defects": [row["result"] for row in rows],
+            "defect_seconds": [row["seconds"] for row in rows],
+        }
+    else:
+        result["problems"].append("a shard row holds no defect row")
+    result["status"] = "fail" if result["problems"] else "pass"
+    case_shards.write_combined(directory, result)
+    return result
+
+
+def passed(report: dict[str, Any]) -> bool:
+    return baseline_ok(report) and all(row["caught"] for row in report["defects"]) and report.get("manifest", {}).get("status", "pass") == "pass"
+
+
+def fail_early(argv: Sequence[str] | None) -> None:
+    """Write the failed result of the run or the combine step that a command line names, before anything can refuse the line."""
+    read = case_shards.known_arguments(argv, ("--directory", "--shard", "--count", "--workers", "--deadline"))
+    if read is None or read[0].directory is None:
+        return
+    known, rest = read
+    command = next((word for word in rest if word in ("run", "combine", "inventory")), None)
+    if command == "combine":
+        case_shards.write_unfinished(Path(known.directory), {"suite": SUITE, "shards": known.count})
+    elif command == "run":
+        case_shards.write_started_at(Path(known.directory), SUITE, known.shard)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the script defects (all, or one CI shard) or combine the shard manifests; exit 1 when a defect is not caught or a shard is wrong."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument("command", choices=("run", "combine", "inventory"))
+    parser.add_argument("--directory", type=Path, help="the folder of the report (run) or of the shard_<K> folders (combine)")
+    parser.add_argument("--shard", help="one-based K/N: run only the defects of this shard (run)")
+    parser.add_argument("--count", type=int, help="the number of shards (combine)")
+    parser.add_argument("--workers", type=int, default=default_workers(), help="defects run at once (run; default half the processors)")
+    parser.add_argument("--deadline", type=float, default=DEFECT_SECONDS, help="seconds each defect's test may run (run)")
+    fail_early(argv)
+    args = parser.parse_args(argv)
+    if args.command == "inventory":
+        sys.stdout.write(json.dumps(inventory(), indent=2) + "\n")
+        return 0
+    if args.directory is None:
+        parser.error(f"{args.command} requires --directory")
+    try:
+        if args.command == "combine":
+            if args.count is None:
+                parser.error("combine requires --count")
+            result = combine(args.count, args.directory)
+            sys.stdout.write(json.dumps({key: result[key] for key in ("suite", "shards", "status", "problems")}, indent=2) + "\n")
+            return int(result["status"] != "pass")
+        if args.workers < 1:
+            parser.error("--workers must be at least 1")
+        case_shards.check_deadline(args.deadline)
+        report = run_shard(args.directory, args.shard, args.workers, args.deadline)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    caught = sum(row["caught"] for row in report["defects"])
+    sys.stdout.write(f"policy script defects {report['shard']}: baseline_passed={report['baseline_passed']} caught={caught}/{len(report['defects'])}\n")
+    for row in report["defects"]:
+        if not row["caught"]:
+            sys.stderr.write(f"planted script defect not caught: {row['defect']} {row.get('problem', '')}\n")
+    return int(not passed(report))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

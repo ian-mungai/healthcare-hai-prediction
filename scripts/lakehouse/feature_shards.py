@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.quality import case_shards
+
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ("sources", "columns")
 # The artifact of one shard job: feature_<suite>_shard_<index>_<run id>_<attempt>. Its files start at the suite folder (sources/shard_3/report.json).
@@ -104,6 +106,7 @@ def snapshot(suite: str) -> dict[str, str]:
     files = [
         ROOT / f"scripts/lakehouse/run_feature_{suite}_e2e.py",
         ROOT / "scripts/lakehouse/feature_shards.py",
+        ROOT / "scripts/quality/case_shards.py",
         ROOT / "config/quality/feature_case_costs.json",
         ROOT / "scripts/lakehouse/feature_sources.py",
         ROOT / "scripts/lakehouse/feature_columns.py",
@@ -124,6 +127,20 @@ def snapshot(suite: str) -> dict[str, str]:
     return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(files)}
 
 
+def write_unfinished(directory: Path, name: str, identity: dict[str, Any]) -> None:
+    """Write the failed ``name`` that stands until an attempt has its own, so an attempt that raises never leaves an earlier pass in the folder."""
+    failed = {**identity, "status": "fail", "problems": ["this attempt did not reach a result, so it proves nothing"]}
+    case_shards.replace_text(directory / name, json.dumps(failed, indent=2) + "\n")
+
+
+def fail_early(suite: str) -> None:
+    """Write the failed report of the output folder that a runner's command line names, before anything can refuse the line."""
+    read = case_shards.known_arguments(None, ("--output-directory", "--shard", "--only"), ("--list-cases",))
+    if read is None or read[0].output_directory is None or read[0].list_cases:
+        return
+    write_unfinished(Path(read[0].output_directory), "report.json", {"suite": suite, "shard": read[0].shard or "1/1"})
+
+
 def finish(output: Path, suite: str, shard: str, inventory: list[str], selected: list[str], before: dict[str, str], report: dict[str, Any]) -> dict[str, Any]:
     """Persist one shard's exact membership and candidate identity, failing if inputs changed during execution."""
     actual = [row["case"] for row in report["cases"]]
@@ -137,8 +154,7 @@ def finish(output: Path, suite: str, shard: str, inventory: list[str], selected:
     )
     if problems:
         report["status"] = "fail"
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    case_shards.replace_text(output / "report.json", json.dumps(report, indent=2) + "\n")
     return report
 
 
@@ -188,7 +204,11 @@ def missing_cause(directory: Path, suite: str, index: int, error: Exception) -> 
 
 
 def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
-    """Require a successful report from every shard with the current candidate and exactly the expected cases."""
+    """Require a successful report from every shard with the current candidate and exactly the expected cases.
+
+    Until the attempt has its result, ``combined.json`` says fail.
+    """
+    write_unfinished(directory, "combined.json", {"suite": suite, "shards": count})
     inventory = names_of(suite)
     identity = snapshot(suite)
     rows: list[dict[str, Any]] = []
@@ -233,8 +253,7 @@ def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
         "problems": problems,
         "status": "fail" if problems else "pass",
     }
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "combined.json").write_text(json.dumps(result, indent=2) + "\n")
+    case_shards.write_combined(directory, result)
     return result
 
 
@@ -246,6 +265,9 @@ def main() -> int:
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--downloads", type=Path, help="gather: the folder with one subfolder per downloaded shard artifact")
     parser.add_argument("--run-id", help="gather: the workflow run whose shard artifacts count")
+    read = case_shards.known_arguments(None, ("--suite", "--count", "--directory", "--downloads", "--run-id"))
+    if read is not None and read[0].directory is not None and next((word for word in read[1] if word in ("plan", "combine", "gather")), None) == "combine":
+        write_unfinished(Path(read[0].directory), "combined.json", {"suite": read[0].suite, "shards": read[0].count})
     args = parser.parse_args()
     if args.command == "gather":
         if args.downloads is None or args.run_id is None or args.directory is None:

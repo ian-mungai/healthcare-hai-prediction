@@ -87,6 +87,7 @@ resource "aws_iam_role" "openmetadata_host_task" {
   count = var.openmetadata_persistent_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "openmetadata_host_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "openmetadata_host_task"), local.project_boundary_arn.role)
   description          = "Persistent catalog bootstrap: reads and writes the three bot token parameters and nothing else."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
@@ -114,7 +115,7 @@ resource "aws_iam_role_policy" "task_execution_openmetadata" {
   count = var.openmetadata_persistent_prepared ? 1 : 0
 
   name = "task_execution_openmetadata"
-  role = aws_iam_role.task_execution.id
+  role = aws_iam_role.task_execution.name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -135,7 +136,7 @@ resource "aws_iam_role_policy" "task_execution_airflow_lineage" {
   count = var.airflow_lineage_prepared ? 1 : 0
 
   name = "task_execution_airflow_lineage"
-  role = aws_iam_role.task_execution.id
+  role = aws_iam_role.task_execution.name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

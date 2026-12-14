@@ -150,6 +150,7 @@ resource "aws_iam_role" "airflow_launch_task" {
   count = var.airflow_launch_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "airflow_launch_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "airflow_launch_task"), local.project_boundary_arn.role)
   description          = "Airflow scheduler: runs, stops and describes the host definitions of the named job families only, passes their roles, writes each launch record once and reads the code digest, the staged code archive, the job logs, the layer run records and the lakehouse object versions, and describes the host auto scaling group."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

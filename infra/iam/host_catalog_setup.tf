@@ -31,6 +31,7 @@ resource "aws_iam_role" "host_catalog_setup_task" {
   count = var.host_catalog_setup_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "host_catalog_setup_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "host_catalog_setup_task"), local.project_boundary_arn.role)
   description          = "Catalog setup one-shot on the container host: the AWS Polaris pair parameters, its own S3 records, the services apply lock, the task listing and the read of the catalog backup folders, and nothing else."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

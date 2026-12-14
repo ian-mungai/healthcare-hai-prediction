@@ -29,6 +29,7 @@ resource "aws_iam_role" "serve_task" {
   count = var.serve_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "job_serve_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "job_serve_task"), local.project_boundary_arn.role)
   description          = "Serve job: stage reads, and reads and creates the deployment records under their one prefix. It never deletes a record, writes the lakehouse or moves a model alias."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

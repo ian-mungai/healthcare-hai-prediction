@@ -39,14 +39,14 @@ variable "github_oidc_subject_prefix" {
 }
 
 variable "github_oidc_provider_arn" {
-  description = "ARN of a GitHub OpenID Connect provider that already exists in the account (AWS allows one per issuer). Empty creates it."
+  description = "ARN of a GitHub OpenID Connect provider that already exists in this account (AWS allows one per issuer). Empty creates it. The delivery roles trust it, so a provider of another account is refused."
   type        = string
   default     = ""
   nullable    = false
 
   validation {
-    condition     = var.github_oidc_provider_arn == "" || can(regex("^arn:aws:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$", var.github_oidc_provider_arn))
-    error_message = "Use the ARN of the token.actions.githubusercontent.com provider or leave it empty."
+    condition     = var.github_oidc_provider_arn == "" || var.github_oidc_provider_arn == "arn:aws:iam::${var.expected_account_id}:oidc-provider/token.actions.githubusercontent.com"
+    error_message = "Use the ARN of the token.actions.githubusercontent.com provider of this account or leave it empty."
   }
 }
 

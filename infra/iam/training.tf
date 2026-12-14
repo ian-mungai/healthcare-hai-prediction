@@ -22,6 +22,7 @@ resource "aws_iam_role" "train_task" {
   count = var.training_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "job_train_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "job_train_task"), local.project_boundary_arn.role)
   description          = "Training and promotion jobs: stage reads, the feature tables, the Feast registry, the DVC remote, the create-only promotion receipts under promote/ and research records under research/, and publishing to the one alerts topic. No lakehouse write and no mlflow/ access."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
@@ -40,6 +41,7 @@ resource "aws_iam_role" "mlflow_task" {
   count = var.training_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "mlflow_task")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "mlflow_task"), local.project_boundary_arn.role)
   description          = "MLflow tracking service: read and write on the mlflow/ prefix of the data bucket only."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

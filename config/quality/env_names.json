@@ -195,6 +195,7 @@
     "PRE_COMMIT_FROM_REF": {"category": "tool", "reason": "Set by pre-commit when it checks a commit range."},
     "PRE_COMMIT_TO_REF": {"category": "tool", "reason": "Set by pre-commit when it checks a commit range."},
     "PROCESS_LAUNCH_SESSION": {"category": "tool", "reason": "Set by scripts/process.py and scripts/run_ci.sh for each program they start in a new session."},
+    "PROCESS_STOP_RECORD_FD": {"category": "tool", "reason": "Set by a parent of scripts/process.py for one child, which writes its unconfirmed stops to the passed descriptor of that number."},
     "PYTHONPATH": {"category": "tool", "reason": "Supplied by the operating system and by the tools that start Python."},
     "WORKTREE_SETUP_REQUIRE_NATIVE": {"category": "test", "reason": "Set and read only by the terraform stand-in and the cases of scripts/quality/run_worktree_setup_e2e.py."}
   }

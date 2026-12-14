@@ -6,6 +6,7 @@ resource "aws_iam_role" "serving_execution" {
   count = var.model_api_prepared ? 1 : 0
 
   name                 = format(local.platform_name, "serving_execution")
+  permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "serving_execution"), local.project_boundary_arn.role)
   description          = "ECS task execution for the model API and the dashboard: pulls their two images, writes their log streams and injects their seven parameters. Reads no control-plane secret."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

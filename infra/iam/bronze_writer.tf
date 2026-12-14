@@ -99,6 +99,7 @@ resource "aws_iam_role" "bronze_writer" {
   count = var.bronze_writer_prepared ? 1 : 0
 
   name                 = local.bronze_writer_role_name
+  permissions_boundary = lookup(local.project_role_boundary, local.bronze_writer_role_name, local.project_boundary_arn.role)
   description          = "Bronze, dictionary and scratch task access with versioned source reads. Catalog writes remain separately gated."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust

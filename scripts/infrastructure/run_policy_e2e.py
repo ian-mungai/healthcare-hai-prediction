@@ -7,40 +7,133 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import hashlib
 import json
 import logging
 import re
 import shutil
-import tempfile
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from infra.iam.scripts.render_policy import MAX_POLICY_CHARACTERS, non_whitespace_length, render_template, template_service, terraform_names
-from scripts.infrastructure import policy_cases, secret_store
+from infra.iam.scripts.render_policy import MAX_POLICY_CHARACTERS, boundary_names, non_whitespace_length, stack_inputs, template_service
+from infra.iam.scripts.render_policy import render_template as render_with_names
+from scripts.infrastructure import policy_cases, role_boundary_checks, role_boundary_shards, secret_store
+from scripts.infrastructure.phase_timer import PhaseTimer
 from scripts.infrastructure.policy_cases import Case, coverage_requests
 from scripts.infrastructure.policy_evaluator import Decision, Request, allowed_actions, as_list, decide, decide_bounded, load_policies
-from scripts.infrastructure.policy_script_defects import run_script_defects
+from scripts.infrastructure.policy_script_defects import default_workers, run_script_defects
+from scripts.infrastructure.policy_script_defects import passed as script_defects_passed
+from scripts.infrastructure.policy_workspace import temporary_workspace
+from scripts.infrastructure.terraform_eval import TerraformError, console_json, console_values, copy_stack, initialize, initialized_iam_stack, variable_values
 from scripts.process import run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@functools.cache
+def evaluated_names(values: tuple[tuple[str, str], ...]) -> dict[str, Any]:
+    """The boundary names that Terraform evaluates for these values in an initialized copy of the IAM stack, once for each set of values."""
+    return dict(boundary_names(dict(values), initialized_iam_stack(), overrides=project_folder_names(dict(values)["PROJECT_NAME"])))
+
+
+def project_folder_names(project: str) -> dict[str, str]:
+    """The two password names that the validations tie to the project folder, for ``project``."""
+    return {
+        "drift_mlflow_admin_password_name": f"/{project}/mlflow_admin_password",
+        "openmetadata_admin_password_name": f"/{project}/openmetadata_admin_password",
+    }
+
+
+@functools.cache
+def stack_values(stack: Path) -> dict[str, Any]:
+    """What the E2E takes from the Terraform configuration, evaluated by Terraform in an initialized copy of the IAM stack folder ``stack``.
+
+    These are the lakehouse role prefixes, the bronze namespaces, the keys of the delivery roles, the supported environments and the value of every
+    input variable. No script reads Terraform source: a name that is written with an escape, a comment or an expression is the value that Terraform evaluates.
+    """
+    found = console_values(
+        stack,
+        {
+            "read_prefixes": "local.lakehouse_read_prefixes",
+            "write_prefixes": "local.lakehouse_write_prefixes",
+            "bronze_namespaces": "local.bronze_namespaces",
+            "delivery_roles": "keys(local.github_roles)",
+            "environments": "local.supported_environments",
+        },
+        role_boundary_checks.STACK_VARIABLES,
+    )
+    return {**found, "variables": variable_values(stack, role_boundary_checks.STACK_VARIABLES)}
+
+
+# The inputs that name a parameter or a secret outside the managed names. The project user's policies do not grant the drift MLflow admin password or the
+# pseudonym key prefix: task roles read them and the plan test decides those grants. The project user reads the metadata reader password through its own
+# placeholder (OPENMETADATA_VARIABLES in SINGLE_NAME_VARIABLES, placed before this list is read), so it is never a managed name either.
+NOT_THE_PROJECT_USERS = ("drift_mlflow_admin_password_name", "mlflow_metadata_reader_password_name", "pseudonym_key_prefix")
+SINGLE_NAME_VARIABLES = (
+    *secret_store.ROLE_VARIABLES,
+    *secret_store.AWS_POLARIS_VARIABLES,
+    *secret_store.OPENMETADATA_VARIABLES,
+    *secret_store.LAUNCH_HOLD_VARIABLES,
+    *secret_store.FEATURES_PAIR_VARIABLES,
+)
+
+
+def project_names(stack: Path | None = None) -> dict[str, Any]:
+    """The names that the project user's policy templates take, by placeholder, from the input variables as Terraform evaluates them in ``stack``.
+
+    ``SHARED_SECRET_NAME`` is the four shared API keys, ``READ_PARAMETER_NAME`` and ``MANAGED_PARAMETER_NAME`` the project parameters that the user may
+    read and put, and each other placeholder is one input variable in upper case. A name input that this list and ``NOT_THE_PROJECT_USERS`` do not place is
+    a managed name, so ``check_names`` compares it with the approved list.
+    """
+    variables = stack_values(stack or initialized_iam_stack())["variables"]
+    strings = {name: value for name, value in variables.items() if isinstance(value, str)}
+    named = {
+        name: value
+        for name, value in strings.items()
+        if name in SINGLE_NAME_VARIABLES or (value.startswith(secret_store.PREFIX) and name not in NOT_THE_PROJECT_USERS)
+    }
+    managed = sorted(
+        value
+        for name, value in named.items()
+        if value.startswith(secret_store.PREFIX)
+        and name not in (*secret_store.READ_ONLY_VARIABLES, *secret_store.AWS_POLARIS_VARIABLES, *SINGLE_NAME_VARIABLES)
+    )
+    return {
+        "SHARED_SECRET_NAME": sorted(strings[name] for name in secret_store.SHARED_VARIABLES),
+        "READ_PARAMETER_NAME": sorted([*(strings[name] for name in secret_store.READ_ONLY_VARIABLES), *managed]),
+        "MANAGED_PARAMETER_NAME": managed,
+        **{name.upper(): value for name, value in named.items()},
+    }
+
+
+def render_template(text: str, values: dict[str, str], names: dict[str, Any] | None = None, *, check_size: bool = True) -> dict[str, Any]:
+    """``render_policy.render_template`` with the names that Terraform evaluates: the boundary names for a boundary template, else the project names."""
+    if names is None:
+        names = evaluated_names(tuple(sorted(values.items()))) if "${BOUNDARY_" in text else project_names()
+    return render_with_names(text, values, names, check_size=check_size)
+
+
 POLICY_DIRECTORY = REPO_ROOT / "infra" / "iam" / "policies"
 OWNER_DIRECTORY = REPO_ROOT / "infra" / "iam" / "owner_policies"
 ROLE_DIRECTORY = REPO_ROOT / "infra" / "iam" / "role_policies"
 # Outside ``policies/``: the group tooling attaches every file there, and the administrator attaches these at bootstrap.
 BOUNDARY_DIRECTORY = REPO_ROOT / "infra" / "iam" / "boundary"
 BOUNDARY_FILE = "healthcare_hai_prediction_role_boundary_policy.json"
+# The other family boundaries of the project roles, by their key in the documents (infra/iam/project_boundaries.tf).
+FAMILY_BOUNDARY_FILES = {
+    policy_cases.HOST_BOUNDARY: "healthcare_hai_prediction_host_boundary_policy.json",
+    policy_cases.LAUNCH_BOUNDARY: "healthcare_hai_prediction_launch_boundary_policy.json",
+    policy_cases.CATALOG_BOUNDARY: "healthcare_hai_prediction_catalog_boundary_policy.json",
+    policy_cases.INGEST_BOUNDARY: "healthcare_hai_prediction_ingest_boundary_policy.json",
+}
 DELIVERY_BOUNDARY_FILE = "healthcare_hai_prediction_delivery_boundary_policy.json"
 DEPLOY_BOUNDARY_FILE = "healthcare_hai_prediction_deploy_boundary_policy.json"
 CODE_STAGING_BOUNDARY_FILE = "healthcare_hai_prediction_code_staging_boundary_policy.json"
 ECS_POLICY_FILE = "healthcare_hai_prediction_ecs_policy.json"
-ECS_ENVIRONMENTS = ("dev", "prod")
-VARIABLES = REPO_ROOT / "infra" / "iam" / "variables.tf"
-GITHUB_OIDC = REPO_ROOT / "infra" / "iam" / "github_oidc.tf"
-IAM_DIRECTORY = REPO_ROOT / "infra" / "iam"
 BRONZE_TABLES = REPO_ROOT / "config" / "lakehouse" / "bronze_tables.json"
 PERSON_POLICIES = REPO_ROOT / "config" / "lakehouse" / "person_policies.json"
 # The longest values the real deployment can use, to check the managed policy size limit with them.
@@ -65,23 +158,6 @@ def code_revision() -> dict[str, Any]:
     return {"head": head, "uncommitted_changes_in_scope": bool(dirty)}
 
 
-def hcl_list(text: str, name: str) -> list[str]:
-    """A list of strings that a Terraform file writes out in one line, such as ``lakehouse_read_prefixes = ["a/", "b/"]``."""
-    found = re.findall(rf"^\s*{name}\s*=\s*(\[[^\]\n]*\])", text, re.MULTILINE)
-    if len(found) != 1:
-        raise RuntimeError(f"{name} must be written once as a one-line list")
-    return [str(item) for item in json.loads(found[0])]
-
-
-def variable_default(name: str) -> str:
-    """The string default of one Terraform variable of the IAM stack."""
-    found = [match for path in sorted(IAM_DIRECTORY.glob("*variables.tf")) for match in re.findall(
-        rf'variable "{name}" \{{[^}}]*?default\s*=\s*"([^"]*)"', path.read_text(encoding="utf-8"), re.DOTALL)]  # fmt: skip
-    if len(found) != 1:
-        raise RuntimeError(f"the default of {name} must be written once")
-    return str(found[0])
-
-
 def render_role_template(path: Path, inputs: dict[str, str], expressions: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """Render a role policy the way Terraform ``templatefile`` does with the stack's inputs.
 
@@ -98,19 +174,20 @@ def render_role_template(path: Path, inputs: dict[str, str], expressions: dict[s
     return render_template(text, policy_cases.VALUES)
 
 
-def load_roles() -> dict[str, dict[str, Any]]:
+def load_roles(stack: Path | None = None) -> dict[str, dict[str, Any]]:
     """The policies of every role the IAM stack creates, keyed ``role/<role>/<policy>``, with the inputs the stack passes.
 
     Prepared and unattached role policies (the bronze and qualification deltas) are included, so the boundary covers them before they are attached.
     The qualification collection is the first mapped one, because the variable default is empty until the lead selects one.
     """
-    roles_tf = (IAM_DIRECTORY / "roles.tf").read_text(encoding="utf-8")
+    evaluated = stack_values(stack or initialized_iam_stack())
+    variables = evaluated["variables"]
     bucket = f"arn:aws:s3:::{policy_cases.B}"
     owner = OWNER_DIRECTORY
     lakehouse_inputs = {"DATA_BUCKET_NAME": policy_cases.B}
     expressions: dict[str, dict[str, list[str]]] = {}
     for kind in ("READ", "WRITE"):
-        listed = hcl_list(roles_tf, f"lakehouse_{kind.lower()}_prefixes")
+        listed = evaluated[f"{kind.lower()}_prefixes"]
         expressions[kind] = {
             f'${{jsonencode([for prefix in {kind}_PREFIXES : "arn:aws:s3:::${{DATA_BUCKET_NAME}}/${{prefix}}*"])}}': [
                 f"{bucket}/{prefix}*" for prefix in listed
@@ -119,7 +196,7 @@ def load_roles() -> dict[str, dict[str, Any]]:
                 item for prefix in listed for item in (prefix.removesuffix("/"), f"{prefix}*")
             ],
         }
-    namespaces = hcl_list((IAM_DIRECTORY / "bronze_writer.tf").read_text(encoding="utf-8"), "bronze_namespaces")
+    namespaces = evaluated["bronze_namespaces"]
     test_namespaces = [f"{name}_e2e" for name in namespaces]
     collections = sorted({str(table["collection"]) for table in json.loads(BRONZE_TABLES.read_text(encoding="utf-8"))["tables"]})
     qualification = collections[0]
@@ -130,8 +207,8 @@ def load_roles() -> dict[str, dict[str, Any]]:
     def prefixes(names: list[str]) -> str:
         return json.dumps([f"lakehouse/{name}/*" for name in names])
 
-    def parameters(*variables: str) -> str:
-        return json.dumps([f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter{variable_default(name)}" for name in variables])
+    def parameters(*names: str) -> str:
+        return json.dumps([f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter{variables[name]}" for name in names])
 
     bronze = {"BUCKET_ARN": bucket, "TABLE_OBJECT_ARNS": objects(namespaces), "TABLE_LIST_PREFIXES": prefixes(namespaces)}
     bronze_test = {**bronze, "TABLE_OBJECT_ARNS": objects(test_namespaces), "TABLE_LIST_PREFIXES": prefixes(test_namespaces)}
@@ -145,7 +222,7 @@ def load_roles() -> dict[str, dict[str, Any]]:
         ),
         "pseudonym_key": (
             "bronze_writer_pseudonym_key",
-            {"PSEUDONYM_KEY_ARN": f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter{variable_default('pseudonym_key_prefix')}{key_version}"},
+            {"PSEUDONYM_KEY_ARN": f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter{variables['pseudonym_key_prefix']}{key_version}"},
         ),
     }  # fmt: skip
     e2e_names = ["silver_e2e", "gold_e2e", "features_e2e", *test_namespaces]
@@ -284,8 +361,10 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
 def load_all() -> dict[str, dict[str, Any]]:
     """The 13 project user policies by template stem, the policies the IAM stack renders, as ``owner_<name>``, the role boundary, the delivery
     boundary, every role policy as ``role/<role>/<policy>`` and every delivery role policy as ``delivery/<role>/<policy>``."""
-    documents = load_policies(POLICY_DIRECTORY, policy_cases.VALUES)
+    documents = load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=project_names())
     documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
+    for key, file in FAMILY_BOUNDARY_FILES.items():
+        documents[key] = render_template((BOUNDARY_DIRECTORY / file).read_text(encoding="utf-8"), policy_cases.VALUES)
     documents["owner_snapshots"] = render_template((OWNER_DIRECTORY / "snapshots.json").read_text(encoding="utf-8"), policy_cases.VALUES)
     documents[TASK_EXECUTION] = render_task_execution(OWNER_DIRECTORY)
     documents[policy_cases.DELIVERY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DELIVERY_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
@@ -309,7 +388,12 @@ def evaluate_cases(documents: dict[str, dict[str, Any]], cases: list[policy_case
     for case in cases:
         boundary = bounds.get(case.principal)
         decision: Decision = decide(held[case.principal], case.request) if boundary is None else decide_bounded(held[case.principal], boundary, case.request)
-        if boundary is not None and case.principal not in (policy_cases.WIDE_ROLE, *policy_cases.WIDE_PRINCIPALS) and not case.allowed and not decision.allowed:
+        if (
+            boundary is not None
+            and case.principal not in (policy_cases.WIDE_ROLE, *policy_cases.WIDE_FAMILY_ROLES.values(), *policy_cases.WIDE_PRINCIPALS)
+            and not case.allowed
+            and not decision.allowed
+        ):
             own = decide(held[case.principal], case.request)
             decision = own if own.allowed else decision
         wrong_effect = decision.allowed != case.allowed
@@ -323,25 +407,17 @@ def evaluate_cases(documents: dict[str, dict[str, Any]], cases: list[policy_case
 # Owner decision D18: GitHub plans and the owner applies, so the roles are these three. A role that applies, or a policy attached beside the inline
 # policy, would hold permissions the coverage cases never see, and the boundary could cap them without anyone noticing.
 DELIVERY_ROLES = frozenset({"image_push", "deploy", "terraform_plan", "code_staging"})
-ATTACHMENT_RESOURCE = re.compile(r'^resource "(aws_iam_(?:role_policy_attachments?_exclusive|role_policy_attachment|policy_attachment))" "(\w+)"', re.MULTILINE)
 
 
-def check_delivery_roles(path: Path = GITHUB_OIDC) -> list[str]:
-    """The delivery roles are exactly the plan, push and deploy roles, and no policy is attached to any of them."""
-    text = path.read_text(encoding="utf-8")
-    block = re.search(r"^  github_roles = var\.github_oidc_enabled \? \{\n(.*?)^  \} : \{\}", text, re.MULTILINE | re.DOTALL)
-    if block is None:
-        return [f"{path.name}: the github_roles map is not found"]
-    roles = set(re.findall(r"^    (\w+) = \{$", block.group(1), re.MULTILINE))
-    problems = []
-    if roles != DELIVERY_ROLES:
-        problems.append(f"{path.name}: delivery roles {sorted(roles)} differ from {sorted(DELIVERY_ROLES)}: GitHub plans and the owner applies")
-    parts = re.split(r"^(?=resource |output |locals )", text, flags=re.MULTILINE)
-    for part in parts:
-        match = ATTACHMENT_RESOURCE.match(part)
-        if match and "aws_iam_role.github" in part:
-            problems.append(f"{path.name}: {match.group(1)}.{match.group(2)} attaches a policy to a delivery role; load it into the coverage cases first")
-    return problems
+def check_delivery_roles(stack: Path | None = None) -> list[str]:
+    """The delivery roles are exactly the plan, push and deploy roles, as Terraform evaluates ``local.github_roles``.
+
+    A policy attached to a delivery role is refused by ``role_boundary_checks``: the plan holds the attachment and project_role_policies lists none for it.
+    """
+    roles = set(stack_values(stack or initialized_iam_stack())["delivery_roles"])
+    if roles == DELIVERY_ROLES:
+        return []
+    return [f"delivery roles {sorted(roles)} differ from {sorted(DELIVERY_ROLES)}: GitHub plans and the owner applies"]
 
 
 def exact_wildcard_grant(document: dict[str, Any], action: str) -> bool:
@@ -493,7 +569,7 @@ def difference(label: str, actual: set[str], expected: set[str]) -> list[str]:
     return [f"{label}: extra {sorted(actual - expected)}, missing {sorted(expected - actual)}"]
 
 
-def check_names(documents: dict[str, dict[str, Any]], variables: Path = VARIABLES) -> list[str]:
+def check_names(documents: dict[str, dict[str, Any]], names: dict[str, Any] | None = None) -> list[str]:
     """The names in the statements equal the Terraform variable defaults, and the defaults equal the owner's approved list.
 
     The parameter read set is the 17 project parameters and the write set the 16 managed ones, the same lists as ``read_parameter_names`` and
@@ -501,7 +577,7 @@ def check_names(documents: dict[str, dict[str, Any]], variables: Path = VARIABLE
     policy injects nine of the managed parameters, each from its own variable, checked here with ``PROJECT_NAME`` set to a value that no variable
     default contains. The approved lists are written out in ``policy_cases``, not read from a file.
     """
-    names = terraform_names(variables)
+    names = names or project_names()
     documents = with_task_execution(documents, names)
     problems = check_monitoring_gate()
     for key, expected in expected_grants(names).items():
@@ -539,12 +615,12 @@ def sentinel_names(real: dict[str, Any]) -> dict[str, Any]:
     return {key: ([make(key, value[0], index) for index in (1, 2)] if isinstance(value, list) else make(key, value)) for key, value in real.items()}
 
 
-def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path = OWNER_DIRECTORY) -> list[str]:
+def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path = OWNER_DIRECTORY, names: dict[str, Any] | None = None) -> list[str]:
     """Render the templates with names that are in no file: each name statement must hold exactly those, and no other statement names a parameter or secret.
 
     A template that lists a name itself, or builds one from ``PROJECT_NAME``, keeps it here, so a second source of names cannot hide behind the right values.
     """
-    sentinel = sentinel_names(terraform_names())
+    sentinel = sentinel_names(names or project_names())
     documents = with_task_execution(load_policies(directory, policy_cases.VALUES, names=sentinel), sentinel, owner_directory)
     expected = expected_grants(sentinel)
     problems = []
@@ -580,12 +656,12 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
     return problems
 
 
-def check_roles(directory: Path = ROLE_DIRECTORY, variables: Path = VARIABLES, policies: Path = POLICY_DIRECTORY) -> list[str]:
+def check_roles(directory: Path = ROLE_DIRECTORY, policies: Path = POLICY_DIRECTORY, names: dict[str, Any] | None = None) -> list[str]:
     """The sts policy grants the two roles that the role-name variables create; the roles hold no S3 action the s3 policy lacks.
 
     The sts policy is rendered with ``PROJECT_NAME`` set to a value that the role-name defaults do not contain, so a role name built from it fails.
     """
-    names = terraform_names(variables)
+    names = names or project_names()
     real = load_policies(policies, policy_cases.VALUES, names=names)
     problems = difference("sts AssumeLakehouseRolesOnly against the role name variables", statement_resources(real, STS), expected_grants(names)[STS])
     held = allowed_actions([real["healthcare_hai_prediction_s3_policy"], real["healthcare_hai_prediction_s3content_policy"]])
@@ -658,31 +734,104 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     record(
         "a shared API key name drifts from its variable default", check_names(drift(documents, "secretsmanager", "ReadSharedApiKeys", "hud_api_key", "hud_key"))
     )
-    with tempfile.TemporaryDirectory(prefix="policy_name_defects_") as scratch:
-        root = Path(scratch)
-        original = VARIABLES.read_text(encoding="utf-8")
-        for sibling in (*secret_store.OPENMETADATA_FILES, *secret_store.FEATURES_PAIR_FILES, *secret_store.LAUNCH_HOLD_FILES):
-            shutil.copy(VARIABLES.parent / sibling, root / sibling)
+    with temporary_workspace("policy_name_defects_") as root:
 
-        def changed_variables(old: str, new: str, label: str) -> Path:
-            path = root / f"{label}.tf"
-            path.write_text(plant(original, old, new), encoding="utf-8")
-            return path
+        def planted_stack(label: str, file: str, old: str, new: str) -> Path:
+            """An initialized copy of the IAM stack with one change in one file, for Terraform to evaluate."""
+            copy_stack(REPO_ROOT, root / label, ("infra/iam",))
+            stack = root / label / "infra" / "iam"
+            (stack / file).write_text(plant((stack / file).read_text(encoding="utf-8"), old, new), encoding="utf-8")
+            initialize(stack)
+            return stack
 
-        parameter_drift = changed_variables('"/healthcare_hai_prediction/redis_password"', '"/healthcare_hai_prediction/redis_passwd"', "parameter_drift")
-        record(
-            "a variable default drifts: the policy follows it but the approved list does not",
-            check_names(load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=terraform_names(parameter_drift)), parameter_drift),
+        def checked_names(stack: Path) -> list[str]:
+            names = project_names(stack)
+            return check_names(load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=names), names)
+
+        parameter_drift = planted_stack(
+            "parameter_drift", "variables.tf", '"/healthcare_hai_prediction/redis_password"', '"/healthcare_hai_prediction/redis_passwd"'
         )
-        admin_drift = changed_variables('"/healthcare_hai_prediction/airflow_admin"', '"/healthcare_hai_prediction/airflow_admin_renamed"', "admin_drift")
-        record(
-            "the Airflow administrator password is renamed and written as a managed parameter",
-            check_names(load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=terraform_names(admin_drift)), admin_drift),
+        record("a variable default drifts: the policy follows it but the approved list does not", checked_names(parameter_drift))
+        admin_drift = planted_stack(
+            "admin_drift", "variables.tf", '"/healthcare_hai_prediction/airflow_admin"', '"/healthcare_hai_prediction/airflow_admin_renamed"'
         )
-        role_drift = changed_variables('"healthcare_hai_prediction_lakehouse_writer"', '"healthcare_hai_prediction_lakehouse_writer_two"', "role_drift")
-        record(
-            "a role-name variable default changes: the sts policy follows it but the approved role does not",
-            check_names(load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=terraform_names(role_drift)), role_drift),
+        record("the Airflow administrator password is renamed and written as a managed parameter", checked_names(admin_drift))
+        role_drift = planted_stack(
+            "role_drift", "variables.tf", '"healthcare_hai_prediction_lakehouse_writer"', '"healthcare_hai_prediction_lakehouse_writer_two"'
+        )
+        record("a role-name variable default changes: the sts policy follows it but the approved role does not", checked_names(role_drift))
+        escaped_rename = planted_stack(
+            "escaped_rename", "variables.tf", '"/healthcare_hai_prediction/redis_password"', '"/healthcare_hai_prediction/redis\\u005fpassword_x"'
+        )
+        record("a variable default is renamed through a Unicode escape: Terraform evaluates the renamed value", checked_names(escaped_rename))
+        escaped_same = planted_stack(
+            "escaped_same", "variables.tf", '"/healthcare_hai_prediction/redis_password"', '"/healthcare_hai_prediction/redis\\u005fpassword"'
+        )
+        escaped_problems = checked_names(escaped_same)
+        results.append(
+            {
+                "defect": "a variable default is written through a Unicode escape and keeps its value: no name check reports it",
+                "problems": len(escaped_problems),
+                "first_problem": escaped_problems[0] if escaped_problems else "",
+                "caught": not escaped_problems,
+            }
+        )
+        escaped_grant = planted_stack(
+            "escaped_grant",
+            "variables.tf",
+            '"/healthcare_hai_prediction/aws_polaris_e2e_client_id"',
+            '"/healthcare_hai_prediction/aws_polaris_e2e_client_\\u0069d"',
+        )
+        results.append(
+            {
+                "defect": "a parameter that a role is granted is written through a Unicode escape and keeps its value: the modeled grants do not change",
+                "problems": 0,
+                "first_problem": "",
+                "caught": load_roles(escaped_grant) == load_roles(),
+            }
+        )
+
+        bucket_bound = planted_stack(
+            "prod_bucket_bound",
+            "variables.tf",
+            'can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.data_bucket_name))',
+            'can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.data_bucket_name)) && (var.environment != "prod" || length(var.data_bucket_name) <= 40)',
+        )
+        found_bucket = len(evaluated_name_bounds(bucket_bound)["DATA_BUCKET_NAME"])
+        results.append(
+            {
+                "defect": "only production tightens the bucket name: the size bound is found in production",
+                "problems": 0,
+                "first_problem": f"bound {found_bucket}, expected 40",
+                "caught": found_bucket == 40,
+            }
+        )
+        dev_bucket_bound = planted_stack(
+            "dev_bucket_bound",
+            "variables.tf",
+            'can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.data_bucket_name))',
+            'can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.data_bucket_name)) && (var.environment != "dev" || length(var.data_bucket_name) <= 30)',
+        )
+        found_dev_bucket = len(evaluated_name_bounds(dev_bucket_bound, "dev")["DATA_BUCKET_NAME"])
+        results.append(
+            {
+                "defect": "only development tightens the bucket name: the size bound of the development policy is found in development",
+                "problems": 0,
+                "first_problem": f"bound {found_dev_bucket}, expected 30",
+                "caught": found_dev_bucket == 30 and len(evaluated_name_bounds(dev_bucket_bound)["DATA_BUCKET_NAME"]) == 63,
+            }
+        )
+        region_bound = planted_stack(
+            "prod_region_bound", "variables.tf", "length(var.aws_region) <= 14", 'length(var.aws_region) <= (var.environment == "prod" ? 10 : 14)'
+        )
+        found_region = len(evaluated_name_bounds(region_bound)["AWS_REGION"])
+        results.append(
+            {
+                "defect": "only production tightens the region code: the size bound is found in production",
+                "problems": 0,
+                "first_problem": f"bound {found_region}, expected 10",
+                "caught": found_region == 10,
+            }
         )
 
         def copied(label: str) -> Path:
@@ -692,17 +841,19 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 
         literal = copied("literal_names")
         template = literal / "healthcare_hai_prediction_ssm_policy.json"
-        names = terraform_names()["MANAGED_PARAMETER_NAME"]
+        names = project_names()["MANAGED_PARAMETER_NAME"]
         placeholder = '"arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MANAGED_PARAMETER_NAME}"'
         listed = ",\n        ".join(f'"arn:aws:ssm:${{AWS_REGION}}:${{AWS_ACCOUNT_ID}}:parameter{name}"' for name in names)
         template.write_text(plant(template.read_text(encoding="utf-8"), placeholder, listed), encoding="utf-8")
-        same_values = check_names(load_policies(literal, policy_cases.VALUES))
+        same_values = check_names(load_policies(literal, policy_cases.VALUES, names=project_names()))
         record("a template lists the parameter names itself, right today (only the injected names show it)", check_name_source(literal))
         results[-1]["right_values_pass_the_names_check"] = not same_values
         drifted = copied("literal_drift")
         template = drifted / "healthcare_hai_prediction_ssm_policy.json"
         template.write_text(template.read_text(encoding="utf-8").replace(placeholder, listed.replace("redis_password", "redis_passwd")), encoding="utf-8")
-        record("a template lists the parameter names itself and one has drifted", check_names(load_policies(drifted, policy_cases.VALUES)))
+        record(
+            "a template lists the parameter names itself and one has drifted", check_names(load_policies(drifted, policy_cases.VALUES, names=project_names()))
+        )
         extra = copied("extra_statement")
         template = extra / "healthcare_hai_prediction_ssm_policy.json"
         statement = {
@@ -715,7 +866,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         document["Statement"].append(statement)
         template.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("a statement outside the three names one more parameter", check_name_source(extra))
-        names_now = terraform_names()
+        names_now = project_names()
         real_values = {**policy_cases.VALUES, "PROJECT_NAME": "healthcare_hai_prediction"}
 
         def real_sts(directory: Path) -> set[str]:
@@ -795,42 +946,36 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         (padded_ecs / ECS_POLICY_FILE).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("the project ECS policy fits the old fixture but is over the limit at the longest names the variables accept", check_ecs_policy_size(padded_ecs))
         results[-1]["missed_by_the_longest_fixture"] = not check_sizes(policy_directory=padded_ecs, values=LONGEST_VALUES)
-        oidc = root / "github_oidc.tf"
-        original_oidc = GITHUB_OIDC.read_text(encoding="utf-8")
-        oidc.write_text(
-            plant(
-                original_oidc,
-                "    terraform_plan = {\n      subjects",
-                '    terraform_apply = {\n      subjects    = []\n      description = "x"\n    }\n    terraform_plan = {\n      subjects',
-            ),
-            encoding="utf-8",
+        oidc = planted_stack(
+            "delivery_apply",
+            "github_oidc.tf",
+            "    terraform_plan = {\n      subjects",
+            '    terraform_apply = {\n      subjects    = []\n      description = "x"\n    }\n    terraform_plan = {\n      subjects',
         )
         record("a Terraform apply role is back among the delivery roles", check_delivery_roles(oidc))
-        oidc.write_text(
-            original_oidc
-            + '\nresource "aws_iam_role_policy_attachment" "github_extra" {\n  role       = aws_iam_role.github["deploy"].name\n  policy_arn = "x"\n}\n',
-            encoding="utf-8",
-        )
-        record("a policy is attached to a delivery role", check_delivery_roles(oidc))
     return results
 
 
 def check_sizes(boundary_directory: Path = BOUNDARY_DIRECTORY, policy_directory: Path = POLICY_DIRECTORY, values: Mapping[str, str] | None = None) -> list[str]:
-    """Each project user policy and the boundary, rendered with the longest names the variables accept, stay under the managed policy limit.
+    """Each project user policy and the boundary, rendered for each environment with the longest names that environment's variables accept, stay under the
+    managed policy limit in each environment.
 
     ``values`` replaces those names; a planted defect passes ``LONGEST_VALUES``, the one older fixture, to show that it would have missed the defect.
     """
-    values = name_bounds() if values is None else values
-    rendered = {
-        path.stem: render_template(path.read_text(encoding="utf-8"), values, check_size=False)
-        for directory in (policy_directory, boundary_directory)
-        for path in sorted(directory.glob("*.json"))
-    }
-    return [
-        f"{name}: {non_whitespace_length(document)} characters over the {MAX_POLICY_CHARACTERS} limit"
-        for name, document in rendered.items()
-        if non_whitespace_length(document) > MAX_POLICY_CHARACTERS
-    ]
+    problems = []
+    for environment in supported_environments():
+        bound = {**(name_bounds(environment=environment) if values is None else values), "ENVIRONMENT": environment}
+        rendered = {
+            path.stem: render_template(path.read_text(encoding="utf-8"), bound, check_size=False)
+            for directory in (policy_directory, boundary_directory)
+            for path in sorted(directory.glob("*.json"))
+        }
+        problems += [
+            f"{name} ({environment}): {non_whitespace_length(document)} characters over the {MAX_POLICY_CHARACTERS} limit"
+            for name, document in rendered.items()
+            if non_whitespace_length(document) > MAX_POLICY_CHARACTERS
+        ]
+    return problems
 
 
 BASELINE_S3_POLICY = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_s3_policy_3852222.json"
@@ -904,141 +1049,270 @@ def check_cases_repeat(operations: dict[str, list[Any]]) -> list[str]:
     return [] if first == second else [f"the case generators yield {len(first)} cases on the first call and {len(second)} on the second"]
 
 
-def name_bounds(variables: Path = VARIABLES) -> dict[str, str]:
-    """The longest values the variable validations of the IAM stack accept, as placeholder values of that length.
+REFUSED_VALUE = "Invalid value for variable"
 
-    A boundary policy grows with the length of these names and with nothing else, so one rendering at the bounds is its largest size. The project name
-    is capped so that the longest role name fits the 64 characters of an IAM role name, the bucket name by the S3 limit and the region code by its own
-    validation. ``infra/iam/github_oidc.tf`` measures the same names at plan time.
+
+def stack_accepts(stack: Path, overrides: dict[str, str], environment: str = "prod") -> bool:
+    """Whether the variable validations accept the inputs of the plan tests in ``environment`` with ``overrides``, as ``terraform console`` evaluates them."""
+    project = role_boundary_checks.STACK_VARIABLES["project_name"]
+    inputs = {**role_boundary_checks.STACK_VARIABLES, "environment": environment, "aws_profile": f"{project}_{environment}", **overrides}
+    try:
+        console_json(stack, "var.project_name", inputs)
+    except TerraformError as error:
+        if REFUSED_VALUE in str(error):
+            return False
+        raise
+    return True
+
+
+def longest_accepted(low: int, high: int, accepts: Callable[[int], bool]) -> int:
+    """The largest length from ``low`` to ``high`` that ``accepts``, found by bisection. Shorter lengths than an accepted one are accepted too."""
+    if not accepts(low):
+        raise TerraformError(f"the variable validations refuse the shortest value, of {low} characters")
+    while low < high:
+        middle = (low + high + 1) // 2
+        if accepts(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+@functools.cache
+def evaluated_name_bounds(stack: Path, environment: str = "prod") -> dict[str, str]:
+    """The longest values that the variable validations of the IAM stack accept, as placeholder values of that length, found by asking Terraform.
+
+    A boundary policy grows with the length of these names and with nothing else, so one rendering at the bounds is its largest size. The project name is
+    capped so that the longest role name fits the 64 characters of an IAM role name, the bucket name by the S3 limit and the region code by its own
+    validation. Each bound is the largest length that ``terraform console`` accepts with the inputs of the plan tests in ``environment``, the environment
+    that the size is rendered for: a validation can tighten a bound in one environment only.
     """
-    text = variables.read_text(encoding="utf-8")
 
-    def block(name: str) -> str:
-        found = re.search(rf'variable "{name}" \{{.*?^\}}', text, re.MULTILINE | re.DOTALL)
-        if found is None:
-            raise RuntimeError(f"variable {name} is not found in {variables.name}")
-        return found.group(0)
+    def region(length: int) -> str:
+        return "ab-" + "c" * (length - 5) + "-1"
 
-    def maximum(name: str, pattern: str, extra: int) -> int:
-        found = re.search(pattern, block(name))
-        if found is None:
-            raise RuntimeError(f"the length bound of {name} is not found in {variables.name}")
-        return int(found.group(1)) + extra
+    def project(length: int) -> dict[str, str]:
+        return {"project_name": "p" * length, "aws_profile": "p" * length + f"_{environment}"}
+
+    def accepted(length: int, make: Callable[[int], dict[str, str]]) -> bool:
+        return stack_accepts(stack, make(length), environment)
 
     return {
-        "AWS_REGION": "r" * maximum("aws_region", r"length\(var\.aws_region\) <= (\d+)", 0),
+        "AWS_REGION": region(longest_accepted(8, 40, lambda length: accepted(length, lambda n: {"aws_region": region(n)}))),
         "AWS_ACCOUNT_ID": "9" * 12,
-        "PROJECT_NAME": "p" * maximum("project_name", r"\{2,(\d+)\}", 1),
-        "ENVIRONMENT": "prod",
-        "DATA_BUCKET_NAME": "b" * maximum("data_bucket_name", r"\{1,(\d+)\}", 2),
+        "PROJECT_NAME": "p" * longest_accepted(3, 64, lambda length: accepted(length, project)),
+        "ENVIRONMENT": environment,
+        "DATA_BUCKET_NAME": "b" * longest_accepted(3, 63, lambda length: accepted(length, lambda n: {"data_bucket_name": "b" * n})),
     }
 
 
-def boundary_sizes(directory: Path = BOUNDARY_DIRECTORY, variables: Path = VARIABLES) -> dict[str, int]:
-    """The characters of each boundary policy that IAM counts, rendered with the longest names the variables accept."""
-    bounds = name_bounds(variables)
+def name_bounds(stack: Path | None = None, environment: str = "prod") -> dict[str, str]:
+    return evaluated_name_bounds(stack or initialized_iam_stack(), environment)
+
+
+def supported_environments() -> list[str]:
+    """The environments that the IAM stack supports, as Terraform evaluates them: every size bound is held in each."""
+    return list(stack_values(initialized_iam_stack())["environments"])
+
+
+def boundary_sizes(directory: Path = BOUNDARY_DIRECTORY) -> dict[str, dict[str, int]]:
+    """The characters of each boundary policy that IAM counts, rendered for each environment with the longest account, region, project and bucket names that
+    environment accepts and the names of the reviewed preparation (config/aws/iam_preparation.json).
+
+    Longer preparation names can be valid one by one and still make a family boundary too large; the plan refuses those with the size precondition of the
+    output project_boundary_size (infra/iam/project_boundaries.tf), which the plan test project_role_boundaries holds at the longest inputs.
+    """
     return {
-        path.stem: non_whitespace_length(render_template(path.read_text(encoding="utf-8"), bounds, check_size=False))
-        for path in sorted(directory.glob("*.json"))
+        environment: {
+            path.stem: non_whitespace_length(render_template(path.read_text(encoding="utf-8"), name_bounds(environment=environment), check_size=False))
+            for path in sorted(directory.glob("*.json"))
+        }
+        for environment in supported_environments()
     }
 
 
-def check_boundary_sizes(directory: Path = BOUNDARY_DIRECTORY, variables: Path = VARIABLES) -> list[str]:
-    """Each boundary policy stays under the managed policy limit at the supported name bounds, not only for one fixture."""
-    bounds = name_bounds(variables)
-    description = ", ".join(f"{key.lower()} {len(value)}" for key, value in bounds.items() if key != "ENVIRONMENT")
+def precondition_sizes() -> dict[str, dict[str, int]]:
+    """The count of each family boundary that the plan's size precondition holds (``local.project_boundary_size``), for each environment with the inputs
+    that ``boundary_sizes`` renders the administrator's documents from."""
+    sizes = {}
+    for environment in supported_environments():
+        values = name_bounds(environment=environment)
+        inputs = stack_inputs(values, overrides=project_folder_names(values["PROJECT_NAME"]))
+        sizes[environment] = console_json(initialized_iam_stack(), "local.project_boundary_size", inputs)
+    return sizes
+
+
+def check_precondition_sizes() -> list[str]:
+    """The plan's size precondition counts each family boundary exactly as IAM counts the document the administrator applies, in each environment."""
+    try:
+        counted = precondition_sizes()
+    except TerraformError as error:
+        return [f"the size precondition cannot be evaluated at the supported name bounds: {error}"]
+    rendered = boundary_sizes()
     return [
-        f"{name}: {size} characters over the {MAX_POLICY_CHARACTERS} limit at the supported name bounds ({description}, prod)"
-        for name, size in boundary_sizes(directory, variables).items()
+        f"{family} ({environment}): the plan's size precondition counts {size} characters, the administrator's document has {applied}"
+        for environment, families in counted.items()
+        for family, size in families.items()
+        if size != (applied := rendered[environment].get(f"healthcare_hai_prediction_{family}_boundary_policy"))
+    ]
+
+
+def check_boundary_sizes(directory: Path = BOUNDARY_DIRECTORY) -> list[str]:
+    """Each boundary policy of the reviewed preparation stays under the managed policy limit at the supported name bounds in each environment."""
+
+    def description(environment: str) -> str:
+        return ", ".join(f"{key.lower()} {len(value)}" for key, value in name_bounds(environment=environment).items() if key != "ENVIRONMENT")
+
+    return [
+        f"{name} ({environment}): {size} characters over the {MAX_POLICY_CHARACTERS} limit at the supported name bounds ({description(environment)})"
+        for environment, sizes in boundary_sizes(directory).items()
+        for name, size in sizes.items()
         if size > MAX_POLICY_CHARACTERS
     ]
 
 
-def ecs_policy_sizes(directory: Path = POLICY_DIRECTORY, variables: Path = VARIABLES) -> dict[str, int]:
-    """The characters of the project ECS policy that IAM counts, rendered with the longest names the variables accept, for each environment."""
-    bounds = name_bounds(variables)
+def ecs_policy_sizes(directory: Path = POLICY_DIRECTORY) -> dict[str, int]:
+    """The characters of the project ECS policy that IAM counts, rendered for each environment with the longest names that environment accepts."""
     text = (directory / ECS_POLICY_FILE).read_text(encoding="utf-8")
     return {
-        environment: non_whitespace_length(render_template(text, {**bounds, "ENVIRONMENT": environment}, check_size=False)) for environment in ECS_ENVIRONMENTS
+        environment: non_whitespace_length(render_template(text, name_bounds(environment=environment), check_size=False))
+        for environment in supported_environments()
     }
 
 
-def check_ecs_policy_size(directory: Path = POLICY_DIRECTORY, variables: Path = VARIABLES) -> list[str]:
+def check_ecs_policy_size(directory: Path = POLICY_DIRECTORY) -> list[str]:
     """The project ECS policy stays under the managed policy limit at the supported name bounds in each environment, not only for one fixture."""
-    bounds = name_bounds(variables)
-    description = ", ".join(f"{key.lower()} {len(value)}" for key, value in bounds.items() if key != "ENVIRONMENT")
+
+    def description(environment: str) -> str:
+        return ", ".join(f"{key.lower()} {len(value)}" for key, value in name_bounds(environment=environment).items() if key != "ENVIRONMENT")
+
     return [
-        f"{ECS_POLICY_FILE} ({environment}): {size} characters over the {MAX_POLICY_CHARACTERS} limit at the supported name bounds ({description})"
-        for environment, size in ecs_policy_sizes(directory, variables).items()
+        f"{ECS_POLICY_FILE} ({environment}): {size} characters over the {MAX_POLICY_CHARACTERS} limit at the supported name bounds ({description(environment)})"
+        for environment, size in ecs_policy_sizes(directory).items()
         if size > MAX_POLICY_CHARACTERS
     ]
 
 
-def run_suite(output: Path) -> dict[str, Any]:
-    """Evaluate the shipped policies, then every planted defect, and return the report."""
+def run_planted_defect(
+    documents: dict[str, dict[str, Any]],
+    cases: list[policy_cases.Case],
+    operations: dict[str, list[Request]],
+    description: str,
+    label_prefix: str,
+    mutation: policy_cases.Mutation,
+) -> dict[str, Any]:
+    """Plant one defect in a copy of the policies and record which cases it fails.
+
+    A plant whose target is not in the policies (a policy, a statement that was renamed or removed, a text that moved) raises ``TargetNotFound`` with the
+    defect's name: it changed nothing, so it must not count as an uncaught defect.
+    """
+    mutated = copy.deepcopy(documents)
+    try:
+        mutation(mutated)
+    except policy_cases.TargetNotFound as error:
+        raise policy_cases.TargetNotFound(f"planted defect '{description}': {error}") from error
+    except KeyError as error:
+        raise policy_cases.TargetNotFound(f"planted defect '{description}': target not found, no policy document {error.args[0]!r}") from error
+    if mutated == documents:
+        raise policy_cases.TargetNotFound(f"planted defect '{description}': target not found, the plant changed no policy")
+    caught = evaluate_cases(mutated, cases)
+    inventory = check_inventory(mutated, operations)
+    intended = [item["label"] for item in caught if item["label"].startswith(label_prefix)]
+    return {
+        "defect": description,
+        "intended_case_prefix": label_prefix,
+        "cases_failed": len(caught),
+        "inventory_problems": len(inventory),
+        "caught_by_intended_case": bool(intended),
+        "intended_failing_cases": intended,
+        "first_failing_cases": [item["label"] for item in caught[:3]],
+        "caught": bool(intended),
+    }
+
+
+def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1, role_boundaries: str = "all", boundary_workers: int = 1) -> dict[str, Any]:
+    """Evaluate the shipped policies, then every planted defect, and return the report.
+
+    ``script_defects`` is ``all`` (the script defects run here, ``script_workers`` at a time) or ``sharded`` (hosted CI runs them in the shard jobs of
+    ``policy_script_defects``, so the report records that and they do not count here). ``role_boundaries`` is the same for the role boundary check and its
+    planted defects (``boundary_workers`` items at a time; the shard jobs of ``policy_role_boundaries`` run them when ``sharded``). The report lists the wall
+    seconds and the CPU seconds of every phase under ``phase_timings``, so a hosted run shows where its time goes.
+    """
+    started_at = datetime.now(UTC)
     started = time.perf_counter()
-    operations = policy_cases.approved_requests()
-    documents = load_all()
-    cases = [*policy_cases.all_cases(operations), *policy_cases.coverage_cases(documents)]
-    failures = evaluate_cases(documents, cases)
-    context_checks = [
-        {"label": label, "passed": dict(item.context) == expected, "expected": expected, "observed": dict(item.context)}
-        for label, item, expected in policy_cases.request_context_cases()
-    ]
-    problems = (
-        check_inventory(documents, operations)
-        + check_sizes()
-        + check_cases_repeat(operations)
-        + check_same_decisions_as_baseline(documents, cases)
-        + check_same_rows_as_baseline(documents)
-        + check_boundary_sizes()
-        + check_ecs_policy_size()
-        + check_names(documents)
-        + check_name_source()
-        + check_roles()
-        + check_delivery_roles()
-    )
-    name_checks = name_defects(documents)
+    timer = PhaseTimer()
+    with timer.phase("approved_requests"):
+        operations = policy_cases.approved_requests()
+    with timer.phase("load_all"):
+        documents = load_all()
+    with timer.phase("cases"):
+        cases = [*policy_cases.all_cases(operations), *policy_cases.coverage_cases(documents)]
+    with timer.phase("evaluate_cases"):
+        failures = evaluate_cases(documents, cases)
+    with timer.phase("request_context_cases"):
+        context_checks = [
+            {"label": label, "passed": dict(item.context) == expected, "expected": expected, "observed": dict(item.context)}
+            for label, item, expected in policy_cases.request_context_cases()
+        ]
+    input_states: dict[str, Any] = {}
+    problems: list[str] = []
+    for label, check in (
+        ("check_inventory", lambda: check_inventory(documents, operations)),
+        ("check_sizes", check_sizes),
+        ("check_cases_repeat", lambda: check_cases_repeat(operations)),
+        ("check_same_decisions_as_baseline", lambda: check_same_decisions_as_baseline(documents, cases)),
+        ("check_same_rows_as_baseline", lambda: check_same_rows_as_baseline(documents)),
+        ("check_boundary_sizes", check_boundary_sizes),
+        ("check_precondition_sizes", check_precondition_sizes),
+        ("check_ecs_policy_size", check_ecs_policy_size),
+        ("check_names", lambda: check_names(documents)),
+        ("check_name_source", check_name_source),
+        ("check_roles", check_roles),
+        ("check_delivery_roles", check_delivery_roles),
+    ):
+        with timer.phase(label):
+            problems += check()
+    boundary_source_defects: list[dict[str, Any]] = []
+    if role_boundaries == "sharded":
+        boundary_report: dict[str, Any] = {"sharded": True, "where": "the policy_role_boundaries shard jobs and their combine step"}
+    else:
+        boundary_report = {"sharded": False, "workers": boundary_workers}
+        with timer.phase("check_role_boundaries"):
+            problems += role_boundary_shards.check_role_boundaries_pool(workers=boundary_workers, report=input_states)
+        with timer.phase("role_boundary_defects"):
+            boundary_source_defects = role_boundary_shards.role_boundary_defects_pool(workers=boundary_workers)
+    with timer.phase("name_defects"):
+        name_checks = name_defects(documents)
     # The comparison with the old one-file policy must see a lost deny, a lost allow, a widened resource and a changed condition of the split policies.
     split_defects = {}
-    for description, edit in {
-        "the percent sign deny is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "DenyPercentSignInSingleCopyKeys"),
-        "the single-copy read is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "ReadSingleCopyContentObjects"),
-        "the percent sign deny applies only with the if-none-match header": lambda copy_: policy_cases.by_sid(
-            copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
-        ).update(Condition={"Null": {"s3:if-none-match": "false"}}),
-        "a single-copy read widens to the bucket": lambda copy_: policy_cases.by_sid(copy_, "s3content", "ReadSingleCopyContentObjects").update(
-            Resource=f"arn:aws:s3:::{policy_cases.B}/*"
-        ),
-        "the percent sign deny applies only without secure transport": lambda copy_: policy_cases.by_sid(
-            copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
-        ).update(Condition={"BoolIfExists": {"aws:SecureTransport": "false"}}),
-    }.items():
-        changed = copy.deepcopy(documents)
-        edit(changed)
-        split_defects[description] = bool(check_same_decisions_as_baseline(changed, cases) or check_same_rows_as_baseline(changed))
+    with timer.phase("baseline_comparison_defects"):
+        for description, edit in {
+            "the percent sign deny is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "DenyPercentSignInSingleCopyKeys"),
+            "the single-copy read is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "ReadSingleCopyContentObjects"),
+            "the percent sign deny applies only with the if-none-match header": lambda copy_: policy_cases.by_sid(
+                copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+            ).update(Condition={"Null": {"s3:if-none-match": "false"}}),
+            "a single-copy read widens to the bucket": lambda copy_: policy_cases.by_sid(copy_, "s3content", "ReadSingleCopyContentObjects").update(
+                Resource=f"arn:aws:s3:::{policy_cases.B}/*"
+            ),
+            "the percent sign deny applies only without secure transport": lambda copy_: policy_cases.by_sid(
+                copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+            ).update(Condition={"BoolIfExists": {"aws:SecureTransport": "false"}}),
+        }.items():
+            changed = copy.deepcopy(documents)
+            edit(changed)
+            split_defects[description] = bool(check_same_decisions_as_baseline(changed, cases) or check_same_rows_as_baseline(changed))
     defects = []
-    for description, (label_prefix, mutation) in policy_cases.planted_defects().items():
-        mutated = copy.deepcopy(documents)
-        mutation(mutated)
-        caught = evaluate_cases(mutated, cases)
-        inventory = check_inventory(mutated, operations)
-        intended = [item["label"] for item in caught if item["label"].startswith(label_prefix)]
-        defects.append(
-            {
-                "defect": description,
-                "intended_case_prefix": label_prefix,
-                "cases_failed": len(caught),
-                "inventory_problems": len(inventory),
-                "caught_by_intended_case": bool(intended),
-                "intended_failing_cases": intended,
-                "first_failing_cases": [item["label"] for item in caught[:3]],
-                "caught": bool(intended),
-            }
-        )
-    with tempfile.TemporaryDirectory(prefix="policy_script_defects_") as scratch:
-        script_report = run_script_defects(Path(scratch))
-    scripts_ok = script_report["baseline_passed"] and all(item["caught"] for item in script_report["defects"])
+    with timer.phase("planted_defects"):
+        for description, (label_prefix, mutation) in policy_cases.planted_defects().items():
+            defects.append(run_planted_defect(documents, cases, operations, description, label_prefix, mutation))
+    if script_defects == "sharded":
+        script_report: dict[str, Any] = {"sharded": True, "where": "the policy_script_defects shard jobs and their combine step"}
+        scripts_ok = True
+    else:
+        with timer.phase("script_defects"), temporary_workspace("policy_script_defects_") as scratch:
+            script_report = run_script_defects(scratch, workers=script_workers)
+        scripts_ok = script_defects_passed(script_report)
     names_ok = all(item["caught"] for item in name_checks) and all(
         item.get("right_values_pass_the_names_check", True)
         and item.get("identical_with_the_real_project_name", True)
@@ -1053,17 +1327,42 @@ def run_suite(output: Path) -> dict[str, Any]:
         and all(item["caught"] for item in defects)
         and names_ok
         and scripts_ok
+        and all(item["caught"] for item in boundary_source_defects)
         and all(item["passed"] for item in context_checks)
     )
     status = "passed" if passed else "failed"
+    with timer.phase("report_sizes"):
+        sizes_report = {
+            "limit": MAX_POLICY_CHARACTERS,
+            "names": {
+                environment: {key: len(value) for key, value in name_bounds(environment=environment).items()} for environment in supported_environments()
+            },
+            "characters": boundary_sizes(),
+            "size_precondition_characters": precondition_sizes(),
+        }
+        ecs_sizes_report = {"limit": MAX_POLICY_CHARACTERS, "characters": ecs_policy_sizes()}
     report = {
         "schema_version": 1,
         "scope": "per_service_iam_policies_offline",
         "status": status,
         "live_aws_tested": False,
-        "started_at_utc": datetime.now(UTC).isoformat(),
+        "started_at_utc": started_at.isoformat(),
         "code": code_revision(),
-        "repeat_command": [".venv/bin/python", "-m", "scripts.infrastructure.run_policy_e2e", "--output-directory", "<NEW_EVIDENCE_DIRECTORY>"],
+        "repeat_command": [
+            ".venv/bin/python",
+            "-m",
+            "scripts.infrastructure.run_policy_e2e",
+            "--output-directory",
+            "<NEW_EVIDENCE_DIRECTORY>",
+            "--script-defects",
+            script_defects,
+            "--script-workers",
+            str(script_workers),
+            "--role-boundaries",
+            role_boundaries,
+            "--boundary-workers",
+            str(boundary_workers),
+        ],
         "substituted_values": policy_cases.VALUES,
         "policy_sha256": {path.name: sha256(path.read_bytes()) for path in sorted(POLICY_DIRECTORY.glob("*_policy.json"))},
         "owner_policy_sha256": {path.name: sha256(path.read_bytes()) for path in sorted(OWNER_DIRECTORY.glob("*.json"))},
@@ -1075,16 +1374,16 @@ def run_suite(output: Path) -> dict[str, Any]:
         "failures": failures,
         "request_context_checks": context_checks,
         "inventory_and_size_problems": problems,
-        "boundary_sizes_at_the_name_bounds": {
-            "limit": MAX_POLICY_CHARACTERS,
-            "names": {key: len(value) for key, value in name_bounds().items()},
-            "characters": boundary_sizes(),
-        },
-        "ecs_policy_sizes_at_the_name_bounds": {"limit": MAX_POLICY_CHARACTERS, "characters": ecs_policy_sizes()},
+        "boundary_sizes_at_the_name_bounds": sizes_report,
+        "ecs_policy_sizes_at_the_name_bounds": ecs_sizes_report,
         "planted_defects": defects,
         "planted_name_defects": name_checks,
         "baseline_comparison_defects_caught": split_defects,
+        "role_boundary_activation_cases": input_states.get("activation_cases", {}),
+        "planted_role_boundary_defects": boundary_source_defects,
+        "role_boundary_tests": boundary_report,
         "script_tests": script_report,
+        "phase_timings": timer.report(),
         "seconds": round(time.perf_counter() - started, 2),
         "limits": (
             "Policy evaluation is modeled offline. RunTask context keys follow AWS documentation. "
@@ -1099,15 +1398,32 @@ def main() -> None:
     """Run the suite and write the report to a new directory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", type=Path, required=True, help="New directory for the report; an existing path is refused.")
+    parser.add_argument(
+        "--script-defects", choices=("all", "sharded"), default="all", help="sharded: the script defects run in their own CI shard jobs, not here"
+    )
+    parser.add_argument("--script-workers", type=int, default=default_workers(), help="script defects run at once (default half the processors)")
+    parser.add_argument(
+        "--role-boundaries",
+        choices=("all", "sharded"),
+        default="all",
+        help="sharded: the role boundary check and its defects run in their own CI shard jobs, not here",
+    )
+    parser.add_argument("--boundary-workers", type=int, default=default_workers(), help="role boundary items run at once (default half the processors)")
     arguments = parser.parse_args()
+    if arguments.script_workers < 1 or arguments.boundary_workers < 1:
+        parser.error("--script-workers and --boundary-workers must be at least 1")
     output = arguments.output_directory.expanduser().absolute()
     try:
         output.mkdir(mode=0o700, parents=True, exist_ok=False)
     except FileExistsError:
         parser.error("Output directory already exists; choose a new directory.")
-    report = run_suite(output)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logger = logging.getLogger(__name__)
+    try:
+        report = run_suite(output, arguments.script_defects, arguments.script_workers, arguments.role_boundaries, arguments.boundary_workers)
+    except policy_cases.TargetNotFound as error:
+        logger.error("event=policy_e2e status=failed %s", error)
+        raise SystemExit(1) from error
     logger.info(
         "event=policy_e2e status=%s cases=%s failures=%s problems=%s defects_caught=%s/%s",
         report["status"],
@@ -1127,17 +1443,27 @@ def main() -> None:
     for item in report["planted_defects"]:
         if not item["caught"]:
             logger.error("planted defect not caught: %s", item["defect"])
+    for item in report["planted_role_boundary_defects"]:
+        if not item["caught"]:
+            logger.error("planted role boundary defect not caught: %s %s", item["defect"], item["found"])
     for item in report["planted_name_defects"]:
         if not item["caught"]:
             logger.error("planted name defect not caught: %s", item["defect"])
+    for row in report["phase_timings"]["phases"]:
+        logger.info("event=policy_phase phase=%s wall_seconds=%s cpu_seconds=%s", row["phase"], row["wall_seconds"], row["cpu_seconds"])
+    if report["role_boundary_tests"].get("sharded"):
+        logger.info("event=policy_role_boundary_tests sharded=True where=%s", report["role_boundary_tests"]["where"])
     scripts = report["script_tests"]
-    logger.info(
-        "event=policy_script_tests baseline_passed=%s defects_caught=%s/%s",
-        scripts["baseline_passed"],
-        sum(item["caught"] for item in scripts["defects"]),
-        len(scripts["defects"]),
-    )
-    for item in scripts["defects"]:
+    if scripts.get("sharded"):
+        logger.info("event=policy_script_tests sharded=True where=%s", scripts["where"])
+    else:
+        logger.info(
+            "event=policy_script_tests baseline_passed=%s defects_caught=%s/%s",
+            scripts["baseline_passed"],
+            sum(item["caught"] for item in scripts["defects"]),
+            len(scripts["defects"]),
+        )
+    for item in scripts.get("defects", []):
         if not item["caught"]:
             logger.error("planted script defect not caught: %s %s", item["defect"], item.get("problem", ""))
     if report["status"] != "passed":
