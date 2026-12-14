@@ -42,6 +42,7 @@ x-airflow: &airflow
     - ${HAI_ORCH_REPO}/orchestration/interface.py:/opt/hai/orchestration/interface.py:ro
     - ${HAI_ORCH_REPO}/services/lineage:/opt/hai/hai_lineage:ro
     - ${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro
+    - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
     - ${HAI_ORCH_REPO}/orchestration/ingestion_schedule.py:/opt/hai/orchestration/ingestion_schedule.py:ro
     - ${HAI_ORCH_REPO}/orchestration/ingestion_timetables.py:/opt/hai/orchestration/ingestion_timetables.py:ro
     - ${HAI_ORCH_REPO}/airflow_plugins:/opt/airflow/plugins:ro
@@ -89,6 +90,7 @@ services:
       - ${HAI_ORCH_REPO}/orchestration/interface.py:/opt/hai/orchestration/interface.py:ro
       - ${HAI_ORCH_REPO}/services/lineage:/opt/hai/hai_lineage:ro
       - ${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro
+      - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_schedule.py:/opt/hai/orchestration/ingestion_schedule.py:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_timetables.py:/opt/hai/orchestration/ingestion_timetables.py:ro
       - ${HAI_ORCH_REPO}/airflow_plugins:/opt/airflow/plugins:ro
@@ -114,6 +116,7 @@ services:
       - ${HAI_ORCH_REPO}/orchestration/interface.py:/opt/hai/orchestration/interface.py:ro
       - ${HAI_ORCH_REPO}/services/lineage:/opt/hai/hai_lineage:ro
       - ${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro
+      - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_schedule.py:/opt/hai/orchestration/ingestion_schedule.py:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_timetables.py:/opt/hai/orchestration/ingestion_timetables.py:ro
       - ${HAI_ORCH_REPO}/airflow_plugins:/opt/airflow/plugins:ro
@@ -173,6 +176,7 @@ services:
       - ${HAI_ORCH_REPO}/services/lineage:/opt/hai/hai_lineage:ro
       - ${HAI_ORCH_REPO}/orchestration/graph.py:/opt/hai/orchestration/graph.py:ro
       - ${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro
+      - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_schedule.py:/opt/hai/orchestration/ingestion_schedule.py:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_timetables.py:/opt/hai/orchestration/ingestion_timetables.py:ro
       - ${HAI_ORCH_REPO}/airflow_plugins:/opt/hai/repo/airflow_plugins:ro

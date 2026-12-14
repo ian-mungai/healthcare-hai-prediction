@@ -194,7 +194,8 @@ def fit_type(
     fitted = suite.fit_model(request, model)
     files = bundle.build(fitted, hai_type, inputs, record, context.run, contract, job_inputs.ROOT, started)
     refit = replace(request, deadline=Deadline.after(float(config["budgets"]["fit_seconds"])))
-    return files | {validation_name(hai_type): text(validation_predictions(refit, fitted.selected, plan, hai_type))}
+    # The run's own fitted slot, not the all-row selection: the fixed-effects model is never selected there, because it scores only the hospitals it saw.
+    return files | {validation_name(hai_type): text(validation_predictions(refit, fitted.fitted_slot(), plan, hai_type))}
 
 
 def validation_name(hai_type: str) -> str:
@@ -430,6 +431,8 @@ def run_tags(
 
 
 CLIPPING = "cmi_clipping"
+REASON_TAG = "not_estimable_reason"
+MAX_REASON_CHARACTERS = 1000
 
 
 def child_spec(
@@ -439,13 +442,27 @@ def child_spec(
 
     Its parameters are the status, the reason when the result has one and, for each test of the result that holds a ``cmi_clipping`` record, that record as one
     JSON parameter named ``<step>.<test>.cmi_clipping``. Its metrics are every other finite number of the result, without the ``details`` entry and without the
-    bounds of the clipping record, which the JSON parameter holds.
+    bounds of the clipping record, which the JSON parameter holds. A test record that is not estimable also gives its reason as the parameter
+    ``<step>.<test>.reason`` and, when it carries a fixed ``reason_code``, that code as the tag ``not_estimable_reason`` (a tag per test when several do).
+    A slot result that is not estimable gives its own ``reason_code`` as that tag.
     """
     tags = {"run_id": context.run, "step_key": step, "hai_type": manifest["hai_type"], "population": manifest["population"]}
     params = {"status": str(result.get("status", "fitted"))} | ({"reason": str(result["reason"])} if result.get("reason") else {})
     # The CMI clipping record of an RQ1 result is kept whole, as a JSON parameter, so that the research action reads the flag, the source and the reason too.
     kept = {name: item[CLIPPING] for name, item in result.items() if isinstance(item, Mapping) and CLIPPING in item}
     params |= {f"{step}.{name}.{CLIPPING}": json.dumps(record, sort_keys=True) for name, record in kept.items()}
+    # The reason of every test record that did not fit is kept as a parameter, and a record that carries a fixed ``reason_code`` also names it in a tag.
+    codes = {}
+    own_code = str(result.get("reason_code", ""))
+    for name, item in result.items():
+        if isinstance(item, Mapping) and item.get("status") == "not_estimable" and item.get("reason"):
+            params[f"{step}.{name}.reason"] = str(item["reason"])[:MAX_REASON_CHARACTERS]
+            if item.get("reason_code"):
+                codes[name] = str(item["reason_code"])
+    if own_code:
+        tags[REASON_TAG] = own_code
+    elif codes:
+        tags |= {REASON_TAG: next(iter(codes.values()))} if len(codes) == 1 else {f"{REASON_TAG}.{name}": code for name, code in codes.items()}
     body = {key: ({k: v for k, v in value.items() if k != CLIPPING} if key in kept else value) for key, value in result.items() if key != "details"}
     return run_tracking.RunSpec(step, tags, params, run_tracking.numbers(step, body), artifacts or ())
 
@@ -507,11 +524,17 @@ def run_plan(context: Any, record: Mapping[str, Any], config: Mapping[str, Any],
         "comparison_rmse", result["selection"]["comparison_rmse"]
     )
     metrics |= run_tracking.numbers("comparison_holdout_rows", result["selection"]["comparison_holdout_rows"])
+    metrics |= run_tracking.numbers("seen_only_comparison_rmse", result["selection"].get("seen_only_rmse", {}))
     parent_files = [(base / name, "bundle") for name in ("result.json", "provenance.json", "holdout_predictions.parquet", "feature_list.json", "shap.json")]
     parent_files.append((inputs / "extract" / f"manifest_{hai_type}.json", "extract"))
     parent_files += [(base / name, "bundle") for name in ("rq4_side.json", "self_check.json") if (base / name).is_file()]
     model = base / "model"
     tags = run_tags(context, record, config, parameters, manifest, digests)
+    own_scope = result["fitted_parameters"][training_contract.MODEL_LISTS[parameters["model"]][0]].get("holdout_scope")
+    if own_scope:
+        tags["holdout_scope"] = own_scope
+    if own.get("reason_code"):
+        tags[REASON_TAG] = str(own["reason_code"])
     parent = run_tracking.RunSpec(
         run_tracking.PARENT_STEP, tags, {key: str(value) for key, value in params.items()}, metrics, parent_files, [(model, "model")] if model.is_dir() else []
     )
@@ -525,7 +548,8 @@ def run_plan(context: Any, record: Mapping[str, Any], config: Mapping[str, Any],
         # Metrics hold numbers only, so a boundary fit of the mixed model is named in the parameters of its child run.
         if found.get("boundary"):
             extra |= {"boundary": "true", "boundary_reason": str(found["boundary_reason"])}
-        children.append(run_tracking.RunSpec(spec.step_key, spec.tags, {**spec.params, **extra}, spec.metrics))
+        scope = {"holdout_scope": found["holdout_scope"]} if found.get("holdout_scope") else {}
+        children.append(run_tracking.RunSpec(spec.step_key, {**spec.tags, **scope}, {**spec.params, **extra}, spec.metrics))
     for step, names in RESEARCH.items():
         if not any(name in result["test_statistics"] for name in names):
             continue

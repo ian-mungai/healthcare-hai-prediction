@@ -206,7 +206,7 @@ def the_gate_templates_launch_nothing_and_the_old_names_are_gone() -> None:
 
 def the_automatic_training_route_carries_the_base_run() -> None:
     """The request that the drift DAG builds for a model's training run names the base run of the model's set, so the training run starts the catalog (once
-    for the base) and, for a promotion model, the research. Only a hand start names no base run."""
+    for the base) and, for m1, m2, m4 and m6, the research. Only a hand start names no base run."""
     build = load_dag("drift_monitoring_dag.py")["training_requests"]
     base = BASE_RUN
     for model in contract.MODELS:
@@ -220,7 +220,7 @@ def the_automatic_training_route_carries_the_base_run() -> None:
         )
         require(conf["trigger"] == f"drift:{drift}" and conf["features_run"] == features, f"{model}: the request lost its trigger or its set: {conf}")
         researched = contract.research_requests(model, conf["run_id"], conf["base_run"], conf["population"], conf["hai_types"], conf["mlflow"])
-        require(bool(researched) == (model in contract.PROMOTION_MODELS), f"{model}: research for the automatic training run is {researched}")
+        require(bool(researched) == (model in contract.RESEARCH_MODELS), f"{model}: research for the automatic training run is {researched}")
     with Airflow() as api:
         result, lines, _ = start_metadata(api.port, base_run=conf["base_run"])
     require(api.requests[0]["body"]["dag_run_id"] == contract.metadata_run_for_base(base) and not lines, f"the catalog was not started: {result} {lines}")

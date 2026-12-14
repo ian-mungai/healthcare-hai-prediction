@@ -13,13 +13,30 @@ from unittest import mock
 
 from orchestration import training_contract
 from scripts.training import aws_run_cases, job, job_inputs, promote_receipt, research_tests, run_tracking
-from scripts.training.job_action_cases import BASE_RUN, BUNDLE, HAI_TYPE, LABEL, FileTracking, Fixture, Predictor, promoted, require, run_promotion, standins
+from scripts.training import research as research_action
+from scripts.training.job_action_cases import (
+    BACKEND_DETAIL,
+    BASE_RUN,
+    BUNDLE,
+    HAI_TYPE,
+    LABEL,
+    FileTracking,
+    Fixture,
+    MlflowException,
+    Predictor,
+    promoted,
+    require,
+    run_promotion,
+    standins,
+    tracking_client_errors,
+)
 from scripts.training.job_cases import arguments_for, call, failure_of, listing, prepare
 from scripts.training.models.common import Deadline, DeadlineExceeded, seed_for
 from scripts.training.presigned_probe import ProbingClient
 
 RESEARCH_RUN = "research_1234abcd"
 RUNS = {"m1": "training_ols_1234abce", "m2": "training_elastic_net_1234abcf", "m4": "training_gradient_boosting_1234abc0"}
+OTHER_RUNS = {"m3": "training_mixed_effects_1234abc3", "m6": "training_fixed_effects_1234abc5"}
 NAME = f"hai_model_{HAI_TYPE}"
 PARAMETERS = {"base_run": BASE_RUN, "population": "primary", "hai_types": [HAI_TYPE], "mlflow": "local"}
 
@@ -64,6 +81,11 @@ def parent_of(tracking: FileTracking, model: str) -> dict[str, Any]:
     return next(run for run in tracking.parents().values() if run["tags"]["model"] == model)
 
 
+def fresh_hospitals(rows: list[dict[str, Any]]) -> None:
+    """Five hospitals appear only in the newest window, so they are holdout hospitals that the fixed-effects model never saw."""
+    rows[:] = [row for row in rows if int(row["ccn"]) - 990000 >= 5 or row["window_year"] == 2023]
+
+
 def research_cases(cases: Any, folder: Path) -> None:
     """The research action compares two models, chooses one challenger per type and refuses by name when the models are not all there."""
 
@@ -73,6 +95,10 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(code == 0, f"research failed: {error}")
         document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
         require(document["base_run"] == BASE_RUN and document["runs"] == RUNS, f"runs: {document['runs']}")
+        require(
+            document["seen_only_comparison"]["status"] == "not_run" and document["seen_only_comparison"]["reason_code"] == "m6_missing",
+            "no m6 run, no comparison",
+        )
         require(document["rq1"]["joint_process"]["status"] == "fitted" and "p_value" in document["rq1"]["joint_process"], f"rq1: {document['rq1']}")
         require(
             document["rq1"]["process_vs_intercept_cmi"]["status"] == "fitted" and "rmse_improvement" in document["rq1"]["process_vs_intercept_cmi"],
@@ -96,6 +122,129 @@ def research_cases(cases: Any, folder: Path) -> None:
             len(logged) == 1 and logged[0]["tags"]["base_run"] == BASE_RUN and "rq4.f_statistic" in logged[0]["metrics"],
             "the research run is missing or incomplete",
         )
+
+    def records_the_seen_only_comparison_of_the_six_models() -> None:
+        tracking, fixtures = finished_models(folder / "seen", m1={"adjust": fresh_hospitals}, m2={"adjust": fresh_hospitals}, m4={"adjust": fresh_hospitals})
+        for model, run in OTHER_RUNS.items():
+            promoted(folder / f"seen_{model}", run=run, model=model, tracking=tracking, adjust=fresh_hospitals)
+        code, _, error, output = research(folder / "seen_research", fixtures["m2"])
+        require(code == 0, f"research failed: {error}")
+        document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
+        require(document["runs"] == RUNS and set(item["model"] for item in document["promotion"]["candidates"]) == {"m1", "m2", "m4"}, "promotion changed")
+        record = document["seen_only_comparison"]
+        require(record["status"] == "fitted" and record["comparison_runs"] == {**RUNS, **OTHER_RUNS}, f"the comparison: {record}")
+        require(
+            (record["holdout_rows"], record["seen_rows"], record["unseen_rows"], record["seen_hospitals"], record["unseen_hospitals"]) == (48, 43, 5, 43, 5),
+            f"the m6 counts: {record}",
+        )
+        models = record["models"]
+        for model in ("m1", "m2", "m3", "m4", "m6"):
+            require(models[model]["status"] == "fitted" and models[model]["seen_rows"] == 43, f"{model}: {models[model]}")
+        require(
+            models["m1"]["all_rows"] == 48 and "all_rmse" in models["m1"] and "seen_r2" in models["m1"],
+            f"m1 lacks the all-row score beside the seen-only one: {models['m1']}",
+        )
+        require(models["m5"]["status"] == "not_run" and models["m5"]["reason_code"] == "run_missing", f"m5 has no run: {models['m5']}")
+        logged = next(run for run in tracking.active().values() if run["tags"].get("step_key") == "research")
+        require(
+            "seen_only.models.m1.seen_rmse" in logged["metrics"] and "seen_only.unseen_rows" in logged["metrics"], f"metrics: {sorted(logged['metrics'])[:8]}"
+        )
+        again = research(folder / "seen_again", fixtures["m2"])
+        require(
+            again[0] == 0 and (again[3] / f"research_{HAI_TYPE}.json").read_bytes() == (output / f"research_{HAI_TYPE}.json").read_bytes(),
+            "a rerun gave another record",
+        )
+
+    def six_models(name: str, **changes: Any) -> tuple[FileTracking, dict[str, Fixture]]:
+        """m1 to m4 and m6 on a holdout with five hospitals that m6 never saw; ``changes`` replaces the row change of a named model."""
+        options = {model: {"adjust": changes.get(model, fresh_hospitals)} for model in ("m1", "m2", "m4")}
+        tracking, fixtures = finished_models(folder / name, m1=options["m1"], m2=options["m2"], m4=options["m4"])
+        for model, run in OTHER_RUNS.items():
+            promoted(folder / f"{name}_{model}", run=run, model=model, tracking=tracking, adjust=changes.get(model, fresh_hospitals))
+        return tracking, fixtures
+
+    def run_of(tracking: FileTracking, model: str) -> str:
+        return next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == model)
+
+    def refuses_a_legacy_m6_run_without_its_holdout_scope() -> None:
+        tracking, fixtures = six_models("legacy_m6")
+        tags = tracking.runs[run_of(tracking, "m6")]["tags"]
+        for run, scope in (("research_1234abe4", None), ("research_1234abe5", "all_rows")):
+            tags.pop("holdout_scope", None)
+            if scope is not None:
+                tags["holdout_scope"] = scope
+            code, _, error, output = research(folder / f"legacy_m6_{run}", fixtures["m2"], run=run)
+            require(code == 0, f"a legacy m6 run stopped the research: {error}")
+            document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
+            record = document["seen_only_comparison"]
+            require(
+                record["status"] == "not_run" and record["reason_code"] == "m6_scope_missing" and "seen_rows" not in record,
+                f"an m6 run with holdout_scope {scope} was read as seen hospitals only: {record}",
+            )
+            require(record["comparison_runs"]["m6"] == OTHER_RUNS["m6"] and document["runs"] == RUNS, f"the runs it read: {record['comparison_runs']}")
+
+    def reports_a_model_without_a_seen_row_as_not_comparable() -> None:
+        def no_ownership(rows: list[dict[str, Any]]) -> None:
+            fresh_hospitals(rows)
+            for row in rows:
+                if row["ccn"] == "990010" and row["window_year"] == 2023:
+                    row["control_type_code"] = None
+
+        _, fixtures = six_models("unowned", m3=no_ownership)
+        code, _, error, output = research(folder / "unowned_research", fixtures["m2"])
+        require(code == 0, f"research failed: {error}")
+        record = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["seen_only_comparison"]
+        require(record["status"] == "fitted" and record["seen_rows"] == 43, f"the comparison: {record}")
+        models = record["models"]
+        require(
+            models["m3"]["status"] == "not_comparable" and models["m3"]["reason_code"] == "seen_rows_missing" and models["m3"]["missing_seen_rows"] == 1,
+            f"m3 without a prediction for one m6 seen row: {models['m3']}",
+        )
+        require("seen_rmse" not in models["m3"], f"m3 was scored on fewer seen rows: {models['m3']}")
+        for model in ("m1", "m2", "m4", "m6"):
+            require(models[model]["status"] == "fitted" and models[model]["seen_rows"] == 43, f"{model}: {models[model]}")
+
+    def names_a_table_the_tracking_server_cannot_send_without_its_detail() -> None:
+        tracking, fixtures = six_models("unsent")
+        original = tracking.download_artifacts
+        targets = (
+            (run_of(tracking, "m3"), research_action.HOLDOUT),
+            (run_of(tracking, "m1"), research_action.SIDE),
+            (run_of(tracking, "m2"), research_action.HOLDOUT),
+            (run_of(tracking, "m6"), research_action.HOLDOUT),
+        )
+
+        def failing(target: tuple[str, str]) -> Callable[..., str]:
+            def download(run_id: str, path: str, dst_path: str | None = None) -> str:
+                if (run_id, path) == target:
+                    raise MlflowException(BACKEND_DETAIL)
+                return original(run_id, path, dst_path)
+
+            return download
+
+        results = []
+        for run, target in zip(("research_1234abe6", "research_1234abe7", "research_1234abe8", "research_1234abe9"), targets, strict=True):
+            with tracking_client_errors(), mock.patch.object(tracking, "download_artifacts", side_effect=failing(target)):
+                results.append(research(folder / f"unsent_{run}", fixtures["m2"], run=run))
+        code, _, error, output = results[0]
+        require(code == 0, f"an optional table the server could not send stopped the research: {error}")
+        text = (output / f"research_{HAI_TYPE}.json").read_text()
+        entry = json.loads(text)["seen_only_comparison"]["models"]["m3"]
+        require(entry["status"] == "not_run" and entry["reason_code"] == "table_unreadable" and "MlflowException" in entry["reason"], f"m3: {entry}")
+        require(BACKEND_DETAIL not in text + error, "the record or the diagnostic repeats the tracking server's detail")
+        code, _, error, output = results[3]
+        require(code == 0, f"an m6 table the server could not send stopped the research: {error}")
+        text = (output / f"research_{HAI_TYPE}.json").read_text()
+        record = json.loads(text)["seen_only_comparison"]
+        require(
+            record["status"] == "not_run" and record["reason_code"] == "m6_unreadable" and "MlflowException" in record["reason"],
+            f"an unreadable m6 table: {record}",
+        )
+        require("m6" in record["comparison_runs"] and "models" not in record, f"the unreadable m6 run is not named or a model was scored: {record}")
+        require(BACKEND_DETAIL not in text + error, "the record or the diagnostic repeats the tracking server's detail for m6")
+        for (code, _, error, output), name in zip(results[1:3], ("research_side_missing", "research_holdouts_differ"), strict=True):
+            require(code == job.EXIT_FAILED and failure_of(error) == name and "MlflowException" in error, f"a required file: {code} {error}")
+            require(BACKEND_DETAIL not in error and listing(output) == [], f"a required file's failure repeats the detail or wrote output: {error}")
 
     def records_a_labeled_regularized_rq4_beside_the_planned_one() -> None:
         tracking, fixtures = finished_models(folder / "regularized")
@@ -358,6 +507,21 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(document["runs"] == RUNS, f"the retry did not keep the runs of the record: {document['runs']}")
         require(tracking.models[NAME]["aliases"] == before, f"the retry moved the alias: {before} to {tracking.models[NAME]['aliases']}")
 
+    def later_run_of_m6_cannot_change_a_recorded_seen_only_comparison() -> None:
+        tracking, fixtures = finished_models(
+            folder / "seen_freeze", m1={"adjust": fresh_hospitals}, m2={"adjust": fresh_hospitals}, m4={"adjust": fresh_hospitals}
+        )
+        for model, run in OTHER_RUNS.items():
+            promoted(folder / f"seen_freeze_{model}", run=run, model=model, tracking=tracking, adjust=fresh_hospitals)
+        first = research(folder / "seen_freeze_first", fixtures["m2"])
+        require(first[0] == 0, f"research failed: {first[2]}")
+        later = "training_fixed_effects_1234abc6"
+        promoted(folder / "seen_freeze_later", run=later, model="m6", tracking=tracking)
+        second = research(folder / "seen_freeze_second", fixtures["m2"])
+        require(second[0] == 0, f"the retry of a recorded research failed: {second[2]}")
+        record = json.loads((second[3] / f"research_{HAI_TYPE}.json").read_text())["seen_only_comparison"]
+        require(record["comparison_runs"]["m6"] == OTHER_RUNS["m6"] and record["unseen_rows"] == 5, f"the retry did not keep the runs of the record: {record}")
+
     def changed_record_is_refused_before_any_alias_write() -> None:
         tracking, fixtures = finished_models(folder / "changed")
         require(research(folder / "changed_first", fixtures["m2"])[0] == 0, "research failed")
@@ -424,6 +588,11 @@ def research_cases(cases: Any, folder: Path) -> None:
 
     cases.check("research_compares_two_models_and_chooses_one_challenger_per_type", compares_and_chooses)
     cases.check("research_reads_run_artifacts_through_the_tracking_server", reads_run_artifacts_through_the_tracking_server)
+    cases.check("research_records_the_seen_only_comparison_of_the_six_models", records_the_seen_only_comparison_of_the_six_models)
+    cases.check("research_retry_keeps_the_seen_only_runs_of_its_record", later_run_of_m6_cannot_change_a_recorded_seen_only_comparison)
+    cases.check("research_refuses_a_legacy_m6_run_without_its_holdout_scope", refuses_a_legacy_m6_run_without_its_holdout_scope)
+    cases.check("research_reports_a_model_without_a_seen_row_as_not_comparable", reports_a_model_without_a_seen_row_as_not_comparable)
+    cases.check("research_names_a_table_the_tracking_server_cannot_send_without_its_detail", names_a_table_the_tracking_server_cannot_send_without_its_detail)
     cases.check("research_records_a_labeled_regularized_rq4_beside_the_planned_one", records_a_labeled_regularized_rq4_beside_the_planned_one)
     cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
     cases.check("research_records_a_legacy_run_without_regularized_sides_as_not_run", records_a_legacy_run_without_regularized_sides_as_not_run)

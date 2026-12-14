@@ -2,11 +2,13 @@
 
 The real DAG file runs against stand-ins for ``airflow.sdk``, the standard provider's ``TriggerDagRunOperator`` and ``AirflowSkipException``, as the other
 DAG cases do. The stand-ins record the graph the file declares and keep each task's function, so the cases run the real task bodies with a chosen DAG run
-context. The launch library is stood in by a captured ``launch_step``. The task states that ``decide`` reads of the other promotion models' drift runs come from
-the in-memory Airflow API of ``scripts/orchestration/airflow_api_fake.py`` through the real runtime readers. The generic cases use m3, which no other model
+context. The launch library is stood in by a captured ``launch_step``. The task states that ``decide`` reads of the other group models' drift runs come from
+the in-memory Airflow API of ``scripts/orchestration/airflow_api_fake.py`` through the real runtime readers. The training launches that ``decide`` reads
+come from the real launch store of the Airflow mode cases' rig (``scripts/orchestration/airflow_mode_cases.py``), written by its real preflight and launcher.
+The generic cases use m3, which no other model
 waits for. What this proves: the declared graph, the trigger arguments, the decision from records, the training configuration against the real validators,
-the skip for nothing to monitor and that the three promotion models train together. What it does not prove: that Airflow accepts the graph, maps the trigger
-over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
+the skip for nothing to monitor and that the four models of the drift training group (m1, m2, m4 and m6) train together. What it does not prove: that
+Airflow accepts the graph, maps the trigger over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
 """
 
 from __future__ import annotations
@@ -33,7 +35,6 @@ from orchestration.training_contract import (
     DAG_PARAM_DEFAULTS,
     HAI_TYPES,
     LAUNCH_LANES,
-    PROMOTION_MODELS,
     RUN_ID,
     SET_RUN,
     base_run_of,
@@ -41,9 +42,11 @@ from orchestration.training_contract import (
     model_features_run_id,
     model_training_run_id,
     parameters_for,
+    research_requests,
     route_run_conf,
     run_id_pattern,
     trained_run_id,
+    training_family,
 )
 from scripts.orchestration.airflow_api_fake import Cluster
 
@@ -53,6 +56,7 @@ DRIFT_RUN = "drift_mixed_effects_0a1b2c3d"
 FEATURES_RUN = "features_mixed_effects_feed5eed"
 DRIFT_DAG = "drift_monitoring_dag"
 BUCKET = "bucket-for-tests"
+TRAINING_GROUP = ("m1", "m2", "m4", "m6")
 Problems = list[str]
 CONTEXT: dict[str, Any] = {}
 
@@ -567,10 +571,10 @@ def launch_step(folder: Path) -> Problems:
 
 
 # The gate results of pipeline_c693ea4b: m2 (Elastic Net) trained HAI_2 to HAI_4 only and m4 (Gradient boosting) HAI_1, HAI_3, HAI_5 and HAI_6 only. The m1
-# (OLS baseline) gate is synthetic: quiet.
-LIVE_GATES: dict[str, tuple[str, ...]] = {"m1": (), "m2": ("HAI_2", "HAI_3", "HAI_4"), "m4": ("HAI_1", "HAI_3", "HAI_5", "HAI_6")}
+# (OLS baseline) and m6 (Fixed effects) gates are synthetic: quiet.
+LIVE_GATES: dict[str, tuple[str, ...]] = {"m1": (), "m2": ("HAI_2", "HAI_3", "HAI_4"), "m4": ("HAI_1", "HAI_3", "HAI_5", "HAI_6"), "m6": ()}
 LIVE_BASE = "features_c693ea4b"
-QUIET_GATES: dict[str, tuple[str, ...]] = {model: () for model in PROMOTION_MODELS}
+QUIET_GATES: dict[str, tuple[str, ...]] = {model: () for model in TRAINING_GROUP}
 
 
 def drift_run_of_model(model: str, attempt: int | None = None, base: str = LIVE_BASE) -> str:
@@ -578,16 +582,42 @@ def drift_run_of_model(model: str, attempt: int | None = None, base: str = LIVE_
 
 
 class PromotionBase:
-    """The drift runs of the promotion models on one base: the bucket they publish to, the Airflow API that holds their task states and the training runs that
-    their triggers create. A repeated training run ID is dropped, as the trigger operator's ``skip_when_already_exists`` drops it."""
+    """The drift runs of the drift training group on one base: the bucket they publish to, the Airflow API that holds their task states and the training runs
+    that their triggers create. A repeated training run ID is dropped, as the trigger operator's ``skip_when_already_exists`` drops it."""
 
-    def __init__(self, gates: dict[str, tuple[str, ...]] | None = None, base: str = LIVE_BASE) -> None:
-        self.gates, self.base = gates or LIVE_GATES, base
+    def __init__(self, gates: dict[str, tuple[str, ...]] | None = None, base: str = LIVE_BASE, bootstrap: bool = False) -> None:
+        self.gates, self.base, self.bootstrap = gates or LIVE_GATES, base, bootstrap
         self.s3, self.airflow = MemoryS3(), Cluster()
         self.trainings: dict[str, dict[str, Any]] = {}
         self.lines: list[str] = []
+        self.held: Any = None
+
+    @property
+    def launches(self) -> Any:
+        """The launch services whose launch store ``decide`` reads: the real preflight, launcher and S3 launch store over the stand-in cloud of the Airflow
+        mode cases, built at first use, with the passed features run of each group model's set on the base, which the drift runs checked."""
+        if self.held is None:
+            from scripts.orchestration import research_chain_cases
+            from scripts.orchestration.airflow_mode_cases import Rig
+
+            self.held = Rig()
+            for model in TRAINING_GROUP:
+                research_chain_cases.published(self.held, model, self.base)
+        return self.held
+
+    def bind_training(self, model: str, **changes: Any) -> str:
+        """Launch the training run of ``model`` that the last drift run of the group asks for, with the ``changes`` to its settings, through the real launch
+        preflight and launcher, and pass it. Return the run ID."""
+        from scripts.orchestration import research_chain_cases
+
+        conf = {**training_conf_of(self, model), **changes}
+        research_chain_cases.trained(self.launches, model, self.base, **{name: conf[name] for name in ("features_run", "population", "hai_types", "trigger")})
+        return str(conf["run_id"])
 
     def publish_marker(self, model: str, drift: str) -> None:
+        if self.bootstrap:
+            publish(self.s3, [], drift_run=drift, model=model, unmonitored=dict.fromkeys(HAI_TYPES, "no_production_model"))
+            return
         records = [
             record(hai_type, run=drift, triggered=True) if hai_type in self.gates[model] else record(hai_type, run=drift, status="skipped")
             for hai_type in HAI_TYPES
@@ -627,6 +657,7 @@ class PromotionBase:
                     mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}),
                     mock.patch.object(module, "s3_client", return_value=self.s3),
                     mock.patch.object(module.dag_runtime, "airflow_call", self.airflow),
+                    mock.patch.object(importlib.import_module("orchestration.airflow_steps"), "services", lambda: self.launches.services),
                 ):
                     requests: list[dict[str, Any]] = module.dag.task_dict["decide"].function()
             finally:
@@ -647,11 +678,11 @@ def union_of(gates: dict[str, tuple[str, ...]]) -> list[str]:
     return [hai_type for hai_type in HAI_TYPES if any(hai_type in types for types in gates.values())]
 
 
-def three_requests_problems(world: PromotionBase, requests: list[dict[str, Any]]) -> Problems:
-    """The requests of the drift run that started the training: one for each promotion model, from its own drift run, all on the union and the one base."""
+def group_requests_problems(world: PromotionBase, requests: list[dict[str, Any]]) -> Problems:
+    """The requests of the drift run that started the training: one for each model of the group, from its own drift run, all on the union and the one base."""
     union = union_of(world.gates)
-    if sorted(request["conf"]["model"] for request in requests) != sorted(PROMOTION_MODELS):
-        return [f"the last drift run asked for {[request['conf']['model'] for request in requests]}, not m1, m2 and m4"]
+    if sorted(request["conf"]["model"] for request in requests) != sorted(TRAINING_GROUP):
+        return [f"the last drift run asked for {[request['conf']['model'] for request in requests]}, not m1, m2, m4 and m6"]
     problems = []
     for request in requests:
         model = request["conf"]["model"]
@@ -698,8 +729,8 @@ def research_parent_problems(world: PromotionBase) -> Problems:
     return problems
 
 
-def the_last_promotion_drift_run_starts_all_three(order: tuple[str, ...]) -> Callable[[Path], Problems]:
-    """Whatever order the three drift runs end in, the first two start nothing and name the run they wait for, and the last one starts all three trainings."""
+def the_last_group_drift_run_starts_all_four(order: tuple[str, ...]) -> Callable[[Path], Problems]:
+    """Whatever order the four drift runs end in, the first three start nothing and name the runs they wait for, and the last one starts all four trainings."""
 
     def case(folder: Path) -> Problems:
         world = PromotionBase()
@@ -711,22 +742,22 @@ def the_last_promotion_drift_run_starts_all_three(order: tuple[str, ...]) -> Cal
             if not any("waiting" in line and all(run in line for run in waited) for line in world.lines):
                 problems.append(f"{model} did not name the drift runs {waited} it waits for: {world.lines}")
             world.lines.clear()
-        problems += three_requests_problems(world, world.run(order[-1]))
-        if sorted(world.trainings) != sorted(trained_run_id(world.base, model) for model in PROMOTION_MODELS):
+        problems += group_requests_problems(world, world.run(order[-1]))
+        if sorted(world.trainings) != sorted(trained_run_id(world.base, model) for model in TRAINING_GROUP):
             problems.append(f"the training runs are {sorted(world.trainings)}")
         if not any("union" in line and all(hai_type in line for hai_type in union_of(world.gates)) for line in world.lines):
-            problems.append(f"the log does not name the union of the three gates: {world.lines}")
+            problems.append(f"the log does not name the union of the four gates: {world.lines}")
         return problems + research_parent_problems(world)
 
     return case
 
 
-def a_failed_promotion_drift_check_holds_all_three(folder: Path) -> Problems:
+def a_failed_group_drift_check_holds_all_four(folder: Path) -> Problems:
     problems = []
-    for failed in PROMOTION_MODELS:
+    for failed in TRAINING_GROUP:
         for state in ("failed", "upstream_failed", "running"):
             world = PromotionBase()
-            others = [model for model in PROMOTION_MODELS if model != failed]
+            others = [model for model in TRAINING_GROUP if model != failed]
             world.run(failed, state=state)
             for model in others:
                 if world.run(model):
@@ -737,56 +768,108 @@ def a_failed_promotion_drift_check_holds_all_three(folder: Path) -> Problems:
 
 
 def a_hand_started_drift_run_waits_for_the_others(folder: Path) -> Problems:
-    """A drift run of one promotion model with no run of the others on the base (Airflow holds no such run) trains nothing, whatever its own gate says."""
+    """A drift run of one group model with no run of the others on the base (Airflow holds no such run) trains nothing, whatever its own gate says."""
     world = PromotionBase()
     requests = world.run("m4")
-    named = [drift_run_of_model(model) for model in ("m1", "m2")]
+    named = [drift_run_of_model(model) for model in ("m1", "m2", "m6")]
     problems = [] if requests == [] and not world.trainings else [f"a hand-started drift run trained: {requests}"]
     return problems + ([] if any(all(run in line for run in named) for line in world.lines) else [f"the log names no run it waits for: {world.lines}"])
 
 
 def a_repeated_drift_run_starts_nothing_new(folder: Path) -> Problems:
-    """A retried ``decide`` of the last run, and of an earlier one once all three passed, asks for the same three training runs with the same settings, so the
-    trigger finds each there and starts nothing new."""
+    """A retried ``decide`` of the last run, and of an earlier one once all four passed, starts nothing new. While Airflow holds the four training runs queued
+    with the settings the drift run gave and the launch store has no launch of them, the repeat asks for the same four runs, so the trigger keeps each. Once the
+    four launched with those settings, the repeat asks for the same four training runs with the same settings again, so the trigger finds each there."""
     world = PromotionBase()
     world.run("m2")
     world.run("m1")
+    world.run("m6")
     first = world.run("m4")
     created = dict(world.trainings)
-    problems = three_requests_problems(world, first)
-    for model in ("m4", "m2", "m1"):
+    problems = group_requests_problems(world, first)
+    for model in ("m4", "m2", "m1", "m6"):
+        try:
+            again = world.decide(model)
+        except RuntimeError as error:
+            problems.append(f"the repeat of {model} before the launches was refused: {error}")
+        else:
+            if again != first:
+                problems.append(f"the repeat of {model} before the launches asks for {again}, not the same requests")
+    for model in TRAINING_GROUP:
+        world.bind_training(model)
+    for model in ("m4", "m2", "m1", "m6"):
         again = world.decide(model)
         if again != first:
             problems.append(f"the repeat of {model} asks for {again}, not the same requests")
     return problems + ([] if world.trainings == created else [f"a repeat created more training runs: {sorted(world.trainings)}"])
 
 
+def two_drift_runs_that_decide_together_reuse_the_four_runs(folder: Path) -> Problems:
+    """Two group drift runs end at nearly the same time, so each sees the other three drift checks passed and both decide. The first starts the four training
+    runs. The second decides while they are still queued, or already running, and the launch store has no launch of them yet. Each was started with exactly
+    the settings the second asks for, so the second asks for the same four runs and fails nothing, the trigger keeps each and starts nothing new, and once the
+    four launch they train one union."""
+    problems = []
+    for state in ("queued", "running"):
+        world = PromotionBase()
+        world.run("m1")
+        world.run("m2")
+        world.drift_task("m6", "success")
+        world.drift_task("m4", "success")
+        first = world.decide("m4")
+        created = dict(world.trainings)
+        for run in created:
+            world.airflow.runs[("training_dag", run)]["state"] = state
+        runs = sorted(run for dag, run in world.airflow.runs if dag == "training_dag")
+        before = world.launches.tasks_started()
+        try:
+            second = world.decide("m6")
+        except RuntimeError as error:
+            problems.append(f"{state}: the second decision failed: {error}")
+            continue
+        if second != first:
+            problems.append(f"{state}: the second decision asks for {second}, not the requests of the first")
+        if sorted(run for dag, run in world.airflow.runs if dag == "training_dag") != runs or world.trainings != created:
+            problems.append(f"{state}: the second decision started more training runs: {sorted(world.trainings)}")
+        if world.launches.tasks_started() != before:
+            problems.append(f"{state}: the second decision launched a task")
+        for request in second:
+            kept = world.airflow.runs[("training_dag", request["trigger_run_id"])]
+            if kept["state"] != state or kept["conf"] != request["conf"]:
+                problems.append(f"{state}: the kept run {request['trigger_run_id']} is {kept['state']} with {kept['conf']}, not the second request")
+        for model in TRAINING_GROUP:
+            world.bind_training(model)
+        problems += [f"{state}: {problem}" for problem in group_requests_problems(world, second) + research_parent_problems(world)]
+    return problems
+
+
 def quiet_promotion_gates_start_nothing(folder: Path) -> Problems:
     world = PromotionBase(QUIET_GATES)
-    requests = [request for model in PROMOTION_MODELS for request in world.run(model)]
-    problems = [] if requests == [] else [f"three quiet gates started {requests}"]
-    named = [model for model in PROMOTION_MODELS if not any(f"no training of {model} " in line and "no_new_window" in line for line in world.lines)]
+    requests = [request for model in TRAINING_GROUP for request in world.run(model)]
+    problems = [] if requests == [] else [f"four quiet gates started {requests}"]
+    named = [model for model in TRAINING_GROUP if not any(f"no training of {model} " in line and "no_new_window" in line for line in world.lines)]
     return problems + ([f"the log does not name the skip reasons of {named}: {world.lines}"] if named else [])
 
 
-def one_gate_of_the_three_trains_all_three(folder: Path) -> Problems:
-    """Only m4 trains HAI_6: m1 and m2, whose own gates are quiet, train it too, and no type that no gate trains is added."""
-    gates = {"m1": (), "m2": (), "m4": ("HAI_6",)}
+def one_gate_of_the_four_trains_all_four(folder: Path) -> Problems:
+    """Only m4 trains HAI_6: m1, m2 and m6, whose own gates are quiet, train it too, and no type that no gate trains is added."""
+    gates = {"m1": (), "m2": (), "m4": ("HAI_6",), "m6": ()}
     world = PromotionBase(gates)
     world.run("m4")
     world.run("m1")
+    world.run("m6")
     requests = world.run("m2")
-    return three_requests_problems(world, requests) + research_parent_problems(world)
+    return group_requests_problems(world, requests) + research_parent_problems(world)
 
 
-def a_later_drift_attempt_trains_none_of_the_three(folder: Path) -> Problems:
-    """A first drift check of one promotion model failed and the other two passed. Its later attempt, which passes last, starts no training of any of the
-    three and logs that the group needs a new base run."""
+def a_later_drift_attempt_trains_none_of_the_four(folder: Path) -> Problems:
+    """A first drift check of one group model failed and the other three passed. Its later attempt, which passes last, starts no training of any of the
+    four and logs that the group needs a new base run."""
     problems = []
-    for failed in PROMOTION_MODELS:
+    for failed in TRAINING_GROUP:
         world = PromotionBase()
         world.run(failed, state="failed")
-        requests = [request for model in PROMOTION_MODELS if model != failed for request in world.run(model)]
+        requests = [request for model in TRAINING_GROUP if model != failed for request in world.run(model)]
         world.lines.clear()
         requests += world.run(failed, attempt=2)
         if requests or world.trainings:
@@ -798,9 +881,9 @@ def a_later_drift_attempt_trains_none_of_the_three(folder: Path) -> Problems:
 
 
 def a_later_drift_attempt_after_the_training_starts_nothing(folder: Path) -> Problems:
-    """The three trained the union. A later attempt whose gate trains one more type starts no training run of its own: research needs all three on one union."""
-    world = PromotionBase({"m1": (), "m2": (), "m4": ("HAI_6",)})
-    for model in PROMOTION_MODELS:
+    """The four trained the union. A later attempt whose gate trains one more type starts no training run of its own: research needs all four on one union."""
+    world = PromotionBase({"m1": (), "m2": (), "m4": ("HAI_6",), "m6": ()})
+    for model in TRAINING_GROUP:
         world.run(model)
     before = dict(world.trainings)
     world.gates = {**world.gates, "m2": ("HAI_1",)}
@@ -810,12 +893,13 @@ def a_later_drift_attempt_after_the_training_starts_nothing(folder: Path) -> Pro
     return problems + ([] if any("new base run" in line for line in world.lines) else [f"the log names no new base run: {world.lines}"])
 
 
-def a_later_base_attempt_trains_all_three(folder: Path) -> Problems:
-    """An attempt is later only against the base run's own attempt: on the base features_<hex>_2 the first drift runs carry _2 and start all three."""
+def a_later_base_attempt_trains_all_four(folder: Path) -> Problems:
+    """An attempt is later only against the base run's own attempt: on the base features_<hex>_2 the first drift runs carry _2 and start all four."""
     world = PromotionBase(base=f"{LIVE_BASE}_2")
     world.run("m2")
     world.run("m1")
-    return three_requests_problems(world, world.run("m4")) + research_parent_problems(world)
+    world.run("m6")
+    return group_requests_problems(world, world.run("m4")) + research_parent_problems(world)
 
 
 def training_conf_of(world: PromotionBase, model: str) -> dict[str, Any]:
@@ -824,49 +908,335 @@ def training_conf_of(world: PromotionBase, model: str) -> dict[str, Any]:
     return {**fixed, "hai_types": union_of(world.gates)}
 
 
-def a_training_run_with_other_settings_stops_all_three(folder: Path) -> Problems:
-    """A run exists under one promotion model's training run ID with other types, another trigger or an extra setting (a hand start). The last drift run
-    asks for none of the three, so no model trains on a union the others lack, and its failure names the run, the setting and the new base run."""
+def a_training_run_with_other_settings_stops_all_four(folder: Path) -> Problems:
+    """The launch store holds a launch under one group model's training run ID that trained other settings (other types or another population), reserved
+    for them by an earlier decision. The last drift run asks for none of the four, so no model trains on a union the others lack, and its failure names the
+    run, the name of the setting that differs (never its value) and the new base run. It reads what the launch trained from the launch store, so the same
+    holds while Airflow holds no run under that ID and while it holds a failed replacement with the settings of the drift run."""
     problems = []
-    for taken in PROMOTION_MODELS:
-        for name, value in (("hai_types", ["HAI_3"]), ("trigger", "manual"), ("unexpected", "x")):
-            world = PromotionBase()
-            run = trained_run_id(world.base, taken)
-            world.airflow.create("training_dag", run, "earlier", {**training_conf_of(world, taken), name: value})
-            world.run("m1")
-            world.run("m2")
-            try:
-                requests = world.run("m4")
-            except RuntimeError as error:
-                if not all(part in str(error) for part in (run, name, "new base run")):
-                    problems.append(f"{taken} {name}: the refusal names too little: {error}")
-            else:
-                problems.append(f"{taken} {name}: the last drift run asked for {[request['trigger_run_id'] for request in requests]}")
-            if world.trainings:
-                problems.append(f"{taken} {name}: training runs {sorted(world.trainings)}")
+    for taken in TRAINING_GROUP:
+        for name, value, shown in (("hai_types", ["HAI_3"], "HAI_3"), ("population", "sensitivity", "sensitivity")):
+            for airflow in ("no Airflow run", "a failed replacement"):
+                world = PromotionBase()
+                run = world.bind_training(taken, **{name: value})
+                if airflow != "no Airflow run":
+                    world.airflow.create("training_dag", run, "replacement", training_conf_of(world, taken))
+                    world.airflow.runs[("training_dag", run)]["state"] = "failed"
+                world.run("m1")
+                world.run("m2")
+                world.run("m6")
+                before = world.launches.tasks_started()
+                try:
+                    requests = world.run("m4")
+                except RuntimeError as error:
+                    if not all(part in str(error) for part in (run, name, "new base run")) or shown in str(error):
+                        problems.append(f"{taken} {name} with {airflow}: the refusal names too little or a value: {error}")
+                else:
+                    problems.append(f"{taken} {name} with {airflow}: the last drift run asked for {[request['trigger_run_id'] for request in requests]}")
+                if world.trainings or world.launches.tasks_started() != before:
+                    problems.append(f"{taken} {name} with {airflow}: training runs {sorted(world.trainings)}")
     return problems
 
 
 def a_training_run_with_the_same_settings_is_reused(folder: Path) -> Problems:
-    """A run that exists with the settings the drift run gives, with a form default left out or the lineage provider's setting added, is the same run: all
-    three requests are made and the trigger finds it there."""
+    """A launch that the launch store holds under one group model's training run ID with the settings the drift run gives, the same HAI types in another order
+    included, is the same run: all four requests are made and the trigger finds it there. The decision reads no training run settings from Airflow, so a
+    record of that run in Airflow with other settings changes nothing."""
     problems = []
-    changes: tuple[dict[str, Any] | None, ...] = ({}, {"openlineage": {"parentRunId": "x"}}, None)  # None leaves the form defaults out
-    for change in changes:
+    for order in ("same order", "reversed"):
         world = PromotionBase()
-        conf = training_conf_of(world, "m2")
-        if change is None:
-            conf = {key: value for key, value in conf.items() if key not in ("population", "mlflow")}
-        else:
-            conf |= change
-        world.airflow.create("training_dag", trained_run_id(world.base, "m2"), "earlier", conf)
+        types = union_of(world.gates)
+        if len(types) < 2:
+            problems.append(f"the union {types} has no other order")
+        run = world.bind_training("m2", hai_types=types if order == "same order" else types[::-1])
+        world.airflow.create("training_dag", run, "earlier", {**training_conf_of(world, "m2"), "hai_types": ["HAI_3"], "unexpected": "x"})
         world.run("m1")
         world.run("m2")
+        world.run("m6")
         try:
-            problems += three_requests_problems(world, world.run("m4"))
+            problems += group_requests_problems(world, world.run("m4"))
         except RuntimeError as error:
-            problems.append(f"{'defaults left out' if change is None else change}: an identical run was refused: {error}")
+            problems.append(f"{order}: a launch with the same settings was refused: {error}")
     return problems
+
+
+def reservation_of(world: PromotionBase, model: str) -> dict[str, Any] | None:
+    """The reservation that the launch store holds under the training run ID of ``model`` on the base, or None."""
+    rig = world.launches
+    family = training_family(rig.preflight.host["jobs"], model)
+    found: dict[str, Any] | None = rig.preflight.store.run_record(trained_run_id(world.base, model), family, "reservation")
+    return found
+
+
+def reserved_scope(world: PromotionBase, model: str, **changes: Any) -> dict[str, Any]:
+    """The scope a decision of the group reserves for ``model`` on the base, written out here from the request the last drift run makes."""
+    return {
+        "model": model,
+        "population": "primary",
+        "hai_types": sorted(union_of(world.gates)),
+        "mlflow": "aws",
+        "base_run": world.base,
+        "features_run": model_features_run_id(world.base, model),
+        **changes,
+    }
+
+
+def put_reservation(world: PromotionBase, model: str, scope: dict[str, Any], drift: str) -> str:
+    """A reservation under the training run ID of ``model`` on the base, written straight into the stand-in bucket of the launch store, as an earlier decision
+    of the group left it. Return the run ID."""
+    rig = world.launches
+    run = trained_run_id(world.base, model)
+    family = training_family(rig.preflight.host["jobs"], model)
+    record = {"schema_version": 1, "event": "reservation", "run_id": run, "job": family, "at": "2026-12-10T00:00:00+00:00", "scope": scope, "drift_run": drift}
+    rig.records.objects[rig.preflight.store.run_key(run, family, "reservation")] = json.dumps(record, sort_keys=True).encode()
+    return run
+
+
+def launch_held_training(world: PromotionBase, conf: dict[str, Any]) -> str | None:
+    """Launch the training run that ``conf`` (the settings Airflow holds for it) names through the real launch preflight and launcher, as its training DAG
+    does, and pass it. Return the refusal of the preflight, or None when it launched."""
+    from orchestration.interface import SubmissionRequest
+    from scripts.orchestration import research_chain_cases
+
+    rig, run = world.launches, str(conf["run_id"])
+    rig.stage_runs(run)
+    named = {name: conf[name] for name in ("features_run", "population", "hai_types", "trigger", "mlflow", "model")}
+    training = parameters_for("training_dag", named, LAUNCH_LANES)
+    refused = type(rig.preflight).prepare.__globals__["LaunchRefused"]
+    try:
+        spec = rig.preflight.prepare(SubmissionRequest("guard", run, "real", 1, "training_dag", "guard", "manual__test", None, training=training))
+    except refused as error:
+        return str(error)
+    research_chain_cases.launch_spec(rig, spec, "guard")
+    return None
+
+
+def claimed_types(world: PromotionBase, model: str) -> list[str] | None:
+    """The HAI types that the launch claim of ``model``'s training run on the base records, or None when nothing launched."""
+    rig = world.launches
+    claim = rig.preflight.store.run_record(trained_run_id(world.base, model), training_family(rig.preflight.host["jobs"], model), "claim")
+    return None if claim is None else list(claim["scope"]["hai_types"])
+
+
+def the_decision_reserves_the_four_runs_before_any_trigger(folder: Path) -> Problems:
+    """The last drift run writes one reservation for each of the four training runs to the launch store before its trigger creates any of them: the request's
+    scope (model, population, sorted HAI types, lane, base run and features run) and its own drift run, which decided."""
+    world = PromotionBase()
+    for model in ("m1", "m2", "m6"):
+        world.run(model)
+    world.drift_task("m4", "success")
+    seen: dict[str, dict[str, Any]] = {}
+
+    def at_trigger(dag: str, run: str) -> None:
+        if dag == "training_dag":
+            seen[run] = {model: reservation_of(world, model) for model in TRAINING_GROUP}
+
+    world.airflow.on_create = at_trigger
+    problems = group_requests_problems(world, world.decide("m4"))
+    deciding = drift_run_of_model("m4", base=world.base)
+    if len(seen) != len(TRAINING_GROUP):
+        problems.append(f"the trigger created {sorted(seen)}")
+    for run, held in seen.items():
+        for model in TRAINING_GROUP:
+            found = held[model]
+            if found is None or found.get("scope") != reserved_scope(world, model) or found.get("drift_run") != deciding:
+                problems.append(f"when {run} was created the reservation of {model} was {found}")
+    return problems
+
+
+def two_decisions_at_once_share_one_reservation(folder: Path) -> Problems:
+    """Two group drift runs decide at nearly the same time. The second finds the reservations of the first with its own scope, reuses them unchanged and asks
+    for the same four runs, and the four train one union."""
+    world = PromotionBase()
+    world.run("m1")
+    world.run("m2")
+    world.drift_task("m6", "success")
+    world.drift_task("m4", "success")
+    first = world.decide("m4")
+    held = {model: reservation_of(world, model) for model in TRAINING_GROUP}
+    problems = [] if all(held.values()) else [f"the first decision reserved {held}"]
+    try:
+        second = world.decide("m6")
+    except RuntimeError as error:
+        return [*problems, f"the second decision failed: {error}"]
+    if second != first:
+        problems.append(f"the second decision asks for {second}")
+    if {model: reservation_of(world, model) for model in TRAINING_GROUP} != held:
+        problems.append("the second decision changed a reservation")
+    for request in second:
+        if refusal := launch_held_training(world, request["conf"]):
+            problems.append(f"{request['conf']['model']}: {refusal}")
+    union = sorted(union_of(world.gates))
+    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != union]
+
+
+def a_reservation_with_another_scope_stops_all_four(folder: Path) -> Problems:
+    """The launch store holds a reservation under one group model's training run ID with another scope: other HAI types, or a setting this code does not know
+    holding a synthetic value. The last drift run asks for none of the four and writes no reservation, and its failure names the run, the reserving drift run
+    and the name of the setting that differs, never a value."""
+    problems = []
+    marker = "synthetic_marker_value"
+    for taken in TRAINING_GROUP:
+        for label, changes, name, value in (
+            ("other types", {"hai_types": ["HAI_3"]}, "hai_types", "HAI_3"),
+            ("an unknown setting", {"review_note": marker}, "setting", marker),
+        ):
+            world = PromotionBase()
+            earlier = drift_run_of_model(taken, base=world.base)
+            run = put_reservation(world, taken, reserved_scope(world, taken, **changes), earlier)
+            world.run("m1")
+            world.run("m2")
+            world.run("m6")
+            before = world.launches.tasks_started()
+            try:
+                requests = world.run("m4")
+            except RuntimeError as error:
+                if not all(part in str(error) for part in (run, earlier, name, "new base run")) or value in str(error):
+                    problems.append(f"{taken} {label}: the refusal names too little or a value: {error}")
+            else:
+                problems.append(f"{taken} {label}: the last drift run asked for {[request['trigger_run_id'] for request in requests]}")
+            if world.trainings or world.launches.tasks_started() != before:
+                problems.append(f"{taken} {label}: training runs {sorted(world.trainings)}")
+            written = [model for model in TRAINING_GROUP if model != taken and reservation_of(world, model) is not None]
+            if written:
+                problems.append(f"{taken} {label}: the refused decision reserved {written}")
+    return problems
+
+
+def a_start_that_takes_a_reserved_run_trains_nothing(folder: Path) -> Problems:
+    """After the last drift run reserved the four runs, a manual start of one group model takes its training run ID with other HAI types before the trigger
+    creates it, so the trigger keeps that run. Its launch preflight refuses it by name (the run, the reserving drift run and the setting name, not the value),
+    so it trains nothing, the other three train the union, and research readiness finds no passed launch of the taken model."""
+    return [problem for taken in TRAINING_GROUP for problem in taken_start_problems(taken)]
+
+
+def taken_start_problems(taken: str) -> Problems:
+    world = PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_2",), "m4": (), "m6": ()})
+    for model in TRAINING_GROUP:
+        if model != "m4":
+            world.run(model)
+    world.drift_task("m4", "success")
+    conf = training_conf_of(world, taken)
+    key = ("training_dag", str(conf["run_id"]))
+    manual = {**conf, "hai_types": ["HAI_1"], "trigger": "manual"}
+    taken_first: dict[str, bool] = {}
+
+    def takes_the_run(dag: str, run: str) -> None:
+        if dag != "training_dag" or taken_first.get("done"):
+            return
+        taken_first["done"] = True
+        if run == key[1]:
+            world.airflow.runs[key]["conf"] = manual
+        else:
+            world.airflow.create(*key, "manual", manual)
+
+    world.airflow.on_create = takes_the_run
+    requests = world.decide("m4")
+    world.airflow.on_create = None
+    problems = []
+    deciding = drift_run_of_model("m4", base=world.base)
+    for request in requests:
+        held = world.airflow.runs[("training_dag", request["trigger_run_id"])]["conf"]
+        refusal = launch_held_training(world, held)
+        if held["model"] == taken:
+            if refusal is None or not all(part in refusal for part in (key[1], deciding, "hai_types")) or "HAI_1" in refusal:
+                problems.append(f"{taken}: the start that took the run was not refused by name: {refusal}")
+        elif refusal is not None:
+            problems.append(f"{taken}: {held['model']} was refused: {refusal}")
+    found = {model: claimed_types(world, model) for model in TRAINING_GROUP}
+    expected = {model: None if model == taken else ["HAI_1", "HAI_2"] for model in TRAINING_GROUP}
+    return problems + ([] if found == expected else [f"{taken}: the launch claims record {found}, not {expected}"])
+
+
+def a_reservation_left_by_a_failed_trigger_is_reused(folder: Path) -> Problems:
+    """The last drift run reserved the four runs and its trigger then failed before it created any of them. The next decision on the base, with the same
+    scope, reuses the reservations and asks for the same four runs, and the four train the union. A manual start with other settings is still refused."""
+    world = PromotionBase()
+    for model in ("m1", "m2", "m6"):
+        world.run(model)
+    world.drift_task("m4", "success")
+    first = world.decide("m4")
+    held = {model: reservation_of(world, model) for model in TRAINING_GROUP}
+    for request in first:
+        world.airflow.runs.pop(("training_dag", request["trigger_run_id"]))
+    world.trainings.clear()
+    try:
+        again = world.decide("m1")
+    except RuntimeError as error:
+        return [f"the next decision after a failed trigger was refused: {error}"]
+    problems = [] if again == first else [f"the next decision asks for {again}"]
+    if {model: reservation_of(world, model) for model in TRAINING_GROUP} != held or not all(held.values()):
+        problems.append(f"the reservations changed or are missing: {held}")
+    manual = {**training_conf_of(world, "m6"), "hai_types": ["HAI_1"], "trigger": "manual"}
+    if launch_held_training(world, manual) is None:
+        problems.append("a manual start with other settings launched under a reserved run")
+    for request in again:
+        if refusal := launch_held_training(world, request["conf"]):
+            problems.append(f"{request['conf']['model']}: {refusal}")
+    union = sorted(union_of(world.gates))
+    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != union]
+
+
+def a_training_run_only_airflow_holds_is_judged_at_its_launch(folder: Path) -> Problems:
+    """Airflow holds a training run under one group model's training run ID that the launch store has no launch of: a manual start of other types, queued, or
+    a run with the settings the drift run gives, queued or failed. The decision reads no training run from Airflow: it reserves the four and asks for all four,
+    and the trigger keeps the held run. Its launch preflight refuses the run with other settings, so that model trains nothing, and launches the run with the
+    reserved settings."""
+    problems = []
+    for taken in TRAINING_GROUP:
+        for label, changes, state, launches in (
+            ("other types queued", {"hai_types": ["HAI_1"], "trigger": "manual"}, "queued", False),
+            ("same settings queued", {}, "queued", True),
+            ("same settings, manual, running", {"trigger": "manual"}, "running", True),
+        ):
+            world = PromotionBase()
+            conf = {**training_conf_of(world, taken), **changes}
+            world.airflow.create("training_dag", str(conf["run_id"]), "earlier", conf)
+            world.airflow.runs[("training_dag", str(conf["run_id"]))]["state"] = state
+            world.run("m1")
+            world.run("m2")
+            world.run("m6")
+            try:
+                requests = world.run("m4")
+            except RuntimeError as error:
+                problems.append(f"{taken} {label}: the decision was refused: {error}")
+                continue
+            if len(requests) != len(TRAINING_GROUP) or reservation_of(world, taken) is None:
+                problems.append(f"{taken} {label}: the decision asked for {len(requests)} runs or reserved nothing")
+            refusal = launch_held_training(world, conf)
+            if (refusal is None) != launches:
+                problems.append(f"{taken} {label}: the held run {'was refused' if refusal else 'launched'}: {refusal}")
+    return problems
+
+
+def a_group_publication_of_another_base_stops_all_four(folder: Path) -> Problems:
+    """The features run of one group model's set on the base records another base run, or none, as the base run it read (its run ID names the base, its launch
+    claim does not). That model's training launch would be refused, so the last drift run asks for none of the four, and its failure names that features run,
+    what it records and the new base run."""
+    from scripts.orchestration import research_chain_cases
+
+    problems = []
+    for taken in ("m6", "m1"):
+        for input_run, named in ((OTHER_GROUP_BASE, f"was built from base run {OTHER_GROUP_BASE}"), (None, "records no base run")):
+            world = PromotionBase()
+            features = research_chain_cases.recorded_as(world.launches, taken, input_run, world.base)
+            world.run("m1")
+            world.run("m2")
+            world.run("m6")
+            before = world.launches.tasks_started()
+            try:
+                requests = world.run("m4")
+            except RuntimeError as error:
+                if not all(part in str(error) for part in (features, named, "new base run")):
+                    problems.append(f"{taken} {named}: the refusal names too little: {error}")
+            else:
+                problems.append(f"{taken} {named}: the last drift run asked for {[request['trigger_run_id'] for request in requests]}")
+            if world.trainings or world.launches.tasks_started() != before:
+                problems.append(f"{taken} {named}: training runs {sorted(world.trainings)}")
+    return problems
+
+
+OTHER_GROUP_BASE = "features_0e0e0e0e"
 
 
 def a_sibling_run_of_another_features_run_is_refused(folder: Path) -> Problems:
@@ -880,6 +1250,7 @@ def a_sibling_run_of_another_features_run_is_refused(folder: Path) -> Problems:
         world.airflow.runs[(DRIFT_DAG, aliased)]["conf"] |= {"features_run": earlier, "drift_attempt": 2}
         try:
             world.run("m1")
+            world.run("m6")
             requests = world.run("m4")
         except RuntimeError as error:
             if not all(part in str(error) for part in (aliased, earlier, model_features_run_id(world.base, "m2"), "new base run")):
@@ -895,9 +1266,9 @@ def an_explicit_attempt_under_a_first_check_id_starts_nothing(folder: Path) -> P
     """On the base features_<hex>_2, ``--drift-attempt 2`` derives the ID of the first check. The run's conf names the attempt, so it is a later attempt:
     although the other two checks passed, it starts no training and logs that the group needs a new base run."""
     problems = []
-    for retried in PROMOTION_MODELS:
+    for retried in TRAINING_GROUP:
         world = PromotionBase(base="features_deadbeef_2")
-        for model in PROMOTION_MODELS:
+        for model in TRAINING_GROUP:
             if model != retried:
                 world.run(model)
         world.lines.clear()
@@ -916,14 +1287,13 @@ def an_explicit_attempt_is_not_a_sibling_first_check(folder: Path) -> Problems:
     """A sibling run under a first check's ID whose conf names a later attempt is refused by name, whether its check passed or still runs: the first check
     can no longer be created, so the group needs a new base run."""
     problems = []
-    for retried in PROMOTION_MODELS:
+    for retried in TRAINING_GROUP:
         for state in ("success", "running"):
             world = PromotionBase(base="features_deadbeef_2")
             taken = world.drift_task(retried, state, attempt=2)
-            first, last = (model for model in PROMOTION_MODELS if model != retried)
             requests: list[dict[str, Any]] = []
             refusals = []
-            for model in (first, last):
+            for model in (model for model in TRAINING_GROUP if model != retried):
                 try:
                     requests += world.run(model)
                 except RuntimeError as error:
@@ -938,9 +1308,9 @@ def an_explicit_attempt_is_not_a_sibling_first_check(folder: Path) -> Problems:
 def a_first_check_that_spells_out_attempt_one_takes_part(folder: Path) -> Problems:
     """Attempt 1 named in the conf, as the Airflow form stores it, is the first check: it starts the training and counts as a sibling."""
     problems = []
-    for spelled in PROMOTION_MODELS:
+    for spelled in TRAINING_GROUP:
         world = PromotionBase()
-        others = [model for model in PROMOTION_MODELS if model != spelled]
+        others = [model for model in TRAINING_GROUP if model != spelled]
         for order in ((spelled, *others), (*others, spelled)):
             world = PromotionBase()
             requests = []
@@ -949,7 +1319,7 @@ def a_first_check_that_spells_out_attempt_one_takes_part(folder: Path) -> Proble
                 if model == spelled:
                     world.airflow.runs[(DRIFT_DAG, drift)]["conf"] |= {"drift_attempt": 1}
                 requests = world.decide(model)
-            problems += three_requests_problems(world, requests)
+            problems += group_requests_problems(world, requests)
     return problems
 
 
@@ -958,6 +1328,7 @@ def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable
         world = PromotionBase()
         world.run("m1")
         world.run("m2")
+        world.run("m6")
         key = (BUCKET, f"drift/{drift_run_of_model('m2')}/_complete.json")
         if damage == "missing":
             del world.s3.objects[key]
@@ -975,13 +1346,86 @@ def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable
 
 
 def another_model_asks_airflow_nothing(folder: Path) -> Problems:
-    """m3, m5 and m6 train from their own gate only: ``decide`` reads no other run of Airflow's."""
+    """m3 and m5 train from their own gate only: ``decide`` reads no other run of Airflow's."""
     with loaded_dag() as module:
         with mock.patch.object(module.dag_runtime, "airflow_call", side_effect=AssertionError("m3 asked Airflow")) as asked:
             requests = decide(module, bucket_with([record("HAI_1", triggered=True)]), model="m3")
         problems = [] if asked.call_count == 0 else ["decide of m3 asked the Airflow API"]
         types = [request["conf"]["hai_types"] for request in requests]
         return problems + ([] if types == [["HAI_1"]] else [f"m3 asked for {types}"])
+
+
+def research_request_problems(world: PromotionBase) -> Problems:
+    """The research request that the finished training run of each group model makes (``research_requests``, as ``training_dag`` calls it): one for each of
+    the four, all for one research run on the union of the gates."""
+    union = union_of(world.gates)
+    confs = {}
+    for run, conf in world.trainings.items():
+        made = research_requests(conf["model"], run, conf["base_run"], conf["population"], conf["hai_types"], conf["mlflow"])
+        confs[conf["model"]] = [request["conf"] for request in made]
+    problems = [] if sorted(confs) == sorted(TRAINING_GROUP) else [f"research requests come from {sorted(confs)}, not from m1, m2, m4 and m6"]
+    shared = [made[0] for made in confs.values() if len(made) == 1]
+    for model, made in sorted(confs.items()):
+        if len(made) != 1 or made[0]["hai_types"] != union or made[0] != shared[0]:
+            problems.append(f"{model}: the research request is {made}, not one request on the union {union} shared by the four")
+    return problems
+
+
+def only_m6s_gate_trains_all_four(folder: Path) -> Problems:
+    """Only m6 trains HAI_2: m1, m2 and m4, whose own gates are quiet, train it too, whichever of the four ends last."""
+    problems: Problems = []
+    for last in TRAINING_GROUP:
+        world = PromotionBase({"m1": (), "m2": (), "m4": (), "m6": ("HAI_2",)})
+        for model in TRAINING_GROUP:
+            if model != last:
+                world.run(model)
+        problems += [f"{last} last: {problem}" for problem in group_requests_problems(world, world.run(last)) + research_request_problems(world)]
+    return problems
+
+
+def only_m1s_gate_trains_m6_too(folder: Path) -> Problems:
+    """Only m1 trains HAI_5: m6, whose own gate is quiet and whose drift run ended first, trains it with m2 and m4."""
+    world = PromotionBase({"m1": ("HAI_5",), "m2": (), "m4": (), "m6": ()})
+    for model in ("m6", "m2", "m4"):
+        world.run(model)
+    problems = group_requests_problems(world, world.run("m1"))
+    m6 = world.trainings.get(trained_run_id(world.base, "m6"), {})
+    return problems + ([] if m6.get("hai_types") == ["HAI_5"] else [f"m6 trains {m6.get('hai_types')}, not HAI_5"]) + research_request_problems(world)
+
+
+def the_research_requests_of_the_four_carry_one_union(folder: Path) -> Problems:
+    """Each gate trains a type that no other gate trains: the research request of each of the four carries the union of the four, not its own gate's types."""
+    world = PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_3",), "m4": ("HAI_5",), "m6": ("HAI_2",)})
+    for model in TRAINING_GROUP:
+        world.run(model)
+    return research_request_problems(world) + research_parent_problems(world)
+
+
+def an_m6_drift_failure_holds_the_promotion_training(folder: Path) -> Problems:
+    """The drift check of m6 failed: m1, m2 and m4 train nothing on the base, and the last of them names m6's drift run as the one it waits for."""
+    world = PromotionBase()
+    world.run("m6", state="failed")
+    requests = [request for model in ("m1", "m2", "m4") for request in world.run(model)]
+    problems = [] if requests == [] and not world.trainings else [f"the promotion models trained although m6's drift check failed: {sorted(world.trainings)}"]
+    waited = drift_run_of_model("m6")
+    return problems + ([] if any("waiting" in line and waited in line for line in world.lines) else [f"no line names {waited}: {world.lines}"])
+
+
+def bootstrap_gates_train_every_type_on_all_four(folder: Path) -> Problems:
+    """No model of the group has a Production model: every gate trains every type, so each of the four trains the six types from its own drift run, as each
+    did before m6 joined the group."""
+    world = PromotionBase(dict.fromkeys(TRAINING_GROUP, HAI_TYPES), bootstrap=True)
+    for model in TRAINING_GROUP:
+        world.run(model)
+    wanted = {
+        trained_run_id(world.base, model): {
+            **route_run_conf("training", world.base, model)[0],
+            "hai_types": list(HAI_TYPES),
+            "trigger": f"drift:{drift_run_of_model(model)}",
+        }
+        for model in TRAINING_GROUP
+    }
+    return [] if world.trainings == wanted else [f"the bootstrap training runs are {world.trainings}, not {wanted}"]
 
 
 def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
@@ -1094,22 +1538,36 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_aws_decision_reaches_a_training_request", aws_decision_reaches_a_training_request),
         ("dag_local_lane_is_refused_by_name", local_lane_is_refused_by_name),
         ("dag_decide_reads_the_launch_bucket", decide_reads_the_launch_bucket),
-        ("dag_research_finds_a_parent_of_each_promotion_model_for_every_trained_type", the_last_promotion_drift_run_starts_all_three(("m2", "m1", "m4"))),
-        ("dag_m4_first_the_last_drift_run_starts_all_three", the_last_promotion_drift_run_starts_all_three(("m4", "m1", "m2"))),
-        ("dag_m1_last_the_last_drift_run_starts_all_three", the_last_promotion_drift_run_starts_all_three(("m2", "m4", "m1"))),
-        ("dag_a_failed_promotion_drift_check_holds_all_three", a_failed_promotion_drift_check_holds_all_three),
+        ("dag_research_finds_a_parent_of_each_promotion_model_for_every_trained_type", the_last_group_drift_run_starts_all_four(("m2", "m1", "m6", "m4"))),
+        ("dag_m4_first_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m4", "m1", "m6", "m2"))),
+        ("dag_m1_last_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m2", "m4", "m6", "m1"))),
+        ("dag_m6_last_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m1", "m2", "m4", "m6"))),
+        ("dag_only_m6s_gate_trains_all_four", only_m6s_gate_trains_all_four),
+        ("dag_only_m1s_gate_trains_m6_too", only_m1s_gate_trains_m6_too),
+        ("dag_the_research_requests_of_the_four_carry_one_union", the_research_requests_of_the_four_carry_one_union),
+        ("dag_an_m6_drift_failure_holds_the_promotion_training", an_m6_drift_failure_holds_the_promotion_training),
+        ("dag_bootstrap_gates_train_every_type_on_all_four", bootstrap_gates_train_every_type_on_all_four),
+        ("dag_a_failed_group_drift_check_holds_all_four", a_failed_group_drift_check_holds_all_four),
         ("dag_a_hand_started_drift_run_waits_for_the_others", a_hand_started_drift_run_waits_for_the_others),
         ("dag_a_repeated_drift_run_starts_nothing_new", a_repeated_drift_run_starts_nothing_new),
+        ("dag_two_drift_runs_that_decide_together_reuse_the_four_runs", two_drift_runs_that_decide_together_reuse_the_four_runs),
         ("dag_quiet_promotion_gates_start_nothing", quiet_promotion_gates_start_nothing),
-        ("dag_one_gate_of_the_three_trains_all_three", one_gate_of_the_three_trains_all_three),
-        ("dag_a_later_drift_attempt_trains_none_of_the_three", a_later_drift_attempt_trains_none_of_the_three),
+        ("dag_one_gate_of_the_four_trains_all_four", one_gate_of_the_four_trains_all_four),
+        ("dag_a_later_drift_attempt_trains_none_of_the_four", a_later_drift_attempt_trains_none_of_the_four),
         ("dag_a_later_drift_attempt_after_the_training_starts_nothing", a_later_drift_attempt_after_the_training_starts_nothing),
         ("dag_an_explicit_attempt_under_a_first_check_id_starts_nothing", an_explicit_attempt_under_a_first_check_id_starts_nothing),
         ("dag_an_explicit_attempt_is_not_a_sibling_first_check", an_explicit_attempt_is_not_a_sibling_first_check),
         ("dag_a_first_check_that_spells_out_attempt_one_takes_part", a_first_check_that_spells_out_attempt_one_takes_part),
-        ("dag_a_later_base_attempt_trains_all_three", a_later_base_attempt_trains_all_three),
-        ("dag_a_training_run_with_other_settings_stops_all_three", a_training_run_with_other_settings_stops_all_three),
+        ("dag_a_later_base_attempt_trains_all_four", a_later_base_attempt_trains_all_four),
+        ("dag_a_training_run_with_other_settings_stops_all_four", a_training_run_with_other_settings_stops_all_four),
         ("dag_a_training_run_with_the_same_settings_is_reused", a_training_run_with_the_same_settings_is_reused),
+        ("dag_a_training_run_only_airflow_holds_is_judged_at_its_launch", a_training_run_only_airflow_holds_is_judged_at_its_launch),
+        ("dag_the_decision_reserves_the_four_runs_before_any_trigger", the_decision_reserves_the_four_runs_before_any_trigger),
+        ("dag_two_decisions_at_once_share_one_reservation", two_decisions_at_once_share_one_reservation),
+        ("dag_a_reservation_with_another_scope_stops_all_four", a_reservation_with_another_scope_stops_all_four),
+        ("dag_a_start_that_takes_a_reserved_run_trains_nothing", a_start_that_takes_a_reserved_run_trains_nothing),
+        ("dag_a_reservation_left_by_a_failed_trigger_is_reused", a_reservation_left_by_a_failed_trigger_is_reused),
+        ("dag_a_group_publication_of_another_base_stops_all_four", a_group_publication_of_another_base_stops_all_four),
         ("dag_refuses_a_sibling_run_of_another_features_run", a_sibling_run_of_another_features_run_is_refused),
         ("dag_refuses_a_missing_sibling_marker", a_sibling_marker_is_read_and_rechecked("missing", "not complete")),
         ("dag_refuses_an_inconsistent_sibling_gate", a_sibling_marker_is_read_and_rechecked("changed", "inconsistent")),

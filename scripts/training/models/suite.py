@@ -36,6 +36,7 @@ from scripts.training.models.linear import OLSRegressor
 from scripts.training.models.mixed import MixedRegressor
 from scripts.training.models.panel import MAXIMUM_MISSING_FRACTION, MINIMUM_FITTING_YEARS, PanelRegressor, complete_case_positions, repeated_hospital_positions
 from scripts.training.models.preprocessing import MAX_MISSING_FRACTION, FoldPreprocessor, missing, missing_selection
+from scripts.training.models.refusal import Refusal
 from scripts.training.models.spatial import SpatialRegressor, build_weights, moran_test
 from scripts.training.models.trees import TreeRegressor, shap_values
 
@@ -125,7 +126,7 @@ def _panel_rows(request: ModelRequest, data: Dataset) -> PanelSample:
     """
     declared = request.features_for("m6_fixed_effects")
     if not data.rows:
-        raise NotEstimable("panel has no complete repeated training hospitals")
+        raise Refusal("panel has no complete repeated training hospitals", "no_repeated_hospitals")
     kept, rates = missing_selection(data.rows, declared, (request.cmi_reference,), MAXIMUM_MISSING_FRACTION)
     features = tuple(feature for feature in declared if feature.reference in kept)
     complete, incomplete = complete_case_positions(data.rows, tuple(feature.name for feature in features))
@@ -144,8 +145,22 @@ def _panel_rows(request: ModelRequest, data: Dataset) -> PanelSample:
     positions, singletons = repeated_hospital_positions(data.rows)
     data = data.subset(positions)
     if not data.rows:
-        raise NotEstimable("panel has no complete repeated training hospitals")
+        raise Refusal("panel has no complete repeated training hospitals", "no_repeated_hospitals")
     return PanelSample(data, features, selection, incomplete, singletons)
+
+
+def _seen_hospitals(request: ModelRequest, training: Dataset) -> frozenset[str] | None:
+    """The hospitals the fixed-effects panel fits on these fitting rows, or None when the panel cannot be fitted on them.
+
+    The panel's complete-case and repeated-window filters decide it, so every model can score its holdout on the rows the panel is able to predict.
+    A run of another model holds no fixed-effects predictor list, and its extract holds no such predictors, so it cannot say which hospitals the panel fits.
+    """
+    if "m6_fixed_effects" not in request.feature_lists:
+        return None
+    try:
+        return frozenset(row["ccn"] for row in _panel_rows(request, training).data.rows)
+    except NotEstimable:
+        return None
 
 
 def _fit_pipeline(request: ModelRequest, slot: str, parameters: Mapping[str, Any], forest: bool, training: Dataset) -> tuple[Any, PanelSample | None]:
@@ -189,6 +204,7 @@ def _tune(request: ModelRequest, slot: str, forest: bool, training: Dataset) -> 
         request.deadline.check()
         fitting, validation = training.subset(left), training.subset(right)
         features = None
+        validation_rows = len(validation.rows)
         if slot == "m6_fixed_effects":
             try:
                 sample = _panel_rows(request, fitting)
@@ -203,12 +219,25 @@ def _tune(request: ModelRequest, slot: str, forest: bool, training: Dataset) -> 
                     {"status": "fold_dropped", "validation_year": max(row["window_year"] for row in validation.rows), "fitting_years": years, "reason": reason}
                 )
                 continue
+            fitted_hospitals = {row["ccn"] for row in fitting.rows}
+            validation = validation.subset([index for index, row in enumerate(validation.rows) if row["ccn"] in fitted_hospitals])
+            if not validation.rows:
+                dropped.append(
+                    {
+                        "status": "fold_dropped",
+                        "validation_year": max(row["window_year"] for row in training.subset(right).rows),
+                        "fitting_years": years,
+                        "reason": "no validation row belongs to a hospital seen in the fitting rows",
+                    }
+                )
+                continue
         prepare = _pipeline(request, slot, options[0], forest, features).named_steps["prepare"]
         fitting_design = prepare.fit_transform(fitting.rows)
         validation_design = prepare.transform(validation.rows)
         record = {
             "fitting_rows": len(fitting.rows),
-            "validation_rows": len(validation.rows),
+            "validation_rows": validation_rows,
+            **({"validation_seen_rows": len(validation.rows)} if slot == "m6_fixed_effects" else {}),
             "selected_references": list(prepare.kept_references_),
             "indicator_aliases": dict(prepare.indicator_aliases_),
             "constant_columns": dict(prepare.constant_columns_),
@@ -260,9 +289,20 @@ def _tune(request: ModelRequest, slot: str, forest: bool, training: Dataset) -> 
     return options[best[1]], [*audit, *dropped]
 
 
+def _panel_details(sample: PanelSample) -> dict[str, Any]:
+    """The panel's predictor selection and the training rows and hospitals its filters dropped."""
+    return {
+        "panel_selection": dict(sample.selection),
+        "dropped_incomplete_row_count": sample.incomplete,
+        "panel_fitting_rows": len(sample.data.rows),
+        "dropped_singleton_hospital_count": len(sample.singletons),
+    }
+
+
 def _fit_slot(request: ModelRequest, slot: str, forest: bool, parts: tuple[Dataset, Dataset] | None = None) -> SlotResult:
     training, holdout = request.data.split() if parts is None else parts
     positions = tuple(range(len(holdout.rows)))
+    panel_training, whole_holdout = training, holdout
     if slot == "m3_mixed":
         training = training.subset([index for index, row in enumerate(training.rows) if not missing(row.get("control_type_code"))])
         positions = tuple(index for index, row in enumerate(holdout.rows) if not missing(row.get("control_type_code")))
@@ -278,11 +318,36 @@ def _fit_slot(request: ModelRequest, slot: str, forest: bool, parts: tuple[Datas
     except NotConverged as error:
         return SlotResult(slot, "not_converged", str(error), details={"tuning": audit})
     except (NotEstimable, np.linalg.LinAlgError) as error:
-        return SlotResult(slot, "not_estimable", str(error), details={"tuning": audit})
+        return SlotResult(slot, "not_estimable", str(error), details={"tuning": audit, **_code_of(error)})
+    prepare, model = pipeline.named_steps["prepare"], pipeline.named_steps["model"]
+    fitted_hospitals = frozenset(model.effects_) if slot == "m6_fixed_effects" else None
+    seen = fitted_hospitals if fitted_hospitals is not None else _seen_hospitals(request, panel_training)
+    holdout_hospitals = {row["ccn"] for row in holdout.rows}
+    counts: dict[str, int] = {}
+    if fitted_hospitals is not None:
+        # A fixed-effects model has no effect for a hospital it never saw, so only holdout rows of seen hospitals are scored.
+        kept = [index for index, row in enumerate(holdout.rows) if row["ccn"] in fitted_hospitals]
+        counts = {
+            "seen_holdout_hospitals": len(holdout_hospitals & fitted_hospitals),
+            "unseen_holdout_hospitals": len(holdout_hospitals - fitted_hospitals),
+            "seen_holdout_rows": len(kept),
+            "unseen_holdout_rows": len(holdout.rows) - len(kept),
+        }
+        if not kept:
+            details = {**model.details_, **counts, **_panel_details(sample)} if sample is not None else {**model.details_, **counts}
+            details |= {"training_rows": len(training.rows), "tuning": audit, "selected_parameters": parameters, "holdout_scope": "seen_hospitals_only"}
+            return SlotResult(
+                slot, "not_estimable", "no holdout row belongs to a hospital seen in training", details={**details, "reason_code": "no_seen_holdout_rows"}
+            )
+        positions, holdout = tuple(positions[index] for index in kept), holdout.subset(kept)
     prediction = np.asarray(pipeline.predict(holdout.rows), dtype=np.float64).reshape(-1)
     scored = metrics(holdout.y, prediction)
     request.deadline.check()
-    prepare, model = pipeline.named_steps["prepare"], pipeline.named_steps["model"]
+    seen_positions = set() if seen is None else {index for index, row in enumerate(whole_holdout.rows) if row["ccn"] in seen}
+    lacking = len(seen_positions.difference(positions))
+    offsets = {position: offset for offset, position in enumerate(positions)}
+    seen_rows = [] if lacking else [offsets[position] for position in sorted(seen_positions)]
+    seen_scored = metrics(holdout.y[seen_rows], prediction[seen_rows]) if seen_rows else None
     panel_columns = model.kept_indices_ if slot == "m6_fixed_effects" else None
     details = {
         **model.details_,
@@ -298,22 +363,30 @@ def _fit_slot(request: ModelRequest, slot: str, forest: bool, parts: tuple[Datas
         "unknown_holdout_categories": prepare.transform(holdout.rows).unknown_categories,
         "tuning": audit,
         "selected_parameters": parameters,
+        "holdout_scope": "seen_hospitals_only" if slot == "m6_fixed_effects" else "all_rows",
     }
+    if seen is None:
+        details["seen_only_reason"] = (
+            "the run holds no fixed-effects predictor list, or the panel cannot be fitted on its training rows, so the panel's seen rows are unknown"
+        )
+    elif lacking:
+        details["seen_only_reason"] = "the model has no prediction for some holdout rows of hospitals the panel fits, so it has no score on the panel's rows"
+        details["seen_only_missing_rows"] = lacking
+    else:
+        details["seen_only_rows"] = len(seen_rows)
+    details |= counts
     if slot == "m2_elastic_net":
         grid = request.config["slots"][slot]["grid"]
         details["grid_edge"] = any(parameters[name] in (grid[name][0], grid[name][-1]) for name in grid)
     if sample is not None:
-        details["panel_selection"] = dict(sample.selection)
-        details["dropped_incomplete_row_count"] = sample.incomplete
-        details["panel_fitting_rows"] = len(sample.data.rows)
-        details["dropped_singleton_hospital_count"] = len(sample.singletons)
-        details["unseen_holdout_hospitals"] = len({row["ccn"] for row in holdout.rows if row["ccn"] not in model.effects_})
+        details |= _panel_details(sample)
+    seen_metrics = {} if seen_scored is None else {"seen_only_rmse": seen_scored["rmse"], "seen_only_r2": seen_scored["r2"]}
     return SlotResult(
         slot,
         "fitted",
         predictions=tuple(prediction.tolist()),
         holdout_positions=positions,
-        metrics={"rmse": scored["rmse"], "mae": scored["mae"], "r2": scored["r2"]},
+        metrics={"rmse": scored["rmse"], "mae": scored["mae"], "r2": scored["r2"], **seen_metrics},
         details=details,
         pipeline=pipeline,
     )
@@ -338,7 +411,7 @@ def fit_slot(request: ModelRequest, slot: str, *, forest: bool = False) -> SlotR
     except NotConverged as error:
         result = SlotResult(slot, "not_converged", str(error))
     except (NotEstimable, np.linalg.LinAlgError) as error:
-        result = SlotResult(slot, "not_estimable", str(error))
+        result = SlotResult(slot, "not_estimable", str(error), details=_code_of(error))
     except DeadlineExceeded:
         result = SlotResult(slot, "not_run", "deadline")
     if slot == "m3_mixed":
@@ -454,16 +527,27 @@ def fit_validation(request: ModelRequest, slot: str, last_year: int, years: Sequ
     except NotConverged as error:
         result = SlotResult(slot, "not_converged", str(error))
     except (NotEstimable, np.linalg.LinAlgError) as error:
-        result = SlotResult(slot, "not_estimable", str(error))
+        result = SlotResult(slot, "not_estimable", str(error), details=_code_of(error))
     except DeadlineExceeded:
         result = SlotResult(slot, "not_run", "deadline")
     result.pipeline = None
     return result
 
 
+def _code_of(source: Any) -> dict[str, str]:
+    """The fixed reason code of a refusal or of a slot result that kept one in its details, as ``{"reason_code": code}``, or nothing."""
+    code = source.details.get("reason_code") if isinstance(source, SlotResult) else getattr(source, "code", "")
+    return {"reason_code": str(code)} if code else {}
+
+
+def _scored_on_every_row(result: SlotResult) -> bool:
+    """False for a slot that scores only part of the holdout by design (the panel scores hospitals it saw); its scores stay in its own fields."""
+    return bool(result.details.get("holdout_scope", "all_rows") == "all_rows")
+
+
 def comparison_scores(results: Mapping[str, SlotResult], observed: Array) -> tuple[dict[str, float], int]:
-    """Score fitted alternatives on the intersection of their declared holdout positions."""
-    fitted = {slot: result for slot, result in results.items() if result.status == "fitted"}
+    """Score fitted alternatives on the intersection of their declared holdout positions, without a slot that scores only the rows it can predict."""
+    fitted = {slot: result for slot, result in results.items() if result.status == "fitted" and _scored_on_every_row(result)}
     if not fitted:
         return {}, 0
     positions = sorted(set.intersection(*(set(result.holdout_positions) for result in fitted.values())))
@@ -476,11 +560,36 @@ def comparison_scores(results: Mapping[str, SlotResult], observed: Array) -> tup
     return scores, len(positions)
 
 
+def seen_only_scores(results: Mapping[str, SlotResult], observed: Array) -> tuple[dict[str, float], dict[str, int]]:
+    """Score every fitted slot on exactly the holdout rows the fitted fixed-effects slot predicted, and name each slot that lacks one of them with the count.
+
+    Without a fitted fixed-effects slot (a run of another model) each slot keeps its own seen-only score, which covers every row of the hospitals the panel
+    fits or does not exist.
+    """
+    fitted = {slot: results[slot] for slot in SLOTS if slot in results and results[slot].status == "fitted"}
+    panel = fitted.get("m6_fixed_effects")
+    if panel is None:
+        return {slot: score for slot, result in fitted.items() if (score := result.metrics.get("seen_only_rmse")) is not None}, {}
+    reference = list(panel.holdout_positions)
+    scores: dict[str, float] = {}
+    lacking: dict[str, int] = {}
+    for slot, result in fitted.items():
+        by_row = dict(zip(result.holdout_positions, result.predictions, strict=True))
+        missing_rows = sum(index not in by_row for index in reference)
+        if missing_rows:
+            lacking[slot] = missing_rows
+            continue
+        scores[slot] = metrics(observed[reference], np.asarray([by_row[index] for index in reference]))["rmse"]
+    return scores, lacking
+
+
 def select(results: Mapping[str, SlotResult], *, registrable: bool = False, non_spatial: bool = False, observed: Array | None = None) -> str | None:
     """Choose the lowest matched-holdout RMSE and break ties by the declared slot order."""
     allowed = REGISTRABLE if registrable else SLOTS
     eligible = {
-        slot: result for slot, result in results.items() if slot in allowed and not (non_spatial and slot == "m5_spatial") and result.status == "fitted"
+        slot: result
+        for slot, result in results.items()
+        if slot in allowed and not (non_spatial and slot == "m5_spatial") and result.status == "fitted" and _scored_on_every_row(result)
     }
     scores = comparison_scores(eligible, observed)[0] if observed is not None else {slot: result.metrics.get("rmse") for slot, result in eligible.items()}
     choices = []
@@ -536,19 +645,31 @@ class ModelSuite:
         predictions = {
             slot: dict(zip(result.holdout_positions, result.predictions, strict=True)) for slot, result in self.slots.items() if result.status == "fitted"
         }
+        fitted_slots = [slot for slot in SLOTS if self.slots[slot].status == "fitted"]
+        seen_only, seen_only_lacking = seen_only_scores(self.slots, holdout.y)
         digest = hashlib.sha256()
         for index in sorted(range(len(holdout.rows)), key=lambda index: holdout.keys[index]):
             digest.update(holdout.keys[index].encode() + b"\0")
             values = [holdout.y[index], *(predictions[slot].get(index) for slot in SLOTS if slot in predictions)]
             digest.update(json.dumps(values, allow_nan=False, separators=(",", ":")).encode() + b"\0")
         payload = {
-            "statuses": {slot: {"status": self.slots[slot].status, "reason": self.slots[slot].reason} for slot in SLOTS},
+            "statuses": {
+                slot: {
+                    "status": self.slots[slot].status,
+                    "reason": self.slots[slot].reason,
+                    **_code_of(self.slots[slot]),
+                }
+                for slot in SLOTS
+            },
             "selection": {
                 "selected": self.selected,
                 "registry_candidate": self.candidate,
                 "comparison_holdout_rows": comparison_count,
                 "comparison_rmse": comparison,
                 "registry_holdout_rows": registry_count,
+                "holdout_scope": {slot: self.slots[slot].details["holdout_scope"] for slot in fitted_slots},
+                "seen_only_rmse": seen_only,
+                "seen_only_not_comparable": seen_only_lacking,
             },
             "fitted_parameters": {slot: self.slots[slot].details for slot in SLOTS},
             "holdout_metrics": {slot: self.slots[slot].metrics for slot in SLOTS},
@@ -572,7 +693,7 @@ def _optional_analysis(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     except DeadlineExceeded:
         raise
     except (ModelError, np.linalg.LinAlgError) as error:
-        return {"status": "not_estimable", "reason": str(error)}
+        return {"status": "not_estimable", "reason": str(error), **_code_of(error)}
 
 
 def fit_models(request: ModelRequest) -> ModelSuite:

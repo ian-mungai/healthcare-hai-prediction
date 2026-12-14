@@ -30,7 +30,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration import layer_report, promotion_chain
 from orchestration.ecs_adapter import EcsAdapter, EcsSettings, client_config, end_reason
-from orchestration.ecs_launch import Clock, EcsFitProbe, JobSpec, Launcher, LaunchError, LaunchRefused, S3LaunchStore, launch_record_prefix
+from orchestration.ecs_launch import Clock, EcsFitProbe, JobSpec, Launcher, LaunchError, LaunchRefused, S3LaunchStore, iso, launch_record_prefix
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.ecs_lineage import (
     JOB_TASK,
@@ -440,11 +440,47 @@ def evidence_step(request: SubmissionRequest, context: Mapping[str, Any], select
     return result
 
 
-def research_missing_models(request: SubmissionRequest) -> list[str]:
-    """The promotion-eligible models that have no passed training run on the research request's base run, read from the launch records. Nothing is launched."""
+def research_trained_claims(request: SubmissionRequest) -> dict[str, dict[str, Any] | None]:
+    """The claim of the passed training launch of each model research waits for on the research request's base run, or None for a model without one, read
+    from the launch records. Nothing is launched."""
     base_run = str((request.training or {})["base_run"])
     preflight = services().preflight
-    return promotion_chain.missing_models(preflight.store, base_run, partial(training_family, preflight.host["jobs"]))
+    return promotion_chain.trained_claims(preflight.store, base_run, partial(training_family, preflight.host["jobs"]))
+
+
+def publication_problems(base_run: str, models: Sequence[str]) -> list[str]:
+    """Why the features runs of ``models``' sets on ``base_run`` are not all publications of that base run, read from the base run that each one's passed
+    launch recorded, never from its run ID (``promotion_chain.base_publication_problems``). Nothing is launched."""
+    return promotion_chain.base_publication_problems(services().preflight.store, base_run, models)
+
+
+def bound_training_claims(runs: Mapping[str, str]) -> dict[str, dict[str, Any] | None]:
+    """The launch claim of each model's training run in ``runs`` (model to run ID), whatever the launch's outcome, or None for a run with no launch, read from
+    the launch records. Nothing is launched."""
+    preflight = services().preflight
+    return {model: promotion_chain.launch_claim(preflight.store, run, training_family(preflight.host["jobs"], model)) for model, run in runs.items()}
+
+
+def reserve_training_runs(runs: Mapping[str, str], scopes: Mapping[str, Mapping[str, Any]], drift_run: str) -> list[str]:
+    """Reserve each model's training run in ``runs`` (model to run ID) for its settings in ``scopes`` (``reservation_scope``), for the drift run
+    ``drift_run`` that decided, before any of them is triggered. A reservation already there with the same settings is reused, as when another drift run
+    of the group decided a moment before. Return why the runs cannot be reserved: a reservation with other settings, read before anything is written, so a
+    refused decision writes nothing, or one that another decision wrote in the meantime (create-only writes), which stops the writes at that run, so no later
+    run is reserved for a decision that is refused. An empty list means every run is reserved."""
+    found = services()
+    store, jobs = found.preflight.store, found.preflight.host["jobs"]
+    families = {model: training_family(jobs, model) for model in runs}
+    held = {model: promotion_chain.reservation(store, run, families[model]) for model, run in runs.items()}
+    problems = [problem for model, run in runs.items() if (problem := promotion_chain.reservation_problem(held[model], run, scopes[model], False))]
+    if problems:
+        return problems
+    at = iso(found.clock.wall())
+    for model, run in runs.items():
+        if held[model] is None:
+            stored = store.put_once(promotion_chain.reservation_record(run, families[model], scopes[model], drift_run, at))
+            if problem := promotion_chain.reservation_problem(stored, run, scopes[model], False):
+                return [problem]
+    return []
 
 
 def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) -> str:
@@ -475,7 +511,7 @@ def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) 
             raise promotion_chain.RecordRefused("these launch services cannot read the data bucket")
         return found.read_object(key)
 
-    failures = promotion_chain.run_types(request.run_id, list(training["hai_types"]), launch=launch_step_of, read=read)
+    failures = promotion_chain.run_types(request.run_id, sorted(training["hai_types"]), launch=launch_step_of, read=read)
     if failures:
         raise RuntimeError("the promotion chain failed: " + "; ".join(failures))
     return "chained"

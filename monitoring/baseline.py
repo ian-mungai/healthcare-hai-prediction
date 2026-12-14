@@ -45,11 +45,11 @@ class Baseline:
 
 
 def artifact(store: Any, run_id: str, path: str, scratch: Path) -> Any:
-    """Download one JSON artifact of the run; any failure to find or read it is refused by its path."""
+    """Download one JSON artifact of the run; any failure to find or read it is refused by its path and the error type, never the server's own text."""
     try:
         return json.loads(Path(store.download_artifacts(run_id, path, dst_path=str(scratch))).read_bytes())
     except Exception as error:
-        raise CheckError("artifact_missing", f"{path} of run {run_id}: {type(error).__name__}: {error}") from None
+        raise CheckError("artifact_missing", f"{path} of run {run_id}: {type(error).__name__}") from None
 
 
 def write_json(path: Path, document: Any) -> None:

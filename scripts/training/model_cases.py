@@ -24,6 +24,7 @@ from scripts.training.model_test_support import (
     ON_BOUNDARY,
     SINGULAR_ATTEMPT,
     ConvergenceWarning,
+    SpatialLag,
     SpatialOLS,
     dense_profile_peak,
     exact_f,
@@ -528,7 +529,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
     """Return the predeclared model and analysis scenarios for the light caller runner."""
     from scripts.training import hac_validation, mediation, research_tests
     from scripts.training.models import panel, spatial, suite
-    from scripts.training.models.common import MODEL_SLOT, REGISTRABLE, SLOTS, Dataset, Deadline, Feature, seed_for
+    from scripts.training.models.common import MODEL_SLOT, REGISTRABLE, SLOTS, Dataset, Deadline, Feature, SlotResult, seed_for
     from scripts.training.models.linear import OLSRegressor
     from scripts.training.models.preprocessing import FeatureBatch, FoldPreprocessor
     from scripts.training.models.trees import shap_values
@@ -1334,7 +1335,10 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         rejects(lambda: compare(reduced, {**full, "tuning_grid": {"alpha": [0.5], "l1_ratio": [0.5]}}), tuning)
         rejects(lambda: compare(reduced, {**full, "tuning_folds": full["tuning_folds"][1:]}), tuning)
         skipped = compare({"status": "not_estimable", "reason": "no fold"}, full)
-        require(skipped == {"status": "not_estimable", "reason": "reduced side not_estimable: no fold, full side fitted"}, f"unfitted side read {skipped}")
+        require(
+            skipped == {"status": "not_estimable", "reason": "reduced side not_estimable: no fold, full side fitted", "reason_code": "side_not_fitted"},
+            f"unfitted side read {skipped}",
+        )
         extra = compare(reduced, {**full, "references": [*reduced["references"][1:]]})
         require(extra["status"] == "not_estimable" and "reduced" in extra["reason"], f"reduced list outside the full list read {extra}")
 
@@ -1540,6 +1544,26 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             duplicated = research_tests.mundlak(y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years)
         require(duplicated["status"] == "not_estimable" and "rank" in duplicated["reason"], f"a duplicated slope was not refused: {duplicated}")
 
+    def mundlak_gives_every_refusal_a_fixed_reason_code() -> None:
+        y, slopes, names, entities, years = mundlak_panel(33, hospitals=60)
+        nonfinite = slopes.copy()
+        nonfinite[0, 0] = np.nan
+        near = np.column_stack((slopes[:, 0], slopes[:, 0] + 1e-6 * np.random.default_rng(5).normal(size=len(y))))
+        with exact_f():
+            records = {
+                "too_few_clusters": research_tests.mundlak(*mundlak_panel(31, hospitals=49)),
+                "nonfinite": research_tests.mundlak(y, nonfinite, names, entities, years),
+                "rank_deficient_or_no_residual_df": research_tests.mundlak(y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years),
+                "singular_cluster_covariance": research_tests.mundlak(y, near, names, entities, years),
+            }
+            fitted = research_tests.mundlak(y, slopes, names, entities, years)
+        for code, record in records.items():
+            require(
+                record["status"] == "not_estimable" and record.get("reason_code") == code, f"the {code} refusal carries {record.get('reason_code')}: {record}"
+            )
+            require(record["reason"] and record["clusters"] and record["tested_columns"], f"the {code} refusal lost an existing field: {record}")
+        require(fitted["status"] == "fitted" and "reason_code" not in fitted, f"a fitted Mundlak record names a refusal code: {fitted}")
+
     def time_folds_keep_three_fitting_years() -> None:
         wide = request(years=(2018, 2019, 2021, 2022, 2023), hospitals=60)
         training, _ = wide.data.split()
@@ -1625,7 +1649,13 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         _, holdout = changed.data.split()
         names = result.pipeline.named_steps["prepare"].transform(holdout.rows).names
         require(not any(name.endswith("__missing") for name in names), "m6 kept a missing-value flag")
-        require(len(result.predictions) == len(holdout.rows) and np.isfinite(result.predictions).all(), "a holdout row with a missing predictor was not scored")
+        singleton = rows[training_rows[40]]["ccn"]
+        scored = {holdout.rows[index]["spine_key"] for index in result.holdout_positions}
+        require(
+            scored == {row["spine_key"] for row in holdout.rows if row["ccn"] != singleton} and np.isfinite(result.predictions).all(),
+            "a seen hospital's row was left out",
+        )
+        require(rows[holdout_position]["spine_key"] in scored, "a holdout row with a missing predictor was not scored")
 
     def panel_unbalanced_and_unseen() -> None:
         rows = tuple(row for row in req.data.rows if row["ccn"] != "990000" or row["window_year"] in (2020, 2023))
@@ -1638,10 +1668,455 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             "panel singleton or unseen-effect count is wrong",
         )
         _, holdout = changed.data.split()
+        unseen_index = next(index for index, row in enumerate(holdout.rows) if row["ccn"] == "990000")
+        require(unseen_index not in result.holdout_positions and len(result.predictions) == len(holdout.rows) - 1, "the unseen hospital was scored")
+        require("990000" not in result.pipeline.named_steps["model"].effects_, "the unseen hospital has an estimated effect")
+
+    def unseen_panel() -> Any:
+        """Four years of 60 hospitals where five appear only in the holdout year and two have one earlier window, so seven holdout hospitals are unseen.
+
+        Their outcome is far from every other row, so a score that includes them shows at once."""
+        base = request(years=(2019, 2020, 2021, 2022), hospitals=60)
+        fresh, single = {str(990000 + number) for number in range(5)}, {"990005", "990006"}
+        rows = []
+        for row in base.data.rows:
+            if (row["ccn"] in fresh and row["window_year"] != 2022) or (row["ccn"] in single and row["window_year"] not in (2021, 2022)):
+                continue
+            rows.append(dict(row, hai_1__sir__number=50.0) if row["ccn"] in fresh | single and row["window_year"] == 2022 else row)
+        return replace(base, data=replace(base.data, rows=tuple(rows)))
+
+    UNSEEN = {str(990000 + number) for number in range(7)}
+
+    def seen_rows(holdout: Any) -> list[int]:
+        return [index for index, row in enumerate(holdout.rows) if row["ccn"] not in UNSEEN]
+
+    def value(score: float | None) -> float:
+        """A score that the case needs to exist."""
+        require(score is not None, "a score is missing")
+        return float(score or 0.0)
+
+    def panel_scores_the_holdout_on_seen_hospitals_only() -> None:
+        data = unseen_panel()
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            result = suite.fit_slot(data, "m6_fixed_effects")
+        require(result.status == "fitted", f"the panel with unseen holdout hospitals failed: {result.status} {result.reason}")
+        _, holdout = data.data.split()
+        seen = seen_rows(holdout)
+        require(len(holdout.rows) == 60 and len(seen) == 53, "the fixture does not hold 53 seen and 7 unseen holdout rows")
+        require(list(result.holdout_positions) == seen and len(result.predictions) == 53, "m6 predicted a holdout row of an unseen hospital")
+        error = holdout.y[seen] - np.asarray(result.predictions)
+        expected_r2 = 1 - float(np.sum(error**2)) / float(np.sum((holdout.y[seen] - np.mean(holdout.y[seen])) ** 2))
+        require(math.isclose(value(result.metrics["rmse"]), float(np.sqrt(np.mean(error**2)))), "the m6 holdout RMSE is not the seen-row RMSE")
+        require(math.isclose(value(result.metrics["r2"]), expected_r2), "the m6 holdout R squared is not the seen-row R squared")
+        require(value(result.metrics["rmse"]) < 1.0, "an unseen hospital's row reached the m6 holdout score")
+        details = result.details
+        counts = (details["seen_holdout_hospitals"], details["unseen_holdout_hospitals"], details["seen_holdout_rows"], details["unseen_holdout_rows"])
+        require(counts == (53, 7, 53, 7), f"the seen and unseen hospital and row counts are wrong: {counts}")
+        require(details["holdout_scope"] == "seen_hospitals_only", "m6 does not state that its holdout is seen hospitals only")
+        require("unseen_effect" not in details, "m6 still records a mean effect for unseen hospitals")
+
+    def panel_refuses_to_predict_an_unseen_hospital() -> None:
+        data = unseen_panel()
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            result = suite.fit_slot(data, "m6_fixed_effects")
+        _, holdout = data.data.split()
         design = result.pipeline.named_steps["prepare"].transform(holdout.rows)
-        fitted = result.pipeline.named_steps["model"]
-        expected = np.r_[1.0, design.matrix[0, fitted.kept_indices_]] @ fitted.coefficients_ + sum(fitted.effects_.values()) / len(fitted.effects_)
-        require(math.isclose(result.predictions[0], expected), "unseen hospital did not receive the mean fitted effect")
+        rejects(lambda: result.pipeline.named_steps["model"].predict(design), "no hospital effect")
+        require(not hasattr(result.pipeline.named_steps["model"], "mean_effect_"), "the panel still keeps a mean hospital effect to predict with")
+
+    def panel_hospital_seen_in_training_keeps_its_effect() -> None:
+        data = unseen_panel()
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            result = suite.fit_slot(data, "m6_fixed_effects")
+        _, holdout = data.data.split()
+        model = result.pipeline.named_steps["model"]
+        design = result.pipeline.named_steps["prepare"].transform(holdout.rows)
+        for position, index in enumerate(result.holdout_positions):
+            ccn = holdout.rows[index]["ccn"]
+            expected = np.r_[1.0, design.matrix[index, model.kept_indices_]] @ model.coefficients_ + model.effects_[ccn]
+            require(math.isclose(result.predictions[position], expected), f"hospital {ccn} did not receive its own estimated effect")
+        mean_effect = sum(model.effects_.values()) / len(model.effects_)
+        require(len({round(model.effects_[holdout.rows[index]["ccn"]], 9) for index in result.holdout_positions}) > 10, "the seen hospitals share one effect")
+        require(
+            all(abs(model.effects_[holdout.rows[index]["ccn"]] - mean_effect) > 1e-9 for index in result.holdout_positions[:5]), "a seen hospital got the mean"
+        )
+
+    def seen_only_metrics_of(result: Any, holdout: Any, seen: list[int]) -> dict[str, float]:
+        rows = [index for index in result.holdout_positions if index in set(seen)]
+        by_row = dict(zip(result.holdout_positions, result.predictions, strict=True))
+        error = holdout.y[rows] - np.asarray([by_row[index] for index in rows])
+        return {
+            "rmse": float(np.sqrt(np.mean(error**2))),
+            "r2": 1 - float(np.sum(error**2)) / float(np.sum((holdout.y[rows] - np.mean(holdout.y[rows])) ** 2)),
+            "rows": float(len(rows)),
+        }
+
+    def models_report_seen_only_metrics_on_the_panel_seen_rows() -> None:
+        data = unseen_panel()
+        _, holdout = data.data.split()
+        seen = seen_rows(holdout)
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            output = suite.fit_models(data)
+            single = {model: suite.fit_model(data, model).slots[slot] for model, slot in (("m1", "m1_ols"), ("m6", "m6_fixed_effects"))}
+            spatial_slot = suite.fit_slot(data, "m5_spatial")
+        fitted = {slot: result for slot, result in output.slots.items() if result.status == "fitted"}
+        require({"m1_ols", "m2_elastic_net", "m3_mixed", "m4_boosting", "m6_fixed_effects"} <= set(fitted), f"a model did not fit: {sorted(fitted)}")
+        fitted["m5_spatial"] = spatial_slot
+        for slot, result in [*fitted.items(), ("single_m1", single["m1"]), ("single_m6", single["m6"])]:
+            require(result.status == "fitted", f"{slot} did not fit")
+            expected = seen_only_metrics_of(result, holdout, seen)
+            require(math.isclose(value(result.metrics["seen_only_rmse"]), expected["rmse"]), f"{slot} seen-only RMSE is not the RMSE on the m6 seen rows")
+            require(math.isclose(value(result.metrics["seen_only_r2"]), expected["r2"]), f"{slot} seen-only R squared is not the R squared on the m6 seen rows")
+            require(result.details["seen_only_rows"] == expected["rows"] == 53.0, f"{slot} seen-only row count is wrong")
+            if slot in ("m6_fixed_effects", "single_m6"):
+                continue
+            allrows = result.metrics
+            by_row = dict(zip(result.holdout_positions, result.predictions, strict=True))
+            error = holdout.y[list(by_row)] - np.asarray(list(by_row.values()))
+            require(math.isclose(value(allrows["rmse"]), float(np.sqrt(np.mean(error**2)))), f"{slot} all-row RMSE changed")
+            require(
+                len(result.predictions) == 60 and value(allrows["rmse"]) > 5 * value(result.metrics["seen_only_rmse"]),
+                f"{slot} did not keep scoring the unseen rows",
+            )
+        require(fitted["m6_fixed_effects"].metrics["seen_only_r2"] == fitted["m6_fixed_effects"].metrics["r2"], "m6 seen-only R squared differs from its own")
+
+    def run_without_the_panel_list_claims_no_seen_only_score() -> None:
+        """A per-model run holds only its own feature lists, so it cannot tell which hospitals the panel fits and must not invent a seen-only score."""
+        data = unseen_panel()
+        own = replace(data, feature_lists={name: data.feature_lists[name] for name in ("m1_ols", "rq4_reduced")})
+        with libraries():
+            output = suite.fit_model(own, "m1")
+        result = output.slots["m1_ols"]
+        require(result.status == "fitted" and len(result.predictions) == 60, f"the m1 run did not score every holdout row: {result.status}")
+        require(not any("seen_only" in name for name in result.metrics) and "seen_only_rows" not in result.details, "an m1 run claims a seen-only score")
+        require("fixed-effects predictor list" in result.details["seen_only_reason"], f"the run does not say why: {result.details}")
+        require(output.to_result()["selection"]["seen_only_rmse"] == {}, "the comparison holds a seen-only RMSE the run cannot compute")
+
+    def seen_only_comparison_scores_the_models_on_the_m6_rows() -> None:
+        keys = [f"{990000 + number}:2022" for number in range(10)]
+        observed = [2.0 + 0.3 * number for number in range(10)]
+        unseen = {0, 1, 2, 3}
+        ols = [value + (5.0 if number in unseen else 0.2 * (-1) ** number) for number, value in enumerate(observed)]
+        mixed = [None if number == 2 else value + 0.4 * (-1) ** number for number, value in enumerate(observed)]
+        late = [None if number == 7 else value + 0.3 * (-1) ** number for number, value in enumerate(observed)]
+
+        def table(predictions: Sequence[float | None], shift: float = 0.0) -> dict[str, tuple[float, float | None]]:
+            return {key: (value + shift, predicted) for key, value, predicted in zip(keys, observed, predictions, strict=True)}
+
+        holdouts = {
+            "m1": table(ols),
+            "m3": table(mixed),
+            "m4": table(late),
+            "m5": table([None] * 10),
+            "m2": table(ols, shift=1.0),
+            "m6": table([None if number in unseen else value + 0.1 * (-1) ** number for number, value in enumerate(observed)]),
+        }
+        record = research_tests.seen_only_comparison(holdouts)
+        require(record["status"] == "fitted", f"the seen-only comparison did not fit: {record}")
+        require(
+            (record["holdout_rows"], record["seen_rows"], record["unseen_rows"], record["seen_hospitals"], record["unseen_hospitals"]) == (10, 6, 4, 6, 4),
+            f"the m6 seen and unseen counts are wrong: {record}",
+        )
+        seen = [number for number in range(10) if number not in unseen]
+
+        def expected(predictions: Sequence[float | None], rows: list[int]) -> tuple[float, float]:
+            error = np.asarray([observed[number] - float(predictions[number] or 0.0) for number in rows])
+            spread = np.asarray([observed[number] for number in rows])
+            return float(np.sqrt(np.mean(error**2))), 1 - float(np.sum(error**2)) / float(np.sum((spread - spread.mean()) ** 2))
+
+        models = record["models"]
+        for model, predictions in (("m1", ols), ("m3", mixed)):
+            rows = [number for number in seen if predictions[number] is not None]
+            every = [number for number in range(10) if predictions[number] is not None]
+            seen_rmse, seen_r2 = expected(predictions, rows)
+            all_rmse, all_r2 = expected(predictions, every)
+            entry = models[model]
+            require(entry["seen_rows"] == len(rows) and entry["all_rows"] == len(every), f"{model} row counts: {entry}")
+            require(math.isclose(entry["seen_rmse"], seen_rmse) and math.isclose(entry["seen_r2"], seen_r2), f"{model} seen-only scores: {entry}")
+            require(math.isclose(entry["all_rmse"], all_rmse) and math.isclose(entry["all_r2"], all_r2), f"{model} all-row scores: {entry}")
+        require(models["m1"]["all_rmse"] > 2 * models["m1"]["seen_rmse"], "the unseen rows did not show in the all-row score only")
+        require(models["m3"]["seen_rows"] == 6 and models["m3"]["all_rows"] == 9, f"m3 without an unseen-row prediction: {models['m3']}")
+        require(
+            models["m4"] == {"status": "not_comparable", "reason": models["m4"].get("reason"), "reason_code": "seen_rows_missing", "missing_seen_rows": 1},
+            f"m4 without a prediction for one m6 seen row was scored on fewer rows: {models['m4']}",
+        )
+        require(models["m5"]["status"] == "not_run" and models["m5"]["reason_code"] == "no_predictions", f"m5 without predictions: {models['m5']}")
+        require(models["m2"]["status"] == "not_comparable" and models["m2"]["reason_code"] == "rows_differ", f"m2 on other outcomes: {models['m2']}")
+        require(models["m6"]["seen_rows"] == 6 and models["m6"]["all_rows"] == 6, f"m6 is scored on other rows than its own: {models['m6']}")
+        without = research_tests.seen_only_comparison({name: rows for name, rows in holdouts.items() if name != "m6"})
+        require(without["status"] == "not_run" and without["reason_code"] == "m6_missing", f"a comparison without m6: {without}")
+        empty = research_tests.seen_only_comparison({**holdouts, "m6": table([None] * 10)})
+        require(empty["status"] == "not_run" and empty["reason_code"] == "m6_no_predictions", f"an m6 with no seen rows: {empty}")
+
+    def six_in_one_seen_only_scores_share_the_m6_rows() -> None:
+        """One seen holdout row has no ownership value, so the mixed model cannot predict it: it gets no seen-only score; every other score uses m6's rows."""
+        base = unseen_panel()
+        _, before = base.data.split()
+        target = next(row["spine_key"] for row in before.rows if row["ccn"] not in UNSEEN)
+        rows = tuple(dict(row, control_type_code=None) if row["spine_key"] == target else row for row in base.data.rows)
+        data = replace(base, data=replace(base.data, rows=rows))
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            output = suite.fit_models(data)
+            alone = suite.fit_slot(data, "m3_mixed")
+        _, holdout = data.data.split()
+        reference = list(output.slots["m6_fixed_effects"].holdout_positions)
+        require(len(reference) == 53, f"m6 scored {len(reference)} rows, not the 53 seen rows")
+        selection = output.to_result()["selection"]
+        fitted = {slot for slot, result in output.slots.items() if result.status == "fitted"}
+        require("m3_mixed" in fitted and set(selection["seen_only_rmse"]) == fitted - {"m3_mixed"}, f"seen-only slots: {sorted(selection['seen_only_rmse'])}")
+        require(selection["seen_only_not_comparable"] == {"m3_mixed": 1}, f"the mixed model is not named as missing one seen row: {selection}")
+        for slot, score in selection["seen_only_rmse"].items():
+            by_row = dict(zip(output.slots[slot].holdout_positions, output.slots[slot].predictions, strict=True))
+            error = holdout.y[reference] - np.asarray([by_row[index] for index in reference])
+            require(math.isclose(score, float(np.sqrt(np.mean(error**2)))), f"{slot} seen-only RMSE is not on the m6 rows")
+        for name, result in (("suite m3", output.slots["m3_mixed"]), ("single m3", alone)):
+            require(result.status == "fitted" and len(result.predictions) == 59, f"{name} did not fit on its ownership rows: {result.status}")
+            require(not any("seen_only" in metric for metric in result.metrics), f"{name} kept a seen-only score on fewer rows: {result.metrics}")
+            require(result.details.get("seen_only_missing_rows") == 1 and "seen_only_rows" not in result.details, f"{name} details: {result.details}")
+
+    def panel_with_no_seen_holdout_keeps_its_counts_and_training_rq6() -> None:
+        """Every holdout hospital is new, so m6 scores nothing; its counts and its training-panel Mundlak test stay those of the unchanged training panel."""
+        base = unseen_panel()
+        newest = max(row["window_year"] for row in base.data.rows)
+
+        def renamed(row: dict[str, Any]) -> dict[str, Any]:
+            ccn = str(int(row["ccn"]) - 10000)
+            return dict(row, ccn=ccn, spine_key=f"{ccn}:{row['window_year']}")
+
+        rows = tuple(renamed(row) if row["window_year"] == newest else row for row in base.data.rows)
+        fresh = replace(base, data=replace(base.data, rows=rows))
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            overlap, none = suite.fit_model(base, "m6"), suite.fit_model(fresh, "m6")
+        slot, seen = none.slots["m6_fixed_effects"], overlap.slots["m6_fixed_effects"]
+        require(seen.status == "fitted" and overlap.research["hospital_effects"]["status"] == "fitted", "the overlapping panel does not fit its Mundlak test")
+        require(
+            slot.status == "not_estimable" and slot.details.get("reason_code") == "no_seen_holdout_rows", f"m6 with no seen row: {slot.status} {slot.details}"
+        )
+        counts = tuple(slot.details.get(name) for name in ("seen_holdout_hospitals", "unseen_holdout_hospitals", "seen_holdout_rows", "unseen_holdout_rows"))
+        require(counts == (0, 60, 0, 60), f"the seen and unseen counts are lost: {counts}")
+        for name in ("dropped_singleton_hospital_count", "dropped_incomplete_row_count", "panel_fitting_rows", "holdout_scope"):
+            require(slot.details.get(name) == seen.details[name], f"{name} differs from the same training panel's: {slot.details.get(name)}")
+        require(none.research["hospital_effects"] == overlap.research["hospital_effects"], f"RQ6 depends on the holdout: {none.research['hospital_effects']}")
+        status = none.to_result()["statuses"]["m6_fixed_effects"]
+        require(status["status"] == "not_estimable" and status["reason_code"] == "no_seen_holdout_rows", f"the run result: {status}")
+
+    def six_in_one_comparison_keeps_its_all_row_meaning() -> None:
+        data = unseen_panel()
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            output = suite.fit_models(data)
+        _, holdout = data.data.split()
+        payload = output.to_result()
+        selection = payload["selection"]
+        require(selection["comparison_holdout_rows"] == 60, f"m6 shrank the all-row comparison to {selection['comparison_holdout_rows']} rows")
+        require("m6_fixed_effects" not in selection["comparison_rmse"], "the all-row comparison holds the seen-only m6 score")
+        for slot in selection["comparison_rmse"]:
+            require(
+                math.isclose(selection["comparison_rmse"][slot], value(output.slots[slot].metrics["rmse"])), f"{slot} comparison RMSE is not its all-row RMSE"
+            )
+        require("m6_fixed_effects" in selection["seen_only_rmse"], "the seen-only fields lack m6")
+        cheat = dict(output.slots)
+        cheat["m6_fixed_effects"] = replace(cheat["m6_fixed_effects"], metrics={"rmse": 0.0, "mae": 0.0, "r2": 1.0})
+        require(suite.select(cheat, observed=holdout.y) != "m6_fixed_effects", "a seen-only score was chosen as the best of the all-row comparison")
+        require(suite.select(cheat) != "m6_fixed_effects", "a seen-only score was chosen without a matched holdout")
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            alone = suite.fit_model(data, "m6")
+        require(alone.to_result()["selection"]["comparison_rmse"] == {} and alone.selected is None, "an m6 run states an all-row comparison score")
+
+    def reason_codes_of_the_research_refusals() -> None:
+        from types import SimpleNamespace
+
+        from scripts.training.models.refusal import Refusal
+
+        settings = req.config["bootstrap"]["nested_comparison"]
+        seed = seed_for(req.config["master_seed"], req.data.hai_type, "nested_bootstrap")
+        with libraries():
+            reduced, full = research_tests.rq4_side(req, "reduced"), research_tests.rq4_side(req, "full")
+            sides = regularized_sides()
+            fitted_m1 = suite.fit_slot(replace(req, feature_lists={**req.feature_lists, "m1_ols": req.feature_lists["m2_elastic_net"]}), "m1_ols")
+
+            def compare(left: Any, right: Any) -> Any:
+                return research_tests.rq4_compare(left, right, settings, seed, Deadline.after(20))
+
+            def regular(left: Any, right: Any) -> Any:
+                return research_tests.rq4_regularized_compare(left, right, settings, seed, Deadline.after(20))
+
+            records = {
+                "side_not_fitted": compare({"status": "not_estimable"}, full),
+                "reduced_not_in_full": compare(reduced, {**full, "references_fitted": []}),
+                "no_extra_coefficients_or_zero_variance": compare(reduced, {**full, "columns": reduced["columns"]}),
+            }
+            for code, record in records.items():
+                require(record["status"] == "not_estimable" and record["reason_code"] == code and record["reason"], f"rq4_compare {code}: {record}")
+            regularized = {
+                "side_not_fitted": regular({"status": "not_estimable", "reason": "no fold"}, sides["rq4_regularized_full"]),
+                "reduced_not_in_full": regular(sides["rq4_regularized_reduced"], {**sides["rq4_regularized_full"], "references": []}),
+            }
+            for code, record in regularized.items():
+                require(record["status"] == "not_estimable" and record["reason_code"] == code, f"rq4_regularized_compare {code}: {record}")
+
+            def raised(call: Callable[[], Any]) -> str:
+                try:
+                    call()
+                except Refusal as error:
+                    return str(error.code)
+                raise AssertionError("the refusal was not raised")
+
+            no_process = research_tests.joint_significance(fitted_m1.pipeline, ("v:absent",))
+            require(no_process["status"] == "not_estimable" and no_process["reason_code"] == "no_process_coefficients", f"joint without columns: {no_process}")
+            model = fitted_m1.pipeline.named_steps["model"]
+            kept = fitted_m1.pipeline.named_steps["model"].covariance_
+            model.covariance_ = np.zeros_like(kept)
+            require(
+                raised(lambda: research_tests.joint_significance(fitted_m1.pipeline, req.process_references)) == "singular_joint_covariance",
+                "singular joint code",
+            )
+            model.covariance_ = kept
+            coefficients = model.coefficients_
+            model.coefficients_ = np.full_like(coefficients, np.inf)
+            require(
+                raised(lambda: research_tests.joint_significance(fitted_m1.pipeline, req.process_references)) == "nonfinite_joint_statistic",
+                "nonfinite joint code",
+            )
+            model.coefficients_ = coefficients
+
+            class Flat:
+                def fit(self, design: Any, y: Any) -> Any:
+                    return SimpleNamespace(ssr_=0.0, residual_df_=1, log_likelihood_=0.0)
+
+            with patch.object(research_tests, "OLSRegressor", Flat):
+                require(raised(lambda: research_tests.nested_comparison(req)) == "no_extra_coefficients_or_zero_variance", "nested comparison code")
+                recorded = suite._optional_analysis(lambda: research_tests.nested_comparison(req))
+            require(
+                recorded["status"] == "not_estimable" and recorded["reason_code"] == "no_extra_coefficients_or_zero_variance", f"optional record: {recorded}"
+            )
+
+    def reason_codes_of_the_moran_and_spatial_refusals() -> None:
+        from types import SimpleNamespace
+
+        from scripts.training.models.refusal import Refusal
+
+        _, holdout = req.data.split()
+        rows = holdout.rows
+        graph = spatial.build_weights(rows, ())
+        few = spatial.build_weights(rows[:2], ())
+        run = Deadline.after(10)
+        with libraries() as replacements:
+            small = spatial.moran_test(np.zeros(2), few.keys, few, 1, 9, run)
+            flat = spatial.moran_test(np.zeros(len(rows)), graph.keys, graph, 1, 9, run)
+            replacements["esda"].Moran = lambda *args, **kwargs: SimpleNamespace(I=float("nan"), p_sim=0.5, sim=[0.0])
+            try:
+                spatial.moran_test(np.random.default_rng(3).normal(size=len(rows)), graph.keys, graph, 1, 9, run)
+            except Refusal as error:
+                nonfinite = str(error.code)
+            else:
+                raise AssertionError("a nonfinite Moran statistic was accepted")
+        require(small["reason_code"] == "too_few_non_island_hospitals" and flat["reason_code"] == "residuals_nonfinite_or_constant", f"{small} {flat}")
+        require(nonfinite == "moran_nonfinite", f"nonfinite Moran code {nonfinite}")
+        refusals = (
+            ((1.0, 0.05), (2.0, 0.5), "no_significant_robust_lm"),
+            ((8.0, 0.01), (8.0, 0.01), "equal_robust_lm_statistics"),
+            ((float("nan"), 0.01), (8.0, 0.01), "lm_diagnostic_nonfinite"),
+        )
+        for lag, rlm_error, code in refusals:
+
+            class Rejected(SpatialOLS):
+                def __init__(self, *args: Any, lag: tuple[float, float] = lag, error: tuple[float, float] = rlm_error, **kwargs: Any) -> None:
+                    super().__init__(*args, **kwargs)
+                    self.rlm_lag, self.rlm_error = lag, error
+
+            with libraries() as replacements:
+                replacements["spreg"].OLS = Rejected
+                result = suite.fit_slot(req, "m5_spatial")
+            require(
+                result.status == "not_estimable" and result.details.get("reason_code", "") == code,
+                f"LM refusal {code}: {result.details.get('reason_code', '')}",
+            )
+            if code == "no_significant_robust_lm":
+                slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
+                statuses = suite.ModelSuite(req, slots, None, None, {}, {}).to_result()["statuses"]
+                require(statuses["m5_spatial"]["reason_code"] == code, f"the result file does not carry the slot's reason code: {statuses['m5_spatial']}")
+                require("reason_code" not in statuses["m1_ols"], "a slot that was not run names a refusal")
+        with libraries():
+            require(suite.fit_slot(req, "m1_ols").details.get("reason_code", "") == "", "a fitted slot names a refusal")
+        isolated = replace(req, data=replace(req.data, rows=tuple(dict(row, county_fips=str(10000 + number)) for number, row in enumerate(req.data.rows))))
+        with libraries():
+            alone = suite.fit_slot(isolated, "m5_spatial")
+        require(
+            alone.status == "not_estimable" and alone.details.get("reason_code", "") == "no_training_neighbors",
+            f"a graph without neighbors: {alone.details.get('reason_code', '')}",
+        )
+
+        class BadBetas(SpatialLag):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.betas = self.betas * np.nan
+
+        class WideParameter(SpatialLag):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.betas = np.r_[self.betas[:-1], [[1.5]]]
+
+        for native, code in ((BadBetas, "spatial_estimates_invalid"), (WideParameter, "spatial_dependence_out_of_range")):
+            with libraries() as replacements:
+                replacements["spreg"].ML_Lag = native
+                replacements["spreg"].ML_Error = native
+                result = suite.fit_slot(req, "m5_spatial")
+            require(
+                result.status == "not_estimable" and result.details.get("reason_code", "") == code,
+                f"spatial fit refusal {code}: {result.status} {result.details.get('reason_code', '')}",
+            )
+
+    def panel_refusals_carry_a_reason_code() -> None:
+        from scripts.training.models.refusal import Refusal
+
+        training, _ = req.data.split()
+        single = training.subset([index for index, row in enumerate(training.rows) if row["window_year"] == 2020])
+        for name, rows in (("no fitting rows", training.subset([])), ("one window per hospital", single)):
+            try:
+                suite._panel_rows(req, rows)
+            except Refusal as error:
+                require(error.code == "no_repeated_hospitals", f"{name}: {error.code}")
+            else:
+                raise AssertionError(f"{name}: the panel accepted rows without a repeated hospital")
+
+    def seen_only_slot_does_not_change_the_registry_comparison() -> None:
+        data = unseen_panel()
+        _, holdout = data.data.split()
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            output = suite.fit_models(data)
+        payload = output.to_result()
+        require(payload["selection"]["registry_holdout_rows"] == 60, "m6's seen rows shrank the comparison that promotion reads")
+        require(REGISTRABLE == ("m1_ols", "m2_elastic_net", "m4_boosting"), "the registrable slots changed")
+        require(payload["selection"]["registry_candidate"] in REGISTRABLE, "the registry candidate is not a registrable slot")
+        cheat = dict(output.slots)
+        cheat["m6_fixed_effects"] = replace(cheat["m6_fixed_effects"], metrics={"rmse": 0.0, "mae": 0.0, "r2": 1.0})
+        require(suite.select(cheat, registrable=True, observed=holdout.y) == output.candidate, "a better m6 score changed the registry candidate")
+        require(payload["selection"]["holdout_scope"]["m6_fixed_effects"] == "seen_hospitals_only", "the comparison does not mark m6 as seen hospitals only")
+        require(
+            all(scope == "all_rows" for slot, scope in payload["selection"]["holdout_scope"].items() if slot != "m6_fixed_effects"),
+            "the comparison marks another slot as seen only",
+        )
+        require(
+            set(payload["selection"]["seen_only_rmse"]) == {slot for slot, result in output.slots.items() if result.status == "fitted"},
+            "the comparison lacks a seen-only RMSE for a fitted slot",
+        )
+
+    def panel_tuning_scores_validation_rows_of_seen_hospitals_only() -> None:
+        base = request(years=(2018, 2019, 2020, 2021, 2022), hospitals=60)
+        fresh = {str(990000 + number) for number in range(5)}
+        rows = [
+            dict(row, hai_1__sir__number=50.0) if row["ccn"] in fresh and row["window_year"] == 2021 else row
+            for row in base.data.rows
+            if row["ccn"] not in fresh or row["window_year"] >= 2021
+        ]
+        data = replace(base, data=replace(base.data, rows=tuple(rows)))
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            fitted = suite.fit_slot(data, "m6_fixed_effects")
+        require(fitted.status == "fitted", f"the tuned panel failed: {fitted.status} {fitted.reason}")
+        option = next(option for option in fitted.details["tuning"] if option["status"] == "fitted")
+        fold = option["folds"][0]
+        require(fold["validation_rows"] == 60 and fold["validation_seen_rows"] == 55, f"the tuning fold did not record its seen validation rows: {fold}")
+        require(option["rmse"] < 1.0, f"a validation row of a hospital absent from the fitting rows reached the tuning score: {option['rmse']}")
 
     def panel_with(years: Sequence[int], hospitals: int, **columns: Callable[[Any], Any]) -> Any:
         """The synthetic panel plus extra m6 predictors named C202 and up, each valued by ``columns[name](row)``, where None marks a missing value."""
@@ -3941,6 +4416,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mundlak_numerator_follows_the_tested_slopes", mundlak_numerator_follows_the_tested_slopes),
         ("mundlak_refuses_few_clusters", mundlak_refuses_few_clusters),
         ("mundlak_refuses_unidentified_design", mundlak_refuses_unidentified_design),
+        ("mundlak_gives_every_refusal_a_fixed_reason_code", mundlak_gives_every_refusal_a_fixed_reason_code),
         ("time_folds_keep_three_fitting_years", time_folds_keep_three_fitting_years),
         ("panel_refuses_fewer_than_three_fitting_years", panel_refuses_fewer_than_three_fitting_years),
         ("panel_record_carries_mundlak", panel_record_carries_mundlak),
@@ -3968,6 +4444,20 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("panel_selection_is_in_the_run_result", panel_selection_is_in_the_run_result),
         ("panel_without_repeated_hospitals_stays_not_estimable", panel_without_repeated_hospitals_stays_not_estimable),
         ("unbalanced_panel_and_unseen_effect", panel_unbalanced_and_unseen),
+        ("panel_scores_the_holdout_on_seen_hospitals_only", panel_scores_the_holdout_on_seen_hospitals_only),
+        ("panel_refuses_to_predict_an_unseen_hospital", panel_refuses_to_predict_an_unseen_hospital),
+        ("panel_hospital_seen_in_training_keeps_its_effect", panel_hospital_seen_in_training_keeps_its_effect),
+        ("models_report_seen_only_metrics_on_the_panel_seen_rows", models_report_seen_only_metrics_on_the_panel_seen_rows),
+        ("run_without_the_panel_list_claims_no_seen_only_score", run_without_the_panel_list_claims_no_seen_only_score),
+        ("seen_only_slot_does_not_change_the_registry_comparison", seen_only_slot_does_not_change_the_registry_comparison),
+        ("panel_refusals_carry_a_reason_code", panel_refusals_carry_a_reason_code),
+        ("seen_only_comparison_scores_the_models_on_the_m6_rows", seen_only_comparison_scores_the_models_on_the_m6_rows),
+        ("six_in_one_comparison_keeps_its_all_row_meaning", six_in_one_comparison_keeps_its_all_row_meaning),
+        ("six_in_one_seen_only_scores_share_the_m6_rows", six_in_one_seen_only_scores_share_the_m6_rows),
+        ("panel_with_no_seen_holdout_keeps_its_counts_and_training_rq6", panel_with_no_seen_holdout_keeps_its_counts_and_training_rq6),
+        ("reason_codes_of_the_research_refusals", reason_codes_of_the_research_refusals),
+        ("reason_codes_of_the_moran_and_spatial_refusals", reason_codes_of_the_moran_and_spatial_refusals),
+        ("panel_tuning_scores_validation_rows_of_seen_hospitals_only", panel_tuning_scores_validation_rows_of_seen_hospitals_only),
         ("shap_additivity_refusal", shap_failure),
         ("separated_mediation", mediation_separation),
         ("hac_year_join_and_missingness", hac_join),

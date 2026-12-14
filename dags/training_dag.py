@@ -5,10 +5,13 @@ room it needs, m4 (Gradient boosting) beside one of m1 (OLS baseline), m2 (Elast
 in the other slot. Only the launch tasks take the host jobs pool, each one at a time across runs. A run that a drift run started first waits
 (``await_alone``) while m3 (Mixed effects) may still launch a training of the same base, so m3 (Mixed effects) goes first.
 
-After its release, a training run of m1 (OLS baseline), m2 (Elastic Net) or m4 (Gradient boosting) that names its base run (``base_run``) starts
-``research_dag`` for that base; the DAG skips until all three models have run on it. Another model, a hand start with no base and a run that did not
-pass its release start nothing. The same release also starts the catalog (``metadata_ingest_dag``, a ``start_metadata`` task, under the catalog run of the
-base run) once for every base run, whichever model finishes first.
+After its release, a training run of m1 (OLS baseline), m2 (Elastic Net), m4 (Gradient boosting) or m6 (Fixed effects) that names its base run
+(``base_run``) starts ``research_dag`` for that base; the DAG skips until all four models have passed on it, so the last of them starts research. The four
+train together on one union of HAI types (``drift_monitoring_dag``), so each of their research requests carries the same types. A research request whose
+scope differs from the training run of any of the four (a hand start of one model for other types) is refused by name by the research DAG's readiness check.
+When the training of the fixed-effects model fails, research and promotion do not start for that base.
+Another model, a hand start with no base and a run that did not pass its release start nothing. The same release also starts the catalog
+(``metadata_ingest_dag``, a ``start_metadata`` task, under the catalog run of the base run) once for every base run, whichever model finishes first.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from orchestration.training_contract import (
     BASE_RUN,
     DRIFT_RUN,
     HAI_TYPES,
-    PROMOTION_MODELS,
+    RESEARCH_MODELS,
     SET_RUN,
     TRAINING_STEPS,
     model_choices,
@@ -34,7 +37,7 @@ from orchestration.training_contract import (
 
 with DAG(
     dag_id="training_dag",
-    doc_md=f"{__doc__}\n\nModels: {model_choices()}. Research starts for {model_choices(PROMOTION_MODELS)}.",
+    doc_md=f"{__doc__}\n\nModels: {model_choices()}. Research starts for {model_choices(RESEARCH_MODELS)}.",
     schedule=None,
     catchup=False,
     # The launch tasks and the host pool decide which trainings run at once. 16 leaves room for two bases' six runs, so waits never keep an m3 run queued.

@@ -6,6 +6,7 @@ fake buckets. The Airflow SDK and provider are stand-ins, so rerun the cases in 
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Callable, Mapping
 from functools import partial
@@ -16,10 +17,24 @@ from unittest import mock
 
 from botocore.exceptions import ClientError
 
+from monitoring import dag_cases
 from orchestration import airflow_steps, graph, promotion_chain, training_contract
 from orchestration.ecs_launch import LaunchRefused
+from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
-from scripts.orchestration.airflow_mode_cases import RUN_KEY, FormRefused, Rig, pop_other_launches, task_graph, world
+from scripts.orchestration import trigger_dag
+from scripts.orchestration.airflow_mode_cases import (
+    RUN_KEY,
+    FormRefused,
+    Rig,
+    launch_spec,
+    pop_other_launches,
+    published,
+    request_context,
+    reserve_training,
+    task_graph,
+    world,
+)
 from scripts.orchestration.ecs_adapter_cases import require
 from scripts.orchestration.ecs_launch_cases import refuses
 
@@ -71,10 +86,6 @@ def launched_phase(rig: Rig, template: str, run: str, training: dict[str, Any]) 
     ).execute({"ti": request_context(template)})
     require(rig.tasks_started() == before + 1, f"{template} did not start exactly one task")
     return rig.environment(before)
-
-
-def request_context(template: str) -> Any:
-    return SimpleNamespace(dag_id="research_dag", task_id=template, run_id="manual__test", map_index=-1, try_number=1)
 
 
 def every_promote_step_gets_its_phase() -> None:
@@ -201,11 +212,11 @@ def a_later_attempt_without_staged_code_is_refused_by_name() -> None:
 
 
 def the_chain_of_a_later_attempt_runs_the_code_of_its_research_run() -> None:
-    """The whole DAG of a later attempt, with all three models trained and the first model's code staged: the research task and each launching step of the
+    """The whole DAG of a later attempt, with the four models trained and the first model's code staged: the research task and each launching step of the
     attempt's chain bind their runs to the code staged for the attempt's research run and launch with it, not with the first model's code."""
     second = training_contract.research_run_id(BASE, 2)
     rig = Rig()
-    for model in training_contract.PROMOTION_MODELS:
+    for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
     rig.stage_runs(second)
     staged_for_the_dag(rig, research=second)
@@ -603,26 +614,38 @@ def research_records_without_a_real_features_run_are_refused() -> None:
 
 
 OTHER_BASE = "features_b45e0002"
-TRAIN_FORM = {"features_run": "latest", "population": "primary", "hai_types": ["HAI_1"], "trigger": "manual", "mlflow": "aws"}
+TRAIN_FORM = {"features_run": "latest", "population": "primary", "hai_types": list(RESEARCH_PARAMS["hai_types"]), "trigger": "manual", "mlflow": "aws"}
 
 
-def launch_spec(rig: Rig, spec: Any, template: str) -> None:
-    """Launch one job spec through the rig's operator and wait for it, as a task of the DAG does."""
-    rig.services.operator_class(
-        task_id=template,
-        job=spec,
-        launcher=lambda: rig.launcher,
-        task_definition=rig.services.definition(spec.job),
-        cluster=rig.services.cluster,
-        overrides={},
-    ).execute({"ti": request_context(template)})
+def recorded_as(rig: Rig, model: str, input_run: str | None, base: str = BASE) -> str:
+    """Make the passed features run of ``model``'s set on ``base`` a publication that records another base run: its launch claim is rewritten to bind the
+    input run ``input_run`` (no input run when None), as a launch claimed before the preflight refused a model set run named for another base. Return the
+    features run."""
+    run = published(rig, model, base)
+    key = rig.preflight.store.run_key(run, f"features_{model}", "claim")
+    claim = json.loads(rig.records.objects[key])
+    if input_run is None:
+        del claim["bound"]["input_run"]
+    else:
+        claim["bound"]["input_run"] = input_run
+    rig.records.objects[key] = json.dumps(claim).encode()
+    return run
 
 
-def trained(rig: Rig, model: str, base: str = BASE) -> None:
-    """The training run of ``model`` on ``base`` as the features, drift and training DAGs chain it, passed."""
+def trained(rig: Rig, model: str, base: str = BASE, publish: bool = True, reserve: bool = True, **form: Any) -> None:
+    """The training run of ``model`` on ``base`` as the features, drift and training DAGs chain it, passed, on the features run of the model's set on ``base``,
+    with the training form (``TRAIN_FORM``) and the ``form`` values that differ. Airflow holds its training_dag run with those settings. That features run is
+    published first (``published``) unless ``publish`` is false or the form names another features run. A run of the drift training group is reserved for
+    those settings first (``airflow_mode_cases.reserve_training``), as the drift decision of its base reserves it, unless ``reserve`` is false."""
     run = training_contract.trained_run_id(base, model)
     rig.stage_runs(run)
-    training = training_contract.parameters_for("training_dag", {**TRAIN_FORM, "model": model}, training_contract.LAUNCH_LANES)
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(base, model), "model": model, **form}
+    if publish and settings["features_run"] == training_contract.model_features_run_id(base, model):
+        published(rig, model, base)
+    rig.airflow_runs[("training_dag", run)] = {"run_id": run, "mode": "real", **settings, "base_run": base}
+    training = training_contract.parameters_for("training_dag", settings, training_contract.LAUNCH_LANES)
+    if reserve and model in training_contract.RESEARCH_MODELS:
+        reserve_training(rig, run, training, training_contract.model_drift_run_id(training_contract.model_features_run_id(base, model)))
     spec = rig.preflight.prepare(SubmissionRequest("guard", run, "real", 1, "training_dag", "guard", "manual__test", None, training=training))
     launch_spec(rig, spec, "guard")
 
@@ -659,12 +682,13 @@ def research_dag_form_and_graph() -> None:
             refuses(FormRefused, partial(current.run_dag, "research_dag.py"))
 
 
-def research_dag_skips_until_three_models_trained() -> None:
-    """The research DAG ends skipped, not failed, until m1, m2 and m4 have training runs on its base run: nothing is launched and no record is written."""
+def research_dag_skips_until_the_three_promotion_models_trained() -> None:
+    """The research DAG ends skipped, not failed, until m1, m2 and m4 have training runs on its base run: nothing is launched and no record is written. m6
+    passed on the base in each case, so only the promotion models are missing (``research_dag_waits_while_m6_is_missing`` covers m6)."""
     cases = [((), BASE), (("m1",), BASE), (("m1", "m2"), BASE), (("m1", "m4"), BASE), (("m2", "m4"), BASE), (("m1", "m2", "m4"), OTHER_BASE)]
     for models, base in cases:
         rig = Rig()
-        for model in models:
+        for model in (*models, "m6"):
             trained(rig, model, base)
         before, records = rig.tasks_started(), len(rig.records.objects)
         staged_for_the_dag(rig)
@@ -678,12 +702,579 @@ def research_dag_skips_until_three_models_trained() -> None:
         )
 
 
+def failed_training(rig: Rig, model: str, base: str = BASE) -> None:
+    """The training run of ``model`` on ``base`` launched and failed: its train container exited 1, so its launch ended failed."""
+    rig.ecs.plan = {"train": 1}
+    refuses(JobFailed, partial(trained, rig, model, base))
+    rig.ecs.plan = {}
+    end = rig.end(training_contract.trained_run_id(base, model), training_contract.training_family(rig.preflight.host["jobs"], model))
+    require(end is not None and end["outcome"] == "failed", f"the failed {model} training left {end}")
+
+
+def research_dag_waits_while_m6_is_missing() -> None:
+    """m1, m2 and m4 passed on the base, but m6 has no passed training run on it: none, a failed one or one on another base only. The research DAG ends
+    skipped, naming m6, and launches nothing, so research does not run and no promotion step runs either (rule 36: research and promotion wait for m6)."""
+    for label, m6 in (("no m6 run", None), ("a failed m6 run", "failed"), ("m6 on another base", OTHER_BASE)):
+        rig = Rig()
+        for model in training_contract.PROMOTION_MODELS:
+            trained(rig, model)
+        if m6 == "failed":
+            failed_training(rig, "m6")
+        elif m6 is not None:
+            trained(rig, "m6", m6)
+        before, records = rig.tasks_started(), len(rig.records.objects)
+        staged_for_the_dag(rig)
+        with world(rig, "research_dag", dag_params()) as current:
+            states = current.run_dag("research_dag.py")
+        require(states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"}, f"{label}: {states}")
+        require(current.results["gate"] == "skipped", f"{label}: the gate said {current.results['gate']}")
+        require("m6" in str(current.results["ready"]), f"{label}: the skip does not name m6: {current.results['ready']}")
+        require(rig.tasks_started() == before and len(rig.records.objects) == records, f"{label}: the waiting DAG launched or recorded something")
+        require(not launched_tasks(rig, before), f"{label}: research or a promotion step launched: {launched_tasks(rig, before)}")
+
+
+def research_runs_once_m6_ends_last_and_a_later_run_joins() -> None:
+    """m1, m2 and m4 passed first: the research run that m4's training starts waits. m6 then passes: the research run that m6's training starts runs research
+    and the promotion chain once. A later research run of the same base (a retried m6 completion or another model's) joins those launches and starts none."""
+    rig = Rig()
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    staged_for_the_dag(rig)
+    before = rig.tasks_started()
+    with world(rig, "research_dag", dag_params()) as current:
+        states = current.run_dag("research_dag.py")
+    require(states["ready"] == "skipped" and rig.tasks_started() == before, f"research ran before m6 passed: {states}")
+    trained(rig, "m6")
+    before = rig.tasks_started()
+    with world(rig, "research_dag", dag_params()) as current:
+        states = current.run_dag("research_dag.py")
+    require(set(states.values()) == {"success"} and current.results["gate"] == "accepted", f"m6 passed last and the DAG did not finish: {states}")
+    tasks = launched_tasks(rig, before)
+    require(tasks[0] == ("", "research") and ("HAI_1", "promote") in tasks and len(tasks) == 7, f"tasks after m6 passed: {tasks}")
+    again = rig.tasks_started()
+    with world(rig, "research_dag", dag_params()) as current:
+        states = current.run_dag("research_dag.py")
+    require(set(states.values()) == {"success"}, f"the joining run did not pass: {states}")
+    require(rig.tasks_started() == again, f"a later research run of the base launched again: {launched_tasks(rig, again)}")
+
+
+def m6_completion_starts_the_research_once() -> None:
+    """A passed training run of m6 that names its base run starts the research DAG for that base, under the one research run of the base and an Airflow run
+    of its own. A retry of the m6 completion asks for the same Airflow run, which the trigger then skips as already there, so research starts once."""
+    m6_run = training_contract.trained_run_id(BASE, "m6")
+    types = list(TRAIN_FORM["hai_types"])
+    requests = training_contract.research_requests("m6", m6_run, BASE, "primary", types, "aws")
+    require(len(requests) == 1, f"a passed m6 training run asks for the research runs {requests}")
+    (request,) = requests
+    require(
+        request
+        == {
+            "trigger_run_id": training_contract.research_dag_run_id(m6_run),
+            "conf": {"run_id": RESEARCH, "mode": "real", **RESEARCH_PARAMS, "hai_types": types},
+        },
+        str(request),
+    )
+    retried = training_contract.research_requests("m6", f"{m6_run}_2", BASE, "primary", types, "aws")
+    require(retried == [request], f"a retried m6 completion asks for another research run: {retried}")
+    m4 = training_contract.research_requests("m4", training_contract.trained_run_id(BASE, "m4"), BASE, "primary", types, "aws")
+    require(m4[0]["conf"] == request["conf"] and m4[0]["trigger_run_id"] != request["trigger_run_id"], f"m4 and m6 do not share the research run: {m4}")
+    found = []
+    for _ in range(2):
+        rig = Rig()
+        training = {**TRAIN_FORM, "model": "m6", "mlflow": "aws", "base_run": BASE, "run_id": m6_run, "mode": "real"}
+        with world(rig, "training_dag", training) as current, mock.patch.object(current.runtime, "run_step", lambda name: "ok"):
+            states = current.run_dag("training_dag.py")
+        require(states["trigger_research"] == "success", f"m6 did not start the research: {states}")
+        found.append(current.results["research_request"])
+    require(found == [[request], [request]], f"the m6 training DAG asked for {found}")
+
+
+def store_reservations(rig: Rig) -> Callable[[str, str, float], dict[str, Any] | None]:
+    """The reservation reader of the trigger command over the rig's launch store, in place of the data bucket the command reads with the project profile."""
+
+    def read(run_id: str, model: str, deadline: float) -> dict[str, Any] | None:
+        return promotion_chain.reservation(rig.preflight.store, run_id, training_contract.training_family(rig.preflight.host["jobs"], model))
+
+    return read
+
+
+def decision_reserved_m6(rig: Rig, types: list[str]) -> str:
+    """Reserve m6's training run on the base for ``types`` as the drift decision of the base reserves the four (the drift run of m4 decided). Return it."""
+    deciding = training_contract.model_drift_run_id(training_contract.model_features_run_id(BASE, "m4"))
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": types}
+    reserve_training(rig, training_contract.trained_run_id(BASE, "m6"), settings, deciding)
+    return deciding
+
+
+def manual_m6_request(rig: Rig, types: list[str]) -> dict[str, Any]:
+    """Train m6 on the base by hand with the documented trigger command (``--base-run``, ``--model m6``, ``--hai-types``), pass it, run its training DAG and
+    return the one research request its completion makes. Airflow holds the m6 run with the settings the command sent."""
+    argv = ["--dag", "training_dag", "--mode", "real", "--base-run", BASE, "--model", "m6", "--hai-types", *types, "--wait-seconds", "2"]
+    with (
+        mock.patch.object(trigger_dag, "reservation_of", store_reservations(rig)),
+        mock.patch.object(trigger_dag, "read_token_secret", return_value="stand_in"),
+        mock.patch.object(trigger_dag, "AirflowApi"),
+        mock.patch.object(trigger_dag, "trigger", return_value={"state": "success"}) as sent,
+        mock.patch.object(trigger_dag.sys, "stdout", io.StringIO()),
+    ):
+        require(trigger_dag.main(argv) == 0, "the trigger command refused the hand-started m6 training")
+    settings = dict(sent.call_args.args[1])
+    run = training_contract.trained_run_id(BASE, "m6")
+    require(settings["run_id"] == run, f"the hand-started m6 training is not the training run of the base: {settings}")
+    trained(rig, "m6", hai_types=types, features_run=settings["features_run"])
+    rig.airflow_runs[("training_dag", run)] = dict(settings)
+    with world(rig, "training_dag", dict(settings)) as current, mock.patch.object(current.runtime, "run_step", lambda name: "ok"):
+        states = current.run_dag("training_dag.py")
+    require(states["trigger_research"] == "success", f"the m6 training DAG did not ask for research: {states}")
+    (request,) = current.results["research_request"]
+    require(request["conf"]["hai_types"] == sorted(types), f"the m6 completion asked for research of {request['conf']['hai_types']}")
+    return dict(request)
+
+
+def a_manual_m6_of_other_types_trains_nothing_and_research_waits() -> None:
+    """m1, m2 and m4 passed on the base for HAI_1 and HAI_2, and the drift decision of the base reserved m6's training run for the same two types. m6 then
+    started by hand on the base for other types (HAI_1 only, or HAI_1 and HAI_3: as many types, not the same ones) is refused by the trigger command before
+    any call, naming the run, the reserving drift run and the setting name, never the types. The same start, had it reached Airflow, is refused at its launch,
+    so m6 trains nothing: research on the base waits for m6 and launches neither research nor any promotion step."""
+    run = training_contract.trained_run_id(BASE, "m6")
+    for types in (["HAI_1"], ["HAI_1", "HAI_3"]):
+        rig = Rig()
+        for model in training_contract.PROMOTION_MODELS:
+            trained(rig, model)
+        staged_for_the_dag(rig)
+        deciding = decision_reserved_m6(rig, list(RESEARCH_PARAMS["hai_types"]))
+        argv = ["--dag", "training_dag", "--mode", "real", "--base-run", BASE, "--model", "m6", "--hai-types", *types, "--wait-seconds", "2"]
+        error = io.StringIO()
+        with (
+            mock.patch.object(trigger_dag, "reservation_of", store_reservations(rig)),
+            mock.patch.object(trigger_dag, "read_token_secret", return_value="stand_in") as secret,
+            mock.patch.object(trigger_dag, "trigger", return_value={"state": "success"}) as sent,
+            mock.patch.object(trigger_dag.sys, "stderr", error),
+        ):
+            code = trigger_dag.main(argv)
+        said = error.getvalue()
+        require(code == 1 and not sent.called and not secret.called, f"{types}: the trigger command sent the m6 start: {code} {said}")
+        require(all(part in said for part in (run, deciding, "hai_types")) and "HAI_" not in said.replace(run, ""), f"{types}: the refusal: {said}")
+        published(rig, "m6", BASE)
+        before = rig.tasks_started()
+        refused = str(refuses(LaunchRefused, partial(trained, rig, "m6", reserve=False, hai_types=types)))
+        require(run in refused and deciding in refused and "hai_types" in refused, f"{types}: the launch was refused for another reason: {refused}")
+        with world(rig, "research_dag", dag_params()) as current:
+            states = current.run_dag("research_dag.py")
+        require(states["ready"] == "skipped" and "m6" in str(current.results["ready"]), f"{types}: research after the refused m6: {states} {current.results}")
+        require(not launched_tasks(rig, before), f"{types}: a task launched: {launched_tasks(rig, before)}")
+
+
+def a_replaced_airflow_record_does_not_change_what_trained() -> None:
+    """m1, m2 and m4 passed on the base for HAI_1 and HAI_2, and m6 passed for HAI_1 only. Airflow then loses the m6 training run, and a replacement of the same
+    run ID for both types is refused at its launch (its reservation binds HAI_1), so it trains nothing and Airflow holds it failed. Readiness reads what trained
+    from the launch store, not from Airflow, so a research run for both types is refused by name, naming m6 and the HAI types setting, both while Airflow holds
+    no m6 run and while it holds the failed replacement, and launches neither research nor any promotion step."""
+    rig = Rig()
+    full = list(RESEARCH_PARAMS["hai_types"])
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    trained(rig, "m6", hai_types=full[:1])
+    stage_records(rig.stage.objects, {"HAI_1": None, "HAI_2": CHALLENGER})
+    m6 = training_contract.model_label("m6")
+    key = ("training_dag", training_contract.trained_run_id(BASE, "m6"))
+    del rig.airflow_runs[key]
+    other = f"{m6}: the launch of training run {key[1]} records other settings (hai_types)"
+    refused_scope(rig, "Airflow holds no m6 run", dag_params(), [other], [training_contract.model_label("m1")])
+    before = rig.tasks_started()
+    refused = refuses(LaunchRefused, partial(trained, rig, "m6", hai_types=full))
+    require("reserved by drift run" in str(refused) and "hai_types" in str(refused), f"the replacement m6 training was refused for another reason: {refused}")
+    require(rig.tasks_started() == before, "the replacement m6 training launched a task")
+    with world(rig, "research_dag", dag_params()) as current:
+        held = current.dag_run
+
+        def failed_replacement(dag: str, run: str) -> dict[str, Any] | None:
+            found = held(dag, run)
+            return {**found, "state": "failed"} if found is not None and (dag, run) == key else found
+
+        with mock.patch.object(current.runtime, "dag_run", failed_replacement):
+            states = current.run_dag("research_dag.py")
+    require(states["ready"] == "failed" and states["gate"] == "failed", f"research after the failed replacement: {states}")
+    reason = str(current.results["ready"])
+    require("research_scope_differs" in reason and other in reason, f"the refusal after the failed replacement: {reason}")
+    require(not launched_tasks(rig, before), f"research or a promotion step launched: {launched_tasks(rig, before)}")
+
+
+def reordered_types_join_one_research_job() -> None:
+    """m1, m2 and m4 passed on the base for HAI_1 and HAI_2, and m6 trains by hand for HAI_2 and HAI_1. The m6 completion and m1's request name the same
+    types in another order, so both form one research request: the first runs research and the promotion chain once, and the second passes readiness and
+    joins those launches with no request-hash conflict and no new task."""
+    rig = Rig()
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    staged_for_the_dag(rig)
+    canonical = list(RESEARCH_PARAMS["hai_types"])
+    decision_reserved_m6(rig, canonical)
+    manual = manual_m6_request(rig, canonical[::-1])
+    (automatic,) = training_contract.research_requests("m1", training_contract.trained_run_id(BASE, "m1"), BASE, "primary", canonical, "aws")
+    require(manual["conf"] == automatic["conf"], f"the m6 and m1 requests differ: {manual['conf']} and {automatic['conf']}")
+    before = rig.tasks_started()
+    with world(rig, "research_dag", dict(manual["conf"])) as current:
+        states = current.run_dag("research_dag.py")
+    require(set(states.values()) == {"success"}, f"the m6 completion did not run research: {states} {current.results}")
+    require(len(launched_tasks(rig, before)) == 7, f"tasks of the m6 completion: {launched_tasks(rig, before)}")
+    again = rig.tasks_started()
+    for types in (canonical, canonical[::-1]):
+        with world(rig, "research_dag", dag_params(hai_types=types)) as current:
+            states = current.run_dag("research_dag.py")
+        require(set(states.values()) == {"success"}, f"the request for {types} did not join: {states} {current.results}")
+    require(rig.tasks_started() == again, f"a reordered request launched again: {launched_tasks(rig, again)}")
+    specs = [rig.preflight.prepare(request_for("research", RESEARCH, {**RESEARCH_PARAMS, "hai_types": types})) for types in (canonical, canonical[::-1])]
+    scope = {"population": "primary", "hai_types": canonical, "mlflow": "aws", "base_run": BASE, "features_run": None}
+    found = [(spec.bound["request_hash"], spec.scope) for spec in specs]
+    require(found[0] == found[1] and found[0][1] == scope, f"a direct request in another order binds {found}")
+
+
+def a_launch_claim_without_a_recorded_scope_refuses_research() -> None:
+    """The four models passed on the base, but the launch claim of m4's training run records no scope, as a claim written before claims recorded one. What m4
+    trained is unknown, so readiness refuses research by name, naming m4 and no other model, and launches nothing. A claim whose scope is not a scope
+    record is refused the same way."""
+    m4 = training_contract.model_label("m4")
+    written_before = {"population": "primary", "hai_types": list(RESEARCH_PARAMS["hai_types"]), "mlflow": "aws"}
+    for label, damage in (
+        ("no scope", None),
+        ("a scope that is not a record", ["HAI_1", "HAI_2"]),
+        ("a scope written before claims named the base run and the features run", written_before),
+    ):
+        rig = Rig()
+        for model in training_contract.RESEARCH_MODELS:
+            trained(rig, model)
+        staged_for_the_dag(rig)
+        run, family = training_contract.trained_run_id(BASE, "m4"), training_contract.training_family(rig.preflight.host["jobs"], "m4")
+        (where,) = [key for key in rig.records.objects if key.endswith(f"/{run}/{family}/claim.json")]
+        claim = {name: value for name, value in json.loads(rig.records.objects[where]).items() if name != "scope"}
+        rig.records.objects[where] = json.dumps(claim if damage is None else {**claim, "scope": damage}).encode()
+        unnamed = [training_contract.model_label(model) for model in ("m1", "m2", "m6")]
+        refused_scope(rig, f"an m4 claim with {label}", dag_params(), [f"{m4}: the launch of training run {run} records no scope"], unnamed)
+
+
+def refused_scope(rig: Rig, label: str, params: Mapping[str, Any], named: list[str], unnamed: list[str]) -> str:
+    """The research DAG of ``params`` fails at its readiness check with ``research_scope_differs``, naming the ``named`` texts and none of the ``unnamed``
+    models after the request's own scope, and launches and records nothing. Return the refusal."""
+    before, records = rig.tasks_started(), len(rig.records.objects)
+    with world(rig, "research_dag", dict(params)) as current:
+        states = current.run_dag("research_dag.py")
+    require(states == {"ready": "failed", "research": "upstream_failed", "chain": "upstream_failed", "gate": "failed"}, f"{label}: {states}")
+    reason = str(current.results["ready"])
+    require("research_scope_differs" in reason, f"{label}: the refusal is not named: {reason}")
+    differing = reason.split("the scope of this request: ", 1)[-1]
+    require(all(text in differing for text in named) and not any(name in differing for name in unnamed), f"{label}: the refusal names {reason}")
+    require(rig.tasks_started() == before and len(rig.records.objects) == records, f"{label}: the refused run launched or recorded something")
+    require(not launched_tasks(rig, before), f"{label}: research or a promotion step launched: {launched_tasks(rig, before)}")
+    return reason
+
+
+def a_group_training_launches_only_its_reserved_settings() -> None:
+    """The launch preflight refuses a training run of the drift training group on a base that holds no reservation, and one whose settings differ from its
+    reservation, before anything is launched or claimed. The refusal names the run, the model, the reserving drift run and the names of the settings that
+    differ, never their values. The reserved settings launch, the types in another order too, and a model outside the group needs no reservation."""
+    rig = Rig()
+    run = training_contract.trained_run_id(BASE, "m6")
+    family = training_contract.training_family(rig.preflight.host["jobs"], "m6")
+    published(rig, "m6", BASE)
+    before = rig.tasks_started()
+    refused = str(refuses(LaunchRefused, partial(trained, rig, "m6", reserve=False, hai_types=[TYPE])))
+    require(run in refused and "no reservation" in refused and "m6 (Fixed effects)" in refused, f"a group run with no reservation was refused so: {refused}")
+    require(rig.preflight.store.run_record(run, family, "claim") is None and rig.tasks_started() == before, "a group run with no reservation launched")
+    deciding = training_contract.model_drift_run_id(training_contract.model_features_run_id(BASE, "m4"))
+    union = ["HAI_1", "HAI_2"]
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": union}
+    reserve_training(rig, run, settings, deciding)
+    for label, form in (("other types", {"hai_types": [TYPE]}), ("another population", {"hai_types": union, "population": "sensitivity"})):
+        refused = str(refuses(LaunchRefused, partial(trained, rig, "m6", reserve=False, **form)))
+        named = "hai_types" if label == "other types" else "population"
+        require(all(part in refused for part in (run, deciding, named)), f"{label}: the refusal names too little: {refused}")
+        require(TYPE not in refused and "sensitivity" not in refused and "primary" not in refused, f"{label}: the refusal names a value: {refused}")
+        require(rig.preflight.store.run_record(run, family, "claim") is None and rig.tasks_started() == before, f"{label}: the run launched")
+    trained(rig, "m6", reserve=False, hai_types=union[::-1])
+    claim = rig.preflight.store.run_record(run, family, "claim")
+    require(claim is not None and claim["scope"]["hai_types"] == union, f"the reserved settings did not launch: {claim}")
+    trained(rig, "m3", reserve=False, hai_types=[TYPE])
+    m3 = training_contract.trained_run_id(BASE, "m3")
+    require(rig.preflight.store.run_record(m3, training_contract.training_family(rig.preflight.host["jobs"], "m3"), "claim") is not None, "m3 did not launch")
+
+
+def stored_types_in_another_order_bind_the_same_scope() -> None:
+    """The HAI types of a stored reservation or launch claim in another order than a request names them are the same settings on both sides: a reservation
+    stored with its types reversed launches the request, launch claims stored with their types reversed ready research for the request in either order,
+    and other types still differ by the name of that setting only. Each comparison of a stored scope with a wanted one takes the types sorted."""
+    rig = Rig()
+    union = list(RESEARCH_PARAMS["hai_types"])
+    run, family = training_contract.trained_run_id(BASE, "m6"), training_contract.training_family(rig.preflight.host["jobs"], "m6")
+    published(rig, "m6", BASE)
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": union}
+    scope = {**training_contract.reservation_scope(settings, BASE), "hai_types": union[::-1]}
+    deciding = training_contract.model_drift_run_id(training_contract.model_features_run_id(BASE, "m4"))
+    rig.preflight.store.put_once(promotion_chain.reservation_record(run, family, scope, deciding, "2026-12-10T00:00:00+00:00"))
+    trained(rig, "m6", reserve=False, hai_types=union)
+    require(rig.preflight.store.run_record(run, family, "claim") is not None, "a reservation stored with its types reversed refused its own settings")
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    for model in training_contract.RESEARCH_MODELS:
+        key = rig.preflight.store.run_key(
+            training_contract.trained_run_id(BASE, model), training_contract.training_family(rig.preflight.host["jobs"], model), "claim"
+        )
+        claim = json.loads(rig.records.objects[key])
+        claim["scope"]["hai_types"] = union[::-1]
+        rig.records.objects[key] = json.dumps(claim).encode()
+    claims = promotion_chain.trained_claims(rig.preflight.store, BASE, partial(training_contract.training_family, rig.preflight.host["jobs"]))
+    with world(rig, "research_dag", dag_params()) as current:
+        runtime = current.runtime
+    for types in (union, union[::-1]):
+        problem = runtime.research_scope_problem({**RESEARCH_PARAMS, "hai_types": types}, claims)
+        require(problem is None, f"claims stored with reversed types refuse the request for {types}: {problem}")
+    require(runtime.trained_scope_of(BASE, claims) is not None, "claims stored with reversed types do not agree with each other")
+    other = runtime.research_scope_problem({**RESEARCH_PARAMS, "hai_types": [TYPE]}, claims)
+    require(other is not None and "(hai_types)" in other and "HAI_2" not in other, f"other types were judged so: {other}")
+    wanted = training_contract.trained_scope(RESEARCH_PARAMS, "m6") or {}
+    for found_types, wanted_types in ((union, union[::-1]), (union[::-1], union), (union[::-1], union[::-1])):
+        found, asked = {**wanted, "hai_types": found_types}, {**wanted, "hai_types": wanted_types}
+        differs = training_contract.setting_differences(found, asked, training_contract.SCOPE_KEYS)
+        problem = runtime.claim_scope_problem("m6", run, {"scope": found}, asked)
+        require(differs == [] and problem is None, f"{found_types} against {wanted_types}: {differs} {problem}")
+
+
+def a_decision_stops_reserving_at_a_conflict_written_in_the_meantime() -> None:
+    """Another decision writes a reservation with other settings under m2's training run between this decision's read and its write. The decision returns
+    that one conflict, naming the run and the setting, and writes no reservation after it: m1's, written before, stays, and m4 and m6 hold none."""
+    rig = Rig()
+    runs = {model: training_contract.trained_run_id(BASE, model) for model in training_contract.RESEARCH_MODELS}
+    features = {model: training_contract.model_features_run_id(BASE, model) for model in runs}
+    scopes = {model: training_contract.reservation_scope({**TRAIN_FORM, "features_run": features[model], "model": model}, BASE) for model in runs}
+    families = {model: training_contract.training_family(rig.preflight.host["jobs"], model) for model in runs}
+    deciding, other = training_contract.model_drift_run_id(features["m1"]), training_contract.model_drift_run_id(features["m4"])
+    store, put_once = rig.preflight.store, rig.preflight.store.put_once
+
+    def raced(record: dict[str, Any]) -> Any:
+        if record["run_id"] == runs["m2"]:
+            put_once(promotion_chain.reservation_record(runs["m2"], families["m2"], {**scopes["m2"], "hai_types": [TYPE]}, other, "2026-12-10T00:00:00+00:00"))
+        return put_once(record)
+
+    with world(rig, "drift_monitoring_dag", {}), mock.patch.object(store, "put_once", raced):
+        problems = airflow_steps.reserve_training_runs(runs, scopes, deciding)
+    require(len(problems) == 1 and runs["m2"] in problems[0] and "hai_types" in problems[0], f"the conflict was reported so: {problems}")
+    held = {model: promotion_chain.reservation(store, run, families[model]) for model, run in runs.items()}
+    require(held["m1"] is not None and held["m1"]["drift_run"] == deciding, f"m1 was not reserved before the conflict: {held['m1']}")
+    require(held["m4"] is None and held["m6"] is None, f"the decision reserved runs after the conflict: {held}")
+
+
+def a_manual_m6_on_another_bases_features_is_refused() -> None:
+    """m6 trained by hand under the training run ID of the base (``--run-id``) on the features run of another base (``--features-run``), with no base run named.
+    The trigger command refuses it before any call. The launch preflight refuses the same request before anything is launched or recorded, whether the
+    training DAG sends it or it comes as a direct request. Research on the base then still waits for m6 and launches nothing."""
+    run, other = training_contract.trained_run_id(BASE, "m6"), training_contract.model_features_run_id(OTHER_BASE, "m6")
+    named = f"is not the training run of the features run {other}"
+    argv = ["--dag", "training_dag", "--mode", "real", "--run-id", run, "--model", "m6", "--features-run", other, "--hai-types", TYPE, "--wait-seconds", "2"]
+    error = io.StringIO()
+    with (
+        mock.patch.object(trigger_dag, "read_token_secret", return_value="stand_in"),
+        mock.patch.object(trigger_dag, "AirflowApi"),
+        mock.patch.object(trigger_dag, "trigger", return_value={"state": "success"}) as sent,
+        mock.patch.object(trigger_dag.sys, "stdout", io.StringIO()),
+        mock.patch.object(trigger_dag.sys, "stderr", error),
+    ):
+        code = trigger_dag.main(argv)
+    require(code != 0 and not sent.called and named in error.getvalue(), f"the trigger command sent the cross-base m6 training: {code} {error.getvalue()}")
+    rig = Rig()
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    staged_for_the_dag(rig)
+    before, records = rig.tasks_started(), len(rig.records.objects)
+    refused = refuses(LaunchRefused, partial(trained, rig, "m6", reserve=False, features_run=other, hai_types=[TYPE]))
+    require(named in str(refused), f"the direct cross-base m6 request was refused for another reason: {refused}")
+    conf = {"run_id": run, "mode": "real", **TRAIN_FORM, "model": "m6", "features_run": other, "hai_types": [TYPE], "base_run": ""}
+    with world(rig, "training_dag", conf) as current:
+        states = current.run_dag("training_dag.py")
+    launch = str(current.results["choose_slot"])
+    require(states[launch] == "failed" and named in str(current.results[launch]), f"the training DAG of the cross-base m6: {states} {current.results}")
+    require(rig.tasks_started() == before and len(rig.records.objects) == records, "the cross-base m6 training launched or recorded something")
+    with world(rig, "research_dag", dag_params(hai_types=[TYPE])) as current:
+        states = current.run_dag("research_dag.py")
+    require(states["ready"] == "skipped" and "m6" in str(current.results["ready"]), f"research after the refused m6: {states} {current.results}")
+    require(not launched_tasks(rig, before), f"research or a promotion step launched: {launched_tasks(rig, before)}")
+
+
+def a_launch_that_did_not_train_the_bases_features_refuses_research() -> None:
+    """The four models passed on the base, but m6's launch did not train the features run of its set on the base: it trained ``latest`` (a hand start under the
+    base's training run ID), or its claim names the features run of another base. Readiness refuses research by name, naming m6, its run and the names of the
+    settings its claim records otherwise (never their values) and no other model, and launches nothing."""
+    m6 = training_contract.model_label("m6")
+    other = training_contract.model_features_run_id(OTHER_BASE, "m6")
+    unnamed = [training_contract.model_label(model) for model in training_contract.PROMOTION_MODELS]
+    run = training_contract.trained_run_id(BASE, "m6")
+    for label, named in (("latest", "base_run, features_run"), ("another base", "base_run, features_run")):
+        rig = Rig()
+        for model in training_contract.PROMOTION_MODELS:
+            trained(rig, model)
+        if label == "latest":
+            trained(rig, "m6", features_run="latest")
+        else:
+            trained(rig, "m6")
+            run, family = training_contract.trained_run_id(BASE, "m6"), training_contract.training_family(rig.preflight.host["jobs"], "m6")
+            (where,) = [key for key in rig.records.objects if key.endswith(f"/{run}/{family}/claim.json")]
+            claim = json.loads(rig.records.objects[where])
+            claim["scope"] = {**claim["scope"], "base_run": OTHER_BASE, "features_run": other}
+            rig.records.objects[where] = json.dumps(claim).encode()
+        staged_for_the_dag(rig)
+        refused_scope(rig, f"an m6 launch on {label}", dag_params(), [f"{m6}: the launch of training run {run} records other settings ({named})"], unnamed)
+
+
+PUBLICATION_RECORDS = {"another base": (OTHER_BASE, f"was built from base run {OTHER_BASE}"), "no base": (None, "records no base run")}
+
+
+def a_publication_that_records_another_base_trains_nothing() -> None:
+    """m1, m2 and m4 passed on the base, and the features run of m6's set on the base is a publication that records another base run, or none, as the base
+    run it read: its run ID names the base, its launch claim does not. m6 trained by hand with the documented command (``--base-run``) is refused by name at
+    its training launch, through the training DAG and as a direct request, before anything is launched or recorded, and so is m6 whose features run has no
+    passed launch at all. Research on the base then still waits for m6 and launches nothing."""
+    for label, (input_run, named) in {**PUBLICATION_RECORDS, "no launch": ("", "records no base run")}.items():
+        rig = Rig()
+        for model in training_contract.PROMOTION_MODELS:
+            trained(rig, model)
+        staged_for_the_dag(rig)
+        features = training_contract.model_features_run_id(BASE, "m6")
+        if input_run != "":
+            recorded_as(rig, "m6", input_run)
+        decision_reserved_m6(rig, list(RESEARCH_PARAMS["hai_types"]))
+        argv = ["--dag", "training_dag", "--mode", "real", "--base-run", BASE, "--model", "m6", "--hai-types", *RESEARCH_PARAMS["hai_types"]]
+        with (
+            mock.patch.object(trigger_dag, "reservation_of", store_reservations(rig)),
+            mock.patch.object(trigger_dag, "read_token_secret", return_value="stand_in"),
+            mock.patch.object(trigger_dag, "AirflowApi"),
+            mock.patch.object(trigger_dag, "trigger", return_value={"state": "success"}) as sent,
+            mock.patch.object(trigger_dag.sys, "stdout", io.StringIO()),
+        ):
+            require(trigger_dag.main([*argv, "--wait-seconds", "2"]) == 0, f"{label}: the trigger command refused the hand-started m6 training")
+        conf = dict(sent.call_args.args[1])
+        require(conf["features_run"] == features, f"{label}: the hand-started m6 trains {conf['features_run']}")
+        before, records = rig.tasks_started(), len(rig.records.objects)
+        refused = refuses(LaunchRefused, partial(trained, rig, "m6", publish=False))
+        require(features in str(refused) and named in str(refused), f"{label}: the direct m6 request was refused for another reason: {refused}")
+        with world(rig, "training_dag", conf) as current:
+            states = current.run_dag("training_dag.py")
+        launch = str(current.results["choose_slot"])
+        require(
+            states[launch] == "failed" and named in str(current.results[launch]) and states["trigger_research"] != "success",
+            f"{label}: the training DAG of the m6 on that publication: {states} {current.results}",
+        )
+        require(rig.tasks_started() == before and len(rig.records.objects) == records, f"{label}: the refused m6 training launched or recorded something")
+        with world(rig, "research_dag", dag_params()) as current:
+            states = current.run_dag("research_dag.py")
+        require(states["ready"] == "skipped" and "m6" in str(current.results["ready"]), f"{label}: research after the refused m6: {states} {current.results}")
+        require(not launched_tasks(rig, before), f"{label}: research or a promotion step launched: {launched_tasks(rig, before)}")
+
+
+def research_skips_a_base_whose_publication_records_another_base() -> None:
+    """The four models passed on the base, each launch claim recording the base, but the features run of one model's set records another base run, or
+    none, as the base run it read (a publication claimed before the preflight refused such a run). Readiness reads the base each publication records, not
+    the one its run ID names, so it skips research by name, naming that model's features run, and launches neither research nor any promotion step."""
+    for model in ("m6", "m2"):
+        for label, (input_run, named) in PUBLICATION_RECORDS.items():
+            rig = Rig()
+            for each in training_contract.RESEARCH_MODELS:
+                trained(rig, each)
+            staged_for_the_dag(rig)
+            features = recorded_as(rig, model, input_run)
+            before = rig.tasks_started()
+            with world(rig, "research_dag", dag_params()) as current:
+                states = current.run_dag("research_dag.py")
+            reason = str(current.results["ready"])
+            require(
+                states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"} and features in reason and named in reason,
+                f"{model} {label}: research on a base with that publication: {states} {reason}",
+            )
+            require(not launched_tasks(rig, before), f"{model} {label}: research or a promotion step launched: {launched_tasks(rig, before)}")
+
+
+def a_research_request_of_other_types_is_told_to_correct_the_request() -> None:
+    """The four models passed on the base for HAI_1 and HAI_2, and a research run asks for HAI_1 only. The passed launches agree with each other, so the refusal
+    names the four and the setting they trained otherwise and says to correct the research request, not that the base needs a new base run. When the launches
+    differ from each other (m6 by hand for HAI_1 only), the refusal still says that the base needs a new base run."""
+    rig = Rig()
+    for model in training_contract.RESEARCH_MODELS:
+        trained(rig, model)
+    staged_for_the_dag(rig)
+    names = [
+        f"{training_contract.model_label(model)}: the launch of training run {training_contract.trained_run_id(BASE, model)} records other settings (hai_types)"
+        for model in training_contract.RESEARCH_MODELS
+    ]
+    reason = refused_scope(rig, "a research request for HAI_1 only", dag_params(hai_types=["HAI_1"]), names, [])
+    require("correct the research request" in reason and "new base run" not in reason, f"the refusal of an agreeing base: {reason}")
+    rig = Rig()
+    for model in training_contract.PROMOTION_MODELS:
+        trained(rig, model)
+    trained(rig, "m6", hai_types=["HAI_1"])
+    staged_for_the_dag(rig)
+    m6_named = (
+        f"{training_contract.model_label('m6')}: the launch of training run {training_contract.trained_run_id(BASE, 'm6')} records other settings (hai_types)"
+    )
+    reason = refused_scope(rig, "m6 by hand for HAI_1 only", dag_params(), [m6_named], [])
+    require("new base run" in reason and "correct the research request" not in reason, f"the refusal of launches that differ: {reason}")
+
+
+def a_manual_m6_of_the_same_types_starts_the_research_once() -> None:
+    """m1, m2 and m4 passed on the base for HAI_1 and HAI_2, and m6 trains on the base by hand for the same two types, in either order: its completion starts
+    research and the promotion chain once, and a later research run of the base for the same list joins those launches and starts none."""
+    full = list(RESEARCH_PARAMS["hai_types"])
+    for types in (full, full[::-1]):
+        rig = Rig()
+        for model in training_contract.PROMOTION_MODELS:
+            trained(rig, model)
+        staged_for_the_dag(rig)
+        decision_reserved_m6(rig, full)
+        request = manual_m6_request(rig, types)
+        before = rig.tasks_started()
+        with world(rig, "research_dag", dict(request["conf"])) as current:
+            states = current.run_dag("research_dag.py")
+        require(
+            set(states.values()) == {"success"} and current.results["gate"] == "accepted",
+            f"the m6 completion for {types} did not run research: {states} {current.results}",
+        )
+        tasks = launched_tasks(rig, before)
+        require(tasks[0] == ("", "research") and ("HAI_1", "promote") in tasks and len(tasks) == 7, f"tasks after m6 passed for {types}: {tasks}")
+        again = rig.tasks_started()
+        with world(rig, "research_dag", dag_params(hai_types=types)) as current:
+            states = current.run_dag("research_dag.py")
+        require(set(states.values()) == {"success"} and rig.tasks_started() == again, f"a later research run launched again: {launched_tasks(rig, again)}")
+
+
+def the_drift_groups_union_passes_the_research_scope() -> None:
+    """The four models' drift gates pick different types (m1 HAI_1, m2 HAI_2, m4 none, m6 HAI_1). The drift DAG's decision trains all four on the union,
+    HAI_1 and HAI_2, and Airflow holds each training run with the settings that decision sent. With the four passed, the research request of m6's completion
+    runs research and the promotion chain once."""
+    group = dag_cases.PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_2",), "m4": (), "m6": ("HAI_1",)}, base=BASE)
+    for model in training_contract.RESEARCH_MODELS:
+        group.drift_task(model, "success")
+    requests = {request["conf"]["model"]: request for request in group.decide("m6")}
+    require(sorted(requests) == sorted(training_contract.RESEARCH_MODELS), f"the drift decision trains {sorted(requests)}")
+    rig = Rig()
+    for model, request in requests.items():
+        conf = request["conf"]
+        require(conf["hai_types"] == RESEARCH_PARAMS["hai_types"], f"{model} trains {conf['hai_types']}, not the union")
+        trained(rig, model, **{name: conf[name] for name in ("features_run", "hai_types", "trigger")})
+        rig.airflow_runs[("training_dag", request["trigger_run_id"])] = dict(conf)
+    staged_for_the_dag(rig)
+    conf = requests["m6"]["conf"]
+    (research,) = training_contract.research_requests("m6", conf["run_id"], BASE, conf["population"], conf["hai_types"], conf["mlflow"])
+    before = rig.tasks_started()
+    with world(rig, "research_dag", dict(research["conf"])) as current:
+        states = current.run_dag("research_dag.py")
+    require(set(states.values()) == {"success"} and current.results["gate"] == "accepted", f"the union's research did not run: {states} {current.results}")
+    tasks = launched_tasks(rig, before)
+    require(tasks[0] == ("", "research") and ("HAI_1", "promote") in tasks and len(tasks) == 7, f"tasks of the union's research: {tasks}")
+
+
 def research_dag_runs_the_chain_for_the_challenger() -> None:
-    """All three models trained: research runs in the promote family, then the challenger's canary deploy in the serve family, its canary check, the
+    """All four models trained: research runs in the promote family, then the challenger's canary deploy in the serve family, its canary check, the
     promotion, the release phase of the features family, the stable-only rollout and the notice, with their phases, runs and derived serving requests. The
     release task runs only its own phase for the model and the features run the research record names, and the DAG reads no hold key."""
     rig = Rig()
-    for model in training_contract.PROMOTION_MODELS:
+    for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
     staged_for_the_dag(rig)
     before = rig.tasks_started()
@@ -743,7 +1334,7 @@ def research_dag_promotes_a_first_champion_without_a_canary() -> None:
     """No Production model: the DAG launches research, the promotion, the stable-only rollout and the notice, with no canary deploy or check and no release.
     It never reads a hold key (owner decision B, Nov 15 2026): a first deploy has no hold."""
     rig = Rig()
-    for model in training_contract.PROMOTION_MODELS:
+    for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
     staged_for_the_dag(rig, canary=None, production=None)
     before = rig.tasks_started()
@@ -761,7 +1352,7 @@ def research_dag_fails_closed_when_the_release_task_is_refused() -> None:
     """A Production model launches the release phase after the promotion. When the phase refuses (the feast container exits 1, as online_release does for a
     refused release), the promotion stands, no rollout runs, the notice says the promotion did not roll out and the DAG run fails naming the release."""
     rig = Rig()
-    for model in training_contract.PROMOTION_MODELS:
+    for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
     staged_for_the_dag(rig)
     rig.ecs.plan = {"feast": 1}
@@ -820,7 +1411,7 @@ def the_release_step_takes_only_its_closed_parameters() -> None:
 
 def research_dag_refuses_the_local_lane_before_anything_runs() -> None:
     rig = Rig()
-    for model in training_contract.PROMOTION_MODELS:
+    for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
     before = rig.tasks_started()
     with world(rig, "research_dag", dag_params(mlflow="local")) as current:
@@ -854,12 +1445,12 @@ def graph_rules_cover_the_research_dag() -> None:
 
 
 def each_promotion_model_starts_the_research_on_its_base() -> None:
-    """A training run of m1, m2 or m4 that names its base run starts the research DAG for that base, once per training run and under the one research run
-    of the base. Any other model, and a run that names no base (a hand start), starts nothing."""
+    """A training run of m1, m2, m4 or m6 that names its base run starts the research DAG for that base, once per training run and under the one research
+    run of the base. Any other model, and a run that names no base (a hand start), starts nothing."""
     training_run = training_contract.trained_run_id(BASE, "m2")
     for model in training_contract.MODELS:
         requests = training_contract.research_requests(model, training_run, BASE, "primary", ["HAI_1", "HAI_2"], "aws")
-        if model not in training_contract.PROMOTION_MODELS:
+        if model not in training_contract.RESEARCH_MODELS:
             require(requests == [], f"{model} started the research: {requests}")
             continue
         require(
@@ -888,7 +1479,7 @@ def training_dag_starts_the_research_after_its_release() -> None:
         "the reference graph does not put the trigger behind the release",
     )
     require(expected["start_metadata"].upstream == frozenset({"release_run"}), "the reference graph does not put the catalog start behind the release")
-    for model, base, count in (("m2", BASE, 1), ("m3", BASE, 0), ("m2", "", 0)):
+    for model, base, count in (("m2", BASE, 1), ("m6", BASE, 1), ("m3", BASE, 0), ("m2", "", 0)):
         rig = Rig()
         training = {**TRAIN_FORM, "model": model, "mlflow": "aws", "base_run": base, "run_id": training_contract.trained_run_id(BASE, model), "mode": "real"}
         with world(rig, "training_dag", training) as current, mock.patch.object(current.runtime, "run_step", lambda name: "ok"):
@@ -928,6 +1519,9 @@ def training_dag_starts_the_research_after_its_release() -> None:
 
 
 CASES: dict[str, Callable[[], None]] = {
+    "a_group_training_launches_only_its_reserved_settings": a_group_training_launches_only_its_reserved_settings,
+    "stored_types_in_another_order_bind_the_same_scope": stored_types_in_another_order_bind_the_same_scope,
+    "a_decision_stops_reserving_at_a_conflict_written_in_the_meantime": a_decision_stops_reserving_at_a_conflict_written_in_the_meantime,
     "a_challenger_is_deployed_promoted_rolled_out_and_announced": a_challenger_is_deployed_promoted_rolled_out_and_announced,
     "a_held_canary_promotes_nothing_deploys_nothing_more_and_tells_the_owner": a_held_canary_promotes_nothing_deploys_nothing_more_and_tells_the_owner,
     "a_canary_result_of_another_candidate_is_a_hold_and_a_failure": a_canary_result_of_another_candidate_is_a_hold_and_a_failure,
@@ -941,7 +1535,21 @@ CASES: dict[str, Callable[[], None]] = {
     "graph_rules_cover_the_research_dag": graph_rules_cover_the_research_dag,
     "each_promotion_model_starts_the_research_on_its_base": each_promotion_model_starts_the_research_on_its_base,
     "training_dag_starts_the_research_after_its_release": training_dag_starts_the_research_after_its_release,
-    "research_dag_skips_until_three_models_trained": research_dag_skips_until_three_models_trained,
+    "research_dag_skips_until_the_three_promotion_models_trained": research_dag_skips_until_the_three_promotion_models_trained,
+    "research_dag_waits_while_m6_is_missing": research_dag_waits_while_m6_is_missing,
+    "research_runs_once_m6_ends_last_and_a_later_run_joins": research_runs_once_m6_ends_last_and_a_later_run_joins,
+    "m6_completion_starts_the_research_once": m6_completion_starts_the_research_once,
+    "a_manual_m6_of_other_types_trains_nothing_and_research_waits": a_manual_m6_of_other_types_trains_nothing_and_research_waits,
+    "a_manual_m6_of_the_same_types_starts_the_research_once": a_manual_m6_of_the_same_types_starts_the_research_once,
+    "a_replaced_airflow_record_does_not_change_what_trained": a_replaced_airflow_record_does_not_change_what_trained,
+    "reordered_types_join_one_research_job": reordered_types_join_one_research_job,
+    "a_launch_claim_without_a_recorded_scope_refuses_research": a_launch_claim_without_a_recorded_scope_refuses_research,
+    "a_manual_m6_on_another_bases_features_is_refused": a_manual_m6_on_another_bases_features_is_refused,
+    "a_launch_that_did_not_train_the_bases_features_refuses_research": a_launch_that_did_not_train_the_bases_features_refuses_research,
+    "a_research_request_of_other_types_is_told_to_correct_the_request": a_research_request_of_other_types_is_told_to_correct_the_request,
+    "a_publication_that_records_another_base_trains_nothing": a_publication_that_records_another_base_trains_nothing,
+    "research_skips_a_base_whose_publication_records_another_base": research_skips_a_base_whose_publication_records_another_base,
+    "the_drift_groups_union_passes_the_research_scope": the_drift_groups_union_passes_the_research_scope,
     "research_dag_runs_the_chain_for_the_challenger": research_dag_runs_the_chain_for_the_challenger,
     "research_dag_fails_closed_when_the_release_task_is_refused": research_dag_fails_closed_when_the_release_task_is_refused,
     "the_release_step_takes_only_its_closed_parameters": the_release_step_takes_only_its_closed_parameters,

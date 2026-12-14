@@ -22,6 +22,7 @@ import shutil
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Protocol
 
@@ -41,6 +42,18 @@ MD5_LINE = re.compile(r"^- md5: ([0-9a-f]{32})$", re.MULTILINE)
 
 class BaselineError(RuntimeError):
     """A baseline step failed; the message names the step and the cause."""
+
+
+def tracking_client_errors() -> tuple[type[Exception], ...]:
+    """The error type the MLflow client raises for a failed call, a failed artifact download included (``MlflowException``); none without the library.
+
+    Its message can hold the tracking server's or the artifact store's own text, so a reader that catches it names only its type.
+    """
+    try:
+        error: type[Exception] = import_module("mlflow.exceptions").MlflowException
+    except ImportError:
+        return ()
+    return (error,)
 
 
 class RunData(Protocol):
@@ -181,11 +194,12 @@ def load(run: Run, *, project: Path = ROOT, deadlines: Deadlines | None = None) 
     if relative.is_absolute() or ".." in relative.parts:
         raise BaselineError(f"the recorded matrix path {relative} is not a path inside the DVC project")
     scratch = Path(tempfile.mkdtemp(prefix="dvc_baseline_"))
+    unreadable: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, *tracking_client_errors())
     try:
         try:
             downloaded = Path(run.store.download_artifacts(run.run_id, f"{ARTIFACT_FOLDER}/{relative.name}.dvc", str(scratch)))
-        except (OSError, ValueError, KeyError) as error:
-            raise BaselineError(f"run {run.run_id} has no metafile artifact {ARTIFACT_FOLDER}/{relative.name}.dvc: {error}") from error
+        except unreadable as error:
+            raise BaselineError(f"run {run.run_id} has no metafile artifact {ARTIFACT_FOLDER}/{relative.name}.dvc: {type(error).__name__}") from None
         if file_digest(downloaded, "sha256") != tags[HASH_TAG]:
             raise BaselineError(f"the metafile of run {run.run_id} does not match the recorded hash tag {HASH_TAG}; nothing was fetched")
         expected = metafile_md5(downloaded)

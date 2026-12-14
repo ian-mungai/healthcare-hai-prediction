@@ -1,4 +1,4 @@
-"""Hospital fixed effects with explicit unbalanced-panel and unseen-hospital handling."""
+"""Hospital fixed effects with explicit unbalanced-panel handling. A hospital the panel never saw has no effect, so the model predicts none."""
 
 from __future__ import annotations
 
@@ -104,8 +104,7 @@ class PanelRegressor(Regressor):
             raise ModelError("panel result changed its coefficient or hospital identity")
         self.coefficients_ = np.asarray([result.fixed[name] for name in names], dtype=np.float64)
         self.effects_ = dict(result.effects)
-        self.mean_effect_ = float(np.mean(list(self.effects_.values())))
-        if not np.isfinite(self.coefficients_).all() or not math.isfinite(self.mean_effect_):
+        if not np.isfinite(self.coefficients_).all() or not all(math.isfinite(effect) for effect in self.effects_.values()):
             raise NotEstimable("panel estimates are not finite")
         comparison = mundlak(y, design.matrix[:, self.kept_indices_], names[1:], entities, years)
         self.details_ = {
@@ -118,7 +117,6 @@ class PanelRegressor(Regressor):
             "mundlak": comparison,
             "covariance": "unadjusted",
             "debiased": True,
-            "unseen_effect": "mean_estimated_hospital_effect",
             "effect_definition": "mean_outcome_minus_intercept_and_slopes",
         }
         if result.log_likelihood is not None:
@@ -127,6 +125,9 @@ class PanelRegressor(Regressor):
         return self
 
     def predict(self, design: Prepared) -> Any:
-        """Score every row, including hospitals absent from the fitted panel."""
-        effects = np.asarray([self.effects_.get(row["ccn"], self.mean_effect_) for row in design.rows], dtype=np.float64)
+        """Score rows of hospitals in the fitted panel. A fixed-effects model has no effect for any other hospital, so a row of one is refused."""
+        unseen = sorted({row["ccn"] for row in design.rows} - set(self.effects_))
+        if unseen:
+            raise ModelError(f"the panel has no hospital effect for {len(unseen)} hospitals absent from the fit")
+        effects = np.asarray([self.effects_[row["ccn"]] for row in design.rows], dtype=np.float64)
         return with_intercept(design.matrix[:, self.kept_indices_]) @ self.coefficients_ + effects

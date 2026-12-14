@@ -1,7 +1,8 @@
 """Build the m6 (Fixed effects) model set's feature table from the published base run through the direct ECS launch library and start its drift check.
 
-Once the set is published and its acceptance checks passed, the drift check of the set runs (``drift_monitoring_dag``) and starts the model's training only
-when its gate says so. The trigger does not wait, and its run derives from this run, so a retried run starts nothing new."""
+Once the set is published and its acceptance checks passed, the drift check of the set runs (``drift_monitoring_dag``). This model is in the drift training
+group (OLS baseline, Elastic Net, Gradient boosting and Fixed effects), so its training starts once the drift checks of all four passed on the base, and only
+when the gate of one of the four trains a type. The trigger does not wait, and its run derives from this run, so a retried run starts nothing new."""
 
 from __future__ import annotations
 

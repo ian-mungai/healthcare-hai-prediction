@@ -122,6 +122,32 @@ def refuses(name: str, code: int, build: Callable[[Path], Baseline]) -> Callable
     return case
 
 
+class MlflowException(Exception):
+    """The error type of the MLflow 3.18.0 client, which re-raises a failed artifact download as one; its message holds the server's own text."""
+
+
+def baseline_names_an_unsent_artifact_without_its_detail(folder: Path) -> Problems:
+    """The tracking server cannot send the feature list: the refusal names the path and the error type, never the server's own text."""
+    drift_check = importlib.import_module("monitoring.drift_check")
+    detail = "synthetic backend detail 7f3a"
+    baseline = Baseline(folder)
+    sent = baseline.store.store.download_artifacts
+
+    def download(run_id: str, path: str, dst_path: str | None = None) -> str:
+        if path.startswith("bundle/"):
+            raise MlflowException(detail)
+        return str(sent(run_id, path, dst_path))
+
+    with mock.patch.object(baseline.store, "download_artifacts", download, create=True):
+        try:
+            baseline.fetch()
+        except drift_check.CheckError as error:
+            text = str(error)
+            problems = [] if "artifact_missing" in text and "MlflowException" in text else [f"the refusal does not name its cause: {text[:300]}"]
+            return problems + ([f"the refusal repeats the tracking server's text: {text[:300]}"] if detail in text else [])
+    return ["an artifact the server could not send was read"]
+
+
 def baseline_round_trip(folder: Path) -> Problems:
     baseline = Baseline(folder)
     result = baseline.fetch()
@@ -399,6 +425,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("baseline_refuses_a_missing_production_alias", refuses("no_production_model", 4, lambda top: Baseline(top, alias=False))),
         ("baseline_refuses_a_model_without_features", refuses("no_features", 4, lambda top: Baseline(top, columns=[]))),
         ("baseline_refuses_missing_artifacts", refuses("artifact_missing", 2, lambda top: Baseline(top, artifacts=False))),
+        ("baseline_names_an_unsent_artifact_without_its_detail", baseline_names_an_unsent_artifact_without_its_detail),
         (
             "baseline_refuses_a_manifest_of_another_type",
             refuses("manifest_invalid", 2, lambda top: Baseline(top, manifest=manifest_document(hai_type="HAI_2"))),

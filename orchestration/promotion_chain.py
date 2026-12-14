@@ -1,8 +1,11 @@
 """The research DAG's readiness check and the promotion chain it runs for each infection type that has a challenger.
 
-Readiness (``missing_models``): research compares m1, m2 and m4 on one base run, so the DAG waits, skipped and not failed, until each of them has a training
-run on that base whose launch ended with every acceptance check passed. The training run of a model on a base run is the chain of its features, drift and
-training run IDs (``training_contract.trained_run_id``), which the launch store holds a record of.
+Readiness (``trained_claims``): research compares m1, m2 and m4 on one base run and scores them on the hospitals m6 saw, so the DAG waits, skipped and not
+failed, until each of m1, m2, m4 and m6 has a training run on that base whose launch ended with every acceptance check passed. The chain runs only after
+research, so promotion waits for m6 too. When m6's training fails, research and promotion do not start for that base. The training run of a model on a
+base run is the chain of its features, drift and training run IDs (``training_contract.trained_run_id``), which the launch store holds a record of. The
+claim of that launch (``launch_claim``) records the scope it trained, the base run and the features run included, which readiness compares with the research
+request. The drift decision reads the same claims.
 
 The chain (``run_types``) reads the research record of each type from the data bucket. A type with no challenger has no chain. A type with a challenger runs
 its steps, each launched once under a run of its own (``training_contract.chain_run_id``), so a retry joins what ran:
@@ -55,7 +58,21 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from orchestration.training_contract import PROMOTION_MODELS, STORED_RUN, chain_run_id, release_parameters_for, stored_record_key, trained_run_id
+from orchestration.training_contract import (
+    BASE_RUN,
+    PROMOTION_MODELS,
+    RESEARCH_MODELS,
+    RUN_ID,
+    STORED_RUN,
+    chain_run_id,
+    model_features_run_id,
+    model_label,
+    model_text,
+    release_parameters_for,
+    setting_differences,
+    stored_record_key,
+    trained_run_id,
+)
 
 Launch = Callable[[str, str, dict[str, Any]], None]
 Read = Callable[[str], bytes | None]
@@ -89,18 +106,101 @@ class Challenger:
     first_champion: bool = False
 
 
+def launch_claim(store: RunStore, run_id: str, family: str) -> dict[str, Any] | None:
+    """The claim of the run's launch in its model's host ``family``, whatever the launch's outcome, or None when nothing was launched. The claim is written
+    once, by the first launch of the run, and records the scope that launch is bound to (``request_scope``). Research readiness and the drift decision read
+    what trained only through this."""
+    return store.run_record(run_id, family, "claim")
+
+
+RESERVATION = "reservation"
+
+
+def reservation(store: RunStore, run_id: str, family: str) -> dict[str, Any] | None:
+    """The reservation that a drift decision of the training group wrote under the training run ``run_id`` in its model's host ``family``, or None. It is
+    written once, before the decision's trigger, and holds the settings the run must train with (``reservation_scope``) and the drift run that decided."""
+    return store.run_record(run_id, family, RESERVATION)
+
+
+def reservation_record(run_id: str, family: str, scope: Mapping[str, Any], drift_run: str, at: str) -> dict[str, Any]:
+    """The reservation of a training run of the group, as the launch store writes it once."""
+    return {"schema_version": 1, "event": RESERVATION, "run_id": run_id, "job": family, "at": at, "scope": dict(scope), "drift_run": drift_run}
+
+
+def reservation_problem(found: Mapping[str, Any] | None, run_id: str, scope: Mapping[str, Any], group_run: bool) -> str | None:
+    """Why the training run ``run_id`` may not train with the settings ``scope`` (``reservation_scope``) given its reservation ``found``: the reservation binds
+    other settings, or the run is a run of the drift training group (``group_run``) and has none. None when the reservation binds exactly ``scope``, or when
+    a run outside the group has none. The message names the run IDs, the model and the names of the settings that differ, never their values."""
+    model = model_label(str(scope["model"]))
+    if found is None:
+        if not group_run:
+            return None
+        return (
+            f"the training run {run_id} of {model} is a run of the drift training group, which only the drift decision of its base reserves and starts, and "
+            "the launch store holds no reservation of it"
+        )
+    differs = setting_differences(found.get("scope"), scope)
+    if not differs:
+        return None
+    drift = found.get("drift_run")
+    shown = drift if isinstance(drift, str) and re.fullmatch(RUN_ID, drift) else "unsupported"
+    return f"the training run {run_id} of {model} is reserved by drift run {shown} for other settings ({', '.join(differs)})"
+
+
+def trained_claim(store: RunStore, run_id: str, family: str) -> dict[str, Any] | None:
+    """The claim of the run's training launch in its model's host ``family`` (``launch_claim``) when the attempt it names ended with every acceptance check
+    passed, else None (no launch, or one that failed, timed out, was cancelled or has not ended)."""
+    claim = launch_claim(store, run_id, family)
+    if claim is None:
+        return None
+    end = {record["event"]: record for record in store.records(run_id, family, [claim["attempt"]])}.get("end")
+    return claim if end is not None and end.get("outcome") == "succeeded" else None
+
+
+def features_family(model: str) -> str:
+    """The host family of the features job of ``model``'s set."""
+    return f"features_{model}"
+
+
+def publication_base(store: RunStore, features_run: str, model: str) -> str | None:
+    """The base run that the model set's features run ``features_run`` of ``model`` read: the input run that its passed launch is bound to (the claim's
+    ``input_run``, which the job's base pin and publish record carry to the publication the training extractor reads). None when that launch has not passed
+    or is bound to no base run. It is never parsed from the run ID."""
+    claim = trained_claim(store, features_run, features_family(model))
+    bound = claim.get("bound") if claim is not None else None
+    base = bound.get("input_run") if isinstance(bound, dict) else None
+    return base if isinstance(base, str) and re.fullmatch(BASE_RUN, base) else None
+
+
+def publication_base_problem(store: RunStore, model: str, features_run: str, base_run: str) -> str | None:
+    """Why the features run ``features_run`` of ``model``'s set is not a publication of the base run ``base_run`` that a request names, read from what its
+    launch recorded (``publication_base``), or None when it records exactly that base run."""
+    recorded = publication_base(store, features_run, model)
+    if recorded == base_run:
+        return None
+    if recorded is None:
+        return (
+            f"the features run {features_run} of {model_text(model)} records no base run: the launch store holds no passed launch of it bound to a base run, "
+            f"so it is not a publication of base run {base_run}"
+        )
+    return f"the features run {features_run} of {model_text(model)} was built from base run {recorded}, not from base run {base_run} that the request names"
+
+
+def base_publication_problems(store: RunStore, base_run: str, models: Sequence[str] = RESEARCH_MODELS) -> list[str]:
+    """Why the features runs of ``models``' sets on ``base_run`` are not all publications of that base run, one reason per model, in model order."""
+    found = (publication_base_problem(store, model, model_features_run_id(base_run, model), base_run) for model in models)
+    return [problem for problem in found if problem is not None]
+
+
 def trained(store: RunStore, run_id: str, family: str) -> bool:
     """True when the training job of the run, launched in its model's host ``family``, ended with every acceptance check passed."""
-    claim = store.run_record(run_id, family, "claim")
-    if claim is None:
-        return False
-    end = {record["event"]: record for record in store.records(run_id, family, [claim["attempt"]])}.get("end")
-    return end is not None and end.get("outcome") == "succeeded"
+    return trained_claim(store, run_id, family) is not None
 
 
-def missing_models(store: RunStore, base_run: str, family_of_model: Callable[[str], str]) -> list[str]:
-    """The promotion-eligible models without a passed training run on the base run, in model order."""
-    return [model for model in PROMOTION_MODELS if not trained(store, trained_run_id(base_run, model), family_of_model(model))]
+def trained_claims(store: RunStore, base_run: str, family_of_model: Callable[[str], str]) -> dict[str, dict[str, Any] | None]:
+    """The claim of the passed training launch of each model research waits for (m1, m2, m4 and m6) on the base run, in model order, or None for a model
+    without one. The launch store is the one authority for what trained: research readiness reads these claims and nothing from Airflow."""
+    return {model: trained_claim(store, trained_run_id(base_run, model), family_of_model(model)) for model in RESEARCH_MODELS}
 
 
 def parse(read: Read, key: str) -> dict[str, Any]:

@@ -16,6 +16,13 @@ The record also names what the promotion chain cannot read from MLflow: ``featur
 run's ``features_run_id`` tag, which is not derived from the base run) and ``promotion.production_version`` (the version the ``production`` alias names,
 or None when the registered model has no Production version, which makes the challenger the first champion).
 
+The record also holds ``seen_only_comparison`` (``research_tests.seen_only_comparison``). It reads the finished runs of m1 to m6 on the base run, for this
+comparison only (the promotion choice reads m1, m2 and m4), and scores each on the holdout rows where the m6 fixed-effects run predicted (the hospitals it
+saw in training), beside its all-row scores. Every model is scored on exactly those rows: one without a prediction for any of them is ``not_comparable``.
+An m6 run without the ``holdout_scope`` tag of seen hospitals (a run from before the tag) is ``m6_scope_missing``, and nothing is scored; an m6 table that
+cannot be read is ``m6_unreadable``, named by its error type only. A model with no finished run, an unreadable table or other rows is named in it and never
+stops the research.
+
 A research run that is a later attempt of the base (``research_attempt``, 2 or more, which the first attempt leaves out) names its attempt in the record.
 
 Each run's holdout table (``holdout_predictions.parquet``) must hold the same hospital-windows with the same observed outcomes, or the action refuses with
@@ -29,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 from collections.abc import Callable, Mapping
@@ -36,14 +44,17 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import training_contract
-from scripts.training import job_actions, job_inputs, promotion, registry, research_tests, run_tracking, training_metrics
+from scripts.training import dvc_baseline, job_actions, job_inputs, promotion, registry, research_tests, run_tracking, training_metrics
 from scripts.training.job_failure import EXIT_DEADLINE, JobFailure
 from scripts.training.models.common import MODEL_SLOT, Deadline, DeadlineExceeded, ModelError, seed_for
 
 NEEDED = training_contract.PROMOTION_MODELS
+COMPARED = training_contract.MODELS
 STEP = "research"
 SIDE = "bundle/rq4_side.json"
 HOLDOUT = "bundle/holdout_predictions.parquet"
+SCOPE_TAG = "holdout_scope"
+SEEN_SCOPE = "seen_hospitals_only"
 REGULARIZED = ("rq4_regularized_reduced", "rq4_regularized_full")
 
 
@@ -67,12 +78,14 @@ def frozen_runs(store: Any, experiment_id: str, run: str) -> dict[str, str] | No
     for item in found:
         if run_tracking.COMPLETE_TAG in item.data.tags and "selected_runs" in item.data.params:
             selected: dict[str, str] = json.loads(item.data.params["selected_runs"])
-            return selected
+            return {**json.loads(item.data.params.get("comparison_runs", "{}")), **selected}
     return None
 
 
-def parents_of(store: Any, experiment_id: str, hai_type: str, parameters: Mapping[str, Any], frozen: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return the finished parent run of each needed model on the base run; of two runs of one model the one that started later counts.
+def chosen_parents(
+    store: Any, experiment_id: str, parameters: Mapping[str, Any], models: tuple[str, ...], frozen: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Return the finished parent run of each of ``models`` that has one on the base run; of two runs of one model the one that started later counts.
 
     Later is by the start time the tracking server recorded: a run ID has no time.
 
@@ -83,12 +96,18 @@ def parents_of(store: Any, experiment_id: str, hai_type: str, parameters: Mappin
     for item in found:
         tags = item.data.tags
         model = tags.get("model")
-        if model not in NEEDED or run_tracking.COMPLETE_TAG not in tags or tags.get("population") != parameters["population"]:
+        if model not in models or run_tracking.COMPLETE_TAG not in tags or tags.get("population") != parameters["population"]:
             continue
         if frozen is not None and tags.get("run_id") != frozen.get(model):
             continue
         if model not in chosen or (item.info.start_time, tags["run_id"]) > (chosen[model].info.start_time, chosen[model].data.tags["run_id"]):
             chosen[model] = item
+    return chosen
+
+
+def parents_of(store: Any, experiment_id: str, hai_type: str, parameters: Mapping[str, Any], frozen: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Return the finished parent run of each needed model on the base run, or refuse by name when one is missing."""
+    chosen = chosen_parents(store, experiment_id, parameters, NEEDED, frozen)
     missing = [model for model in NEEDED if model not in chosen]
     if missing:
         raise JobFailure(
@@ -120,28 +139,71 @@ def record_of(text: str) -> Any:
         return text
 
 
-def holdout_of(store: Any, parent: Any, model: str) -> tuple[tuple[tuple[str, float], ...], dict[str, float]]:
-    """Return the identity of a run's holdout, its sorted (key, outcome) pairs, and the offline predictions of the model's candidate for those rows."""
+def read_holdout(store: Any, parent: Any, build: Callable[[list[Any]], Any]) -> Any:
+    """Read the holdout table of a run and return what ``build`` makes of its rows; a table that cannot be read or built from is the named failure."""
+    unreadable: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, TypeError, job_inputs.InputError, *dvc_baseline.tracking_client_errors())
     with tempfile.TemporaryDirectory(prefix="research_") as scratch:
         try:
             path = Path(store.download_artifacts(parent.info.run_id, HOLDOUT, scratch))
-            rows = job_inputs.read_rows(path)
-            pairs = tuple(sorted((str(row["spine_key"]), float(row["observed_sir"])) for row in rows))
-            column = f"predicted_{MODEL_SLOT[model]}"
-            predictions = {str(row["spine_key"]): float(row[column]) for row in rows if row.get(column) is not None}
-        except (OSError, ValueError, KeyError, TypeError, job_inputs.InputError) as error:
+            return build(job_inputs.read_rows(path))
+        except unreadable as error:
             raise JobFailure(
                 "research_holdouts_differ", f"the run {parent.data.tags['run_id']} has no readable holdout table: {type(error).__name__}"
             ) from None
+
+
+def holdout_of(store: Any, parent: Any, model: str) -> tuple[tuple[tuple[str, float], ...], dict[str, float]]:
+    """Return the identity of a run's holdout, its sorted (key, outcome) pairs, and the offline predictions of the model's candidate for those rows."""
+    column = f"predicted_{MODEL_SLOT[model]}"
+
+    def build(rows: list[Any]) -> tuple[tuple[tuple[str, float], ...], dict[str, float]]:
+        pairs = tuple(sorted((str(row["spine_key"]), float(row["observed_sir"])) for row in rows))
+        return pairs, {str(row["spine_key"]): float(row[column]) for row in rows if row.get(column) is not None}
+
+    pairs, predictions = read_holdout(store, parent, build)
     return pairs, predictions
+
+
+def seen_only_of(store: Any, experiment_id: str, parameters: Mapping[str, Any], frozen: Mapping[str, str] | None) -> dict[str, Any]:
+    """Score the finished runs of m1 to m6 on the holdout rows that the m6 run predicted, with the runs it read; this never stops the research.
+
+    Only an m6 run tagged with the seen scope says by its table which rows are seen; an m6 run without that tag is ``m6_scope_missing`` and nothing is scored.
+    """
+    parents = chosen_parents(store, experiment_id, parameters, COMPARED, frozen)
+    runs = {model: parent.data.tags["run_id"] for model, parent in sorted(parents.items())}
+    panel = parents.get(research_tests.SEEN_ONLY_MODEL)
+    if panel is not None and panel.data.tags.get(SCOPE_TAG) != SEEN_SCOPE:
+        reason = f"the m6 run does not tag its holdout {SCOPE_TAG}={SEEN_SCOPE}, so its table cannot say which rows are of hospitals it saw"
+        return {"status": "not_run", "reason": reason, "reason_code": "m6_scope_missing", "comparison_runs": runs}
+    holdouts: dict[str, dict[str, tuple[float, float | None]]] = {}
+    absent = {model: ("no finished run of this model on the base run", "run_missing") for model in COMPARED if model not in parents}
+    for model, parent in parents.items():
+        column = f"predicted_{MODEL_SLOT[model]}"
+
+        def build(rows: list[Any], column: str = column) -> dict[str, tuple[float, float | None]]:
+            return {
+                str(row["spine_key"]): (float(row["observed_sir"]), None if row.get(column) is None or math.isnan(float(row[column])) else float(row[column]))
+                for row in rows
+            }
+
+        try:
+            holdouts[model] = read_holdout(store, parent, build)
+        except JobFailure as failure:
+            absent[model] = (failure.detail, "table_unreadable")
+    try:
+        record = research_tests.seen_only_comparison(holdouts, absent)
+    except ModelError as error:
+        record = {"status": "not_run", "reason": str(error), "reason_code": "scores_invalid"}
+    return {**record, "comparison_runs": runs}
 
 
 def side_file(store: Any, parent: Any) -> Mapping[str, Any]:
     """Download the RQ4 side file of a run and return its sides by name."""
+    unreadable: tuple[type[Exception], ...] = (OSError, ValueError, *dvc_baseline.tracking_client_errors())
     with tempfile.TemporaryDirectory(prefix="research_") as scratch:
         try:
             document: Mapping[str, Any] = json.loads(Path(store.download_artifacts(parent.info.run_id, SIDE, scratch)).read_bytes())
-        except (OSError, ValueError) as error:
+        except unreadable as error:
             raise JobFailure("research_side_missing", f"the run {parent.data.tags['run_id']} has no readable RQ4 side file: {type(error).__name__}") from None
     return document
 
@@ -193,7 +255,8 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
     if found is None:
         raise JobFailure("research_models_missing", f"the experiment of {hai_type} does not exist, so no model has run")
     experiment_id = str(found.experiment_id)
-    parents = parents_of(store, experiment_id, hai_type, parameters, frozen_runs(store, experiment_id, run))
+    frozen = frozen_runs(store, experiment_id, run)
+    parents = parents_of(store, experiment_id, hai_type, parameters, frozen)
     config = job_inputs.config_of(job_inputs.ROOT)
     rq1 = {
         "joint_process": child_result(store, experiment_id, parents["m1"], "rq1_joint", "rq1_joint.joint_process."),
@@ -218,6 +281,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
     if len({parents[model].data.metrics.get("comparison_holdout_rows") for model in NEEDED}) != 1:
         raise JobFailure("research_holdouts_differ", f"the {hai_type} runs of {', '.join(NEEDED)} scored holdouts of other sizes")
     holdouts = {model: holdout_of(store, parents[model], model) for model in NEEDED}
+    seen_only = seen_only_of(store, experiment_id, parameters, frozen)
     if len({pairs for pairs, _ in holdouts.values()}) != 1:
         raise JobFailure("research_holdouts_differ", f"the {hai_type} runs of {', '.join(NEEDED)} scored other hospital-windows or other observed outcomes")
     eligible = sorted((item for item in candidates if item["eligible"]), key=lambda item: (item["rmse"], NEEDED.index(item["model"])))
@@ -232,6 +296,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "rq1": rq1,
         "rq4": rq4,
         "rq4_regularized": rq4_regularized,
+        "seen_only_comparison": seen_only,
         "promotion": {
             "registered_model": name,
             "production_version": None if production is None else str(production.version),
@@ -250,12 +315,17 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         | run_tracking.numbers("rq4", rq4)
         | run_tracking.numbers("rq4_regularized", rq4_regularized)
         | run_tracking.numbers("promotion", {item["model"]: item["rmse"] for item in candidates})
+        | run_tracking.numbers("seen_only", {key: value for key, value in seen_only.items() if key != "comparison_runs"})
     )
     tags = {"run_id": run, "step_key": STEP, "hai_type": hai_type, "base_run": parameters["base_run"], "population": parameters["population"]}
     with tempfile.TemporaryDirectory(prefix="research_") as scratch:
         path = Path(scratch) / names_for(hai_type)
         path.write_bytes(body)
-        params = {"challenger": json.dumps(document["promotion"]["challenger"], sort_keys=True), "selected_runs": json.dumps(document["runs"], sort_keys=True)}
+        params = {
+            "challenger": json.dumps(document["promotion"]["challenger"], sort_keys=True),
+            "selected_runs": json.dumps(document["runs"], sort_keys=True),
+            "comparison_runs": json.dumps(seen_only["comparison_runs"], sort_keys=True),
+        }
         spec = run_tracking.RunSpec(STEP, tags, params, numbers, [(path, "research")])
         # The record is logged, and an existing record of this run checked against it, before the alias moves.
         run_tracking.log_child(store, contract["experiments"][hai_type], None, spec, run, digest)

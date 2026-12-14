@@ -219,19 +219,82 @@ def test_the_drift_and_training_runs_chain_from_the_model_features_run() -> None
     check(training["model"] == "m1" and training["run_id"] == contract.trained_run_id(str(base), "m1"), f"the training run: {training}")
 
 
-def test_the_research_scenario_trains_the_three_models_on_one_base_and_researches_it() -> None:
+def test_the_research_scenario_trains_the_four_models_on_one_base_and_researches_it() -> None:
     contract = importlib.import_module("orchestration.training_contract")
     steps = [step for scenario, step in _steps() if scenario == "research_dag_promotes_a_challenger_with_a_recorded_release"]
     trained = [step for step in steps if step.dag_id == "training_dag"]
     research = [step for step in steps if step.dag_id == "research_dag"]
-    check([step.params["model"] for step in trained] == list(contract.PROMOTION_MODELS), "the scenario does not train m1, m2 and m4 in order")
+    check([step.params["model"] for step in trained] == list(contract.RESEARCH_MODELS), "the scenario does not train m1, m2, m4 and m6 in order")
     base = str(research[0].params["base_run"])
     check(
-        [step.params["run_id"] for step in trained] == [contract.trained_run_id(base, model) for model in contract.PROMOTION_MODELS],
+        [step.params["run_id"] for step in trained] == [contract.trained_run_id(base, model) for model in contract.RESEARCH_MODELS],
         "a training run is not the run of its model on the base run",
     )
     check(research[0].params["run_id"] == contract.research_run_id(base) and len(research) == 2, f"the research steps: {[step.params for step in research]}")
     check(research[1].starts == 0, "the second research run for the base starts a task again")
+
+
+def test_every_group_training_step_follows_the_reserved_flow_and_readies_its_research() -> None:
+    """Each training step of a drift training group model that a scenario expects to launch passes the real launch preflight on the host: its features run
+    is published (by a features step earlier in the scenario, or by the step's own preparation) and its run is reserved as the group's drift decision
+    reserves it. A research step that expects its readiness to pass finds every claim of the base bound to the scope of its request."""
+    from functools import partial
+
+    contract = importlib.import_module("orchestration.training_contract")
+    chain = importlib.import_module("orchestration.promotion_chain")
+    refused_error = importlib.import_module("orchestration.ecs_launch").LaunchRefused
+    request_type = importlib.import_module("orchestration.interface").SubmissionRequest
+    cases = real_image_dags.rig_modules().cases
+    checked = 0
+    with cases.world(cases.Rig(), "research_dag", {}) as current:
+        runtime = current.runtime
+    for name, scenario in real_image_dags.cases_catalog().items():
+        rig = real_image_dags.make_rig()
+        for step in scenario.steps:
+            params = dict(step.params)
+            if step.dag_id.startswith("features_m") and step.starts == 1:
+                cases.published(rig, step.dag_id.split("_")[1], str(params["base_snapshot_run"]))
+            if step.dag_id == "training_dag" and step.starts == 1 and params["model"] in contract.RESEARCH_MODELS:
+                if step.prepare is not None:
+                    step.prepare(rig)
+                rig.stage_runs(params["run_id"])
+                training = contract.parameters_for("training_dag", cases.training_settings(params), contract.LAUNCH_LANES)
+                request = request_type("guard", params["run_id"], "real", 1, "training_dag", "guard", "manual__test", None, training=training)
+                try:
+                    spec = rig.preflight.prepare(request)
+                except refused_error as error:
+                    pytest.fail(f"{name}: the training step of {params['model']} is refused: {error}")
+                cases.launch_spec(rig, spec, "guard")
+                checked += 1
+            if step.dag_id == "research_dag" and (step.states or {}).get("ready", "success") == "success" and step.starts:
+                wanted = {key: params[key] for key in ("base_run", "population", "hai_types", "mlflow")}
+                claims = chain.trained_claims(rig.preflight.store, wanted["base_run"], partial(contract.training_family, rig.preflight.host["jobs"]))
+                problem = runtime.research_scope_problem(wanted, claims) if all(claims.values()) else f"no passed launch of {claims}"
+                check(problem is None, f"{name}: research readiness refuses: {problem}")
+                check(not chain.base_publication_problems(rig.preflight.store, wanted["base_run"]), f"{name}: the base is not published for research")
+    check(checked == 17, f"{checked} group training steps were checked, not 17")
+
+
+def test_training_steps_explicitly_clear_the_previous_research_base() -> None:
+    """A shared Airflow DAG runs training with and without a research trigger, in either order."""
+    steps = [(name, step) for name, step in _steps() if step.dag_id == "training_dag"]
+    for ordered in (steps, list(reversed(steps))):
+        params: dict[str, Any] = {"base_run": "features_b45e0001"}
+        for name, step in ordered:
+            params.update(step.params)
+            if "trigger_research" in step.skipped:
+                check(params["base_run"] == "", f"{name} inherits a previous training run's research base")
+            else:
+                check(bool(step.params.get("base_run")), f"{name} needs a research base")
+
+
+def test_the_research_scenario_without_m6_trains_the_promotion_models_and_waits() -> None:
+    contract = importlib.import_module("orchestration.training_contract")
+    steps = [step for scenario, step in _steps() if scenario == "research_dag_waits_while_m6_is_missing"]
+    trained = [step for step in steps if step.dag_id == "training_dag"]
+    (research,) = [step for step in steps if step.dag_id == "research_dag"]
+    check([step.params["model"] for step in trained] == list(contract.PROMOTION_MODELS), "the scenario does not train exactly m1, m2 and m4")
+    check(research.starts == 0 and research.states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"}, f"{research}")
 
 
 def _chain_steps(objects: dict[str, bytes], research: str) -> tuple[list[str], list[dict[str, Any]], list[str]]:
@@ -284,6 +347,18 @@ def test_the_inventory_binds_the_promotion_preflight_and_training_code_the_image
         "the airflow-check service does not mount the orchestration folder the image reads",
     )
     check(all(name.startswith("orchestration/") for name in BOUND_MODULES), "a bound module is outside the mounted folder")
+
+
+def test_the_drift_scenario_passes_the_drift_check_of_every_other_group_model() -> None:
+    contract = importlib.import_module("orchestration.training_contract")
+    drift = next(step for scenario, step in _steps() if step.dag_id == "drift_monitoring_dag" and step.starts == 1)
+    if drift.api is None:
+        pytest.fail("the drift step serves no Airflow API to its decision")
+    api = drift.api(None)
+    base = contract.base_run_of(str(drift.params["features_run"]))
+    wanted = {contract.model_drift_run_id(contract.model_features_run_id(base, model)) for model in ("m2", "m4", "m6")}
+    passed = {run for (dag, run, task), states in api.task_states.items() if dag == "drift_monitoring_dag" and task == "drift_run" and states == ["success"]}
+    check(passed == wanted, f"the drift step's API holds the passed drift checks {sorted(passed)}, not those of m2, m4 and m6")
 
 
 def test_the_drift_launch_is_checked_for_its_exact_model_and_run_inputs() -> None:
@@ -501,6 +576,20 @@ def test_an_input_that_changes_while_the_image_runs_is_refused(
     check(record["inputs_unchanged"] is False and named in json.dumps(record["input_changes"]), f"the changed input is named: {record['input_changes']}")
     check(named in json.dumps(record["error"]), "the refusal names the changed input")
     check(record["sources"] == start["sources"] and record["dag_files"] == start["dag_files"], "the record keeps the hashes the image started from")
+
+
+def test_changing_the_training_fixture_invalidates_the_host_and_image_evidence(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "scripts/orchestration/airflow_mode_cases.py"
+    fixture = checkout / name
+    if not fixture.exists():
+        shutil.copyfile(SOURCE_ROOT / name, fixture)
+    expected = runner.digest(fixture)
+    monkeypatch.setattr(offline_checks, "in_image", Image(_report(KNOWN_DAGS), during=lambda: _edit_module(name)(checkout)))
+    code = runner.main()
+    (record,) = _records(checkout)
+    check(code == 1 and record["ok"] is False, "a changed training fixture must invalidate the verdict")
+    check(record["sources"].get(name) == expected and name in str(record["input_changes"]), "the host must identify the changed fixture")
+    check(bool(record["binding_problems"]), "the image must reject the change independently")
 
 
 def test_a_certified_record_keeps_the_attempt_it_is_bound_to(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -787,3 +876,17 @@ def test_every_step_runs_its_dag_under_a_run_id_of_the_run_name_the_dag_takes() 
             run = str(step.params["run_id"])
             check(contract.run_id_parts(run).name == names[step.dag_id], f"{scenario}: {step.dag_id} runs under {run}, not a {names[step.dag_id]} run")
     check(seen == set(names), f"no step runs {sorted(set(names) - seen)}")
+
+
+def test_both_training_dag_import_roots_read_the_same_host_table_and_bind_it_to_the_run() -> None:
+    compose: Any = load_yaml((SOURCE_ROOT / "services/orchestration/docker-compose.orchestration.yaml").read_text())
+    volumes = compose["services"]["airflow-check"]["volumes"]
+    table = "config/orchestration/host_jobs.json"
+    for name, service in compose["services"].items():
+        mounts = service.get("volumes", [])
+        if "${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro" in mounts:
+            check("${HAI_ORCH_REPO}/" + table + ":/opt/hai/" + table + ":ro" in mounts, f"{name} loads the DAG runtime without the host table")
+    check("${HAI_ORCH_REPO}/config/orchestration:/opt/hai/repo/config/orchestration:ro" in volumes, "the DAG runner has no read-only host table")
+    expected = runner.digest(SOURCE_ROOT / table)
+    for sources in (real_image_dags.SOURCES, real_image_dags.IMAGE_SOURCES):
+        check(real_image_dags.inventory(SOURCE_ROOT, sources)["sources"].get(table) == expected, "the run must bind the host job table")

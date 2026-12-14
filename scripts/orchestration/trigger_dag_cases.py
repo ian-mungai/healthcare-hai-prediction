@@ -57,6 +57,9 @@ class StandIn:
         self.run_confs: dict[str, dict[str, Any]] = {}
         self.event_log: list[dict[str, Any]] = []  # the audit log of Airflow (eventLogs), as the API answers its rows
         self.token_reads = 0
+        # The reservations that the launch store stand-in holds, by run ID, and the run IDs whose reservation the command read.
+        self.reservations: dict[str, dict[str, Any] | Exception] = {}
+        self.reservation_reads: list[str] = []
         self.down = down
         self.down_after = down_after
         self.sticky = sticky
@@ -141,8 +144,16 @@ def invoke(api: StandIn, arguments: list[str]) -> tuple[int, dict[str, Any] | No
         api.token_reads += 1
         return "SYNTHETIC-secret"
 
+    def read_reservation(run_id: str, model: str, deadline: float) -> dict[str, Any] | None:
+        api.reservation_reads.append(run_id)
+        found = api.reservations.get(run_id)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
     with (
         mock.patch.object(trigger_dag, "read_token_secret", read_secret),
+        mock.patch.object(trigger_dag, "reservation_of", read_reservation),
         mock.patch.object(trigger_dag, "AirflowApi", lambda port, secret, deadline=None: api),
         mock.patch.object(trigger_dag, "POLL_SECONDS", 0.05),
         contextlib.redirect_stdout(out),
@@ -455,6 +466,7 @@ def publisher_cases() -> dict[str, bool]:
 
 
 BASE = "features_0b5e0001"
+OTHER_BASE = "features_0b5e0002"
 RESEARCH_RUN = "research_5e5ea4c1"
 HAI_TYPE = "HAI_1"
 
@@ -480,6 +492,84 @@ def first(api: StandIn) -> dict[str, Any]:
     return api.confs[0] if api.confs else {}
 
 
+def reservation(model: str, drift: str | None = None, **changes: Any) -> dict[str, Any]:
+    """The reservation that the drift decision of ``BASE`` writes for the training run of ``model``: the scope of a request for all six types on the primary
+    population and the aws lane, with ``changes``, and the drift run that decided."""
+    from orchestration import training_contract as contract
+
+    features = contract.model_features_run_id(BASE, model)
+    scope = {"model": model, "population": "primary", "hai_types": list(contract.HAI_TYPES), "mlflow": "aws", "base_run": BASE, "features_run": features}
+    record = {"schema_version": 1, "event": "reservation", "job": f"train_{model}", "at": "2026-12-10T00:00:00+00:00"}
+    return {
+        **record,
+        "run_id": contract.trained_run_id(BASE, model),
+        "scope": {**scope, **changes},
+        "drift_run": drift or contract.model_drift_run_id(features),
+    }
+
+
+def reserved(api: StandIn, model: str, **changes: Any) -> StandIn:
+    """``api`` with the launch store stand-in holding the reservation of ``model``'s training run on ``BASE`` (``reservation``)."""
+    found = reservation(model, **changes)
+    api.reservations[found["run_id"]] = found
+    return api
+
+
+def reservation_cases() -> dict[str, bool]:
+    """A training start of a drift training group model is checked against the reservation that the launch store holds under its run ID, before the secret
+    is read and before any call to Airflow, as the launch preflight checks its launch."""
+    from botocore.exceptions import ClientError
+
+    from orchestration import training_contract as contract
+
+    train = ["--dag", "training_dag", "--mode", "real", "--model", "m6", "--base-run", BASE, "--wait-seconds", "5"]
+    run = contract.trained_run_id(BASE, "m6")
+    deciding = contract.model_drift_run_id(contract.model_features_run_id(BASE, "m4"))
+    union = ["HAI_1", "HAI_2"]
+
+    def refused(api: StandIn, arguments: list[str], words: tuple[str, ...], hidden: tuple[str, ...] = ()) -> bool:
+        code, printed, error, _ = invoke(api, arguments)
+        named = all(word in error for word in words) and not any(word in error for word in hidden)
+        return code == 1 and printed is None and named and not api.calls and api.token_reads == 0 and api.reservation_reads == [run]
+
+    other_types = reserved(Ends(), "m6", drift=deciding, hai_types=union)
+    other_population = reserved(Ends(), "m6", drift=deciding, hai_types=union, population="sensitivity")
+    unknown = reserved(Ends(), "m6", drift=deciding, hai_types=union, review_note="synthetic_marker_value")
+    same, reversed_order = reserved(Ends(), "m6", drift=deciding, hai_types=union), reserved(Ends(), "m6", drift=deciding, hai_types=union)
+    stored_reversed = [reserved(Ends(), "m6", drift=deciding, hai_types=union[::-1]) for _ in range(2)]
+    stored_codes = [
+        invoke(api, [*train[:8], "--hai-types", *types, "--wait-seconds", "5"])[0] for api, types in zip(stored_reversed, (union, union[::-1]), strict=True)
+    ]
+    same_code = invoke(same, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"])[0]
+    reversed_code = invoke(reversed_order, [*train[:8], "--hai-types", *union[::-1], "--wait-seconds", "5"])[0]
+    unreadable = Ends()
+    unreadable.reservations[run] = ClientError({"Error": {"Code": "AccessDenied", "Message": "synthetic"}}, "GetObject")
+    outside, latest = Ends(), Ends()
+    outside_code = invoke(outside, ["--dag", "training_dag", "--mode", "real", "--model", "m3", "--base-run", BASE, "--wait-seconds", "5"])[0]
+    latest_code = invoke(latest, ["--dag", "training_dag", "--mode", "real", "--model", "m1", "--wait-seconds", "5"])[0]
+    return {
+        "a manual start of a reserved run with other types is refused before any call, naming the run, the reserving drift run and the setting name": refused(
+            other_types, [*train[:8], "--hai-types", "HAI_1", "--wait-seconds", "5"], (run, deciding, "hai_types"), ("HAI_1", "HAI_2")
+        ),
+        "a manual start of a reserved run with another population is refused before any call, never naming a value": refused(
+            other_population, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"], (run, deciding, "population"), ("sensitivity", "primary")
+        ),
+        "a reservation with a setting this code does not know is refused without its value": refused(
+            unknown, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"], (run, "setting this code does not know"), ("synthetic_marker_value",)
+        ),
+        "a manual start with the reserved settings is sent, the types in any order": same_code == 0
+        and reversed_code == 0
+        and first(same).get("hai_types") == union
+        and first(reversed_order).get("run_id") == run,
+        "a reservation stored with its types in another order binds the same settings, the start naming them in either order": stored_codes == [0, 0]
+        and all(first(api).get("run_id") == run for api in stored_reversed),
+        "a manual start of a run of the group with no reservation is refused before any call": refused(Ends(), train, (run, "no reservation")),
+        "a launch store that cannot be read refuses the start before any call": refused(unreadable, train, ("launch store cannot be read", "ClientError")),
+        "a model outside the group reads no reservation": outside_code == 0 and not outside.reservation_reads,
+        "a latest run of a group model that holds no reservation is sent": latest_code == 0 and first(latest).get("features_run") == "latest",
+    }
+
+
 def base_run_cases() -> dict[str, bool]:
     """A base run names the derived runs of the chain of ``orchestration.training_contract``: the training run of a model, the features run it fits on and the
     research run. The conf must be the one the DAGs build for themselves, so a hand start joins the runs that the chain starts."""
@@ -488,15 +578,15 @@ def base_run_cases() -> dict[str, bool]:
     train = ["--dag", "training_dag", "--mode", "real", "--model", "m1", "--base-run", BASE, "--wait-seconds", "5"]
     features = contract.model_features_run_id(BASE, "m1")
     trained = contract.trained_run_id(BASE, "m1")
-    api = Ends()
+    api = reserved(Ends(), "m1")
     code, printed, _, _ = invoke(api, train)
-    sensitivity = Ends()
+    sensitivity = reserved(Ends(), "m1", population="sensitivity", hai_types=[HAI_TYPE])
     invoke(sensitivity, [*train, "--population", "sensitivity", "--hai-types", HAI_TYPE])
-    explicit = Ends()
+    explicit = reserved(Ends(), "m1")
     explicit_code = invoke(explicit, [*train, "--run-id", trained, "--features-run", features])[0]
     hand = Ends()
     invoke(hand, ["--dag", "training_dag", "--mode", "real", "--model", "m3", "--wait-seconds", "5"])
-    other = Ends()
+    other = reserved(Ends(), "m4")
     invoke(other, [*train[:5], "m4", *train[6:]])
     expected_training = {
         "run_id": trained,
@@ -541,6 +631,13 @@ def base_run_cases() -> dict[str, bool]:
         and first(hand).get("features_run") == "latest",
         "a base run with another run ID is refused before any call": refused_quietly([*train, "--run-id", RUN], "derived"),
         "a base run with another features run is refused before any call": refused_quietly([*train, "--features-run", BASE], "features"),
+        "a training run of the base on the features run of another base is refused before any call": refused_quietly(
+            [*train[:6], "--run-id", trained, "--features-run", contract.model_features_run_id(OTHER_BASE, "m1"), "--wait-seconds", "5"],
+            f"is not the training run of the features run {contract.model_features_run_id(OTHER_BASE, 'm1')}",
+        ),
+        "a new training run on a named features run is refused before any call": refused_quietly(
+            [*train[:6], "--features-run", features, "--wait-seconds", "5"], f"is not the training run of the features run {features}"
+        ),
         "a base run with no model is refused before any call": refused_quietly([*train[:4], *train[6:]], "model"),
         "a base run that is not a run ID is refused before any call": refused_quietly([*train[:7], "latest", *train[8:]], "run ID"),
         "a workflow that takes no base run refuses it before any call": all(
@@ -2097,6 +2194,7 @@ GROUPS: dict[str, Callable[[], dict[str, bool]]] = {
     "trigger": trigger_cases,
     "publisher request": publisher_cases,
     "base run": base_run_cases,
+    "reservation": reservation_cases,
     "drift attempt": drift_attempt_cases,
     "live check": live_check_cases,
     "pipeline": pipeline_cases,

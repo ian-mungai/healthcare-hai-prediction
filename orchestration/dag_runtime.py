@@ -42,7 +42,8 @@ from orchestration.training_contract import (
     MODELS,
     PIPELINE_DAG,
     PIPELINE_STAGE_DAGS,
-    PROMOTION_MODELS,
+    RESEARCH_MODELS,
+    SCOPE_KEYS,
     TRAINING_SLOTS,
     drift_attempt_of,
     features_trigger_task,
@@ -56,6 +57,10 @@ from orchestration.training_contract import (
     research_dag_run_id,
     route_run_conf,
     serving_parameters_for,
+    setting_differences,
+    sorted_types,
+    trained_run_id,
+    trained_scope,
     training_family,
 )
 
@@ -191,9 +196,10 @@ def conf_problem(expected: Mapping[str, Any], found: Any, defaults: Mapping[str,
     started with (``expected``), or None when they are the same. A parameter the form defaults takes its default when neither names it, so a run started by
     hand with the defaults left out is the same run. A parameter that is not in ``expected`` and not defaulted, and a parameter that ``expected`` names and the
     run lacks, are differences too. ``free`` parameters are not compared: their values come from data the caller does not read, and the form checks them.
-    The provider's lineage setting (``LINEAGE_CONF_KEY``) is not compared either: runs that a trigger task started carry it. Every other one is compared."""
+    The provider's lineage setting (``LINEAGE_CONF_KEY``) is not compared either: runs that a trigger task started carry it. Every other one is compared, the
+    HAI types as sorted lists, so the same types in another order are the same settings."""
     named = found if isinstance(found, dict) else {}
-    wanted, seen = {**(defaults or {}), **expected}, {**(defaults or {}), **named}
+    wanted, seen = sorted_types({**(defaults or {}), **expected}), sorted_types({**(defaults or {}), **named})
     problems = []
     for name in sorted(set(wanted) | set(seen)):
         if name in free or name == LINEAGE_CONF_KEY:
@@ -343,13 +349,14 @@ STARTED = ("success", "duplicate")
 
 
 class ModelRoute:
-    """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a promotion
-    model, the research run that training starts. Each run is created by the DAG before it, so a route only reads them. The promotion models train together:
-    the drift run that finds all three passed starts the three training runs, so a promotion route waits for the other promotion routes' drift runs (``peers``)
-    before it says whether it has a training run. A route follows a training run only when a trigger of one of those drift runs created it or found it there,
-    and holds it to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift run that fails after its drift check passed
-    can still have started training runs, by its own triggers that succeeded or by another promotion drift run: the route then follows its own and ends failed.
-    When no trigger created or found it (a failed ``decide`` triggers nothing), the route fails at once, and a run that exists under its ID is not followed."""
+    """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a model research
+    waits for (``RESEARCH_MODELS``), the research run that training starts. Each run is created by the DAG before it, so a route only reads them. Those
+    models are the drift training group and train together: the drift run that finds all four passed starts the four training runs, so a group route waits for
+    the other group routes' drift runs (``peers``) before it says whether it has a training run. A route follows a training run only when a trigger of one of
+    those drift runs created it or found it there, and holds it to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift
+    run that fails after its drift check passed can still have started training runs, by its own triggers that succeeded or by another group drift run: the
+    route then follows its own and ends failed. When no trigger created or found it (a failed ``decide`` triggers nothing), the route fails at once, and a run
+    that exists under its ID is not followed."""
 
     def __init__(self, model: str, base_run: str) -> None:
         self.model = model
@@ -486,15 +493,15 @@ def failures_so_far(routes: Sequence[ModelRoute]) -> str:
 def join_model_routes(base_run: str, limit: timedelta) -> str:
     """Wait for every model's route after the features base to end, in one task (so one executor slot), and fail when any route failed.
 
-    The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is
-    left running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model whose drift
-    gate trained no type has no training run, and a model that is not compared has no research run: those routes end there, and that is a success. A drift run
+    The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is left
+    running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model whose drift gate
+    trained no type has no training run, and a model research does not wait for has no research run: those routes end there, and that is a success. A drift run
     that failed after its check passed fails the routes it touches once the training runs that its triggers or a peer's triggers created or found for them
     ended, and at once when there are none. The error of a wait that ends at ``limit`` also names the routes that failed and the drift runs that failed. The
     catalog run is not part of a route.
     """
     routes = [ModelRoute(model, base_run) for model in MODELS]
-    together = [route for route in routes if route.model in PROMOTION_MODELS]
+    together = [route for route in routes if route.model in RESEARCH_MODELS]
     for route in together:
         route.peers = together
     deadline = CLOCK() + limit.total_seconds()
@@ -827,19 +834,29 @@ def research_request() -> SubmissionRequest:
 def build_research_tasks() -> Any:
     """Create ready, research, chain and gate for ``research_dag`` and return the gate operator.
 
-    ``ready`` launches nothing: it ends skipped, not failed, until m1, m2 and m4 each have a passed training run on the base run, and every task after it
-    is then skipped too. ``research`` is the one-job step of the promote family (its preflight and launch run in the one task, joined by a retry). ``chain``
-    runs the promotion chain of each infection type that has a challenger (``promotion_chain``). ``gate`` runs after a failure too and fails the DAG run unless
-    the three passed, or every one was skipped.
+    ``ready`` launches nothing: it ends skipped, not failed, until m1, m2, m4 and m6 each have a passed training launch on the base run in the launch store,
+    and every task after it is then skipped too, so neither research nor promotion runs before m6 passed. Then it fails by name when the claim of any of the
+    four launches records another scope than the request, or none (``research_scope_problem``), so no research run is bound to one model's types. Last it
+    ends skipped, naming them, when the features run of any of the four sets on the base run records another base run, or none, as the base run it read
+    (``publication_problems``, never the run ID). It reads nothing from Airflow run settings. ``research`` is the one-job step of the promote family (its
+    preflight and launch run in the one task, joined by a retry). ``chain`` runs the promotion chain of each infection type that has a challenger
+    (``promotion_chain``). ``gate`` runs after a failure too and fails the DAG run unless the three passed, or every one was skipped.
     """
 
     @task(task_id="ready", retries=0, execution_timeout=CHECK_TIMEOUT)
     def ready() -> str:
         from airflow.sdk.exceptions import AirflowSkipException
 
-        missing = launch_module().research_missing_models(research_request())
+        request = research_request()
+        claims = launch_module().research_trained_claims(request)
+        missing = [model for model, claim in claims.items() if claim is None]
         if missing:
             raise AirflowSkipException(f"research waits for a passed training run of {', '.join(missing)} on this base run")
+        if problem := research_scope_problem(request.training or {}, claims):
+            raise RuntimeError(problem)
+        base = str((request.training or {})["base_run"])
+        if unpublished := launch_module().publication_problems(base, RESEARCH_MODELS):
+            raise AirflowSkipException(f"research does not start for base run {base}, which needs a new base run: {'; '.join(unpublished)}")
         return "ready"
 
     @task(task_id="research", retries=0, execution_timeout=STEP_TIMEOUT, pool=launch_pool())
@@ -867,6 +884,60 @@ def build_research_tasks() -> Any:
     first, researched, chained, last = ready().operator, research().operator, chain().operator, gate().operator
     first >> researched >> chained >> last
     return last
+
+
+def research_scope_problem(research: Mapping[str, Any], claims: Mapping[str, Mapping[str, Any] | None]) -> str | None:
+    """Why research may not run for this request although the four models passed, read from the claims of their passed training launches on the base run
+    (``promotion_chain.trained_claims``), the one authority for what trained: a model has no passed launch, or its claim does not record the scope this
+    request needs of it (``claim_scope_problem`` against ``trained_scope``: the request's population, MLflow lane and sorted HAI types on the features run of
+    the model's set on the request's base run). None when every claim records that scope. When the claims agree with each other and only the request
+    differs, the message says to correct the request; otherwise the base needs a new base run. The message names run IDs, models and setting names, never
+    setting values."""
+    base = str(research["base_run"])
+    problems = []
+    for model, claim in claims.items():
+        run = trained_run_id(base, model)
+        if claim is None:
+            problems.append(f"{model_label(model)}: the launch store holds no passed training launch of run {run}")
+        elif problem := claim_scope_problem(model, run, claim, trained_scope(research, model)):
+            problems.append(problem)
+    if not problems:
+        return None
+    tail = (
+        "The passed training launches agree with each other, so correct the research request to the scope their launch claims record"
+        if trained_scope_of(base, claims) is not None
+        else "Research and promotion do not start for this base, which needs a new base run"
+    )
+    return (
+        f"research_scope_differs: research compares {', '.join(model_label(model) for model in RESEARCH_MODELS)} on one scope, and the training launches on "
+        f"{base} do not all record the scope of this request: {'; '.join(problems)}. {tail}"
+    )
+
+
+def trained_scope_of(base: str, claims: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any] | None:
+    """The one scope that every claim records for its model on ``base`` (``trained_scope`` of one research request), or None when a model has no claim or the
+    claims do not agree."""
+    scopes = [None if claim is None else claim.get("scope") for claim in claims.values()]
+    first = scopes[0] if scopes else None
+    if not isinstance(first, dict) or set(first) != set(SCOPE_KEYS):
+        return None
+    research = sorted_types({"base_run": base, **{name: first[name] for name in ("population", "hai_types", "mlflow")}})
+    agreed = all(not setting_differences(scope, trained_scope(research, model) or {}, SCOPE_KEYS) for model, scope in zip(claims, scopes, strict=True))
+    return research if agreed else None
+
+
+def claim_scope_problem(model: str, run: str, claim: Mapping[str, Any], wanted: Mapping[str, Any] | None) -> str | None:
+    """Why the launch claim of ``model``'s training run ``run`` does not bind the scope ``wanted`` (``request_scope``), or None when it records that scope,
+    compared as ``setting_differences`` compares one. A claim that records no scope, or one of other keys (written before claims named the base run and the
+    features run), trained something unknown. The message names the model with its display name, the run and the names of the recorded settings that
+    differ, never their values. Research readiness and the drift decision both judge a claim with this."""
+    scope = claim.get("scope")
+    if not isinstance(scope, dict) or set(scope) != set(SCOPE_KEYS):
+        return f"{model_label(model)}: the launch of training run {run} records no scope, so what it trained is unknown"
+    differs = list(SCOPE_KEYS) if wanted is None else setting_differences(scope, wanted, SCOPE_KEYS)
+    if not differs:
+        return None
+    return f"{model_label(model)}: the launch of training run {run} records other settings ({', '.join(differs)})"
 
 
 def task_states(task_ids: tuple[str, ...]) -> dict[str, str | None]:

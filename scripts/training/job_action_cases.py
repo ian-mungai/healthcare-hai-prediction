@@ -470,6 +470,20 @@ class InvalidParameter(Exception):
         self.message = f"{self.error_code}: {message}"
 
 
+class MlflowException(Exception):
+    """The error type of the MLflow 3.18.0 client (``mlflow.exceptions.MlflowException``), which re-raises a failed artifact download as one."""
+
+
+BACKEND_DETAIL = "synthetic backend detail 7f3a"
+
+
+@contextlib.contextmanager
+def tracking_client_errors() -> Iterator[None]:
+    """Hold the MLflow error module, which the local environment lacks, with the stand-in error type, the way the training image's library provides it."""
+    with mock.patch.dict(sys.modules, {"mlflow.exceptions": SimpleNamespace(MlflowException=MlflowException)}):
+        yield
+
+
 class FileTracking:
     """A stand-in for the MLflow client: the calls the log_run action makes, with MLflow's rules for parameters, tags and run lookup."""
 
@@ -1717,7 +1731,40 @@ def version_cases(cases: Any, folder: Path) -> None:
     cases.check("job_version_extract_push_failure_named", push_failure)
     cases.check("job_version_extract_refuses_changed_extract", changed_extract)
     cases.check("job_version_extract_deadline_named", deadline)
+
+    def baseline_load_names_a_tracking_failure_without_its_detail() -> None:
+        relative = f"data/training/{RUN}/extract_{HAI_TYPE}.parquet"
+
+        class Store:
+            def get_run(self, run_id: str) -> SimpleNamespace:
+                return SimpleNamespace(data=SimpleNamespace(tags={HASH_TAG: "0" * 64, PATH_TAG: relative}))
+
+            def download_artifacts(self, run_id: str, path: str, dst_path: str | None = None) -> str:
+                raise MlflowException(BACKEND_DETAIL)
+
+            def log_artifact(self, run_id: str, local_path: str, artifact_path: str | None = None) -> None:
+                raise AssertionError("loading a baseline must not log an artifact")
+
+            def set_tag(self, run_id: str, key: str, value: str) -> None:
+                raise AssertionError("loading a baseline must not set a tag")
+
+        project = folder / "unsent_baseline"
+        project.mkdir(parents=True)
+        with tracking_client_errors(), mock.patch.object(dvc_baseline, "run_dvc", side_effect=AssertionError("a failed download must not call DVC")):
+            try:
+                dvc_baseline.load(dvc_baseline.Run(Store(), "run_unsent"), project=project)
+            except dvc_baseline.BaselineError as error:
+                message = str(error)
+            except MlflowException:
+                raise AssertionError("the tracking client's error left the loader unnamed") from None
+            else:
+                raise AssertionError("a failed metafile download loaded a baseline")
+        require("MlflowException" in message and "metafile artifact" in message, f"the failure does not name its cause: {message}")
+        require(BACKEND_DETAIL not in message, f"the failure repeats the tracking server's detail: {message}")
+        require(not any(project.rglob("*.dvc")), "a failed download left a metafile")
+
     cases.check("job_version_extract_baseline_loads_from_logged_run", round_trip)
+    cases.check("job_version_extract_baseline_load_names_a_tracking_failure_without_its_detail", baseline_load_names_a_tracking_failure_without_its_detail)
 
 
 class Predictor:
@@ -2807,6 +2854,67 @@ def log_run_cases(cases: Any, folder: Path) -> None:
             fitted_run["params"]["model_status"] == "fitted" and "model_reason" not in fitted_run["params"], f"a fitted model's parent: {fitted_run['params']}"
         )
 
+    def fresh_hospitals(rows: list[dict[str, Any]]) -> None:
+        """Five hospitals appear only in the newest window, so they are unseen holdout hospitals."""
+        rows[:] = [row for row in rows if int(row["ccn"]) - 990000 >= 5 or row["window_year"] == 2023]
+
+    def seen_only_runs_are_marked_and_the_rq6_reason_is_recorded() -> None:
+        """The m6 run says its holdout is seen hospitals only, counts the unseen rows and names why RQ6 is not estimable, with the reason text beside its fixed
+        code; an m1 run on the same rows says all rows and claims no seen-only score, because its extract holds no fixed-effects predictors."""
+        sixth = staged(folder / "seen_only_m6", model="m6", hospitals=48, adjust=fresh_hospitals)
+        require(run_action(sixth, "log_run")[0] == 0, "log_run of m6 failed")
+        run_id, parent = next(iter(sixth.tracking.parents().items()))
+        children = {item["tags"]["step_key"]: item for item in sixth.tracking.active().values() if item["tags"].get("mlflow.parentRunId") == run_id}
+        slot = children["m6_fixed_effects"]
+        require(parent["tags"]["holdout_scope"] == slot["tags"]["holdout_scope"] == "seen_hospitals_only", f"m6 tags: {parent['tags']} {slot['tags']}")
+        counts = {
+            name: slot["metrics"][f"m6_fixed_effects.{name}"][0] for name in ("seen_holdout_hospitals", "unseen_holdout_hospitals", "unseen_holdout_rows")
+        }
+        require(counts == {"seen_holdout_hospitals": 43, "unseen_holdout_hospitals": 5, "unseen_holdout_rows": 5}, f"m6 counts: {counts}")
+        require("m6_fixed_effects.metrics.r2" in slot["metrics"] and "m6_fixed_effects.metrics.seen_only_r2" in slot["metrics"], f"{sorted(slot['metrics'])}")
+        mundlak = children["rq6_mundlak"]
+        require(mundlak["tags"]["not_estimable_reason"] == "too_few_clusters", f"rq6 tags: {mundlak['tags']}")
+        require("at least 50 hospital clusters" in mundlak["params"]["rq6_mundlak.hospital_effects.reason"], f"rq6 params: {mundlak['params']}")
+        first = staged(folder / "seen_only_m1", model="m1", hospitals=48, adjust=fresh_hospitals)
+        require(run_action(first, "log_run")[0] == 0, "log_run of m1 failed")
+        run_id, parent = next(iter(first.tracking.parents().items()))
+        children = {item["tags"]["step_key"]: item for item in first.tracking.active().values() if item["tags"].get("mlflow.parentRunId") == run_id}
+        slot = children["m1_ols"]
+        require(parent["tags"]["holdout_scope"] == slot["tags"]["holdout_scope"] == "all_rows", f"m1 tags: {parent['tags']} {slot['tags']}")
+        require(not any("seen_only" in name for name in (*slot["metrics"], *parent["metrics"])), "an m1 run claims seen-only scores it cannot compute")
+
+    def reason_codes_reach_the_run_tags() -> None:
+        """A slot that is not estimable puts its fixed reason code in the tag of its child and parent runs, and a test record does the same in its child run
+        (one bare tag for one test, one tag per test for several), with the reason text of each as a parameter."""
+        fixture = staged(folder / "unfitted_code", model="m6", hospitals=120, adjust=single_window)
+        require(run_action(fixture, "log_run")[0] == 1, "log_run of a run that fitted nothing did not fail by name")
+        run_id, parent = next(iter(fixture.tracking.parents().items()))
+        children = {item["tags"]["step_key"]: item for item in fixture.tracking.active().values() if item["tags"].get("mlflow.parentRunId") == run_id}
+        code = "no_repeated_hospitals"
+        require(parent["tags"].get("not_estimable_reason") == code, f"the parent run tags: {parent['tags']}")
+        require(children["m6_fixed_effects"]["tags"].get("not_estimable_reason") == code, f"the slot child tags: {children['m6_fixed_effects']['tags']}")
+        context, manifest = SimpleNamespace(run=RUN), {"hai_type": HAI_TYPE, "population": "primary"}
+        one = job_actions.child_spec(
+            context, manifest, "rq5_moran", {"status": "not_estimable", "spatial": {"status": "not_estimable", "reason": "r", "reason_code": "moran_nonfinite"}}
+        )
+        require(one.tags["not_estimable_reason"] == "moran_nonfinite" and one.params["rq5_moran.spatial.reason"] == "r", f"one test: {one.tags} {one.params}")
+        two = job_actions.child_spec(
+            context,
+            manifest,
+            "rq1_joint",
+            {
+                "status": "not_estimable",
+                "joint_process": {"status": "not_estimable", "reason": "a", "reason_code": "no_process_coefficients"},
+                "process_vs_intercept_cmi": {"status": "not_estimable", "reason": "b", "reason_code": "side_not_fitted"},
+            },
+        )
+        require(
+            two.tags["not_estimable_reason.joint_process"] == "no_process_coefficients"
+            and two.tags["not_estimable_reason.process_vs_intercept_cmi"] == "side_not_fitted",
+            f"two tests: {two.tags}",
+        )
+        require("not_estimable_reason" not in two.tags, "several tests share one bare tag")
+
     def partly_fitted_passes_and_names_the_unfitted_type() -> None:
         """One type fitted and one not: the last action passes, logs both types and names the unfitted one with its reason on standard error."""
         fixture = staged(folder / "partly_record", model="m6", hai_types=("HAI_1", "HAI_2"), hospitals=120, adjust_type={"HAI_2": single_window})
@@ -2895,6 +3003,8 @@ def log_run_cases(cases: Any, folder: Path) -> None:
     cases.check("job_log_run_nothing_fitted_fails_after_the_records_are_saved", nothing_fitted_fails_after_the_records_are_saved)
     cases.check("job_log_run_a_fitted_run_passes_with_its_status", fitted_run_passes_with_its_status)
     cases.check("job_log_run_a_partly_fitted_run_passes_and_names_the_unfitted_type", partly_fitted_passes_and_names_the_unfitted_type)
+    cases.check("job_log_run_seen_only_runs_are_marked_and_the_rq6_reason_is_recorded", seen_only_runs_are_marked_and_the_rq6_reason_is_recorded)
+    cases.check("job_log_run_reason_codes_reach_the_run_tags", reason_codes_reach_the_run_tags)
     cases.check("job_log_run_all_boundary_mixed_fits_pass", all_boundary_mixed_fits_pass)
     cases.check("job_log_run_boundary_warning_mixed_fit_is_a_normal_fit", boundary_warning_mixed_fit_logs_as_a_normal_fit)
     cases.check("job_log_run_only_the_last_action_judges_the_outcome", only_the_last_action_judges_the_outcome)

@@ -293,6 +293,7 @@ class Rig:
             read_object=steps.object_reader(self.stage, BUCKET),
         )
         self.reports: list[str] = []
+        self.airflow_runs: dict[tuple[str, str], dict[str, Any]] = {}  # the DAG runs Airflow holds from before the case's worlds, with their settings
         self.stage_runs(
             BRONZE_RUN, SILVER_RUN, GOLD_RUN, FEATURES_RUN, SET_FEATURES_RUN, PROMOTE_RUN, DRIFT_RUN, SERVE_RUN, PUBLISHER_RUN, str(TRAIN_PARAMS["run_id"])
         )
@@ -382,10 +383,12 @@ class World:
         return dag_id in self.paused
 
     def dag_run(self, dag_id: str, dag_run_id: str) -> dict[str, Any] | None:
-        """The stand-in of ``dag_runtime.dag_run``: the run that a request found existing, with the settings it was started with."""
+        """The stand-in of ``dag_runtime.dag_run``: the run that a request found existing, with the settings it was started with, or else a run the rig holds
+        from before (``Rig.airflow_runs``)."""
         asked = [conf for dag, run, conf in self.dag_runs if (dag, run) == (dag_id, dag_run_id)]
         if not asked:
-            return None
+            held = self.rig.airflow_runs.get((dag_id, dag_run_id))
+            return None if held is None else {"dag_id": dag_id, "dag_run_id": dag_run_id, "state": "success", "conf": held}
         return {"dag_id": dag_id, "dag_run_id": dag_run_id, "state": "success", "conf": asked[-1] if self.existing_conf == "same" else self.existing_conf}
 
     def create_dag_run(self, dag_id: str, dag_run_id: str, conf: dict[str, str]) -> bool:
@@ -1709,6 +1712,57 @@ def unavailable_is_bounded() -> None:
     )
 
 
+def reserve_training(rig: Rig, run: str, training: Mapping[str, Any], drift: str) -> None:
+    """Reserve the training run ``run`` of a drift training group model for the training settings ``training``, as the drift run ``drift`` of its base
+    reserves it before its trigger (``promotion_chain.reservation_record``), unless the launch store holds a reservation of it already. The base run is the
+    one the features run's ID names. A model outside the group is not reserved."""
+    from orchestration import promotion_chain
+
+    model, features = str(training["model"]), str(training["features_run"])
+    if model not in training_contract.RESEARCH_MODELS:
+        return
+    base = None if features == "latest" else training_contract.base_run_of(features)
+    family = training_contract.training_family(rig.preflight.host["jobs"], model)
+    scope = training_contract.reservation_scope(training_contract.parameters_for("training_dag", training, training_contract.LAUNCH_LANES), base)
+    rig.preflight.store.put_once(promotion_chain.reservation_record(run, family, scope, drift, "2026-12-10T00:00:00+00:00"))
+
+
+def request_context(template: str) -> Any:
+    return SimpleNamespace(dag_id="research_dag", task_id=template, run_id="manual__test", map_index=-1, try_number=1)
+
+
+def launch_spec(rig: Rig, spec: Any, template: str) -> None:
+    """Launch one job spec through the rig's operator and wait for it, as a task of the DAG does."""
+    rig.services.operator_class(
+        task_id=template,
+        job=spec,
+        launcher=lambda: rig.launcher,
+        task_definition=rig.services.definition(spec.job),
+        cluster=rig.services.cluster,
+        overrides={},
+    ).execute({"ti": request_context(template)})
+
+
+def published(rig: Rig, model: str, base: str) -> str:
+    """The features run of ``model``'s set on ``base``, launched through the real preflight and launcher over the rig and passed, so its launch claim records
+    ``base`` as the base run it read. The features job of the base run itself is taken as passed: the base DAG's gate has cases of its own. A run that has a
+    launch already is left as it is. Return the features run."""
+    run = training_contract.model_features_run_id(base, model)
+    if rig.preflight.store.run_record(run, f"features_{model}", "claim") is not None:
+        return run
+    rig.stage_runs(run)
+    request = SubmissionRequest("pin_gold", run, "real", 1, f"features_{model}_dag", "pin_gold", "manual__test", base)
+    with mock.patch.object(rig.preflight, "require_passed"):
+        spec = rig.preflight.prepare(request)
+    launch_spec(rig, spec, "pin_gold")
+    return run
+
+
+def training_settings(params: Mapping[str, Any]) -> dict[str, Any]:
+    """The training settings of the training DAG's parameters ``params``."""
+    return {name: params[name] for name in ("features_run", "population", "hai_types", "trigger", "mlflow", "model")}
+
+
 def five_dags_run_end_to_end() -> None:
     """The chain's three layers, one model's features DAG, its drift check and its training run, each launched once and each run bound to the bronze code."""
     rig = Rig()
@@ -1737,9 +1791,9 @@ def five_dags_run_end_to_end() -> None:
         require(end is not None and end["outcome"] == "succeeded", f"{job} has no success record")
     with world(rig, "drift_monitoring_dag", {"run_id": drift, "mode": "real", "mlflow": "aws", "model": "m1", "features_run": model_features}) as current:
         require(current.step("drift_run") == "succeeded", "the drift job did not pass")
-    with world(
-        rig, "training_dag", {**TRAIN_PARAMS, "run_id": training, "features_run": model_features, "trigger": f"drift:{drift}", "model": "m1"}
-    ) as current:
+    started: dict[str, Any] = {**TRAIN_PARAMS, "run_id": training, "features_run": model_features, "trigger": f"drift:{drift}", "model": "m1"}
+    reserve_training(rig, training, training_settings(started), drift)
+    with world(rig, "training_dag", started) as current:
         states = current.run_dag("training_dag.py")
         require(states.pop("start_metadata") == "skipped", "a hand-started training run with no base run started the catalog")
         pop_other_launches(states, "m1")
@@ -2164,6 +2218,29 @@ def model_dag_needs_the_base_job_to_pass() -> None:
             refused = [str(result) for result in current.results.values() if "needs the features job" in str(result)]
             require(states.get("gate") == "failed" and bool(refused), f"{label} as the base run was not refused by the preflight: {current.results}")
     require(rig.tasks_started() == started, "a model run with a base run that never passed started a task")
+
+
+def a_model_run_named_for_another_base_is_refused_before_launch() -> None:
+    """A model set's run ID names the base run it builds from. A model run whose ID names one base run while its form names another passed base run as
+    ``base_snapshot_run`` is refused by name before any task or launch record, whether the model DAG sends it or it comes as a direct request, so no
+    publication can record another base than its run ID names. The same run named for the base it reads still launches."""
+    rig = Rig()
+    _, base = base_run_passed(rig)
+    run = model_run(OTHER_BASE, "m6")
+    rig.stage_runs(run)
+    named = f"names the base run {OTHER_BASE}"
+    started, claims = rig.tasks_started(), len(rig.records.objects)
+    with world(rig, "features_m6_dag", {"run_id": run, "mode": "real", BASE_RUN_PARAMETER: base}) as current:
+        states = current.run_dag("features_m6_dag.py")
+        refused = [str(result) for result in current.results.values() if named in str(result) and base in str(result)]
+    require(states.get("gate") == "failed" and bool(refused), f"a model run named for another base was not refused by name: {states} {current.results}")
+    request = SubmissionRequest("pin_gold", run, "real", 1, "features_m6_dag", "job", "manual__test", base)
+    error = refuses(LaunchRefused, partial(rig.preflight.prepare, request))
+    require(named in str(error), f"the direct request of a model run named for another base was refused for another reason: {error}")
+    require(rig.tasks_started() == started and len(rig.records.objects) == claims, "a model run named for another base launched or recorded something")
+    with world(rig, "features_m6_dag", {"run_id": model_run(base, "m6"), "mode": "real", BASE_RUN_PARAMETER: base}) as current:
+        current.run_dag("features_m6_dag.py")
+    require(current.results.get("gate") == "accepted" and rig.tasks_started() == started + 1, f"the model run of its own base did not pass: {current.results}")
 
 
 def model_run_code_is_bound() -> None:
@@ -2954,11 +3031,11 @@ def the_wait_for_m3_frees_its_slot_and_ends() -> None:
 
 
 def six_trainings_run_in_two_slots() -> None:
-    """The six trainings with their measured minutes and the DAG's wait: m3 runs alone with the room it needs, then m4 in one slot and the other four one
-    after another in the other, whatever order the six launch tasks arrive in: about 162 minutes against the 265 of the serial chain. For staggered arrivals as
-    the chain can give them (the three promotion trainings start together) m3 never shares the host, at most two trainings run, never two of the queue slot, and
-    the running reservations fit the job room. Without the one-at-a-time limit of the queue launch two queue trainings run together, so the limit is what
-    holds."""
+    """The six trainings with their measured minutes and the DAG's wait: m3 runs alone with the room it needs, then m4 in one slot and the other four one after
+    another in the other, whatever order the six launch tasks arrive in: about 162 minutes against the 265 of the serial chain. For staggered arrivals as the
+    chain can give them (the four trainings of the drift training group start together) m3 never shares the host, at most two trainings run, never two of the
+    queue slot, and the running reservations fit the job room. Without the one-at-a-time limit of the queue launch two queue trainings run together, so the
+    limit is what holds."""
     _, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
     limits = dict.fromkeys(TRAINING_LAUNCHES, 1)
 
@@ -2986,15 +3063,17 @@ def six_trainings_run_in_two_slots() -> None:
     makespan = max(end for _, end in found.values())
     require(abs(makespan - TWO_SLOT_MINUTES) < 0.05, "the six do not take the two-slot makespan")
     require(makespan < SERIAL_CHAIN_MINUTES - 100, "two slots save less than 100 minutes over the serial chain")
-    for early in itertools.product((0.0, 3.0, 12.0), repeat=3):
-        for trio in (0.0, 6.0, 15.0):
-            arrivals = {**dict(zip(("m3", "m5", "m6"), early, strict=True)), **dict.fromkeys(("m1", "m2", "m4"), trio)}
+    for early in itertools.product((0.0, 3.0, 12.0), repeat=2):
+        for group in (0.0, 6.0, 15.0):
+            arrivals = {**dict(zip(("m3", "m5"), early, strict=True)), **dict.fromkeys(("m1", "m2", "m4", "m6"), group)}
             with world(Rig(), "training_dag", sim_params("m1")) as current:
                 found = training_schedule(arrivals, limits, dag_wait(current, arrivals["m3"]))
             check_room(found, arrivals)
             require(m3_went_first(found), "m3 did not run first for one arrival pattern")
     loose = {**limits, "launch_queue": len(TRAINING_MINUTES)}
-    arrivals = {"m5": 0.0, "m6": 0.0, "m1": 5.0, "m2": 5.0, "m4": 5.0}  # a base with no m3 route, where the wait holds nothing back
+    # No m3 route, so the wait holds nothing back. m4 outranks the queue and fills the pool beside one queue training, so two queue trainings meet only when
+    # they arrive before it: m5 and a hand-started m6 training (trigger_dag, another base) ahead of the drift training group's trainings.
+    arrivals = {"m5": 0.0, "m6": 0.0, "m1": 5.0, "m2": 5.0, "m4": 5.0}
     with world(Rig(), "training_dag", sim_params("m1")) as current:
         loose_found = training_schedule(arrivals, loose, dag_wait(current, None))
     require(
@@ -3284,9 +3363,9 @@ def drift_attempt_ids_and_form() -> None:
 
 def drift_attempt_runs_the_code_staged_for_its_own_run() -> None:
     """The first drift run is bound to the bronze code by the binding gate. A later attempt exists to run fixed code, so it runs the code staged for its own
-    run. For a model outside the promotion group it also binds the training run it may start to the same code. Attempt 1 and its training run stay as they
-    were."""
-    for model in ("m3", "m5", "m6"):
+    run. For a model outside the drift training group it also binds the training run it may start to the same code. Attempt 1 and its training run stay as
+    they were."""
+    for model in ("m3", "m5"):
         drift_attempt_of_a_model_that_still_trains(model)
 
 
@@ -3322,10 +3401,11 @@ def drift_attempt_of_a_model_that_still_trains(model: str) -> None:
 
 
 def promotion_drift_attempt_assigns_no_training_code() -> None:
-    """A later drift attempt of a promotion model starts no training, so it assigns code to no training run. Attempt 2 on one base derives the training run ID
-    of the first training on the base's second attempt, so that ID stays free for the second attempt's binding gate, which binds it to its own bronze code."""
+    """A later drift attempt of a model of the drift training group (m1, m2, m4 and m6) starts no training, so it assigns code to no training run. Attempt 2
+    on one base derives the training run ID of the first training on the base's second attempt, so that ID stays free for the second attempt's binding gate,
+    which binds it to its own bronze code."""
     contract = importlib.import_module("orchestration.training_contract")
-    for model in contract.PROMOTION_MODELS:
+    for model in ("m1", "m2", "m4", "m6"):
         rig = Rig()
         base, run = model_chain_passed(rig, model)
         second = contract.model_drift_run_id(run, 2)
@@ -3479,9 +3559,19 @@ def training_run_fits_its_model_only() -> None:
     _, base = base_run_passed(rig)
     for model in ("m5", "m6"):
         features = model_run(base, model)
+        with world(rig, f"features_{model}_dag", {"run_id": features, "mode": "real", BASE_RUN_PARAMETER: base}) as current:
+            current.run_dag(f"features_{model}_dag.py")
+        require(current.results.get("gate") == "accepted", f"the {model} features run did not pass: {current.results}")
         drift = drift_run_of(features)
         started = rig.tasks_started()
-        params = {**TRAIN_PARAMS, "run_id": training_run_of(drift, model), "features_run": features, "trigger": f"drift:{drift}", "model": model}
+        params: dict[str, Any] = {
+            **TRAIN_PARAMS,
+            "run_id": training_run_of(drift, model),
+            "features_run": features,
+            "trigger": f"drift:{drift}",
+            "model": model,
+        }
+        reserve_training(rig, str(params["run_id"]), training_settings(params), drift)
         with world(rig, "training_dag", params) as current:
             require(current.step("guard") == "succeeded", f"the {model} training run did not launch")
         values = rig.environment(started)
@@ -4343,6 +4433,7 @@ CASES: dict[str, Callable[[], None]] = {
     "model_dags_are_one_chain_each": model_dags_are_one_chain_each,
     "model_dag_takes_its_base_run": model_dag_takes_its_base_run,
     "model_dag_needs_the_base_job_to_pass": model_dag_needs_the_base_job_to_pass,
+    "a_model_run_named_for_another_base_is_refused_before_launch": a_model_run_named_for_another_base_is_refused_before_launch,
     "model_run_code_is_bound": model_run_code_is_bound,
     "base_dag_triggers_six_model_dags": base_dag_triggers_six_model_dags,
     "one_model_failure_stops_only_its_dag": one_model_failure_stops_only_its_dag,

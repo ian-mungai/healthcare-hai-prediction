@@ -64,6 +64,7 @@ DONE_STATE = "success"
 TERMINAL_STATES = frozenset({"success", "failed"})  # the states in which a DAG run is finished; every other state is evidence of nothing
 BAG: dict[str, Any] = {}
 SOURCES = (
+    "config/orchestration/host_jobs.json",
     "orchestration/airflow_steps.py",
     "airflow_plugins/hai_timetables.py",
     "orchestration/dag_runtime.py",
@@ -76,6 +77,7 @@ SOURCES = (
     "orchestration/promotion_chain.py",
     "orchestration/training_contract.py",
     "scripts/orchestration/airflow_api_fake.py",
+    "scripts/orchestration/airflow_mode_cases.py",
     "scripts/orchestration/aws_http_bridge.py",
     "scripts/orchestration/ecs_fake.py",
     "scripts/orchestration/ecs_launch_fake.py",
@@ -199,7 +201,17 @@ def configure_airflow(folder: str) -> None:
 class Observer:
     """Records the error each launch step raises (the task SDK keeps only the task's state) and lets it go on."""
 
-    NAMES = ("launch_step", "preflight_step", "job_step", "evidence_step", "research_missing_models", "research_chain_step")
+    NAMES = (
+        "launch_step",
+        "preflight_step",
+        "job_step",
+        "evidence_step",
+        "research_trained_claims",
+        "bound_training_claims",
+        "reserve_training_runs",
+        "publication_problems",
+        "research_chain_step",
+    )
 
     def __init__(self) -> None:
         self.errors: list[str] = []
@@ -872,8 +884,8 @@ def cases_catalog() -> dict[str, Scenario]:
 
     bound: dict[str, dict[str, bytes]] = {}
 
-    # m1 (OLS baseline) trains with m2 and m4: its decision asks the Airflow API whether their drift runs passed and reads their markers.
-    siblings = {model: training.model_drift_run_id(training.model_features_run_id(features, model)) for model in training.PROMOTION_MODELS if model != "m1"}
+    # m1 (OLS baseline) trains with m2, m4 and m6: its decision asks the Airflow API whether their drift runs passed and reads their markers.
+    siblings = {model: training.model_drift_run_id(training.model_features_run_id(features, model)) for model in training.RESEARCH_MODELS if model != "m1"}
 
     def stage_drift(rig: Any, gated: bool = True) -> None:
         rig.stage.objects.update(drift_objects(drift, "m1", gated=gated))
@@ -913,12 +925,20 @@ def cases_catalog() -> dict[str, Scenario]:
         """A training run: it sends one task in its model's own family, through the launch task of the model's slot, and skips the other slots' launches."""
         model = str(params["model"])
         others = tuple(name for name in c.TRAINING_LAUNCHES if name != c.LAUNCH_OF[model])
+        # The DagBag reuses the training DAG across scenarios. Clear the previous base unless this step starts research.
+        params = {"base_run": "", **params}
         return Step("training_dag", params, 1, family(c.TRAINING_FAMILIES[model]), skipped=(*others, *skipped), **changes)
 
     drift_params = {"run_id": drift, "mode": "real", "mlflow": "aws", "model": "m1", "features_run": features_m1}
     drift_states = {"drift_run": DONE_STATE, "decide": DONE_STATE, "trigger_training": "skipped"}  # a quiet run maps no training request
     # The training run that the drift run starts when its gate trains: its own model's set, the primary population and the drift run as its trigger.
     train_params = {**c.TRAIN_PARAMS, "run_id": train, "model": "m1", "features_run": features_m1, "trigger": f"drift:{drift}"}
+
+    def reserved(params: Mapping[str, Any]) -> Callable[[Any], None]:
+        """The reservation that the decision of a group drift run that trains writes for the training run of ``params`` before its trigger starts it
+        (``airflow_mode_cases.reserve_training``, the production record and scope): the launch preflight trains a run of the group only with it."""
+        trigger = str(params["trigger"]).removeprefix("drift:")
+        return lambda rig: c.reserve_training(rig, str(params["run_id"]), c.training_settings(params), trigger)
 
     # The first DAG runs every task in the image. Its check of the pipeline's DAGs, each stage's join of a child run and its wait for the model routes call the
     # Airflow REST API, which an in-memory API behind a loopback server stands in for (airflow_api_fake.py; the runtime's own signed requests reach it). The
@@ -1024,7 +1044,7 @@ def cases_catalog() -> dict[str, Scenario]:
             route = [(next(dag for dag, name in training.FEATURE_DAGS.items() if name == model), model_features)]
             route.append(("drift_monitoring_dag", training.model_drift_run_id(model_features)))
             require(all(api.runs[key]["state"] == "success" for key in route), f"the route of {model} did not end in success: {route}")
-        for model in training.PROMOTION_MODELS:
+        for model in training.RESEARCH_MODELS:
             drift_run = training.model_drift_run_id(training.model_features_run_id(layer_runs["features"], model))
             research = ("research_dag", training.research_dag_run_id(training.model_training_run_id(drift_run, model)))
             require(research in api.runs and api.runs[research]["state"] == "success", f"the research run of {model}: {sorted(api.runs)}")
@@ -1236,8 +1256,9 @@ def cases_catalog() -> dict[str, Scenario]:
                 prepare=lambda rig: stage_drift(rig, gated=False),
                 check=joined,
             ),
-            # A hand-built training run names no base run, so it starts neither the research nor the catalog; the automatic route names its base (drift DAG).
-            training_step(train_params, skipped=("trigger_research", "start_metadata")),
+            # The quiet run above reserves nothing, so the training run is started as a drift run that trains starts it: its decision reserves the run first.
+            # A training run that names no base run starts neither the research nor the catalog; the automatic route names its base (drift DAG).
+            training_step(train_params, skipped=("trigger_research", "start_metadata"), prepare=reserved(train_params)),
             Step("model_promotion_dag", dict(c.PROMOTE_PARAMS), 1, family("promote"), job_states()),
             Step("serving_deploy_dag", dict(c.SERVE_FORM), 1, family("serve"), job_states(), sent=serving_request_is(stable_request)),
             Step("drift_live_check_dag", dict(c.LIVE_PARAMS), 1, family("drift"), job_states(), prepare=lambda rig: rig.stage_runs(c.LIVE_RUN)),
@@ -1268,10 +1289,31 @@ def cases_catalog() -> dict[str, Scenario]:
     def stage_research(rig: Any) -> None:
         rig.stage.objects.update(research_objects(base, research, {"HAI_1": challenger, "HAI_2": None}, "promote"))
 
+    def trained_params(model: str) -> dict[str, Any]:
+        features_run = training.model_features_run_id(base, model)
+        trigger = f"drift:{training.model_drift_run_id(features_run)}"
+        return {
+            **c.TRAIN_PARAMS,
+            "run_id": training.trained_run_id(base, model),
+            "model": model,
+            "features_run": features_run,
+            "trigger": trigger,
+            "hai_types": types,
+        }
+
     def trained(model: str) -> Step:
-        """The training run of a model on the base run, as the chain of its features, drift and training run IDs names it, which the gate bound to the code."""
-        params = {**c.TRAIN_PARAMS, "run_id": training.trained_run_id(base, model), "model": model}
-        return training_step(params, skipped=("trigger_research", "start_metadata"))
+        """The training run of a model on the base run, as the chain of its features, drift and training run IDs names it, which the gate bound to the code,
+        for the types the research runs compare: on the features run of the model's set, published from the base run (``airflow_mode_cases.published``,
+        through the launch preflight and launcher), and reserved as the group's drift decision reserves it before its trigger, so its launch claim records
+        the scope research readiness asks of it."""
+        params = trained_params(model)
+        reserve = reserved(params)
+
+        def prepare(rig: Any) -> None:
+            c.published(rig, model, base)
+            reserve(rig)
+
+        return training_step(params, skipped=("trigger_research", "start_metadata"), prepare=prepare)
 
     def stage_first_champion(rig: Any) -> None:
         """A research record that names no Production version and no canary result."""
@@ -1378,7 +1420,7 @@ def cases_catalog() -> dict[str, Scenario]:
             "research_dag_promotes_a_challenger_with_a_recorded_release",
             (
                 bind_step,
-                *(trained(model) for model in training.PROMOTION_MODELS),
+                *(trained(model) for model in training.RESEARCH_MODELS),
                 Step("research_dag", research_params, 7, check=chain_with_release_ran, prepare=stage_research),
                 # A second run for the base joins the launches of the first and starts nothing again.
                 Step("research_dag", research_params, 0, check=joined),
@@ -1389,7 +1431,7 @@ def cases_catalog() -> dict[str, Scenario]:
             "research_dag_promotes_a_first_champion_without_a_canary",
             (
                 bind_step,
-                *(trained(model) for model in training.PROMOTION_MODELS),
+                *(trained(model) for model in training.RESEARCH_MODELS),
                 Step("research_dag", research_params, 4, check=first_champion_ran, prepare=stage_first_champion),
             ),
             make_rig,
@@ -1398,7 +1440,7 @@ def cases_catalog() -> dict[str, Scenario]:
             "research_dag_fails_after_the_notice_when_the_release_is_refused",
             (
                 bind_step,
-                *(trained(model) for model in training.PROMOTION_MODELS),
+                *(trained(model) for model in training.RESEARCH_MODELS),
                 release_refused(6, check=closed_after_the_notice, plan={"feast": 1}, prepare=stage_research),
             ),
             make_rig,
@@ -1415,7 +1457,12 @@ def cases_catalog() -> dict[str, Scenario]:
             make_rig,
         ),
         Scenario(
-            "research_dag_waits_until_the_three_models_have_trained", (Step("research_dag", research_params, 0, states=waiting),), make_rig, after=no_launch
+            "research_dag_waits_until_its_four_models_have_trained", (Step("research_dag", research_params, 0, states=waiting),), make_rig, after=no_launch
+        ),
+        Scenario(
+            "research_dag_waits_while_m6_is_missing",
+            (bind_step, *(trained(model) for model in training.PROMOTION_MODELS), Step("research_dag", research_params, 0, states=waiting)),
+            make_rig,
         ),
         Scenario(
             "research_dag_refuses_the_local_lane_before_anything_runs",

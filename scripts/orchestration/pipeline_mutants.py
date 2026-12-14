@@ -89,8 +89,8 @@ MUTANTS = (
     Mutant(
         "the defaults of a form fill in what a hand start left out",
         RUNTIME,
-        "wanted, seen = {**(defaults or {}), **expected}, {**(defaults or {}), **named}",
-        "wanted, seen = dict(expected), dict(named)",
+        "wanted, seen = sorted_types({**(defaults or {}), **expected}), sorted_types({**(defaults or {}), **named})",
+        "wanted, seen = sorted_types(expected), sorted_types(named)",
     ),
     Mutant(
         "a setting the pipeline does not set is refused",

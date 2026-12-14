@@ -10,9 +10,10 @@ from typing import Any
 import numpy as np
 
 from scripts.training.guards import CMI_COLUMNS
-from scripts.training.models.common import Array, Deadline, ModelError, ModelRequest, NotEstimable, metrics, seed_for
+from scripts.training.models.common import Array, Deadline, ModelError, ModelRequest, metrics, seed_for
 from scripts.training.models.linear import OLSRegressor
 from scripts.training.models.preprocessing import FoldPreprocessor
+from scripts.training.models.refusal import Refusal
 
 
 def hospital_resamples(entities: Sequence[str], draws: int, seed: int) -> Any:
@@ -64,17 +65,17 @@ def joint_significance(pipeline: Any, process_references: Sequence[str]) -> dict
     prepare, model = pipeline.named_steps["prepare"], pipeline.named_steps["model"]
     indices = [index + 1 for index, references in enumerate(model.column_references_) if set(references).intersection(process_references)]
     if not indices:
-        return {"status": "not_estimable", "reason": "no retained process or structure coefficients"}
+        return {"status": "not_estimable", "reason": "no retained process or structure coefficients", "reason_code": "no_process_coefficients"}
     restrictions = np.zeros((len(indices), len(prepare.output_names_) + 1))
     restrictions[np.arange(len(indices)), indices] = 1.0
     covariance = restrictions @ model.covariance_ @ restrictions.T
     if np.linalg.matrix_rank(covariance) != len(indices):
-        raise NotEstimable("joint F test covariance is singular")
+        raise Refusal("joint F test covariance is singular", "singular_joint_covariance")
     delta = restrictions @ model.coefficients_
     statistic = float(delta @ np.linalg.solve(covariance, delta) / len(indices))
     p_value = float(importlib.import_module("scipy.stats").f.sf(statistic, len(indices), model.residual_df_))
     if not math.isfinite(statistic) or not math.isfinite(p_value):
-        raise NotEstimable("joint F test is not finite")
+        raise Refusal("joint F test is not finite", "nonfinite_joint_statistic")
     return {
         "status": "fitted",
         "f_statistic": statistic,
@@ -178,7 +179,7 @@ def nested_comparison(request: ModelRequest) -> dict[str, Any]:
     request.deadline.check()
     difference = len(full_design.names) - len(reduced_design.names)
     if difference <= 0 or right.ssr_ <= 0:
-        raise NotEstimable("nested models have no extra estimable coefficients or positive residual variance")
+        raise Refusal("nested models have no extra estimable coefficients or positive residual variance", "no_extra_coefficients_or_zero_variance")
     f_statistic = max(0.0, float((left.ssr_ - right.ssr_) / difference / (right.ssr_ / right.residual_df_)))
     lr_statistic = max(0.0, 2 * float(right.log_likelihood_ - left.log_likelihood_))
     distribution = importlib.import_module("scipy.stats")
@@ -264,15 +265,19 @@ def rq4_compare(reduced: Mapping[str, Any], full: Mapping[str, Any], settings: M
     """
     deadline.check()
     if reduced.get("status") != "fitted" or full.get("status") != "fitted":
-        return {"status": "not_estimable", "reason": f"reduced side {reduced.get('status')}, full side {full.get('status')}"}
+        return {"status": "not_estimable", "reason": f"reduced side {reduced.get('status')}, full side {full.get('status')}", "reason_code": "side_not_fitted"}
     keys = [row["spine_key"] for row in reduced["holdout"]]
     if reduced["training_rows"] != full["training_rows"] or keys != [row["spine_key"] for row in full["holdout"]]:
         raise ModelError("the two sides of RQ4 hold other training rows or other holdout windows")
     if not set(reduced["references_fitted"]).issubset(full["references_fitted"]):
-        return {"status": "not_estimable", "reason": "the reduced columns are not among the full columns"}
+        return {"status": "not_estimable", "reason": "the reduced columns are not among the full columns", "reason_code": "reduced_not_in_full"}
     difference = full["columns"] - reduced["columns"]
     if difference <= 0 or full["ssr"] <= 0:
-        return {"status": "not_estimable", "reason": "nested models have no extra estimable coefficients or positive residual variance"}
+        return {
+            "status": "not_estimable",
+            "reason": "nested models have no extra estimable coefficients or positive residual variance",
+            "reason_code": "no_extra_coefficients_or_zero_variance",
+        }
     f_statistic = max(0.0, float((reduced["ssr"] - full["ssr"]) / difference / (full["ssr"] / full["residual_degrees_of_freedom"])))
     lr_statistic = max(0.0, 2 * float(full["log_likelihood"] - reduced["log_likelihood"]))
     distribution = importlib.import_module("scipy.stats")
@@ -307,7 +312,7 @@ def rq4_regularized_compare(reduced: Mapping[str, Any], full: Mapping[str, Any],
     """
     deadline.check()
     if reduced.get("status") != "fitted" or full.get("status") != "fitted":
-        return {"status": "not_estimable", "reason": f"reduced side {_side_state(reduced)}, full side {_side_state(full)}"}
+        return {"status": "not_estimable", "reason": f"reduced side {_side_state(reduced)}, full side {_side_state(full)}", "reason_code": "side_not_fitted"}
     keys = [row["spine_key"] for row in reduced["holdout"]]
     outcomes = [row["observed"] for row in reduced["holdout"]]
     if (
@@ -321,7 +326,7 @@ def rq4_regularized_compare(reduced: Mapping[str, Any], full: Mapping[str, Any],
     if reduced["tuning_grid"] != full["tuning_grid"] or reduced["tuning_folds"] != full["tuning_folds"]:
         raise ModelError("the two sides of the regularized RQ4 used another tuning grid or other tuning folds")
     if not set(reduced["references"]).issubset(full["references"]):
-        return {"status": "not_estimable", "reason": "the reduced references are not among the full references"}
+        return {"status": "not_estimable", "reason": "the reduced references are not among the full references", "reason_code": "reduced_not_in_full"}
     observed = np.asarray(outcomes, dtype=np.float64)
     left, right = (np.asarray([row["predicted"] for row in side["holdout"]], dtype=np.float64) for side in (reduced, full))
     left_metrics, right_metrics = metrics(observed, left), metrics(observed, right)
@@ -353,6 +358,82 @@ def rq4_regularized_compare(reduced: Mapping[str, Any], full: Mapping[str, Any],
 def _side_state(side: Mapping[str, Any]) -> str:
     """A side's status with its reason, for a not-estimable record."""
     return f"{side.get('status')}: {side['reason']}" if side.get("reason") else str(side.get("status"))
+
+
+SEEN_ONLY_MODEL = "m6"
+
+
+def seen_only_comparison(
+    holdouts: Mapping[str, Mapping[str, tuple[float, float | None]]], absent: Mapping[str, tuple[str, str]] | None = None
+) -> dict[str, Any]:
+    """Score every model's saved holdout predictions on the rows where the fixed-effects model (m6) predicted, which are the holdout rows of hospitals it saw.
+
+    ``holdouts`` maps a model to its holdout table, ``spine_key`` to (observed outcome, prediction or None). A model that predicted a row has a number there,
+    and m6 has None for each hospital it never saw. Each model gets its all-row scores beside its seen-only scores, with the row counts. Every seen-only score
+    uses exactly the m6 seen rows: a model without a prediction for one of them is ``not_comparable`` with the count it lacks, never scored on fewer rows. A
+    model whose table holds other rows or other outcomes than the m6 table, or no prediction, is named as such and scored on nothing. ``absent`` names a model
+    with no run or an unreadable table as (reason, reason code): m6 there is ``m6_missing``, or ``m6_unreadable`` for its unreadable table. The record counts
+    the m6 holdout rows, hospitals and rows of seen and unseen hospitals, where a key reads ``<ccn>:<year>``.
+    """
+    reference = holdouts.get(SEEN_ONLY_MODEL)
+    reason, code = (absent or {}).get(SEEN_ONLY_MODEL, ("", ""))
+    if reference is None and code == "table_unreadable":
+        return {
+            "status": "not_run",
+            "reason": f"the m6 holdout table cannot be read, so the seen hospitals are unknown ({reason})",
+            "reason_code": "m6_unreadable",
+        }
+    if reference is None:
+        return {"status": "not_run", "reason": "no finished m6 run, so the seen hospitals are unknown", "reason_code": "m6_missing"}
+    seen = {key for key, (_, predicted) in reference.items() if predicted is not None}
+    if not seen:
+        return {"status": "not_run", "reason": "the m6 holdout table holds no prediction", "reason_code": "m6_no_predictions"}
+    unseen = set(reference) - seen
+    models: dict[str, dict[str, Any]] = {name: {"status": "not_run", "reason": reason, "reason_code": code} for name, (reason, code) in (absent or {}).items()}
+    for model in sorted(holdouts):
+        rows = holdouts[model]
+        if set(rows) != set(reference) or any(rows[key][0] != reference[key][0] for key in rows):
+            models[model] = {
+                "status": "not_comparable",
+                "reason": "the holdout table holds other rows or other outcomes than the m6 table",
+                "reason_code": "rows_differ",
+            }
+            continue
+        scored = sorted(key for key, (_, predicted) in rows.items() if predicted is not None)
+        if not scored:
+            models[model] = {"status": "not_run", "reason": "the model predicted no row", "reason_code": "no_predictions"}
+            continue
+        lacking = len(seen.difference(scored))
+        if lacking:
+            models[model] = {
+                "status": "not_comparable",
+                "reason": "the model has no prediction for some holdout rows of hospitals m6 saw, so it cannot be scored on the m6 rows",
+                "reason_code": "seen_rows_missing",
+                "missing_seen_rows": lacking,
+            }
+            continue
+        scored_seen = sorted(seen)
+        every = metrics(np.asarray([rows[key][0] for key in scored]), np.asarray([rows[key][1] for key in scored]))
+        only = metrics(np.asarray([rows[key][0] for key in scored_seen]), np.asarray([rows[key][1] for key in scored_seen]))
+        models[model] = {
+            "status": "fitted",
+            "all_rows": len(scored),
+            "all_rmse": every["rmse"],
+            "all_r2": every["r2"],
+            "seen_rows": len(scored_seen),
+            "seen_rmse": only["rmse"],
+            "seen_r2": only["r2"],
+        }
+    return {
+        "status": "fitted",
+        "basis": "holdout rows of the hospitals the m6 fixed-effects model saw in training",
+        "holdout_rows": len(reference),
+        "seen_rows": len(seen),
+        "unseen_rows": len(unseen),
+        "seen_hospitals": len({key.split(":", 1)[0] for key in seen}),
+        "unseen_hospitals": len({key.split(":", 1)[0] for key in unseen}),
+        "models": dict(sorted(models.items())),
+    }
 
 
 MUNDLAK_MINIMUM_CLUSTERS = 50
@@ -402,6 +483,7 @@ def mundlak(y: Array, slopes: Array, names: Sequence[str], entities: Sequence[st
         return {
             "status": "not_estimable",
             "reason": f"Mundlak test needs at least {MUNDLAK_MINIMUM_CLUSTERS} hospital clusters, found {clusters}",
+            "reason_code": "too_few_clusters",
             **base,
         }
     means = np.zeros_like(slopes)
@@ -413,14 +495,24 @@ def mundlak(y: Array, slopes: Array, names: Sequence[str], entities: Sequence[st
     design = np.column_stack((np.ones(len(y)), slopes, means, dummies))
     block = list(range(1 + len(tested), 1 + 2 * len(tested)))
     if not np.isfinite(design).all() or not np.isfinite(y).all():
-        return {"status": "not_estimable", "reason": "Mundlak design contains a nonfinite value", **base}
+        return {"status": "not_estimable", "reason": "Mundlak design contains a nonfinite value", "reason_code": "nonfinite", **base}
     if design.shape[0] <= design.shape[1] or np.linalg.matrix_rank(design) != design.shape[1]:
-        return {"status": "not_estimable", "reason": "Mundlak design is rank deficient or has no residual degrees of freedom", **base}
+        return {
+            "status": "not_estimable",
+            "reason": "Mundlak design is rank deficient or has no residual degrees of freedom",
+            "reason_code": "rank_deficient_or_no_residual_df",
+            **base,
+        }
     beta, covariance, _ = cluster_covariances(y, design, entity_labels)
     gamma, variance = beta[block], covariance[np.ix_(block, block)]
     eigenvalues = np.linalg.eigvalsh((variance + variance.T) / 2)
     if not np.isfinite(eigenvalues).all() or eigenvalues[0] <= 1e-10 * max(eigenvalues[-1], 1e-300):
-        return {"status": "not_estimable", "reason": "Mundlak clustered covariance of the hospital means is singular or indefinite", **base}
+        return {
+            "status": "not_estimable",
+            "reason": "Mundlak clustered covariance of the hospital means is singular or indefinite",
+            "reason_code": "singular_cluster_covariance",
+            **base,
+        }
     statistic = float(gamma @ np.linalg.solve(variance, gamma))
     f_statistic = statistic / len(tested)
     return {

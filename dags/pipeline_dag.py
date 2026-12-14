@@ -16,7 +16,7 @@ gate runs after a failure, and it fails unless every task succeeded.
 ``check_dags`` runs first and refuses a run while a DAG of the pipeline is paused or not registered (a fresh deployment creates DAGs paused). ``bind_code`` runs
 after ingestion and before bronze, whatever the start: it binds every layer run of the pipeline to the code the bronze run runs (the code of its ingestion run,
 which that run bound at its own launch), and the run of each model that the features base starts. ``await_downstream`` then waits for each model's route after
-the features base (its features run, its drift check, its training run when the gate trains and, for a promotion model, the research that training starts),
+the features base (its features run, its drift check, its training run when the gate trains and, for m1, m2, m4 and m6, the research that training starts),
 checks that each of those runs was started with the settings the DAG before it gives it, and fails when any route failed. The pipeline's result is the result of
 those runs. It does not wait for the catalog start of a training run (a failed catalog never fails a pipeline). Promotion and serving are automatic and the
 pipeline sees them through the research run it waits for: ``research_dag`` runs the canary check, the promotion, the online release and the owner notice with

@@ -12,7 +12,8 @@ from typing import Any
 
 import numpy as np
 
-from scripts.training.models.common import Array, Deadline, ModelError, NotEstimable, Prepared, Regressor, full_rank, with_intercept
+from scripts.training.models.common import Array, Deadline, ModelError, Prepared, Regressor, full_rank, with_intercept
+from scripts.training.models.refusal import Refusal
 
 
 @dataclass(frozen=True)
@@ -74,11 +75,21 @@ def moran_test(residuals: Array, keys: tuple[str, ...], graph: Weights, seed: in
     islands = set(graph.islands)
     active = tuple(key for key in keys if key not in islands)
     if len(active) < 3:
-        return {"status": "not_estimable", "reason": "fewer than three non-island hospitals", "islands": len(islands)}
+        return {
+            "status": "not_estimable",
+            "reason": "fewer than three non-island hospitals",
+            "reason_code": "too_few_non_island_hospitals",
+            "islands": len(islands),
+        }
     positions = {key: index for index, key in enumerate(keys)}
     values = np.asarray([residuals[positions[key]] for key in active], dtype=np.float64)
     if not np.isfinite(values).all() or np.var(values) <= 0:
-        return {"status": "not_estimable", "reason": "residuals are nonfinite or constant", "islands": len(islands)}
+        return {
+            "status": "not_estimable",
+            "reason": "residuals are nonfinite or constant",
+            "reason_code": "residuals_nonfinite_or_constant",
+            "islands": len(islands),
+        }
     weights = graph.native(active)
     moran = importlib.import_module("esda").Moran
     np.random.seed(seed)
@@ -86,7 +97,7 @@ def moran_test(residuals: Array, keys: tuple[str, ...], graph: Weights, seed: in
     deadline.check()
     statistic, p_value = float(result.I), float(result.p_sim)
     if not math.isfinite(statistic) or not math.isfinite(p_value) or not 0 <= p_value <= 1:
-        raise NotEstimable("Moran statistic or permutation p-value is not finite")
+        raise Refusal("Moran statistic or permutation p-value is not finite", "moran_nonfinite")
     return {
         "status": "fitted",
         "statistic": statistic,
@@ -107,15 +118,15 @@ def choose_spatial_model(diagnostics: Mapping[str, Sequence[float]], significanc
     for kind, name in (("lag", "rlm_lag"), ("error", "rlm_error")):
         statistic, p_value = map(float, diagnostics[name])
         if not math.isfinite(statistic) or not math.isfinite(p_value) or not 0 <= p_value <= 1:
-            raise NotEstimable("LM diagnostic is not finite")
+            raise Refusal("LM diagnostic is not finite", "lm_diagnostic_nonfinite")
         if p_value < significance:
             supported.append((statistic, kind))
     if not supported:
-        raise NotEstimable("neither robust LM alternative is significant")
+        raise Refusal("neither robust LM alternative is significant", "no_significant_robust_lm")
     if len(supported) == 1:
         return supported[0][1], "one_significant_robust_alternative"
     if supported[0][0] == supported[1][0]:
-        raise NotEstimable("significant robust LM alternatives have equal statistics")
+        raise Refusal("significant robust LM alternatives have equal statistics", "equal_robust_lm_statistics")
     return max(supported)[1], "both_significant_larger_robust_statistic"
 
 
@@ -130,7 +141,7 @@ class SpatialRegressor(Regressor):
         full_rank(with_intercept(design.matrix))
         graph = build_weights(design.rows, self.adjacency)
         if len(graph.islands) == len(graph.keys):
-            raise NotEstimable("training spatial graph has no neighbors")
+            raise Refusal("training spatial graph has no neighbors", "no_training_neighbors")
         weights = graph.native()
         api = importlib.import_module("spreg")
         base = api.OLS(y.reshape(-1, 1), design.matrix, w=weights, spat_diag=True, name_x=list(design.names))
@@ -145,10 +156,10 @@ class SpatialRegressor(Regressor):
         native = estimator(y.reshape(-1, 1), design.matrix, weights, method="LU", epsilon=1e-7, name_x=list(design.names))
         beta = np.asarray(native.betas, dtype=np.float64).reshape(-1)
         if len(beta) != design.matrix.shape[1] + 2 or not np.isfinite(beta).all():
-            raise NotEstimable("spatial model changed coefficient identity or returned nonfinite estimates")
+            raise Refusal("spatial model changed coefficient identity or returned nonfinite estimates", "spatial_estimates_invalid")
         self.coefficients_, self.spatial_parameter_ = beta[:-1], float(beta[-1])
         if abs(self.spatial_parameter_) >= 1:
-            raise NotEstimable("spatial dependence estimate is outside the stable prediction range")
+            raise Refusal("spatial dependence estimate is outside the stable prediction range", "spatial_dependence_out_of_range")
         self.details_ = {
             "kind": self.kind_,
             "lm_diagnostics": diagnostics,

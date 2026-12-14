@@ -111,8 +111,8 @@ RUN_ID = re.compile(RUN_ID_PATTERN)
 # and recorded under it. It is read as history only (the family index listing); a request (``validate``) and a family index write take ``RUN_ID`` alone.
 LEGACY_RUN_ID = re.compile(CODE_STAMP_RUN)
 JOB = re.compile(r"[a-z][a-z0-9_]{1,40}")
-EVENTS = ("claim", "decision", "cancel", "intent", "started", "end")
-RUN_EVENTS = ("claim", "decision", "cancel")
+EVENTS = ("claim", "decision", "cancel", "intent", "started", "end", "reservation")
+RUN_EVENTS = ("claim", "decision", "cancel", "reservation")
 OUTCOMES = frozenset({"succeeded", "failed", "timeout", "cancelled", "failed_closed"})
 TIMEOUT_EXIT = 124
 NO_CHECK_EXIT = 125
@@ -264,6 +264,8 @@ class JobSpec:
     task_definition: str = ""
     # The other families of the job's training slot, whose launches this one never runs beside (rule 11, slot gate).
     slot_peers: tuple[str, ...] = ()
+    # The canonical scope of a training or research request (``training_contract.request_scope``), written once with the claim: what the launch trains.
+    scope: Mapping[str, Any] | None = None
 
     @property
     def key(self) -> str:
@@ -454,7 +456,9 @@ def parse_record(raw: bytes, where: str) -> dict[str, Any]:
         raise LaunchError(f"launch record {where} is not JSON") from None
     event = record.get("event") if isinstance(record, dict) else None
     needed: dict[str, type | tuple[type, ...]] = {"schema_version": int, "event": str, "run_id": str, "job": str, "attempt": int, "at": str}
-    if event in ("claim", "intent"):
+    if event == "reservation":
+        needed = {name: kind for name, kind in needed.items() if name != "attempt"} | {"scope": dict, "drift_run": str}
+    elif event in ("claim", "intent"):
         needed |= {"bound": dict, "deadline_seconds": int, "acceptance": list, "need": dict}
     elif event == "cancel":
         needed |= {"reason": str}
@@ -949,6 +953,7 @@ class Launcher:
             "deadline_seconds": spec.deadline_seconds,
             "acceptance": list(spec.acceptance),
             "need": asdict(spec.need),
+            **({} if spec.scope is None else {"scope": dict(spec.scope)}),
         }
         self.store.index_family(body)  # before the claim, so a claimed launch is always in the index; an entry with no claim started nothing
         stored = self.store.put_once(body)

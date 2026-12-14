@@ -32,7 +32,7 @@ from orchestration.ecs_lineage import invocation_text
 from orchestration.ingestion_schedule import RETRY_FIRST_DAY, RETRY_KIND, RETRY_LAST_DAY, retry_run_id
 from orchestration.ingestion_schedule import RUN_ID_PATTERN as INGESTION_RUN_PATTERN
 from orchestration.interface import SubmissionRequest
-from orchestration.promotion_chain import RecordRefused, challenger_named, stored_decision
+from orchestration.promotion_chain import RecordRefused, challenger_named, publication_base_problem, reservation, reservation_problem, stored_decision
 from orchestration.training_contract import CODE_RUN as CODE_RUN_PATTERN
 from orchestration.training_contract import (
     FEATURE_DAGS,
@@ -41,25 +41,32 @@ from orchestration.training_contract import (
     MODELS,
     PIPELINE_RUN,
     PROMOTION_MODELS,
+    RESEARCH_MODELS,
     TRAINING_JOB,
     TRAINING_SLOTS,
+    base_run_of,
     chain_layer_run,
     chain_parameters_for,
     compose_run_id,
     drift_attempt_of,
+    group_training_run,
     model_choices,
     model_drift_run_id,
     model_features_run_id,
     model_training_run_id,
     parameters_for,
     release_parameters_for,
+    request_scope,
     research_attempt_of,
+    reservation_scope,
     retry_drift_run_id,
     run_id_parts,
     serving_parameters_for,
     slot_peers,
+    sorted_types,
     stored_record_key,
     trained_run_id,
+    training_chain_problem,
     training_family,
 )
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
@@ -354,6 +361,22 @@ def publisher_values(request: object, run_id: str) -> dict[str, str]:
     canonical = json.dumps(dict(request), sort_keys=True, separators=(",", ":"))
     values = {"PUBLISHER_RUN_KIND": kind, "HAI_CAPTURE_ROOT": root, "PUBLISHER_LAUNCH_SHA256": hashlib.sha256(canonical.encode()).hexdigest()}
     return values | {"PUBLISHER_ORIGINAL_RUN": request["original_run"], "PUBLISHER_RETRY_DAY": str(request["day"])} if retry else values
+
+
+def require_named_base(request: SubmissionRequest) -> None:
+    """Refuse a model set's features run whose run ID names another base run than the input run it would read (``base_snapshot_run``): the publication
+    records the base run it read, and a training of the base its ID names would otherwise train on another base's features."""
+    try:
+        named = base_run_of(request.run_id)
+    except ValueError as error:
+        raise LaunchRefused(f"the run {request.run_id} of {request.dag_id} is not a model set's features run: {error}") from None
+    if request.input_run_id != named:
+        given = request.input_run_id
+        shown = given if given is not None and re.fullmatch(RUN_ID_PATTERN, given) else "unsupported" if given is not None else "none"
+        raise LaunchRefused(
+            f"the features run {request.run_id} names the base run {named}, but its input run (base_snapshot_run) is {shown}: a model "
+            "set builds only from the base run its run ID names, so start it with that base run or under the run ID of the base it reads"
+        )
 
 
 def require_publisher_request(request: SubmissionRequest) -> dict[str, str]:
@@ -754,12 +777,21 @@ class Preflight:
             after = row.get("after")
         if after:
             self.require_passed(job, after, request.input_run_id)
+        if request.dag_id in FEATURE_DAGS:
+            require_named_base(request)
+        publication_base = None
         if row.get("needs_training_parameters"):
             try:
                 if request.dag_id == "research_dag" and request.template in CHAIN_TEMPLATES:
                     chain_parameters_for(request.template, request.training or {}, LAUNCH_LANES)
                 else:
-                    parameters_for(request.dag_id, request.training or {}, LAUNCH_LANES)
+                    checked = parameters_for(request.dag_id, request.training or {}, LAUNCH_LANES)
+                    if request.dag_id == "training_dag" and (problem := training_chain_problem(request.run_id, checked)):
+                        raise LaunchRefused(problem)
+                    if request.dag_id == "training_dag" and checked["features_run"] != "latest":
+                        publication_base = self.require_publication_base(str(checked["model"]), str(checked["features_run"]))
+                    if request.dag_id == "training_dag":
+                        self.require_reservation(request.run_id, checked, publication_base)
             except ValueError as error:
                 raise LaunchRefused(str(error)) from None
         model = drift_model(request) if request.dag_id == DRIFT_DAG else None
@@ -778,13 +810,13 @@ class Preflight:
             research_code, bind = self.publisher_code_run(request)
         if research_code is None and (row.get("needs_bronze_request") or row.get("needs_bronze_code")):
             research_code, bind = self.bronze_code_run(request.run_id)
-        spec = self.spec(request, job, research_code)
+        spec = self.spec(request, job, research_code, publication_base)
         revision, job_memory = self.checked_revision(job, cap)
         if research_code is not None and bind:  # the only write of a job step, after every refusal
             self.code_runs.bind(request.run_id, research_code)
-        # The training run this attempt may start runs the code this attempt runs. A later attempt of a promotion model starts none, and its training run ID
-        # is the first training's on the base's next attempt, so no code is assigned to it.
-        if later_drift and research_code is not None and model not in PROMOTION_MODELS:
+        # The training run this attempt may start runs the code this attempt runs. A later attempt of a drift training group model starts none, and its
+        # training run ID is the first training's on the base's next attempt, so no code is assigned to it.
+        if later_drift and research_code is not None and model not in RESEARCH_MODELS:
             self.code_runs.bind(model_training_run_id(request.run_id, str(model)), research_code)
         # ECS places the task by the revision's task memory, so the launcher's fit check asks for exactly that: the host job cap for a family without
         # reserve, its own memory for a family that reserves its own size. The fit probe gives no more than the host job cap.
@@ -907,6 +939,26 @@ class Preflight:
                     drift = model_drift_run_id(features)
                     for chained in (features, drift, model_training_run_id(drift, model)):
                         self.code_runs.bind(chained, code)
+
+    def require_publication_base(self, model: str, features_run: str) -> str:
+        """The base run of the features run a training request names, read from what that publication's launch recorded (``publication_base``), refused by
+        name unless it is the base run that the features run ID names: the claim scope of the training then records the base its publication read."""
+        named = base_run_of(features_run)
+        if problem := publication_base_problem(self.store, model, features_run, named):
+            raise LaunchRefused(f"{problem}. A model trains only on a publication of the base run its training run names: start a new base run")
+        return named
+
+    def require_reservation(self, run_id: str, parameters: Mapping[str, Any], base_run: str | None) -> None:
+        """Refuse a training launch of a drift training group model unless its settings equal the reservation that the drift decision of its base wrote
+        under the run ID (``promotion_chain.reservation_problem``): a run of the group needs one, and a run reserved for other settings trains nothing, so a
+        start that took the run ID before the decision's trigger cannot train another scope than the other three. Settings are compared as
+        ``reservation_scope`` on ``base_run``, the base run that the publication of its features run recorded."""
+        model = str(parameters["model"])
+        if model not in RESEARCH_MODELS:
+            return
+        found = reservation(self.store, run_id, training_family(self.host["jobs"], model))
+        if problem := reservation_problem(found, run_id, reservation_scope(parameters, base_run), group_training_run(run_id, parameters)):
+            raise LaunchRefused(f"{problem}: it trains nothing. Start it with the reserved settings, or start a new base run")
 
     def require_passed(self, job: str, after: str, input_run: str | None) -> None:
         """Refuse a job unless the launch of the previous job in the run it publishes from ended with every acceptance check passed."""
@@ -1041,9 +1093,10 @@ class Preflight:
                 "Render and apply the jobs stack so it registers a revision sized from the current services, then run again"
             )
 
-    def spec(self, request: SubmissionRequest, job: str, code_run: str | None = None) -> JobSpec:
+    def spec(self, request: SubmissionRequest, job: str, code_run: str | None = None, publication_base: str | None = None) -> JobSpec:
         """The launch request of a job: the variables of each container, the bound inputs, the deadline, what the host must have free and the
-        acceptance. ``prepare`` adds the checked revision of the job's host definition."""
+        acceptance. A training scope records ``publication_base``, the base run its features run recorded. ``prepare`` adds the checked revision of the
+        job's host definition."""
         row = self.jobs[job]
         code_run = code_run or self.code_runs.resolve(request.run_id)
         fixed = self.fixed_values(request, job)
@@ -1054,7 +1107,8 @@ class Preflight:
                 cache["digest"] = self.read(self.code_digest, code_run)
             return cache["digest"]
 
-        training = json.dumps({**(request.training or {}), "mlflow": "aws"}, sort_keys=True, separators=(",", ":"))
+        parameters = sorted_types({**(request.training or {}), "mlflow": "aws"})
+        training = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
         releasing = request.template == RELEASE_TEMPLATE
         names_a_model = bool(row.get("needs_training_parameters")) or request.dag_id in (DRIFT_DAG, LIVE_DAG) or releasing
         containers, log_container = self.containers(job)
@@ -1108,4 +1162,5 @@ class Preflight:
             log_container=log_container,
             log_prefix=str(self.host["jobs"][job].get("like", job)),  # the containers of a model set log under their base job's stream prefix
             slot_peers=slot_peers(self.host, job),
+            scope=request_scope(parameters, publication_base) if names_a_model else None,
         )

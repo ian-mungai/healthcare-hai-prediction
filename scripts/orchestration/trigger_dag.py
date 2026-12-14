@@ -48,8 +48,14 @@ again. It names a DAG that cannot be activated and creates no run. The first DAG
 
 ``--base-run`` names the run of ``features_base_dag`` whose model set a training or research run uses. The runs of the chain derive from it
 (``orchestration/training_contract.py``), so the trigger derives them and refuses any other value: ``training_dag`` takes the training run of its ``--model``
-on the features run of that model's set (``--run-id`` and ``--features-run`` may name only those) and sends the base run, so a run of m1, m2 or m4 starts
-``research_dag`` itself for the base. ``research_dag`` takes the research run of the base (``--run-id`` may name only that run). The launch of a run is
+on the features run of that model's set (``--run-id`` and ``--features-run`` may name only those) and sends the base run, so a run of m1, m2, m4 or m6 starts
+``research_dag`` itself for the base. Without ``--base-run``, a training run that names ``--features-run`` must be the training run of that features run
+(``training_contract.training_chain_problem``), so a run of one base on the features run of another is refused before any call, as the launch preflight
+refuses it; ``latest`` names no run. A training run of m1, m2, m4 or m6 must also have the settings of the reservation that the launch store holds under its
+run ID, before any call: the drift decision of a base reserves the four training runs of the drift training group before it starts them, the launch preflight
+trains a run of the group only with its reserved settings, and a training run of the group on a base with no reservation is refused
+(``promotion_chain.reservation_problem``, read from the data bucket with the project profile). The refusal names the reserving drift run and the settings that
+differ, never their values. ``research_dag`` takes the research run of the base (``--run-id`` may name only that run). The launch of a run is
 terminal once it ended, so a research run that failed cannot start again: ``--research-attempt N`` (2 to 99) starts the research of the same base as a run
 of its own, with its own research record and its own promotion chain, and sends the attempt in the conf. Attempt 1, the default, is the run every base has and
 sends no attempt. The run ID that is printed is
@@ -94,8 +100,8 @@ then. It takes ``--dag drift_monitoring_dag``, which only a features DAG starts,
 terminal once it ended, so the drift check of a model run that failed starts again as a run of its own, with ``--model`` and the model run's ``--features-run``.
 The attempt must be above the features run's own, or its ID would be the one of a first drift check. The run ID derives from the features run and the
 attempt (``model_drift_run_id``), the conf carries the attempt, the run runs the code staged for its own run
-(``lakehouse/run_stage/<run ID>/inputs/code.tar.gz`` and ``code.sha256``) and the training run it may start runs the same code. A later attempt of m1, m2
-or m4 starts no training, because those three train together from their first drift runs only. Attempt 1, the default, is the run the features DAG starts and
+(``lakehouse/run_stage/<run ID>/inputs/code.tar.gz`` and ``code.sha256``) and the training run it may start runs the same code. A later attempt of m1, m2,
+m4 or m6 starts no training, because those four train together from their first drift runs only. Attempt 1, the default, is the run the features DAG starts and
 is never started by hand.
 
 The session's Airflow token secret is read from Parameter Store into memory (the supervisor stores it at ``up``); a short token is signed from it
@@ -115,10 +121,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from orchestration.ecs_launch import LaunchRefused
-from orchestration.ecs_preflight import require_publisher_request
+from botocore.exceptions import BotoCoreError, ClientError
+
+from orchestration.ecs_launch import LaunchError, LaunchRefused, S3LaunchStore, launch_record_prefix
+from orchestration.ecs_preflight import load_tables, require_publisher_request
 from orchestration.ingestion_schedule import RETRY_KIND, retry_run_id
 from orchestration.interface import SubmissionRequest
+from orchestration.promotion_chain import reservation, reservation_problem
 from orchestration.training_contract import DAGS as TRAINING_DAGS
 from orchestration.training_contract import (
     HAI_TYPES,
@@ -129,21 +138,27 @@ from orchestration.training_contract import (
     PIPELINE_DAG,
     PIPELINE_RUN,
     PIPELINE_STAGES,
+    RESEARCH_MODELS,
     RETRY_FIRST_DAY,
     RETRY_LAST_DAY,
+    base_run_of,
     chain_layer_run,
     compose_run_id,
     drift_attempt_of,
+    group_training_run,
     model_choices,
     model_features_run_id,
     new_run_hex,
     parameters_for,
     research_attempt_of,
     research_run_id,
+    reservation_scope,
     retry_drift_run_id,
     run_id_parts,
     serving_parameters_for,
     trained_run_id,
+    training_chain_problem,
+    training_family,
 )
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts.infrastructure import secret_store
@@ -335,6 +350,8 @@ def run_conf(
             selected = parameters_for(dag, training or {}, LAUNCH_LANES)
         except ValueError as error:
             raise TriggerError(f"refused: {error}") from None
+        if dag == "training_dag" and (problem := training_chain_problem(run_id, selected)):
+            raise TriggerError(f"refused: {problem}")
         if dag == "model_promotion_dag":
             conf.update({name: value for name, value in selected.items() if name != "promotion_mode"})
             conf["mode"] = selected["promotion_mode"]
@@ -829,6 +846,36 @@ def clear_failed(api: AirflowApi, dag: str, run_id: str) -> dict[str, object]:
     return run_state(api, dag, run_id) | {"cleared": tasks}
 
 
+def reservation_of(run_id: str, model: str, deadline: float) -> dict[str, Any] | None:
+    """The reservation that the launch store holds under the training run ``run_id`` of ``model`` (``promotion_chain.reservation``), or None, read from the
+    data bucket with the project profile and region of the rendered deployment values, within the command's deadline. Nothing is written."""
+    import boto3
+
+    if deadline - time.monotonic() <= 0:
+        raise TriggerError("the deadline passed before the launch store was read")
+    values = json.loads((REPO_ROOT / secret_store.DEPLOYMENT).read_text())
+    session = boto3.Session(profile_name=values["aws_profile"], region_name=values["aws_region"])
+    store = S3LaunchStore(session.client("s3", config=secret_store.client_config()), str(values["data_bucket_name"]), launch_record_prefix())
+    return reservation(store, run_id, training_family(load_tables(REPO_ROOT)[1]["jobs"], model))
+
+
+def require_reservation(conf: dict[str, Any], deadline: float) -> None:
+    """Refuse a training start of a drift training group model before any call to Airflow unless its settings equal the reservation of its run ID, as the
+    launch preflight refuses its launch (``promotion_chain.reservation_problem``): a run of the group needs the reservation that the drift decision of its
+    base wrote, and a run reserved for other settings would train nothing. The refusal names the run, the model, the reserving drift run and the setting
+    names, never their values. A launch store that cannot be read refuses the start too."""
+    model, features = str(conf["model"]), conf["features_run"]
+    if model not in RESEARCH_MODELS:
+        return
+    try:
+        found = reservation_of(conf["run_id"], model, deadline)
+    except (LaunchError, BotoCoreError, ClientError, OSError, ValueError, KeyError) as error:
+        raise TriggerError(f"refused: the launch store cannot be read ({type(error).__name__}), so no run was created") from None
+    base = None if features == "latest" else base_run_of(features)
+    if problem := reservation_problem(found, conf["run_id"], reservation_scope(conf, base), group_training_run(conf["run_id"], conf)):
+        raise TriggerError(f"refused: {problem}, so no run was created. Start it with the reserved settings, or start a new base run")
+
+
 def read_token_secret(deadline: float) -> str:
     """The Airflow token secret, read with the time that remains before the command's deadline; the store setup and the read both count."""
     remaining = deadline - time.monotonic()
@@ -1006,6 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         conf |= extra
         require_accepted_options(args.dag, given)
+        if args.dag == "training_dag":
+            require_reservation(conf, deadline)
         token_secret = read_token_secret(deadline)
         result = trigger(
             args.dag,

@@ -437,13 +437,17 @@ def model_param_schema() -> dict[str, Any]:
 
 
 FEATURE_DAGS = {f"features_{model}_dag": model for model in MODELS}
-# The DAGs the first DAG waits for after the features base (each model's set, its drift check, its training run and, for a promotion model, the research), and
+# The DAGs the first DAG waits for after the features base (each model's set, its drift check, its training run and, for a research model, the research), and
 # the catalog DAG, which it never waits for. Every DAG of the pipeline must be active (not paused) for a run to go through: this is the inventory that the
 # first DAG checks and that the host trigger of the first DAG activates.
 PIPELINE_DOWNSTREAM_DAGS = (*FEATURE_DAGS, "drift_monitoring_dag", "training_dag", "research_dag")
 CATALOG_DAG = "metadata_ingest_dag"
 PIPELINE_ACTIVE_DAGS = (PIPELINE_DAG, *PIPELINE_STAGE_DAGS.values(), *PIPELINE_DOWNSTREAM_DAGS, CATALOG_DAG)
 PROMOTION_MODELS = ("m1", "m2", "m4")
+# The models research waits for on a base run: the promotion models it compares and m6 (Fixed effects), whose seen hospitals its seen-only comparison scores.
+# A passed training run of each starts research, and research and promotion wait until all of them passed on the base. They are also the drift training
+# group: they train together, each on the union of the HAI types that their four drift gates train (drift_monitoring_dag).
+RESEARCH_MODELS = (*PROMOTION_MODELS, "m6")
 MEDIATION_MODELS = ("m2",)
 OFFLINE_ACTIONS = ("guard", "fit", "mediation", "hac_validate", "smoke")
 WRITER_ACTIONS = ("log_run", "promotion_check", "promote", "research")
@@ -600,7 +604,97 @@ def parameters_for(dag_id: str, raw: Mapping[str, Any], lanes: tuple[str, ...] =
         raise ValueError("mlflow=aws is not built on the Mac route. It runs only as an AWS task. Use mlflow=local")
     if raw["mlflow"] not in lanes:
         raise ValueError(f"mlflow must be {' or '.join(lanes)}")
-    return dict(raw)
+    return sorted_types(raw)
+
+
+SCOPE_KEYS = ("population", "hai_types", "mlflow", "base_run", "features_run")
+
+
+def sorted_types(parameters: Mapping[str, Any]) -> dict[str, Any]:
+    """The parameters with their HAI types sorted, so one set of types gives one request identity and one request hash whatever order a caller named."""
+    found = dict(parameters)
+    types = found.get("hai_types")
+    if isinstance(types, list) and all(isinstance(item, str) for item in types):
+        found["hai_types"] = sorted(types)
+    return found
+
+
+def request_scope(parameters: Mapping[str, Any], base_run: str | None = None) -> dict[str, Any] | None:
+    """The canonical scope of a training or research request, which a launch claim records and the research readiness check and the drift decision compare
+    whole: the population, the MLflow lane, the sorted HAI types, the base run and the features run. A training request names its features run, and its base
+    run is ``base_run``: for a launch claim the base run that publication recorded (``promotion_chain.publication_base``), for a wanted scope the base run
+    the request is for, never one parsed from the features run ID (none for ``latest``). A research request names its base run and no features run. None for
+    parameters that name no population, types and lane."""
+    if not all(name in parameters for name in ("population", "hai_types", "mlflow")):
+        return None
+    found = sorted_types(parameters)
+    features = found.get("features_run")
+    base = base_run if "features_run" in found else found.get("base_run")
+    return {"population": found["population"], "hai_types": found["hai_types"], "mlflow": found["mlflow"], "base_run": base, "features_run": features}
+
+
+def trained_scope(research: Mapping[str, Any], model: str) -> dict[str, Any] | None:
+    """The scope that the passed training launch of ``model`` must record for the research request ``research``: the request's population, types and lane, on
+    the features run of the model's set on the request's base run."""
+    features = model_features_run_id(str(research["base_run"]), model)
+    return request_scope({name: research[name] for name in ("population", "hai_types", "mlflow")} | {"features_run": features}, str(research["base_run"]))
+
+
+# The settings a drift decision of the group reserves for each training run (``reservation_scope``): the model and the request scope.
+RESERVATION_KEYS = ("model", *SCOPE_KEYS)
+
+
+def reservation_scope(parameters: Mapping[str, Any], base_run: str | None) -> dict[str, Any]:
+    """The settings that a reservation of a training run binds, and that its launch and a manual start must equal: the model and the request scope
+    (``request_scope``) on the base run ``base_run``."""
+    return {"model": str(parameters["model"]), **(request_scope(parameters, base_run) or {})}
+
+
+def setting_differences(found: Any, wanted: Mapping[str, Any], keys: Sequence[str] = RESERVATION_KEYS) -> list[str]:
+    """The names of the settings in which a stored scope ``found`` differs from ``wanted``, for a message that names settings and never their values. Both
+    sides take one form first (``sorted_types``), so the same HAI types in another order on either side are the same setting: every comparison of a stored
+    scope with a wanted one goes through this. A stored setting this code does not know is named only as such."""
+    if not isinstance(found, dict):
+        return ["every setting (the stored scope is not a record of settings)"]
+    stored, asked = sorted_types(found), sorted_types(wanted)
+    names = [name for name in keys if stored.get(name) != asked.get(name)]
+    return names + (["a setting this code does not know"] if set(stored) - set(keys) else [])
+
+
+def group_training_run(run_id: str, parameters: Mapping[str, Any]) -> bool:
+    """Whether ``run_id`` is the training run of a drift training group model on a base run, the run that research readiness reads: the run ID derived from
+    the model set's features run that the parameters name. Only a drift decision of the group reserves and starts such a run."""
+    features, model = parameters.get("features_run"), parameters.get("model")
+    if model not in RESEARCH_MODELS or not isinstance(features, str) or features == "latest":
+        return False
+    try:
+        return run_id == trained_run_id(base_run_of(features), str(model))
+    except ValueError:
+        return False
+
+
+def training_chain_problem(run_id: str, parameters: Mapping[str, Any]) -> str | None:
+    """Why a training request's run ID is not the training run of the features run its parameters name, or None. The drift run of a model set's features run
+    derives the training run: a manual start is the training run of the set's first drift run (so the run carries the set's hex, model and attempt), a drift
+    start the training run of the drift run it names, which must be a drift check of that set. A request for ``latest`` names no features run, and research
+    readiness refuses a launch that did not train its base's features run."""
+    features, model, trigger = parameters["features_run"], str(parameters["model"]), str(parameters["trigger"])
+    if features == "latest":
+        return None
+    if run_id_parts(features).qualifier != MODEL_NAMES[model]:
+        return f"the features run {features} is not a run of the set of {model_text(model)}"
+    drift = trigger.removeprefix("drift:") if trigger.startswith("drift:") else model_drift_run_id(features)
+    own, checked = run_id_parts(features).attempt, run_id_parts(drift).attempt
+    if checked < own or model_drift_run_id(features, checked) != drift:
+        return f"the trigger names the drift run {drift}, which is not a drift check of the features run {features}"
+    expected = model_training_run_id(drift, model)
+    if run_id == expected:
+        return None
+    named = run_id if re.fullmatch(RUN_ID, run_id) else "named"
+    return (
+        f"the run {named} is not the training run of the features run {features}, which is {expected}: name the base run (trigger_dag --base-run), so the run "
+        "and its features run come from one base"
+    )
 
 
 CHAIN_PARAMETER_KEYS = {
@@ -671,11 +765,11 @@ def release_parameters_for(raw: Mapping[str, Any]) -> dict[str, str]:
 def research_requests(model: str, training_run: str, base_run: str, population: str, hai_types: Sequence[str], mlflow: str) -> list[dict[str, Any]]:
     """The one request for ``research_dag`` that a finished training run of ``model`` makes, or none.
 
-    Only m1, m2 and m4 are compared, and only a run that names its base run can say which base to research. The research run derives from the base run, so the
-    triggers of the three models name one research job run; each trigger has its own Airflow run (``research_dag_run_id``), so the last
-    model's trigger is not dropped as a repeat of the first model's.
+    Only the models research waits for (``RESEARCH_MODELS``: m1, m2, m4 and m6) start it, and only a run that names its base run can say which base to
+    research. The research run derives from the base run, so the triggers of the four models name one research job run; each trigger has its own Airflow run
+    (``research_dag_run_id``), so the last model's trigger is not dropped as a repeat of the first model's.
     """
-    if model not in PROMOTION_MODELS or not base_run:
+    if model not in RESEARCH_MODELS or not base_run:
         return []
     research = {"base_run": base_run, "population": population, "hai_types": list(hai_types), "mlflow": mlflow}
     return [
@@ -726,7 +820,7 @@ def route_run_conf(step: str, base_run: str, model: str) -> tuple[dict[str, Any]
         return {"run_id": drift, "mode": "real", "mlflow": "aws", "model": model, "features_run": features}, ()
     if step == "training":
         fixed = {"run_id": training, "mode": "real", "features_run": features, "population": "primary", "trigger": f"drift:{drift}", "mlflow": "aws"}
-        return {**fixed, "model": model, "base_run": base_run_of(features)}, ("hai_types",)
+        return {**fixed, "model": model, "base_run": base_run}, ("hai_types",)
     if step == "research":
         (request,) = research_requests(model, training, base_run, "primary", HAI_TYPES, "aws")
         return {**{name: request["conf"][name] for name in ("run_id", "mode", "base_run", "population", "mlflow")}, "research_attempt": 1}, ("hai_types",)

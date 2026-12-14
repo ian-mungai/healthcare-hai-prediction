@@ -28,7 +28,7 @@ from orchestration.training_contract import (
     LAUNCH_STEP,
     MODEL_LABELS,
     MODELS,
-    PROMOTION_MODELS,
+    RESEARCH_MODELS,
     TRAINING_SLOTS,
     TRAINING_STEPS,
     features_dag_display_name,
@@ -105,7 +105,7 @@ JOIN_RULE = "none_failed_min_one_success"
 CHAIN_TRIGGERS = {"training_dag": ("research_request", "trigger_research")}
 # The pipeline chains that also start the catalog after their release: one more leaf, directly behind the release, that nothing follows.
 CHAIN_STARTS = {"training_dag": "start_metadata"}
-# The research DAG: ready (skips until m1, m2 and m4 have trained on the base run), research (the one job), chain (the promotion chain of each type with a
+# The research DAG: ready (skips until m1, m2, m4 and m6 have trained on the base run), research (the one job), chain (the promotion chain of each type with a
 # challenger) and the gate, which runs after a failure too and is the only leaf.
 RESEARCH_DAGS = frozenset({"research_dag"})
 RESEARCH_UPSTREAM = {"ready": frozenset(), "research": frozenset({"ready"}), "chain": frozenset({"research"}), "gate": frozenset({"chain"})}
@@ -253,7 +253,7 @@ DOC_MODELS = {
     **{dag_id: (model,) for dag_id, model in FEATURE_DAGS.items()},
     **dict.fromkeys(MODEL_PARAM_DAGS, MODELS),
     "features_base_dag": MODELS,
-    "research_dag": PROMOTION_MODELS,
+    "research_dag": RESEARCH_MODELS,
 }
 
 
