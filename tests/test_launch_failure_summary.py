@@ -412,10 +412,10 @@ def test_the_operator_error_of_a_failed_publisher_evidence_check_names_the_reaso
 
 
 def test_the_guard_lines_that_the_launcher_compares_are_the_ones_the_guard_writes() -> None:
-    """The guard's command is inlined into the task definition, so the launcher reads its fixed lines and the guard is not changed."""
+    """The guard's command is a file of the Spark image, so the launcher reads its fixed lines and the guard is not changed."""
     from orchestration.ecs_launch import GUARD_TIMEOUT_LINE
 
-    source = (ROOT / "scripts/orchestration/task_guard.py").read_text()
+    source = (ROOT / "services/hai/task_guard.py").read_text()
     check(GUARD_TIMEOUT_LINE == GUARD_TIMEOUT and f'say("{GUARD_TIMEOUT_LINE}")' in source, "the time limit line is the guard's own")
     check(GUARD_PHASE.replace("build", "{found}") in source, "and the phase line the launcher must not treat as a guard cause is too")
 

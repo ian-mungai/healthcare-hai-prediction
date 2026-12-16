@@ -435,6 +435,12 @@ jobs:
           [[ "$installed" == "$REDIS_VERSION" ]] || { echo "redis-server $installed is installed, not $REDIS_VERSION." >&2; exit 1; }
           redis-server --version
 
+      # On Linux the tests of services/hai/task_step.py start the step as every job image does, through services/hai/subreaper_exec.go, and refuse to run
+      # without it (tests/support.py subreaper_exec_folder): the helper is built with the pinned Go above and the flags of the images, and its folder goes to the part.
+      # .github/scripts/workflow_input_cases.sh checks both.
+      - name: Build the subreaper helper for the step program's tests
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/subreaper_exec/subreaper_exec" services/hai/subreaper_exec.go
+
       - name: Run this part of local CI without the launcher E2E
         env:
           CI_PART: ${{ matrix.part }}
@@ -442,6 +448,7 @@ jobs:
           POLICY_SCRIPT_DEFECTS: sharded
           # Likewise the role boundary check and its planted defects run in the policy_role_boundaries shard jobs.
           POLICY_ROLE_BOUNDARIES: sharded
+          HAI_SUBREAPER_EXEC_DIR: ${{ runner.temp }}/subreaper_exec
           E2E_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/configuration
           POLICY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/policies
           QUALITY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/quality

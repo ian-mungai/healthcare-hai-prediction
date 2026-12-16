@@ -605,7 +605,14 @@ def real_bls_adapter(scenario: Any, root: Path) -> None:
                 def close(self) -> None:
                     pass
 
-            environment = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": account, "TASK_ROLE_NAME": "example_publisher_task", "DATA_BUCKET_NAME": "bucket"}
+            names = {"BLS_SECRET_NAME": "bls_api_key", "CENSUS_SECRET_NAME": "census_api_key", "HUD_SECRET_NAME": "hud_api_key"}
+            environment = {
+                "AWS_REGION": "us-west-2",
+                "EXPECTED_ACCOUNT_ID": account,
+                "TASK_ROLE_NAME": "example_publisher_task",
+                "DATA_BUCKET_NAME": "bucket",
+                **names,
+            }
             bucket = MemoryBucket()
             state = root / "bls_task_state"
             task = harness.Run(

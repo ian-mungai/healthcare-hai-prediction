@@ -602,6 +602,275 @@ run "image_push_is_limited_to_project_repositories" {
   }
 }
 
+# Project rule 35 (amended Dec 15 2026): the push workflow signs in to dhi.io with the owner's read-only Docker token, the shared Secrets Manager secret that the
+# owner creates by hand under the name var.dhi_token_secret_name. The image push role reads exactly that one secret (secretsmanager:GetSecretValue on its ARN, which
+# ends in the six characters Secrets Manager appends), the delivery boundary allows that read on that one name and nothing else of Secrets Manager but the
+# metadata reads of the shared secrets, no other delivery role reads a secret value, and nothing here can create or write a secret.
+run "the_image_push_role_reads_exactly_the_docker_token_secret" {
+  command = plan
+
+  variables {
+    github_oidc_enabled           = true
+    github_oidc_plan_role_enabled = true
+  }
+
+  assert {
+    condition = (
+      length([for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement if strcontains(jsonencode(statement.Action), "secretsmanager:")]) == 1 &&
+      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement if statement.Sid == "ReadDhiToken"] == [{
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"]
+      }]
+    )
+    error_message = "The image push role holds one Secrets Manager statement: secretsmanager:GetSecretValue on the Docker read token by its exact name, and on no other name."
+  }
+
+  assert {
+    condition = alltrue([
+      for action in ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:DeleteSecret", "secretsmanager:DescribeSecret", "secretsmanager:RotateSecret", "secretsmanager:TagResource", "ssm:", "kms:"] :
+      !strcontains(aws_iam_role_policy.github["image_push"].policy, action)
+    ])
+    error_message = "The image push role may not create, write, change, describe or delete a secret, read a parameter or use a key: the owner creates the token by hand."
+  }
+
+  assert {
+    condition = alltrue([
+      for key in ["deploy", "terraform_plan", "code_staging"] :
+      !strcontains(aws_iam_role_policy.github[key].policy, "secretsmanager:GetSecretValue") && !strcontains(aws_iam_role_policy.github[key].policy, "ReadDhiToken")
+    ])
+    error_message = "No other delivery role reads a secret value or holds the Docker read token grant."
+  }
+
+  assert {
+    condition = (
+      [for action in output.github_oidc_boundary_actions.delivery : action if startswith(action, "secretsmanager:")] == ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"] &&
+      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
+      ] &&
+      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Action if try(strcontains(jsonencode(statement.Action), "secretsmanager:GetSecretValue"), false)] == ["secretsmanager:GetSecretValue"] &&
+      [for action in output.github_oidc_boundary_actions.deploy : action if startswith(action, "secretsmanager:")] == [] &&
+      [for action in output.github_oidc_boundary_actions.code_staging : action if startswith(action, "secretsmanager:")] == [] &&
+      [for action in output.github_oidc_boundary_actions.delivery : action if startswith(action, "ssm:")] == [] &&
+      !anytrue([for action in concat(output.github_oidc_boundary_actions.delivery, output.github_oidc_boundary_actions.deploy, output.github_oidc_boundary_actions.code_staging) : action == "secretsmanager:CreateSecret" || action == "secretsmanager:PutSecretValue"])
+    )
+    error_message = "The delivery boundary reads a secret value on the Docker read token only and describes the shared secrets; the deploy and code staging boundaries allow no Secrets Manager action; no boundary allows a create or a put of a secret."
+  }
+
+  assert {
+    condition     = length(output.github_oidc_actions_outside_boundary) == 0 && length(output.github_oidc_grants_outside_boundary) == 0 && length(output.github_oidc_actions_outside_approved_list) == 0
+    error_message = "The token read stays inside the delivery boundary and the approved project policy actions."
+  }
+
+  # The read as IAM decides it, on an exact token ARN (the six characters that Secrets Manager appends to a name): the role policy and the delivery boundary each allow secretsmanager:GetSecretValue there without a condition, and
+  # no Deny statement of either one matches that action and ARN (Action or NotAction, Resource or NotResource; a Deny's condition is not evaluated, so a
+  # conditional Deny counts as matching). A pattern matches by IAM's wildcard rules: "*" is any run of characters, "?" is one character and every other
+  # character is itself (each punctuation character is escaped for the regular expression); actions match without regard to case, resources with it.
+  assert {
+    condition = alltrue([
+      for arn in ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-AbCdEf"] : (
+        anytrue([
+          for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement :
+          statement.Effect == "Allow" && try(statement.Condition, null) == null && anytrue([for action in flatten([try(statement.Action, [])]) : can(regex("^${join("", [for c in split("", lower(action)) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", "secretsmanager:getsecretvalue"))]) && anytrue([for pattern in flatten([try(statement.Resource, [])]) : can(regex("^${join("", [for c in split("", pattern) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", arn))])
+        ]) &&
+        anytrue([
+          for statement in local.github_boundary_documents["delivery"].Statement :
+          statement.Effect == "Allow" && try(statement.Condition, null) == null && anytrue([for action in flatten([try(statement.Action, [])]) : can(regex("^${join("", [for c in split("", lower(action)) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", "secretsmanager:getsecretvalue"))]) && anytrue([for pattern in flatten([try(statement.Resource, [])]) : can(regex("^${join("", [for c in split("", pattern) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", arn))])
+        ]) &&
+        !anytrue([
+          for statement in concat(jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement, local.github_boundary_documents["delivery"].Statement) :
+          statement.Effect == "Deny" &&
+          (try(statement.Action, null) != null ? anytrue([for action in flatten([try(statement.Action, [])]) : can(regex("^${join("", [for c in split("", lower(action)) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", "secretsmanager:getsecretvalue"))]) : !anytrue([for action in flatten([try(statement.NotAction, [])]) : can(regex("^${join("", [for c in split("", lower(action)) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", "secretsmanager:getsecretvalue"))])) &&
+          (try(statement.Resource, null) != null ? anytrue([for pattern in flatten([try(statement.Resource, [])]) : can(regex("^${join("", [for c in split("", pattern) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", arn))]) : !anytrue([for pattern in flatten([try(statement.NotResource, [])]) : can(regex("^${join("", [for c in split("", pattern) : c == "*" ? ".*" : c == "?" ? "." : can(regex("^[[:punct:]]$", c)) ? "\\${c}" : c])}$", arn))]))
+        ])
+      )
+    ])
+    error_message = "The image push role must be able to read the Docker read token: allowed by its policy and by the delivery boundary, with no Deny of either one on that exact ARN."
+  }
+}
+
+run "the_docker_token_name_is_the_variable_and_nothing_else" {
+  command = plan
+
+  variables {
+    github_oidc_enabled   = true
+    dhi_token_secret_name = "team/docker_read_token"
+  }
+
+  assert {
+    condition = (
+      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
+        ["arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"]
+      ] &&
+      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"
+      ] &&
+      contains(output.project_secret_names.shared_secrets, "team/docker_read_token") &&
+      !contains(output.project_secret_names.shared_secrets, "dhi_token") &&
+      !strcontains(aws_iam_role_policy.github["image_push"].policy, ":secret:dhi_token")
+    )
+    error_message = "The image push role, the delivery boundary and the reported shared secrets all take the Docker read token's name from var.dhi_token_secret_name."
+  }
+}
+
+# A name may hold "+", "." and "=" (letters, digits and /_+=.@- are accepted). The boundary check must take each one literally: "+" is no regular expression operator, so
+# the grant of the image push role is inside the boundary for a name with one.
+run "a_docker_token_name_with_regular_expression_characters_is_matched_literally" {
+  command = plan
+
+  variables {
+    github_oidc_enabled   = true
+    dhi_token_secret_name = "docker+read.token"
+  }
+
+  assert {
+    condition = (
+      length(output.github_oidc_grants_outside_boundary) == 0 &&
+      length(output.github_oidc_actions_outside_boundary) == 0 &&
+      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
+        ["arn:aws:secretsmanager:us-west-2:111111111111:secret:docker+read.token-??????"]
+      ]
+    )
+    error_message = "A Docker read token name with + and . is read as itself by the boundary matcher: the grant is inside the boundary."
+  }
+}
+
+# The plan role describes the four API key secrets as before and never the Docker read token; the delivery boundary describes the same four and reads the token only
+# in its own statement.
+run "the_plan_role_and_the_boundary_describe_only_the_four_api_key_secrets" {
+  command = plan
+
+  variables {
+    github_oidc_enabled           = true
+    github_oidc_plan_role_enabled = true
+  }
+
+  assert {
+    condition = (
+      sort(flatten([for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : statement.Resource if try(strcontains(jsonencode(statement.Action), "secretsmanager:"), false)])) == sort([
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????"
+      ]) &&
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "dhi_token")
+    )
+    error_message = "The plan role describes the four API key secrets and holds no mention of the Docker read token."
+  }
+
+  assert {
+    condition = (
+      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Sid if strcontains(jsonencode(try(statement.Resource, "")), "dhi_token")] == ["ReadDhiToken"] &&
+      length([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, "dhi_token")]) == 1
+    )
+    error_message = "The delivery boundary names the Docker read token once, in its own statement, and describes it nowhere."
+  }
+}
+
+# A name is at most 60 characters (local.shared_secret_name_max): the delivery boundary repeats the four API key names and the token name, and with 512-character names it
+# was 6,930 characters. With every one of the five at the limit, at the longest names the other variables accept, it fits.
+run "the_delivery_boundary_fits_at_the_longest_shared_secret_names" {
+  command = plan
+
+  override_data {
+    target          = data.aws_ec2_instance_type_offerings.host
+    override_during = plan
+    values = {
+      locations = ["ap-southeast-2a", "ap-southeast-2b", "ap-southeast-2c"]
+    }
+  }
+
+  variables {
+    github_oidc_enabled   = true
+    aws_region            = "ap-southeast-2"
+    expected_account_id   = "111111111111"
+    project_name          = "healthcare_hai_prediction_longest_nm0"
+    aws_profile           = "healthcare_hai_prediction_longest_nm0_prod"
+    environment           = "prod"
+    data_bucket_name      = "healthcare-hai-prediction-data-bucket-0000000000000000000000000"
+    census_secret_name    = join("", [for position in range(60) : "a"])
+    bls_secret_name       = join("", [for position in range(60) : "b"])
+    hud_secret_name       = join("", [for position in range(60) : "c"])
+    jev_secret_name       = join("", [for position in range(60) : "d"])
+    dhi_token_secret_name = join("", [for position in range(60) : "e"])
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["delivery", "deploy", "code_staging"] :
+      output.github_oidc_boundary_size[name].actual <= output.github_oidc_boundary_size.limit
+    ])
+    error_message = "Each delivery boundary must stay inside the 6,144 characters of a managed policy with the five shared secret names at their longest."
+  }
+
+  assert {
+    condition     = length(output.github_oidc_grants_outside_boundary) == 0 && length(output.github_oidc_actions_outside_boundary) == 0
+    error_message = "The grants of the delivery roles stay inside the boundary at the longest names."
+  }
+}
+
+run "a_shared_secret_name_over_the_limit_is_refused" {
+  command = plan
+
+  variables {
+    dhi_token_secret_name = join("", [for position in range(61) : "e"])
+  }
+
+  expect_failures = [var.dhi_token_secret_name]
+}
+
+run "an_api_key_secret_name_over_the_limit_is_refused" {
+  command = plan
+
+  variables {
+    census_secret_name = join("", [for position in range(61) : "a"])
+    bls_secret_name    = join("", [for position in range(61) : "b"])
+    hud_secret_name    = join("", [for position in range(61) : "c"])
+    jev_secret_name    = join("", [for position in range(61) : "d"])
+  }
+
+  expect_failures = [var.census_secret_name, var.bls_secret_name, var.hud_secret_name, var.jev_secret_name]
+}
+
+run "the_docker_token_name_cannot_be_a_pattern" {
+  command = plan
+
+  variables {
+    dhi_token_secret_name = "dhi_*"
+  }
+
+  expect_failures = [var.dhi_token_secret_name]
+}
+
+run "the_docker_token_name_cannot_be_the_name_of_an_api_key" {
+  command = plan
+
+  variables {
+    dhi_token_secret_name = "bls_api_key"
+  }
+
+  expect_failures = [output.project_secret_names]
+}
+
+run "the_plan_role_still_reads_no_parameter_value" {
+  command = plan
+
+  variables {
+    github_oidc_enabled           = true
+    github_oidc_plan_role_enabled = true
+  }
+
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ssm:GetParameter") &&
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "secretsmanager:GetSecretValue") &&
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken")
+    )
+    error_message = "The plan role shares the delivery boundary but reads no parameter or secret value: the boundary's token read gives it nothing."
+  }
+}
+
 run "plan_role_is_denied_every_object_read_except_its_state_keys" {
   command = plan
 
@@ -692,10 +961,11 @@ run "push_and_deploy_roles_hold_no_s3_action" {
     condition = (
       !strcontains(aws_iam_role_policy.github["image_push"].policy, "s3:") &&
       !strcontains(aws_iam_role_policy.github["deploy"].policy, "s3:") &&
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, "secretsmanager:") &&
+      !strcontains(aws_iam_role_policy.github["image_push"].policy, "ssm:") &&
+      !strcontains(aws_iam_role_policy.github["deploy"].policy, "secretsmanager:") &&
       !strcontains(aws_iam_role_policy.github["deploy"].policy, "ssm:")
     )
-    error_message = "The push and deploy roles must not reach S3, the secret store or the parameter store."
+    error_message = "The push and deploy roles must not reach S3 or the parameter store, and only the push role reads one secret (the_image_push_role_reads_exactly_the_docker_token_secret)."
   }
 }
 
@@ -971,10 +1241,10 @@ run "the_delivery_boundary_holds_no_action_beyond_the_delivery_work" {
       "ecr:CreateRepository", "ecr:DeleteRepository", "ecr:BatchDeleteImage", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy",
       "ecs:CreateService", "ecs:DeleteService", "ecs:RunTask", "ecs:StopTask", "ecs:DeleteCluster", "ecs:DeregisterTaskDefinition",
       "s3:DeleteObjectVersion", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration", "s3:GetObjectVersion",
-      "ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter", "secretsmanager:GetSecretValue", "logs:GetLogEvents", "logs:PutLogEvents",
+      "ssm:GetParameters", "ssm:PutParameter", "ssm:GetParameter", "secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "logs:GetLogEvents", "logs:PutLogEvents",
       "ec2:RunInstances", "ec2:TerminateInstances", "iam:CreateRole", "iam:AttachRolePolicy", "iam:GetRole", "sts:AssumeRole", "budgets:ModifyBudget",
     ]))) == 0
-    error_message = "The delivery boundary allows an action outside image push, deploy, plan reads and Terraform state."
+    error_message = "The delivery boundary allows an action outside image push, deploy, plan reads, Terraform state and the one secret read of the Docker read token (the_image_push_role_reads_exactly_the_docker_token_secret)."
   }
 }
 
@@ -1114,10 +1384,11 @@ run "the_delivery_boundary_names_the_shared_secrets_and_the_exact_state_keys" {
         "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
         "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
         "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????"
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
       ]))
     )
-    error_message = "The boundary may describe the four shared API key secrets by name and no other secret. A pattern such as *_api_key would reach another project's key."
+    error_message = "The boundary may describe the four API key secrets by name, read the Docker read token in its own statement and name no other secret. A pattern such as *_api_key would reach another project's key."
   }
 
   assert {

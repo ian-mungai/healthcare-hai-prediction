@@ -32,9 +32,9 @@ non-comment line that runs ``docker`` or ``docker-compose`` (directly, through `
 
 Process starts the check cannot prove and the coordinating agent has read are listed in ``REVIEWED``; each entry binds its whole file, the repository
 modules that file imports, its finding class and its exact number of findings. Three files are exempt, each for a stated reason
-(``EXEMPT``). Known limits: a ``PATH`` the repository changes, a program symlink the repository creates, a script the
-repository writes at run time and then runs, and shell commands assembled from variables are not followed. The check covers the
-repository's own code, which is the trust boundary (D1 section 12). Failure mode 918 is in plans/wp/l1a_failure_modes.md.
+(``EXEMPT``), from every rule but the one on ctypes: no file may import it. Known limits: a ``PATH`` the repository changes, a program symlink
+the repository creates, a script the repository writes at run time and then runs, and shell commands assembled from variables are not followed. The
+check covers the repository's own code, which is the trust boundary (D1 section 12). Failure mode 918 is in plans/wp/l1a_failure_modes.md.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeGuard
 
 from scripts.process import run_command
 
@@ -856,10 +857,8 @@ class Checker:
                 found.append(Finding(f"{path}:{getattr(node, 'lineno', 1)}", "the Docker Engine API is imported"))
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in documentation and SOCKET.search(node.value):
                 found.append(Finding(f"{path}:{node.lineno}", "the Docker socket is named"))
-            elif isinstance(node, ast.Import | ast.ImportFrom) and any(
-                (alias.name if isinstance(node, ast.Import) else str(node.module or "")).split(".")[0] == "ctypes" for alias in node.names
-            ):
-                found.append(Finding(f"{path}:{node.lineno}", "ctypes is imported. It can call the C library's process functions"))
+            elif imports_ctypes(node):
+                found.append(ctypes_finding(path, node))
             elif (
                 isinstance(node, ast.Name)
                 and node.id in DYNAMIC_CODE
@@ -950,6 +949,17 @@ def shell_findings(path: str, text: str) -> list[Finding]:
         elif re.search(SHELL_PREFIX + r"eval(?:\s|$)", code):
             findings.append(Finding(f"{path}:{number}", "a shell line runs eval, whose command the check cannot read"))
     return findings
+
+
+def imports_ctypes(node: ast.AST) -> TypeGuard[ast.Import | ast.ImportFrom]:
+    """Whether the node is an import of ctypes or of a module inside it, in any form."""
+    return isinstance(node, ast.Import | ast.ImportFrom) and any(
+        (alias.name if isinstance(node, ast.Import) else str(node.module or "")).split(".")[0] == "ctypes" for alias in node.names
+    )
+
+
+def ctypes_finding(path: str, node: ast.Import | ast.ImportFrom) -> Finding:
+    return Finding(f"{path}:{node.lineno}", "ctypes is imported. It can call the C library's process functions")
 
 
 def parse(root: Path, paths: list[str]) -> dict[str, FileModel]:
@@ -1133,12 +1143,13 @@ def reviewed_findings(entries: list[dict[str, object]], found: list[Finding], mo
 
 def check(paths: list[str], root: Path, reviewed_file: Path | None = None) -> list[Finding]:
     """Every finding in the named files, relative to the repository root. Wrappers are discovered over every tracked file as well, so a
-    named file's call of a wrapper defined elsewhere is judged by its arguments. The exempt files are not checked."""
-    named = []
-    for name in paths:
-        relative = str(Path(name).resolve().relative_to(root.resolve())) if Path(name).is_absolute() else name
-        if relative not in EXEMPT and (root / relative).is_file():
-            named.append(relative)
+    named file's call of a wrapper defined elsewhere is judged by its arguments. The exempt files are checked for a ctypes import only. Each named path,
+    relative, absolute or with "." or ".." parts, is first made relative to the root, so the same file meets the same rules whatever form names it."""
+    selected = [str((root / name).resolve().relative_to(root.resolve())) for name in paths]
+    named = [relative for relative in selected if relative not in EXEMPT and (root / relative).is_file()]
+    findings: list[Finding] = []
+    for relative, model in parse(root, [relative for relative in selected if relative in EXEMPT]).items():
+        findings += [ctypes_finding(relative, node) for node in ast.walk(model.tree) if imports_ctypes(node)]
     everything = sorted({*named, *(name for name in tracked_files(root) if name.endswith(".py") and name not in EXEMPT)})
     models = parse(root, everything)
     checker = Checker(models)
@@ -1146,7 +1157,6 @@ def check(paths: list[str], root: Path, reviewed_file: Path | None = None) -> li
     checker.discover_wrappers()
     source = reviewed_file or root / REVIEWED
     reviewed = json.loads(source.read_text())["sites"] if source.is_file() else []
-    findings: list[Finding] = []
     for relative in named:
         if relative in models:
             entries = [entry for entry in reviewed if entry["path"] == relative]

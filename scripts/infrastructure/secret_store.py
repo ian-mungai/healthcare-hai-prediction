@@ -2,8 +2,8 @@
 
 The 21 managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
 can compare the two. Each is a SecureString parameter named ``/healthcare_hai_prediction/<name_with_underscores>`` on the standard tier, encrypted with
-the AWS managed key ``aws/ssm``. The four shared API keys stay in Secrets Manager and this module only reads them. The project profile and region come
-from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
+the AWS managed key ``aws/ssm``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
+region come from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -76,8 +76,13 @@ MANAGED = (
     STREAMLIT_MODEL_API_KEY,
 )
 READ_ONLY = (AIRFLOW_ADMIN,)
-SHARED = ("bls_api_key", "census_api_key", "hud_api_key", "jev_api_key")
-SHARED_VARIABLES = ("census_secret_name", "bls_secret_name", "hud_secret_name", "jev_secret_name")
+# The five shared Secrets Manager secrets (project rule 35, amended Dec 15 2026): the four API keys and the Docker Hardened Images read token. The owner
+# creates each one by hand, because several projects share them; this module and the project user only read them. Each name is a root variable whose committed
+# default is the name below, and .env may set another name (render_project_config.SECRET_NAME_SETTINGS).
+SHARED = ("bls_api_key", "census_api_key", "hud_api_key", "jev_api_key", "dhi_token")
+API_KEY_VARIABLES = ("census_secret_name", "bls_secret_name", "hud_secret_name", "jev_secret_name")
+SHARED_VARIABLES = (*API_KEY_VARIABLES, "dhi_token_secret_name")
+DOCKER_READ_NAME_VARIABLE = "dhi_token_secret_name"
 READ_ONLY_VARIABLES = ("airflow_admin_secret_name",)
 JOB_READER_VARIABLES = ("aws_polaris_reader_client_id_name", "aws_polaris_reader_client_secret_name")
 # Twelve of the fourteen AWS Polaris pair names: outside the 21 managed names, written only by the AWS catalog setup (scripts/lakehouse/aws_catalog_setup.py).
@@ -144,15 +149,26 @@ def is_fernet_key(value: str) -> bool:
         return False
 
 
-def terraform_variables(variables: Path) -> dict[str, str]:
-    """The string default of every root variable in a ``variables.tf``, by variable name, in file order; a variable without a string default is left out."""
+def shared_secret_name_max(variables: Path) -> int:
+    """The longest name that the five shared secret variables accept: ``local.shared_secret_name_max`` of ``variables.tf``, the limit they share."""
+    found = re.search(r"^\s*shared_secret_name_max\s*=\s*([0-9]+)\s*$", variables.read_text(), flags=re.MULTILINE)
+    if found is None:
+        raise SecretStoreError(f"{variables.name} declares no shared_secret_name_max")
+    return int(found.group(1))
+
+
+def terraform_variables(variables: Path, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The string default of every root variable in a ``variables.tf``, by variable name, in file order; a variable without a string default is left out.
+
+    ``overrides`` replaces the default of a variable that has one: the secret names that ``.env`` sets (``render_project_config.secret_name_inputs``).
+    """
     text = variables.read_text()
     found: dict[str, str] = {}
     for block in re.finditer(r'^variable "([a-z0-9_]+)" \{\n(.*?)^\}', text, flags=re.DOTALL | re.MULTILINE):
         default = re.search(r'^\s*default\s*=\s*"([^"]*)"', block.group(2), flags=re.MULTILINE)
         if default:
             found[block.group(1)] = default.group(1)
-    return found
+    return {name: (overrides or {}).get(name, value) for name, value in found.items()}
 
 
 def terraform_defaults(root: Path) -> list[str]:
@@ -165,20 +181,22 @@ def terraform_defaults(root: Path) -> list[str]:
     ]
 
 
-def policy_names(variables: Path) -> dict[str, list[str]]:
-    """The names the project user's policy files grant, read from the variable defaults and sorted: the placeholder name of each list.
+def policy_names(variables: Path, overrides: Mapping[str, str] | None = None) -> dict[str, list[str]]:
+    """The names the project user's policy files grant, read from the variable defaults (or the ``.env`` ``overrides``), sorted: one list for each placeholder.
 
-    ``SHARED_SECRET_NAME`` is the four Secrets Manager keys (read only), ``READ_PARAMETER_NAME`` the 17 parameters the user may read and
-    ``MANAGED_PARAMETER_NAME`` the 16 it may also put. The ten AWS Polaris pair names have their own statements and single-name placeholders.
-    These variable defaults are the only source of the names: no policy file lists one.
+    ``SHARED_SECRET_NAME`` is the five Secrets Manager secrets (read only), ``API_KEY_SECRET_NAME`` the four API keys among them (the delivery boundary
+    describes these four and no more), ``READ_PARAMETER_NAME`` the 17 parameters the user may read and ``MANAGED_PARAMETER_NAME`` the 16 it may also put.
+    The ten AWS Polaris pair names have their own statements and single-name placeholders.
+    These variable defaults and the ``.env`` names are the only source of the names: no policy file lists one.
     """
-    defaults = terraform_variables(variables)
+    defaults = terraform_variables(variables, overrides)
     missing = [name for name in (*SHARED_VARIABLES, *READ_ONLY_VARIABLES) if name not in defaults]
     if missing:
         raise SecretStoreError(f"{variables.name} has no default for: {', '.join(missing)}")
     managed = [value for name, value in defaults.items() if value.startswith(PREFIX) and name not in (*READ_ONLY_VARIABLES, *AWS_POLARIS_VARIABLES)]
     names = {
         "SHARED_SECRET_NAME": sorted(defaults[name] for name in SHARED_VARIABLES),
+        "API_KEY_SECRET_NAME": sorted(defaults[name] for name in API_KEY_VARIABLES),
         "READ_PARAMETER_NAME": sorted([*(defaults[name] for name in READ_ONLY_VARIABLES), *managed]),
         "MANAGED_PARAMETER_NAME": sorted(managed),
     }
@@ -188,17 +206,20 @@ def policy_names(variables: Path) -> dict[str, list[str]]:
     return names
 
 
-def variable_names(variables: Path) -> dict[str, str]:
+def variable_names(variables: Path, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
     """The single names that a policy template may take from one variable, by placeholder (the variable name in upper case).
 
-    These are the two lakehouse role names and every parameter name under the project prefix, for example ``POSTGRES_PASSWORD_NAME``. The IAM
-    stack passes the same variables to its own policy templates, so the Python checks and Terraform read one default per name.
+    These are the two lakehouse role names, the Docker read token's secret name (``DHI_TOKEN_SECRET_NAME``, which the delivery boundary names on its own) and
+    every parameter name under the project prefix, for example ``POSTGRES_PASSWORD_NAME``. The IAM stack passes the same variables to its own policy templates,
+    so the Python checks and Terraform read one default per name.
     """
-    defaults = terraform_variables(variables)
-    missing = [name for name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES) if name not in defaults]
+    defaults = terraform_variables(variables, overrides)
+    missing = [name for name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) if name not in defaults]
     if missing:
         raise SecretStoreError(f"{variables.name} has no default for: {', '.join(missing)}")
-    wanted = [name for name, value in defaults.items() if name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES) or value.startswith(PREFIX)]
+    wanted = [
+        name for name, value in defaults.items() if name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) or value.startswith(PREFIX)
+    ]
     return {name.upper(): defaults[name] for name in wanted}
 
 
@@ -251,13 +272,21 @@ def project_settings(root: Path) -> dict[str, str]:
 
 
 class SecretStore:
-    """The managed secrets through one Parameter Store client; the shared API keys, read only, through a Secrets Manager client made on first use."""
+    """The managed secrets through one Parameter Store client; the shared secrets, read only, through a Secrets Manager client made on first use."""
 
     def __init__(self, parameters: Any, shared: Callable[[], Any] | None = None, writable: tuple[str, ...] = ()) -> None:
         self.parameters = parameters
         self.shared = shared
         self.shared_client: Any = None
         self.writable = writable
+
+    def secrets_manager(self) -> Any:
+        """The Secrets Manager client, made on first use; a store opened without one refuses."""
+        if self.shared_client is None:
+            if self.shared is None:
+                raise SecretStoreError("this store has no Secrets Manager client")
+            self.shared_client = self.shared()
+        return self.shared_client
 
     def check(self, name: str, write: bool = False) -> None:
         """Refuse a name outside the allowed set before a request.
@@ -282,12 +311,9 @@ class SecretStore:
         self.check(name)
         try:
             if name in SHARED:
-                if self.shared_client is None:
-                    if self.shared is None:
-                        raise SecretStoreError(f"{name} is a shared key and this store has no Secrets Manager client")
-                    self.shared_client = self.shared()
+                client = self.secrets_manager()
                 with quiet_sdk_logs():
-                    value = self.shared_client.get_secret_value(SecretId=name).get("SecretString")
+                    value = client.get_secret_value(SecretId=name).get("SecretString")
             else:
                 with quiet_sdk_logs():
                     value = self.parameters.get_parameter(Name=name, WithDecryption=True).get("Parameter", {}).get("Value")
@@ -308,8 +334,30 @@ class SecretStore:
             raise SecretMissing(f"secret {name} is missing or empty")
         return value
 
+    def present(self, name: str) -> bool:
+        """Whether the parameter exists as a SecureString. The read asks for no decryption, so the reply holds the encrypted value and never the plain one.
+
+        A parameter of the name with another type (String, StringList) raises ``SecretStoreError`` naming the type: it is not counted as present, and the
+        tools never overwrite it."""
+        self.check(name)
+        try:
+            with quiet_sdk_logs():
+                found = self.parameters.get_parameter(Name=name, WithDecryption=False)
+        except (ClientError, BotoCoreError) as error:
+            if self.code(error) == "ParameterNotFound":
+                return False
+            raise self.failure("checking", name, error) from None
+        kind = found.get("Parameter", {}).get("Type")
+        if kind != PARAMETER_TYPE:
+            raise SecretStoreError(f"secret {name} exists as {kind}, not {PARAMETER_TYPE}; the owner deletes it and runs the step again")
+        return True
+
     def send(self, name: str, value: str, overwrite: bool) -> bool:
-        """One ``put_parameter`` call: a SecureString on the standard tier under the AWS managed key; false when ``overwrite`` is off and the name exists."""
+        """One ``put_parameter`` call: a SecureString on the standard tier under the AWS managed key; false when ``overwrite`` is off and the name exists.
+
+        After the write ``present`` reads the parameter back and requires a SecureString; the callers of a create that finds the name taken read the winner
+        back the same way. A written value is also read back and compared.
+        """
         self.check(name, write=True)
         if not value:
             raise SecretStoreError(f"secret {name} cannot hold an empty value")
@@ -322,6 +370,8 @@ class SecretStore:
             if not overwrite and self.code(error) == "ParameterAlreadyExists":
                 return False
             raise self.failure("putting a value to" if overwrite else "creating", name, error) from None
+        if not self.present(name):
+            raise SecretStoreError(f"secret {name} is not in the store after the write")
         stored = self.read(name)
         if stored != value:
             raise SecretStoreError(f"readback of secret {name} after the write did not match what was written")
@@ -334,7 +384,8 @@ class SecretStore:
     def ensure(self, name: str, make: Callable[[], str], wait: float = COLLISION_WAIT_SECONDS) -> tuple[str, bool]:
         """The stored value, generated and created first when the secret does not exist; the flag is true when this call created it.
 
-        The create never overwrites: after a collision this call never writes and reads the winner's value for up to ``wait`` seconds.
+        The create never overwrites: after a collision this call never writes and reads the winner's value, which must be a SecureString, for up to ``wait``
+        seconds.
         """
         self.check(name, write=True)
         value = self.read(name)
@@ -346,7 +397,7 @@ class SecretStore:
         end = time.monotonic() + wait
         while True:
             winner = self.read(name)
-            if winner:
+            if winner and self.present(name):
                 return winner, False
             if time.monotonic() >= end:
                 raise SecretStoreError(f"secret {name} was created by another caller but cannot be read after {wait:g} s")

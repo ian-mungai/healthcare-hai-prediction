@@ -104,10 +104,17 @@ run "every_host_init_wipes_the_two_scratch_folders_first" {
     condition = alltrue([
       for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] : (
         jsondecode(output.host_container_definitions[family])[0].name == "init" &&
-        startswith(jsondecode(output.host_container_definitions[family])[0].command[0], "find /workspace /tmp -mindepth 1 -delete && ") &&
-        length(regexall("find ", jsondecode(output.host_container_definitions[family])[0].command[0])) == 1 &&
-        !strcontains(jsondecode(output.host_container_definitions[family])[0].command[0], "rm ") &&
-        jsondecode(output.host_container_definitions[family])[0].entryPoint == ["sh", "-c"] &&
+        (contains(["train", "drift", "promote", "serve"], family) ? (
+          # The images of these families have no shell, so the step program deletes: its option names the two folders and nothing else.
+          jsondecode(output.host_container_definitions[family])[0].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+          join(" ", slice(jsondecode(output.host_container_definitions[family])[0].command, 0, 4)) == "--wipe-first /workspace --wipe-first /tmp" &&
+          length([for word in jsondecode(output.host_container_definitions[family])[0].command : word if word == "--wipe-first"]) == 2
+          ) : (
+          startswith(jsondecode(output.host_container_definitions[family])[0].command[0], "find /workspace /tmp -mindepth 1 -delete && ") &&
+          length(regexall("find ", jsondecode(output.host_container_definitions[family])[0].command[0])) == 1 &&
+          !strcontains(jsondecode(output.host_container_definitions[family])[0].command[0], "rm ") &&
+          jsondecode(output.host_container_definitions[family])[0].entryPoint == ["sh", "-c"]
+        )) &&
         jsondecode(output.host_container_definitions[family])[0].user == "0:0" &&
         jsondecode(output.host_container_definitions[family])[0].dependsOn == []
       )
@@ -118,6 +125,8 @@ run "every_host_init_wipes_the_two_scratch_folders_first" {
   assert {
     condition = alltrue([
       for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] : (
+        contains(["train", "drift", "promote", "serve"], family) ?
+        join(" ", slice(jsondecode(output.host_container_definitions[family])[0].command, 4, 11)) == "none --owner 10001:10001 --chown /workspace --chown /tmp" :
         strcontains(jsondecode(output.host_container_definitions[family])[0].command[0], "chown 10001:10001 /workspace /tmp")
       )
     ])
@@ -196,9 +205,15 @@ run "every_host_job_cleans_its_scratch_after_its_last_phase_succeeds" {
   assert {
     condition = alltrue([
       for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] : (
-        endswith(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).command[0], ") && find /workspace /tmp -mindepth 1 -delete") &&
-        startswith(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).command[0], "(") &&
-        slice(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint, length(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint) - 2, length(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint)) == ["sh", "-c"]
+        contains(["features", "train", "drift", "promote", "serve"], family) ? (
+          # The last phase of these families runs in an image with no shell: the step program of the image deletes after the phase ended with status 0.
+          join(" ", slice(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).command, 0, 4)) == "--wipe-after /workspace --wipe-after /tmp" &&
+          one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"]
+          ) : (
+          endswith(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).command[0], ") && find /workspace /tmp -mindepth 1 -delete") &&
+          startswith(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).command[0], "(") &&
+          slice(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint, length(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint) - 2, length(one([for container in jsondecode(output.host_container_definitions[family]) : container if container.essential && container.name != "guard"]).entryPoint)) == ["sh", "-c"]
+        )
       )
     ])
     error_message = "The last phase of every host job, the metadata job included, ends with a cleanup of /workspace and /tmp that runs only after the whole phase succeeded."
@@ -218,15 +233,22 @@ run "every_host_job_cleans_its_scratch_after_its_last_phase_succeeds" {
   assert {
     condition = alltrue([
       for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] : (
-        length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard" && strcontains(container.command[0], "find ")]) == 2 &&
+        length([
+          for container in jsondecode(output.host_container_definitions[family]) : container
+          if container.name != "guard" && ((contains(container.entryPoint, "sh") && strcontains(container.command[0], "find ")) || contains(container.command, "--wipe-first") || contains(container.command, "--wipe-after"))
+        ]) == 2 &&
         alltrue([
           for container in jsondecode(output.host_container_definitions[family]) :
-          length(regexall("find ", container.command[0])) == length(regexall("find /workspace /tmp -mindepth 1 -delete", container.command[0]))
+          contains(container.entryPoint, "sh") ?
+          length(regexall("find ", container.command[0])) == length(regexall("find /workspace /tmp -mindepth 1 -delete", container.command[0])) :
+          alltrue([for index, word in container.command : contains(["/workspace", "/tmp"], container.command[index + 1]) if contains(["--wipe-first", "--wipe-after"], word)])
           if container.name != "guard"
         ]) &&
         alltrue([
           for container in jsondecode(output.host_container_definitions[family]) :
-          !strcontains(container.command[0], "rm ") && !strcontains(container.command[0], "..") && !strcontains(container.command[0], var.host_scratch_root)
+          contains(container.entryPoint, "sh") ?
+          (!strcontains(container.command[0], "rm ") && !strcontains(container.command[0], "..") && !strcontains(container.command[0], var.host_scratch_root)) :
+          !contains(container.command, var.host_scratch_root)
           if container.name != "guard"
         ])
       )
@@ -263,10 +285,17 @@ run "the_cleanup_keeps_the_phase_command_and_follows_only_its_success" {
   assert {
     condition = alltrue([
       for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve"] : (
-        startswith([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].command[0], "(") &&
-        endswith([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].command[0], ") && find /workspace /tmp -mindepth 1 -delete") &&
+        (contains(["features", "train", "drift", "promote", "serve"], family) ?
+          contains([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].command, "--wipe-after") :
+          (
+            startswith([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].command[0], "(") &&
+            endswith([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].command[0], ") && find /workspace /tmp -mindepth 1 -delete")
+        )) &&
         [for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"][length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "guard"]) - 1].essential &&
-        length([for container in jsondecode(output.host_container_definitions[family]) : container if container.name != "init" && strcontains(container.command[0], "find /workspace")]) == 1
+        length([
+          for container in jsondecode(output.host_container_definitions[family]) : container
+          if container.name != "init" && ((contains(container.entryPoint, "sh") && strcontains(container.command[0], "find /workspace")) || contains(container.command, "--wipe-after"))
+        ]) == 1
       )
     ])
     error_message = "The host cleanup wraps the command of the last phase in a group and follows it with &&, so a failed phase keeps its files. No other phase carries a cleanup, and the last phase stays the essential container."

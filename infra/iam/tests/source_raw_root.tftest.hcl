@@ -393,6 +393,72 @@ run "publisher_keys_read_only_the_three_secrets_by_name" {
   }
 }
 
+# The collectors name their keys by logical key (bls_api_key, census_api_key, hud_api_key). The secret that each one reads is the one the owner named in .env
+# (bls_secret_name, census_secret_name, hud_secret_name): the grant and the contract follow that name, and an ARN of the old default is refused.
+run "publisher_keys_follow_the_configured_secret_names" {
+  command = plan
+
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = true
+    bls_secret_name        = "team/bls_key"
+    census_secret_name     = "team/census_key"
+    hud_secret_name        = "team.hud+key"
+    publisher_secret_arns = {
+      census_api_key = "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/census_key-??????"
+      bls_api_key    = "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/bls_key-??????"
+      hud_api_key    = "arn:aws:secretsmanager:us-west-2:111111111111:secret:team.hud+key-??????"
+    }
+  }
+
+  assert {
+    condition = toset(jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy).Statement[0].Resource) == toset([
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/census_key-??????",
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/bls_key-??????",
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:team.hud+key-??????",
+    ])
+    error_message = "The publisher grant names the configured secrets."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "bls_api_key") && !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "census_api_key") && !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "hud_api_key")
+    error_message = "The publisher grant holds no default key name."
+  }
+
+  assert {
+    condition     = output.publisher_job_contract.secret_names.bls_api_key == "team/bls_key" && output.publisher_job_contract.secret_names.census_api_key == "team/census_key" && output.publisher_job_contract.secret_names.hud_api_key == "team.hud+key"
+    error_message = "The contract carries the configured secret names for BLS, Census and HUD."
+  }
+
+  assert {
+    condition = (
+      toset(local.project_boundary_names.BOUNDARY_PUBLISHER_SECRET_ARN) == toset([
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/census_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/bls_key-??????",
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:team.hud+key-??????",
+      ])
+    )
+    error_message = "The ingest boundary of the publisher names the configured secrets."
+  }
+}
+
+run "publisher_keys_refuse_the_default_arn_when_another_name_is_configured" {
+  command = plan
+
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = true
+    bls_secret_name        = "team/bls_key"
+    publisher_secret_arns = {
+      census_api_key = "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????"
+      bls_api_key    = "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????"
+      hud_api_key    = "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????"
+    }
+  }
+
+  expect_failures = [var.publisher_secret_arns]
+}
+
 run "publisher_keys_refuse_a_star_suffix" {
   command = plan
 

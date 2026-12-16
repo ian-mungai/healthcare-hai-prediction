@@ -163,7 +163,13 @@ def client(service: str, server: Loopback) -> Any:
 
 
 def read_task_key(server: Loopback, _directory: Path) -> str:
-    environment = {"AWS_REGION": REGION, "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": ROLE, "DATA_BUCKET_NAME": "example-bucket"}
+    environment = {
+        "AWS_REGION": REGION,
+        "EXPECTED_ACCOUNT_ID": ACCOUNT,
+        "TASK_ROLE_NAME": ROLE,
+        "DATA_BUCKET_NAME": "example-bucket",
+        "BLS_SECRET_NAME": "team/bls_key",
+    }
     keys = task_role.TaskKeys("bls_api_v2", environment, lambda service, _region: client(service, server))
     return keys.read_api_key("bls_api_key")
 
@@ -177,7 +183,7 @@ def read_api_key_in_child(server: Loopback, directory: Path) -> str:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("AWS_CONFIG_FILE", str(config))
         patch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
-        return api_keys.fetch("bls_api_key", "probe", REGION, ACCOUNT, arn, endpoint_of(server))
+        return api_keys.fetch("bls_api_key", "probe", REGION, ACCOUNT, arn, endpoint_of(server), "team/bls_key")
 
 
 def read_shared_key_store(server: Loopback, _directory: Path) -> str:

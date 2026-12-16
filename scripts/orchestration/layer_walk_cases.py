@@ -1,10 +1,10 @@
 """Walk a real request from dispatch to publish with nothing but the real variable lists.
 
 The layer suite runs each phase with the arguments it chooses, so a variable that a container list drops can stay hidden. These cases start a silver task
-through the direct launch library, hand each container of the task exactly the variables the launch sent it, run the fetch command that
-``infra/jobs/layers.tf`` gives the container and then each driver phase as that file says. A direct run and a chain child are walked. Only boto3 and the
-work of the image modules are stood in for. Before a module that opens a Spark session does its stand-in work, the real task settings check its
-environment, so a container without the catalog endpoint fails.
+through the direct launch library, hand each container of the task exactly the variables the launch sent it, run the fetch program that
+``infra/jobs/layers.tf`` names (``services/hai/stage_fetch.py``) and then each driver phase as that file says. A direct run and a chain child are walked.
+Only boto3 and the work of the image modules are stood in for. Before a module that opens a Spark session does its stand-in work, the real task settings
+check its environment, so a container without the catalog endpoint fails.
 """
 
 from __future__ import annotations
@@ -31,6 +31,13 @@ from scripts.orchestration import airflow_mode_cases as launches
 from scripts.orchestration.ecs_run_fixtures import BRONZE_RUN, SILVER_RUN
 from scripts.process import run_command
 
+FETCH_DRIVER = """
+import sys
+from pathlib import Path
+sys.path.insert(0, {program!r})
+import stage_fetch
+sys.exit(stage_fetch.main(Path({work!r})))
+"""
 FETCH_STUB = """
 import json, pathlib, shutil
 CONFIG = json.loads((pathlib.Path(__file__).parent / "stub.json").read_text())
@@ -51,6 +58,9 @@ def client(name):
 
 
 LAYERS_TF = Path(__file__).resolve().parents[2] / "infra/jobs/layers.tf"
+HOST_TF = Path(__file__).resolve().parents[2] / "infra/jobs/host.tf"
+STAGE_FETCH_FILE = Path(__file__).resolve().parents[2] / "services/hai/stage_fetch.py"
+STAGE_FETCH_PATH = "/opt/hai/stage_fetch.py"
 TASK = {"AWS_EXECUTION_ENV": "AWS_ECS_EC2", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/SyntheticWalkProvider"}
 
 
@@ -84,11 +94,12 @@ def real_environment_standin(job: Any, module: str, arguments: Any, environment:
 
 
 def run_fetch_container(case: layer_e2e.Case, work: Path, environment: dict[str, str], code_run: str) -> list[str]:
-    """Run the fetch command that ``infra/jobs/layers.tf`` gives the container, with only that container's variables. Only boto3 is replaced: the stand-in
-    serves the archive from the key under the code run's prefix and records every key asked for."""
-    text = (Path(__file__).resolve().parents[2] / "infra/jobs/layers.tf").read_text()
-    found = re.search(r"layer_fetch_python = trimspace\(<<-EOT\n(.*?)\n\s*EOT", text, re.DOTALL)
-    require(found is not None, "layers.tf has no fetch command")
+    """Run the fetch program that ``infra/jobs/layers.tf`` names for the container, with only that container's variables and the synthetic bucket. Only boto3 is
+    replaced: the stand-in serves the archive from the key under the code run's prefix and records every key asked for. The program is the file of the image,
+    ``services/hai/stage_fetch.py``, whose ``main`` takes the work folder in place of /workspace."""
+    path = re.search(r'stage_fetch_path\s*=\s*"([^"]+)"', HOST_TF.read_text())
+    require(path is not None and path.group(1) == STAGE_FETCH_PATH, f"host.tf does not name {STAGE_FETCH_PATH} as stage_fetch_path")
+    require("python -I ${local.stage_fetch_path}" in LAYERS_TF.read_text(), "layers.tf does not run stage_fetch_path for the fetch container")
     scratch = work.parent / (work.name + "_fetch")
     scratch.mkdir()
     (scratch / "boto3.py").write_text(FETCH_STUB)
@@ -96,8 +107,8 @@ def run_fetch_container(case: layer_e2e.Case, work: Path, environment: dict[str,
     (scratch / "stub.json").write_text(
         json.dumps({"log": str(log), "archive": str(case.archive), "expected": f"lakehouse/run_stage/{code_run}/inputs/code.tar.gz"})
     )
-    command = scratch / "fetch.py"
-    command.write_text(found.group(1).strip().replace("/workspace", str(work)) if found else "")
+    command = scratch / "run_fetch.py"
+    command.write_text(FETCH_DRIVER.format(program=str(STAGE_FETCH_FILE.parent), work=str(work)))
     done = run_command(sys.executable, [str(command)], cwd=scratch, env={**environment, "PATH": os.environ.get("PATH", "")}, timeout=120)
     keys = log.read_text().split() if log.exists() else []
     require(done.returncode == 0, f"fetch failed with the variables {sorted(environment)}: {done.stderr.strip()[-300:]} (asked for {keys})")

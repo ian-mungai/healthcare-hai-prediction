@@ -39,8 +39,13 @@ import shlex
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
+
+from scripts.infrastructure import secret_store
+from scripts.infrastructure.render_project_config import ConfigurationError, load_docker_id, secret_name_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILE = "infra/services/images.json"
@@ -362,8 +367,57 @@ def mirror_lines(name: str, image: dict[str, Any], url: str, profile: str, regio
     ]
 
 
-def plan(config: dict[str, Any], urls: dict[str, str], profile: str, region: str, only: list[str]) -> list[str]:
-    """The commands for the chosen images, in order, as text lines; blocked images appear as comments."""
+class DhiLogin(NamedTuple):
+    """The non-secret half of the dhi.io login: the Docker ID (the ``DHI_USERNAME`` setting of ``.env``) and the Secrets Manager name of the read token."""
+
+    docker_id: str
+    credential_id: str
+
+
+def dhi_login(root: Path) -> DhiLogin:
+    """The Docker ID and the token's secret name from the ``.env`` of ``root``; the name is the IAM variable's committed default when ``.env`` sets none.
+
+    A missing ``.env`` or Docker ID setting stops with the bootstrap step that asks for it (``scripts.infrastructure.external_secrets``). No secret is read.
+    """
+    env = root / ".env"
+    try:
+        docker_id = load_docker_id(env)
+        # The five names are validated together, after their defaults: a token setting that names the secret of another setting would sign in with that secret.
+        named = secret_name_inputs(dict(dotenv_values(env, interpolate=False)))
+        credential_id = (
+            named.get(secret_store.DOCKER_READ_NAME_VARIABLE)
+            or secret_store.terraform_variables(root / secret_store.VARIABLES)[secret_store.DOCKER_READ_NAME_VARIABLE]
+        )
+    except (ConfigurationError, KeyError, OSError) as error:
+        raise ImagesError(
+            str(error) if isinstance(error, ConfigurationError) else "the Docker read token's secret name has no default in infra/iam/variables.tf"
+        ) from None
+    return DhiLogin(docker_id, credential_id)
+
+
+def dhi_sign_in(profile: str, region: str, login: DhiLogin) -> str:
+    """The sign-in to dhi.io: the token is read from its Secrets Manager secret by the configured name, on standard input; the Docker ID is the setting.
+
+    The owner creates the secret by hand. No value of a secret is in the plan.
+    """
+    shown = shlex.quote
+    read = (
+        f"aws secretsmanager get-secret-value --profile {profile} --region {region} --secret-id={shown(login.credential_id)} --query SecretString --output text"
+    )
+    return f"{read} | docker login dhi.io --username {shown(login.docker_id)} --password-stdin"
+
+
+def login_for(config: dict[str, Any], only: list[str], root: Path) -> DhiLogin | None:
+    """The dhi.io login when the chosen images include a build, else ``None``: a plan of mirrors only needs no ``.env``."""
+    chosen = [image for name, image in config["images"].items() if not only or name in only]
+    return dhi_login(root) if any(image["kind"] == "build" for image in chosen) else None
+
+
+def plan(config: dict[str, Any], urls: dict[str, str], profile: str, region: str, only: list[str], login: DhiLogin | None = None) -> list[str]:
+    """The commands for the chosen images, in order, as text lines; blocked images appear as comments.
+
+    A plan that builds an image signs in to dhi.io first and so needs ``login``; without it the plan stops and names the bootstrap step that asks for the login.
+    """
     images: dict[str, dict[str, Any]] = config["images"]
     unknown = [name for name in only if name not in images]
     if unknown:
@@ -377,6 +431,14 @@ def plan(config: dict[str, Any], urls: dict[str, str], profile: str, region: str
     for registry in sorted(registries):
         lines.append(f"aws ecr get-login-password --profile {profile} --region {region} | docker login --username AWS --password-stdin {registry}")
     if any(image["kind"] == "build" for image in chosen.values()):
+        if login is None:
+            raise ImagesError(
+                "a plan that builds an image needs the dhi.io login: run the bootstrap step .venv/bin/python -m scripts.infrastructure.external_secrets"
+            )
+        lines.append(
+            dhi_sign_in(profile, region, login)
+            + "   # the hardened base images refuse an anonymous pull; the token is the shared secret that the bootstrap step external_secrets names"
+        )
         lines.append(".venv/bin/python -m scripts.quality.lock_env images   # writes the Git-ignored requirement files the Dockerfiles copy, from uv.lock")
     for name, image in chosen.items():
         lines.append("")
@@ -405,7 +467,8 @@ def require(config: dict[str, Any], args: argparse.Namespace, root: Path) -> int
     if not missing:
         sys.stdout.write(f"Recorded digests found for: {', '.join(args.only)}.\n")
         return 0
-    sys.stdout.write("\n".join(plan(config, repository_urls(args.repository_urls), args.profile, args.region, missing)) + "\n")
+    login = login_for(config, missing, root)
+    sys.stdout.write("\n".join(plan(config, repository_urls(args.repository_urls), args.profile, args.region, missing, login)) + "\n")
     sys.stderr.write(f"No digest is recorded for {', '.join(missing)}. Run the commands above, record the digests, then run the script again.\n")
     return 1
 
@@ -485,7 +548,8 @@ def main(argv: list[str] | None = None) -> int:
             if problems:
                 sys.stderr.write("\n".join(problems) + "\n")
                 return 1
-            sys.stdout.write("\n".join(plan(config, repository_urls(args.repository_urls), args.profile, args.region, args.only)) + "\n")
+            login = login_for(config, args.only, root)
+            sys.stdout.write("\n".join(plan(config, repository_urls(args.repository_urls), args.profile, args.region, args.only, login)) + "\n")
             return 0
         if args.command == "require":
             return require(config, args, root)

@@ -73,7 +73,13 @@ def main(argv: list[str] | None = None) -> int:
     failed = [name for name, answer in status.items() if answer == "failed"]
     slow = [name for name, answer in status.items() if answer == "timeout"]
     if missing:
-        sys.stdout.write("\n".join(push_images.plan(config, urls, args.profile, args.region, missing)) + "\n")
+        try:
+            login = push_images.login_for(config, missing, args.root)
+            lines = push_images.plan(config, urls, args.profile, args.region, missing, login)
+        except push_images.ImagesError as error:
+            sys.stderr.write(f"{error}\n")
+            return 1
+        sys.stdout.write("\n".join(lines) + "\n")
         sys.stderr.write(
             f"ECR does not hold the recorded digest of {', '.join(missing)}: another push can make its lifecycle policy expire an older image. "
             "Run the commands above, record the new digests, then run the script again.\n"

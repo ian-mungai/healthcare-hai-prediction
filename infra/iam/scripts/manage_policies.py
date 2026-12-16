@@ -93,7 +93,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from infra.iam.scripts.render_policy import POLICIES_DIRECTORY, TEMPLATE_PREFIX, PolicyRenderError, load_documents, placeholder_values
 from scripts.infrastructure.policy_evaluator import as_list
-from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration
 
 CONFIRMATION = "apply-healthcare-hai-prediction-policies"
 CONFIRMATION_VARIABLE = "CONFIRM_IAM_POLICIES"
@@ -1453,7 +1453,9 @@ def report_results(results: list[StepResult], confirmed: bool) -> None:
 
 def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_factory: SessionFactory = boto3.Session) -> int:
     """Plan, apply or export. The confirmation word and the form of the digest are checked before any AWS client exists."""
-    storage, _ = load_configuration(arguments.env_file)
+    storage, iam_inputs = load_configuration(arguments.env_file)
+    # The grants name the secrets that .env names (load_configuration validates them), as render_policy does: the plan digest and the applied policies follow.
+    secret_overrides = {name: iam_inputs[name] for name in SECRET_NAME_SETTINGS.values() if name in iam_inputs}
     if arguments.admin_profile == storage["aws_profile"] or not arguments.admin_profile.strip():
         raise ConfigurationError("Pass an administrator profile that is not the project profile.")
     if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != CONFIRMATION:
@@ -1467,7 +1469,7 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
         for path in export_templates(iam, names, placeholder_values(storage), arguments.output_directory):
             sys.stdout.write(f"Exported {path.name}\n")
         return 0
-    rendered = load_documents(placeholder_values(storage), None, POLICIES_DIRECTORY)
+    rendered = load_documents(placeholder_values(storage), None, POLICIES_DIRECTORY, overrides=secret_overrides)
     selected = set(arguments.policies) if arguments.policies else None
     if selected and selected - rendered.keys():
         raise PolicyRenderError(f"unknown policy templates: {', '.join(sorted(selected - rendered.keys()))}")

@@ -90,8 +90,11 @@ class StandInHandler(BaseHTTPRequestHandler):
                 if name not in stand_in.values:
                     self.refuse("ParameterNotFound", "missing")
                 else:
+                    if request.get("WithDecryption") is True:
+                        stand_in.decrypted.append(name)
                     value = stand_in.values[name] if request.get("WithDecryption") is True else CIPHERTEXT_MARKER + secrets.token_hex(8)
-                    self.reply(200, {"Parameter": {"Name": name, "Type": "SecureString", "Value": value, "Version": 1, "ARN": parameter_arn(name)}})
+                    kind = stand_in.types.get(name, "SecureString")
+                    self.reply(200, {"Parameter": {"Name": name, "Type": kind, "Value": value, "Version": 1, "ARN": parameter_arn(name)}})
             else:
                 self.put_parameter(stand_in, name, request, overwrite)
 
@@ -122,12 +125,16 @@ class StandIn:
     """Holds parameters (and shared secrets) in memory, counts calls and refuses the actions named in ``denied``; ``log`` keeps action and name only.
 
     ``denied`` and ``stalled`` take an API action (``GetParameter``, ``PutParameter``, ``GetSecretValue``) or a logical one: ``CreateParameter``
-    (a put without ``Overwrite``) and ``OverwriteParameter``. A stalled action waits until ``released`` is set (at most 60 s). ``values`` holds the
-    parameters by full name; ``shared`` holds the Secrets Manager secrets by name.
+    (a put without ``Overwrite``) and ``OverwriteParameter``. A stalled action waits until ``released`` is set (at most 60 s).
+    ``decrypted`` names each parameter read with decryption. ``values`` holds the parameters by full name; ``shared`` holds the Secrets Manager secrets by name.
+    ``types`` gives a stored parameter a type other than SecureString (``String`` or ``StringList``), as a parameter made outside the tools can have.
     """
 
-    def __init__(self, values: dict[str, str] | None = None, denied: set[str] | None = None, shared: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, values: dict[str, str] | None = None, denied: set[str] | None = None, shared: dict[str, str] | None = None, types: dict[str, str] | None = None
+    ) -> None:
         self.values: dict[str, str] = dict(values or {})
+        self.types: dict[str, str] = dict(types or {})
         self.shared: dict[str, str] = dict(shared or {})
         self.denied: set[str] = set(denied or ())
         self.stalled: set[str] = set()
@@ -135,6 +142,7 @@ class StandIn:
         self.log: list[tuple[str, str]] = []
         self.changes: list[tuple[str, str]] = []
         self.writes_seen: list[dict[str, Any]] = []
+        self.decrypted: list[str] = []
         self.lock = threading.Lock()
         self.server = StandInServer(("127.0.0.1", 0), StandInHandler)
         self.server.stand_in = self

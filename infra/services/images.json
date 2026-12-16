@@ -54,7 +54,7 @@
       "repository_group": "always",
       "runs_as": "ECS services on the host (P7d)",
       "entry_check": {
-        "files": ["/opt/hai/deadline_run"]
+        "files": ["/opt/hai/deadline_run", "/opt/hai/subreaper_exec"]
       }
     },
     "polaris_admin": {
@@ -86,7 +86,7 @@
       "repository_group": "always",
       "runs_as": "job task (P7b)",
       "entry_check": {
-        "files": ["/opt/requirements.txt", "/opt/hai/deadline_run"]
+        "files": ["/opt/requirements.txt", "/opt/hai/deadline_run", "/opt/hai/stage_fetch.py", "/opt/hai/task_guard.py", "/opt/hai/subreaper_exec"]
       }
     },
     "analytics": {
@@ -104,7 +104,7 @@
       "repository_group": "always",
       "runs_as": "job task (P7b) and the Run 3 publisher host task, which needs the publisher packages the build argument installs",
       "entry_check": {
-        "files": ["/opt/analytics/requirements.txt", "/opt/analytics/bronze.sql", "/opt/analytics/ui.sh", "/opt/hai/deadline_run"]
+        "files": ["/opt/analytics/requirements.txt", "/opt/analytics/bronze.sql", "/opt/analytics/ui.py", "/opt/hai/deadline_run", "/opt/hai/subreaper_exec", "/opt/hai/task_step.py", "/opt/hai/sealed_check.py", "/opt/hai/stage_fetch.py"]
       }
     },
     "quality": {
@@ -119,7 +119,7 @@
       "repository_group": "always",
       "runs_as": "job task (P7b)",
       "entry_check": {
-        "files": ["/opt/quality/requirements.txt", "/opt/hai/deadline_run"]
+        "files": ["/opt/quality/requirements.txt", "/opt/hai/deadline_run", "/opt/hai/task_step.py", "/opt/hai/sealed_check.py", "/opt/hai/subreaper_exec"]
       }
     },
     "egress_proxy": {
@@ -150,13 +150,16 @@
     "training": {
       "kind": "build",
       "context": "services/training",
+      "build_contexts": {
+        "hai": "services/hai"
+      },
       "local_tag": "hai-training:3.18.0",
       "tag": "3.18.0-arm64",
-      "arm64": "base pin lists linux/arm64 and the DVC lock lists Apple silicon, x86 Linux and Arm Linux hashes; the linux/arm64 build has not been run yet",
+      "arm64": "base and builder pins list linux/arm64 and the DVC lock lists Apple silicon, x86 Linux and Arm Linux hashes; the linux/arm64 build has not been run yet",
       "repository_group": "always",
       "runs_as": "job task",
       "entry_check": {
-        "files": ["/opt/hai/fetch_code.py"]
+        "files": ["/opt/hai/fetch_code.py", "/opt/hai/task_step.py", "/opt/hai/evidently_restore.py", "/opt/hai/subreaper_exec"]
       }
     },
     "feature_store": {
@@ -171,19 +174,22 @@
       "repository_group": "always",
       "runs_as": "job task, extract step",
       "entry_check": {
-        "files": ["/opt/feature_store/requirements.txt", "/opt/hai/deadline_run"]
+        "files": ["/opt/feature_store/requirements.txt", "/opt/hai/deadline_run", "/opt/hai/task_step.py", "/opt/hai/subreaper_exec"]
       }
     },
     "drift": {
       "kind": "build",
       "context": "services/drift",
+      "build_contexts": {
+        "hai": "services/hai"
+      },
       "local_tag": "hai-drift:evidently0.7.23",
       "tag": "evidently0.7.23-arm64",
-      "arm64": "base pin lists linux/arm64; the linux/arm64 build has not been run yet",
+      "arm64": "base and builder pins list linux/arm64; the linux/arm64 build has not been run yet",
       "repository_group": "always",
       "runs_as": "job task, drift check step",
       "entry_check": {
-        "files": ["/opt/drift/requirements.txt"]
+        "files": ["/opt/drift/requirements.txt", "/opt/hai/task_step.py", "/opt/hai/subreaper_exec"]
       }
     },
     "prometheus": {

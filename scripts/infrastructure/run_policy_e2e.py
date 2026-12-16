@@ -79,15 +79,16 @@ SINGLE_NAME_VARIABLES = (
     *secret_store.OPENMETADATA_VARIABLES,
     *secret_store.LAUNCH_HOLD_VARIABLES,
     *secret_store.FEATURES_PAIR_VARIABLES,
+    secret_store.DOCKER_READ_NAME_VARIABLE,
 )
 
 
 def project_names(stack: Path | None = None) -> dict[str, Any]:
     """The names that the project user's policy templates take, by placeholder, from the input variables as Terraform evaluates them in ``stack``.
 
-    ``SHARED_SECRET_NAME`` is the four shared API keys, ``READ_PARAMETER_NAME`` and ``MANAGED_PARAMETER_NAME`` the project parameters that the user may
-    read and put, and each other placeholder is one input variable in upper case. A name input that this list and ``NOT_THE_PROJECT_USERS`` do not place is
-    a managed name, so ``check_names`` compares it with the approved list.
+    ``SHARED_SECRET_NAME`` is the five shared secrets (four API keys and the Docker read token), ``READ_PARAMETER_NAME`` and
+    ``MANAGED_PARAMETER_NAME`` the project parameters that the user may read and put, and each other placeholder is one input variable in upper case. A name
+    input that this list and ``NOT_THE_PROJECT_USERS`` do not place is a managed name, so ``check_names`` compares it with the approved list.
     """
     variables = stack_values(stack or initialized_iam_stack())["variables"]
     strings = {name: value for name, value in variables.items() if isinstance(value, str)}
@@ -104,6 +105,7 @@ def project_names(stack: Path | None = None) -> dict[str, Any]:
     )
     return {
         "SHARED_SECRET_NAME": sorted(strings[name] for name in secret_store.SHARED_VARIABLES),
+        "API_KEY_SECRET_NAME": sorted(strings[name] for name in secret_store.API_KEY_VARIABLES),
         "READ_PARAMETER_NAME": sorted([*(strings[name] for name in secret_store.READ_ONLY_VARIABLES), *managed]),
         "MANAGED_PARAMETER_NAME": managed,
         **{name.upper(): value for name, value in named.items()},
@@ -294,8 +296,10 @@ def plan_read_statements(documents: dict[str, dict[str, Any]]) -> list[dict[str,
                 continue
             condition = dict(statement.get("Condition", {}))
             condition["StringEquals"] = {**condition.get("StringEquals", {}), "aws:RequestedRegion": policy_cases.R}
+            # The plan role describes the four API key secrets, as before the Docker read token: github_oidc.tf leaves the token out of its shared secrets.
+            resources = [item for item in as_list(statement["Resource"]) if f"secret:{policy_cases.DOCKER_READ_NAME}-" not in item]
             statements.append(
-                {"Sid": f"Read{template_service(name)}{statement['Sid']}", "Effect": "Allow", "Action": actions, "Resource": as_list(statement["Resource"]),
+                {"Sid": f"Read{template_service(name)}{statement['Sid']}", "Effect": "Allow", "Action": actions, "Resource": resources,
                  "Condition": condition}
             )  # fmt: skip
     return statements
@@ -324,6 +328,8 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
             {"Sid": "PushProjectImages", "Effect": "Allow", "Resource": [repository], "Action": [
                 "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage",
                 "ecr:BatchGetImage", "ecr:DescribeImages", "ecr:DescribeRepositories"]},
+            {"Sid": "ReadDhiToken", "Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"],
+             "Resource": [secret_arn(policy_cases.DOCKER_READ_NAME)]},
         ],
         "deploy": [
             {"Sid": "ReadCluster", "Effect": "Allow", "Resource": ["*"],
@@ -585,6 +591,7 @@ def check_names(documents: dict[str, dict[str, Any]], names: dict[str, Any] | No
     folder = f"/{policy_cases.PARAMETER_FOLDER}/"
     approved: dict[str, set[str]] = {
         "SHARED_SECRET_NAME": set(policy_cases.SHARED_KEYS),
+        "API_KEY_SECRET_NAME": set(policy_cases.API_KEYS),
         "READ_PARAMETER_NAME": {folder + name for name in (*policy_cases.PARAMETERS, *policy_cases.READ_ONLY_PARAMETERS)},
         "MANAGED_PARAMETER_NAME": {folder + name for name in policy_cases.PARAMETERS},
     }
@@ -729,6 +736,13 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     record(
         "the registry reader password name in its grant drifts from its variable default",
         check_names(drift(documents, "ssm", policy_cases.MLFLOW_READER_STATEMENT, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
+    )
+    record(
+        "the Docker read token is missing from the Secrets Manager grant", check_names(dropped(documents, "secretsmanager", "ReadSharedApiKeys", "dhi_token"))
+    )
+    record(
+        "the Docker read token name drifts from its variable default",
+        check_names(drift(documents, "secretsmanager", "ReadSharedApiKeys", "dhi_token", "dhi_tokens")),
     )
     record("a shared API key is missing from the Secrets Manager grant", check_names(dropped(documents, "secretsmanager", "ReadSharedApiKeys", "jev_api_key")))
     record(
@@ -975,6 +989,18 @@ def check_sizes(boundary_directory: Path = BOUNDARY_DIRECTORY, policy_directory:
             for name, document in rendered.items()
             if non_whitespace_length(document) > MAX_POLICY_CHARACTERS
         ]
+        # The five shared secret names are at most ``shared_secret_name_max`` characters (infra/iam/variables.tf). The two documents that repeat them stay
+        # inside the limit with every one of the five at that length. A run with the names of a fixture (``values``) checks only that fixture.
+        if values is None:
+            longest = secret_store.shared_secret_name_max(REPO_ROOT / "infra" / "iam" / "variables.tf")
+            overrides = {name: chr(97 + index) * longest for index, name in enumerate(secret_store.SHARED_VARIABLES)}
+            for path in (policy_directory / "healthcare_hai_prediction_secretsmanager_policy.json", boundary_directory / DELIVERY_BOUNDARY_FILE):
+                if path.exists():
+                    size = non_whitespace_length(render_with_names(path.read_text(encoding="utf-8"), bound, check_size=False, overrides=overrides))
+                    if size > MAX_POLICY_CHARACTERS:
+                        problems.append(
+                            f"{path.stem} ({environment}): {size} characters over the {MAX_POLICY_CHARACTERS} limit at shared names of {longest} characters"
+                        )
     return problems
 
 

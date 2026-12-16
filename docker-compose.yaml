@@ -1,6 +1,9 @@
 # Local lakehouse services: the Apache Polaris Iceberg REST catalog, its PostgreSQL database, the Spark job image and
 # the DuckDB analytics image for read-only queries and the dbt staging models.
 # Images are pinned by digest and every port listens only on this Mac.
+# A service with a build: section pulls hardened base images from dhi.io, which refuses an anonymous pull. Before a local build, run the dhi.io sign-in line of the
+# push_images plan: it reads the read-only Docker token from the shared Secrets Manager secret dhi_token (the name in .env, created by hand) and takes the Docker ID
+# from .env; the external_secrets bootstrap step asks for both names. The credential stays out of this file and the repository.
 name: hai-lakehouse
 
 x-polaris-database: &polaris-database
@@ -209,7 +212,7 @@ services:
     image: hai-analytics:duckdb1.5.6-dbt1.11.15
     profiles: [query]
     mem_limit: ${JOB_MEMORY_LIMIT:?run through a lakehouse launch script}
-    entrypoint: ["/opt/analytics/ui.sh"]
+    entrypoint: ["python", "/opt/analytics/ui.py"]
     environment:
       AWS_PROFILE: ${AWS_PROFILE:?run through scripts/lakehouse/catalog.py}
       AWS_REGION: ${AWS_REGION:?run through scripts/lakehouse/catalog.py}

@@ -81,6 +81,144 @@ push_sets_up_python_before_it_generates() {
   generate="$(line_of_push 'scripts.quality.lock_env images')"
   [[ -n "$setup" && -n "$generate" && "$setup" -lt "$generate" ]] && grep -q 'python-version: "3.12"' "$push"
 }
+# The hardened base images of the Dockerfiles come from dhi.io, which refuses an anonymous pull, and a hosted runner starts with no sign-in. The step takes the Docker
+# ID and the secret's name from two repository variables (DHI_USERNAME and DHI_TOKEN_SECRET_NAME, set by the owner; neither is a secret), reads the read-only token from
+# Secrets Manager through the image push role (project rule 35, amended Dec 15 2026; no GitHub secret holds it), masks it and passes it to the login on standard input.
+# It runs here with two stand-ins that record their arguments: record_aws answers the secret read with a value and records its arguments, and record_login records the
+# login, its standard input and whether the token is in its environment. They have fixed names, which the test copy of the script runs in place of the programs that
+# the real lines name. Those programs must be the ones the other steps run (aws for the credentials and the registry token, the one the build line runs for the login),
+# and a fixture never takes the name of a program that a check guards (docker, podman, buildah or any other).
+dhi_step() { awk '$0 == "      - name: Sign in to the hardened image registry" {on = 1; next} on && /^      - / {exit} on {print}' "$push"; }
+dhi_script() { dhi_step | awk '/^        run: \|$/ {run = 1; next} run {sub(/^          /, ""); print}'; }
+dhi_env() { dhi_step | awk '/^        env:$/ {on = 1; next} /^        run:/ {exit} on {print}'; }
+login_program="$(dhi_script | sed -n 's/.*| \([a-z]*\) login dhi\.io .*/\1/p')"
+build_program="$(sed -n 's/^ *\([a-z]*\) buildx build --platform.*/\1/p' "$push" | head -n 1)"
+read_program="$(dhi_script | sed -n 's/.*[$](\([a-z]*\) secretsmanager get-secret-value .*/\1/p' | head -n 1)"
+dhi_bin="$scratch/dhi_bin"
+mkdir -p "$dhi_bin"
+cat > "$dhi_bin/record_login" << 'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DHI_CALLS"
+[[ -t 0 ]] || cat > "$DHI_STDIN"
+env > "$DHI_ENVIRONMENT"
+STUB
+cat > "$dhi_bin/record_aws" << 'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DHI_AWS_CALLS"
+arguments=" $* "
+name=""
+while [[ $# -gt 0 ]]; do [[ "$1" == --secret-id=* ]] && name="${1#--secret-id=}"; shift; done
+[[ "${DHI_STUB_MISSING:-}" == token ]] && { echo "ResourceNotFoundException: secret $name" >&2; exit 254; }
+[[ "$name" == "${DHI_STUB_NAME:-}" ]] || { echo "AccessDenied: secret $name" >&2; exit 254; }
+# As the AWS CLI answers: the JSON document holds the value with every line break, and the text output is the value and one line feed.
+if [[ "$arguments" == *" --output json "* ]]; then
+  jq -n --rawfile value "$DHI_STUB_TOKEN_FILE" '{Name: "stand-in", SecretString: $value}'
+else
+  cat "$DHI_STUB_TOKEN_FILE"
+  printf '\n'
+fi
+STUB
+chmod +x "$dhi_bin/record_login" "$dhi_bin/record_aws"
+# The test copy of the step's script: its lines run the stand-ins. A script whose lines name other programs is left as it is, so it fails the sign-in cases.
+dhi_test_script() {
+  dhi_script | sed -e "s/| ${login_program:-missing_login_program} login dhi\.io /| record_login login dhi.io /" -e "s/\$(${read_program:-missing_read_program} secretsmanager get-secret-value /\$(record_aws secretsmanager get-secret-value /g"
+}
+dhi_fixture_has_fixed_names() { [[ -x "$dhi_bin/record_login" && -x "$dhi_bin/record_aws" && "$(find "$dhi_bin" -type f | wc -l | tr -d ' ')" == 2 ]]; }
+# username, token, secret name and, optionally, "token" to make the stand-in report the secret missing; the status of the step's script. The step gets the two
+# variables through its environment, as the workflow's env block passes them; an empty argument leaves the variable unset.
+dhi_login() {
+  local -a settings=()
+  [[ -z "$1" ]] || settings+=("DHI_USERNAME=$1")
+  [[ -z "$3" ]] || settings+=("DHI_TOKEN_SECRET_NAME=$3")
+  rm -f "$scratch/dhi_calls" "$scratch/dhi_stdin" "$scratch/dhi_aws_calls" "$scratch/dhi_environment"
+  # The stand-in reads the token from a file, so that no variable of the test holds it: the check for the token in the login's environment then means something.
+  printf '%s' "$2" > "$scratch/dhi_token_file"
+  env ${settings[@]+"${settings[@]}"} DHI_STUB_NAME="$3" DHI_STUB_TOKEN_FILE="$scratch/dhi_token_file" DHI_STUB_MISSING="${4:-}" DHI_CALLS="$scratch/dhi_calls" DHI_STDIN="$scratch/dhi_stdin" \
+    DHI_AWS_CALLS="$scratch/dhi_aws_calls" DHI_ENVIRONMENT="$scratch/dhi_environment" PATH="$dhi_bin:$PATH" bash -euo pipefail -c "$(dhi_test_script)" > "$scratch/dhi_out" 2>&1
+}
+dhi_step_exists() { [[ -n "$(dhi_script)" && -n "$login_program" && "$login_program" == "$build_program" && "$read_program" == aws ]]; }
+dhi_login_signs_in_with_the_variable_and_the_secret() { dhi_step_exists && dhi_login user_a token_b team/dhi_secret && [[ "$(cat "$scratch/dhi_calls")" == "login dhi.io --username user_a --password-stdin" && "$(cat "$scratch/dhi_stdin")" == "token_b" ]]; }
+dhi_login_reads_exactly_one_secret_by_the_variable() {
+  dhi_step_exists && dhi_login user_a token_b team/dhi_secret || return 1
+  [[ "$(wc -l < "$scratch/dhi_aws_calls" | tr -d ' ')" == 1 ]] || return 1
+  grep -qx -- 'secretsmanager get-secret-value --secret-id=team/dhi_secret --output json' "$scratch/dhi_aws_calls" && ! grep -q 'ssm' "$scratch/dhi_aws_calls"
+}
+# A name may start with "-" (the bootstrap accepts it). The name goes in the --secret-id=<name> form, so the AWS CLI never reads it as an option of its own.
+dhi_login_passes_a_name_with_a_leading_dash_as_the_value_of_its_option() {
+  dhi_step_exists && dhi_login user_a token_b -dhi_token || return 1
+  grep -qx -- 'secretsmanager get-secret-value --secret-id=-dhi_token --output json' "$scratch/dhi_aws_calls" || return 1
+  ! awk '{for (i = 1; i <= NF; i++) if ($i == "-dhi_token") found = 1} END {exit !found}' "$scratch/dhi_aws_calls" && [[ "$(cat "$scratch/dhi_stdin")" == "token_b" ]]
+}
+dhi_login_keeps_the_token_off_the_command_line_and_the_environment() {
+  dhi_step_exists && dhi_login user_a token_b team/dhi_secret && [[ -s "$scratch/dhi_calls" && -s "$scratch/dhi_environment" ]] || return 1
+  ! grep -q token_b "$scratch/dhi_calls" "$scratch/dhi_aws_calls" "$scratch/dhi_environment"
+}
+dhi_login_stops_when_the_secret_cannot_be_read() {
+  dhi_step_exists || return 1
+  ! dhi_login user_a token_b team/dhi_secret token || return 1
+  [[ ! -e "$scratch/dhi_calls" ]] || return 1
+  grep -q 'team/dhi_secret' "$scratch/dhi_out" && ! grep -q token_b "$scratch/dhi_out"
+}
+dhi_login_stops_when_the_token_is_empty() {
+  dhi_step_exists || return 1
+  ! dhi_login user_a "" team/dhi_secret || return 1
+  [[ ! -e "$scratch/dhi_calls" ]] || return 1
+  grep -q 'team/dhi_secret' "$scratch/dhi_out"
+}
+dhi_login_stops_and_names_the_owner_task_when_a_variable_is_missing() {
+  local row username secret missing_variable
+  dhi_step_exists || return 1
+  for row in "|team/dhi_secret|DHI_USERNAME" "user_a||DHI_TOKEN_SECRET_NAME" "||DHI_USERNAME"; do
+    IFS='|' read -r username secret missing_variable <<< "$row"
+    ! dhi_login "$username" token_b "$secret" || return 1
+    [[ ! -e "$scratch/dhi_calls" && ! -e "$scratch/dhi_aws_calls" ]] || return 1
+    grep -q 'Owner task' "$scratch/dhi_out" && grep -q "$missing_variable" "$scratch/dhi_out" && grep -q 'GitHub Actions repository variable' "$scratch/dhi_out" || return 1
+  done
+}
+dhi_token_is_masked_before_the_login_and_never_printed() {
+  dhi_step_exists && dhi_login user_a token_b team/dhi_secret || return 1
+  [[ "$(grep -c '^::add-mask::' "$scratch/dhi_out")" == 1 ]] && grep -qx '::add-mask::token_b' "$scratch/dhi_out" || return 1
+  ! grep -v '^::add-mask::' "$scratch/dhi_out" | grep -q token_b
+}
+# A secret value of more than one line would make the first line the text of the mask command and print the rest unmasked. The step refuses a line break in the token before
+# the mask command and before docker starts, and says so without printing any part of the value.
+dhi_login_refuses_a_token_with_a_line_break_before_masking_or_login() {
+  local token
+  dhi_step_exists || return 1
+  for token in $'line_one\nline_two' $'carriage\rreturn' $'ends_with_carriage\r' $'first\r\nsecond'; do
+    ! dhi_login user_a "$token" team/dhi_secret || return 1
+    [[ ! -e "$scratch/dhi_calls" ]] || return 1
+    ! grep -q '^::add-mask::' "$scratch/dhi_out" || return 1
+    grep -q 'line break' "$scratch/dhi_out" && grep -q 'team/dhi_secret' "$scratch/dhi_out" || return 1
+    ! grep -q -e line_one -e line_two -e carriage -e second "$scratch/dhi_out" || return 1
+  done
+}
+# Command substitution strips the line feeds at the end of its output, so a check of the shell variable never sees them. The step validates the decoded JSON string.
+dhi_login_refuses_a_token_that_ends_in_a_line_feed() {
+  local token
+  dhi_step_exists || return 1
+  for token in $'token_b\n' $'token_b\n\n' $'token_b\r\n' $'\n'; do
+    ! dhi_login user_a "$token" team/dhi_secret || return 1
+    [[ ! -e "$scratch/dhi_calls" ]] || return 1
+    ! grep -q '^::add-mask::' "$scratch/dhi_out" || return 1
+    grep -q 'line break' "$scratch/dhi_out" && grep -q 'team/dhi_secret' "$scratch/dhi_out" || return 1
+    ! grep -q token_b "$scratch/dhi_out" || return 1
+  done
+}
+dollar='$'
+dhi_settings_are_repository_variables_read_through_the_environment() {
+  dhi_step_exists || return 1
+  grep -qxF "          DHI_USERNAME: ${dollar}{{ vars.DHI_USERNAME }}" <<< "$(dhi_env)" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" <<< "$(dhi_env)" &&
+    ! dhi_script | grep -qF "${dollar}{{" && ! dhi_step | grep -q 'secrets\.'
+}
+dhi_login_holds_no_github_secret() { ! grep -q 'secrets\.DHI' "$push" && ! dhi_step | grep -qF 'secrets.' && ! grep -q 'ssm get-parameter\|dhi_login\.py\|/dhi_username\|/dhi_token' "$push"; }
+dhi_login_comes_before_the_build_and_after_the_credentials() {
+  local credentials login build
+  credentials="$(line_of_push 'name: Assume the image push role')"
+  login="$(line_of_push 'name: Sign in to the hardened image registry')"
+  build="$(line_of_push 'buildx build --platform')"
+  [[ -n "$credentials" && -n "$login" && -n "$build" && "$credentials" -lt "$login" && "$login" -lt "$build" ]]
+}
 push_checks_out_the_lfs_lock() { grep -A6 'actions/checkout@' "$push" | grep -q 'lfs: true'; }
 push_pins_every_action_by_sha() { ! grep -E '^\s*(- )?uses: ' "$push" | grep -Ev '@[0-9a-f]{40}( |$)' | grep -q .; }
 push_keeps_minimal_permissions_on_arm() {
@@ -217,6 +355,21 @@ check "the push workflow generates the lock_env image files before the build" pu
 check "the push workflow installs the pinned uv before it generates them" push_installs_the_pinned_uv_before_it_generates
 check "the push workflow sets up Python 3.12 before it generates them" push_sets_up_python_before_it_generates
 check "the push workflow checks out the LFS lock file" push_checks_out_the_lfs_lock
+check "the push workflow signs in to dhi.io in a step of its own" dhi_step_exists
+check "the stand-ins for the secret read and the login have fixed names, so no executable takes the name of a guarded tool" dhi_fixture_has_fixed_names
+check "that step signs in to dhi.io with the Docker ID of its variable and the token read from the secret" dhi_login_signs_in_with_the_variable_and_the_secret
+check "the step reads exactly one Secrets Manager secret, by the name of its variable, and no parameter" dhi_login_reads_exactly_one_secret_by_the_variable
+check "a secret name with a leading dash is the value of --secret-id= and never an argument of its own" dhi_login_passes_a_name_with_a_leading_dash_as_the_value_of_its_option
+check "the token goes in on standard input, never on a command line or in the environment of a program" dhi_login_keeps_the_token_off_the_command_line_and_the_environment
+check "the step stops before any sign-in and names the secret when it cannot be read" dhi_login_stops_when_the_secret_cannot_be_read
+check "the step stops before any sign-in and names the secret when the token is empty" dhi_login_stops_when_the_token_is_empty
+check "a missing or empty variable stops the step before any call and names the variable and the owner task" dhi_login_stops_and_names_the_owner_task_when_a_variable_is_missing
+check "the token is masked before the login and never printed" dhi_token_is_masked_before_the_login_and_never_printed
+check "a token with a line break or a carriage return is refused before the mask command and before docker, with no part of it printed" dhi_login_refuses_a_token_with_a_line_break_before_masking_or_login
+check "a token that ends in one or two line feeds, or in a carriage return and a line feed, is refused before the mask command and before the sign-in" dhi_login_refuses_a_token_that_ends_in_a_line_feed
+check "the Docker ID and the secret's name are repository variables that the step reads through its environment, never inside the script" dhi_settings_are_repository_variables_read_through_the_environment
+check "no GitHub secret holds the login and the workflow reads no retired parameter" dhi_login_holds_no_github_secret
+check "the sign-in comes after the role is assumed and before the image build" dhi_login_comes_before_the_build_and_after_the_credentials
 check "the push workflow pins every action by SHA" push_pins_every_action_by_sha
 check "the push workflow keeps its minimal permissions and the arm64 runner" push_keeps_minimal_permissions_on_arm
 check "every ignored requirement file of a built image is one lock_env images writes" every_ignored_dockerfile_input_is_generated

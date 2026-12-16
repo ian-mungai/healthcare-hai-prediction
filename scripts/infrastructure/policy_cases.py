@@ -176,7 +176,9 @@ EXECUTION_PARAMETERS = (
     "redis_exporter_password",
     "postgres_exporter_password",
 )
-SHARED_KEYS = ("bls_api_key", "census_api_key", "hud_api_key", "jev_api_key")
+DOCKER_READ_NAME = "dhi_token"
+API_KEYS = ("bls_api_key", "census_api_key", "hud_api_key", "jev_api_key")
+SHARED_KEYS = (*API_KEYS, DOCKER_READ_NAME)
 AWS_READER_PARAMETERS = ("aws_polaris_reader_client_id", "aws_polaris_reader_client_secret")
 # The AWS catalog setup's writer pairs: the project user writes all fourteen AWS Polaris names and reads these twelve besides the reader pair.
 AWS_WRITER_PARAMETERS = tuple(
@@ -198,7 +200,22 @@ SERVICES_APPLY_LOCK = "services_apply_lock"
 SERVICES_APPLY_LOCK_STATEMENT = "ManageServicesApplyLock"
 SERVICES_APPLY_LOCK_ACTIONS = ("PutParameter", "GetParameter", "DeleteParameter")
 OPENMETADATA_STATEMENT = "SetUpOpenMetadataPasswords"
+# One Deny keeps the two catalog passwords create-only. A second Deny statement would take the policy over the 6,144 characters IAM allows at the longest names.
 OPENMETADATA_DENY = "DenyOpenMetadataPasswordOverwrite"
+# The Docker Hardened Images read token is a shared Secrets Manager secret that the owner creates by hand (project rule 35, amended Dec 15 2026). The project
+# user and the image push role may read it by its exact name and do nothing else with it; the project has no create or put grant on any shared secret.
+DHI_TOKEN_NEIGHBORS = ("dhi_token_extra", "dhi_token2", "dhi", "docker_token", "dhi_username")
+DHI_SHARED_FORBIDDEN = (
+    "CreateSecret",
+    "PutSecretValue",
+    "UpdateSecret",
+    "DeleteSecret",
+    "RestoreSecret",
+    "RotateSecret",
+    "TagResource",
+    "ListSecrets",
+    "GetResourcePolicy",
+)
 OPENMETADATA_NEIGHBORS = (
     "openmetadata_bot_lineage",
     "openmetadata_bot_ingestion",
@@ -1626,6 +1643,98 @@ def mlflow_reader_password_cases() -> Iterator[Case]:
         yield Case(f"mlflow reader password: refuse kms:{action}", request(f"kms:{action}", key), False)
 
 
+def dhi_shared_secret_cases() -> Iterator[Case]:
+    """The project user reads the Docker read token by its exact name and never creates, writes or changes it: the shared secrets are created by hand."""
+    token = arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEf")
+    for action in ("GetSecretValue", "DescribeSecret"):
+        yield Case(f"dhi token: {action}", request(f"secretsmanager:{action}", token, region=None), True, "ReadSharedApiKeys")
+    for action in DHI_SHARED_FORBIDDEN:
+        yield Case(f"dhi token: refuse {action}", request(f"secretsmanager:{action}", token, region=None), False)
+    for name in DHI_TOKEN_NEIGHBORS:
+        yield Case(
+            f"dhi token: refuse GetSecretValue {name}",
+            request("secretsmanager:GetSecretValue", arn("secretsmanager", f"secret:{name}-AbCdEf"), region=None),
+            False,
+        )
+    for label, resource in (
+        ("another region", token.replace(f":{R}:", ":eu-west-2:")),
+        ("another account", token.replace(f":{A}:", ":222222222222:")),
+        ("a long suffix", arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEfGh")),
+    ):
+        yield Case(f"dhi token: refuse GetSecretValue in {label}", request("secretsmanager:GetSecretValue", resource, region=None), False)
+    for action in ("ssm:PutParameter", "ssm:GetParameter"):
+        for name in ("dhi_username", "dhi_token"):
+            yield Case(f"dhi token: no parameter {action} {name}", request(action, parameter(name), region=None), False)
+
+
+def dhi_delivery_cases() -> Iterator[Case]:
+    """The image push role reads the Docker read token on a hosted runner (infra/iam/github_oidc.tf ReadDhiToken) and nothing else of Secrets Manager. Each case
+    evaluates the role's policy and the delivery boundary together on the exact ARN, so a deny in either one fails the read case. The plan, deploy and code
+    staging roles read neither the token nor any other secret, and no delivery role creates or writes a secret."""
+    push, others = f"delivery_{DELIVERY_ROLES[0]}", [f"delivery_{name}" for name in DELIVERY_ROLES[1:]]
+    token = arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEf")
+    yield Case("delivery allowed: image push reads the hardened image token", request("secretsmanager:GetSecretValue", token, region=None), True, None, push)
+    yield Case(
+        "delivery allowed: boundary lets a delivery role read the hardened image token",
+        request("secretsmanager:GetSecretValue", token),
+        True,
+        None,
+        DELIVERY_WIDE,
+    )
+    for action in (
+        "DescribeSecret",
+        "PutSecretValue",
+        "CreateSecret",
+        "UpdateSecret",
+        "DeleteSecret",
+        "RotateSecret",
+        "TagResource",
+        "GetResourcePolicy",
+        "ListSecrets",
+    ):
+        yield Case(
+            f"delivery refused: image push {action} on the hardened image token", request(f"secretsmanager:{action}", token, region=None), False, None, push
+        )
+    for label, other in (
+        ("another region", token.replace(f":{R}:", ":eu-west-2:")),
+        ("another account", token.replace(f":{A}:", ":222222222222:")),
+        ("a longer suffix", arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEfGh")),
+    ):
+        yield Case(
+            f"delivery refused: image push reads the hardened image token in {label}",
+            request("secretsmanager:GetSecretValue", other, region=None),
+            False,
+            None,
+            push,
+        )
+    for principal in others:
+        yield Case(
+            f"delivery refused: {principal} reads the hardened image token",
+            request("secretsmanager:GetSecretValue", token, region=None),
+            False,
+            None,
+            principal,
+        )
+    for name in (*DHI_TOKEN_NEIGHBORS, "bls_api_key", "census_api_key", "hud_api_key", "jev_api_key"):
+        for principal in (push, DELIVERY_WIDE):
+            yield Case(
+                f"delivery refused: {principal} reads the neighbor secret {name}",
+                request("secretsmanager:GetSecretValue", arn("secretsmanager", f"secret:{name}-AbCdEf"), region=None),
+                False,
+                None,
+                principal,
+            )
+    for name in ("dhi_username", "dhi_token"):
+        for principal in (push, DELIVERY_WIDE):
+            yield Case(
+                f"delivery refused: {principal} reads the parameter {name}",
+                request("ssm:GetParameter", arn("ssm", f"parameter/{P}/{name}"), region=None),
+                False,
+                None,
+                principal,
+            )
+
+
 FORBIDDEN = {
     "ec2": (
         "RunInstances",
@@ -2428,8 +2537,9 @@ def delivery_cases() -> Iterator[Case]:
     yield from wide("reads a state version", "s3:GetObjectVersion", STATE_KEYS[0])
     yield from wide("reads a parameter", "ssm:GetParameters", arn("ssm", f"parameter/{P}/x"))
     yield from wide("reads a secret value", "secretsmanager:GetSecretValue", arn("secretsmanager", "secret:census_api_key-abcdef"))
-    # The metadata reads name the approved shared secrets and the exact state keys: no pattern reaches a neighbour.
-    for name in SHARED_KEYS:
+    # The metadata reads name the four API key secrets and the exact state keys: no pattern reaches a neighbour. The Docker read token is not described by the
+    # plan role or the boundary: the one read of the image push role is its own statement.
+    for name in API_KEYS:
         yield Case(
             f"delivery allowed: boundary describes the shared secret {name}",
             request("secretsmanager:DescribeSecret", arn("secretsmanager", f"secret:{name}-AbCdEf"), region=None),
@@ -2437,6 +2547,7 @@ def delivery_cases() -> Iterator[Case]:
             None,
             DELIVERY_WIDE,
         )
+    yield from wide("describes the Docker read token", "secretsmanager:DescribeSecret", arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEf"), None)
     for name in ("another_project_api_key", "bls_api_key_extra", "other_api_key", "census_key"):
         yield from wide(f"describes the secret {name}", "secretsmanager:DescribeSecret", arn("secretsmanager", f"secret:{name}-AbCdEf"), None)
     for label, name in (
@@ -2917,6 +3028,8 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from aws_polaris_pair_cases()
     yield from openmetadata_password_cases()
     yield from mlflow_reader_password_cases()
+    yield from dhi_shared_secret_cases()
+    yield from dhi_delivery_cases()
     yield from launch_hold_cases()
     yield from alert_subscription_cases()
     yield from forbidden_cases()
@@ -3621,6 +3734,24 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "openmetadata password key use granted on every key": ("openmetadata passwords: refuse kms:Decrypt", om_key_use_granted),
         }
     )
+
+    def secrets_statement_action(action: str) -> Mutation:
+        def mutate(documents: dict[str, dict[str, Any]]) -> None:
+            add_action(documents, "secretsmanager", "ReadSharedApiKeys", action)
+
+        return mutate
+
+    def dhi_token_widened(documents: dict[str, dict[str, Any]]) -> None:
+        statement = by_sid(documents, "secretsmanager", "ReadSharedApiKeys")
+        statement["Resource"] = [resource.replace(f"secret:{DOCKER_READ_NAME}-", "secret:dhi_*-") for resource in as_list(statement["Resource"])]
+
+    dhi_defects: dict[str, tuple[str, Mutation]] = {
+        "dhi token create granted": ("dhi token: refuse CreateSecret", secrets_statement_action("secretsmanager:CreateSecret")),
+        "dhi token put granted": ("dhi token: refuse PutSecretValue", secrets_statement_action("secretsmanager:PutSecretValue")),
+        "dhi token update granted": ("dhi token: refuse UpdateSecret", secrets_statement_action("secretsmanager:UpdateSecret")),
+        "dhi token delete granted": ("dhi token: refuse DeleteSecret", secrets_statement_action("secretsmanager:DeleteSecret")),
+        "dhi token read widened to every dhi secret": ("dhi token: refuse GetSecretValue dhi_token_extra", dhi_token_widened),
+    }
     job_defects: dict[str, tuple[str, Mutation]] = {
         f"job PassRole resource {name} widened": (
             "job pass: refuse job_try_writer",
@@ -4443,8 +4574,54 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "owner notice: the statement is gone": ("owner notice: Publish to the alerts topic", research_removes(notice_key, "PublishOwnerNotices")),
     }
 
+    image_push_policy = f"delivery/{DELIVERY_ROLES[0]}/access"
+    token = arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEf")
+
+    def deny_token_read(document: str, resource: str) -> Mutation:
+        def mutation(documents: dict[str, dict[str, Any]]) -> None:
+            documents[document]["Statement"].append(
+                {"Sid": "DenyTokenRead", "Effect": "Deny", "Action": ["secretsmanager:GetSecretValue"], "Resource": [resource]}
+            )
+
+        return mutation
+
+    def token_read_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        documents[image_push_policy]["Statement"] = [item for item in documents[image_push_policy]["Statement"] if item["Sid"] != "ReadDhiToken"]
+
+    def token_read_by_plan_role(documents: dict[str, dict[str, Any]]) -> None:
+        documents[f"delivery/{DELIVERY_ROLES[2]}/access"]["Statement"].append(
+            {"Sid": "ReadDhiToken", "Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"], "Resource": [token]}
+        )
+
+    def token_write_by_image_push(documents: dict[str, dict[str, Any]]) -> None:
+        statement_named(documents[image_push_policy], "the image push policy", "ReadDhiToken")["Action"].append("secretsmanager:PutSecretValue")
+
+    def token_read_widened(documents: dict[str, dict[str, Any]]) -> None:
+        # The delivery boundary caps the role, so only a widening of both layers reaches another secret.
+        statement_named(documents[image_push_policy], "the image push policy", "ReadDhiToken")["Resource"] = [arn("secretsmanager", "secret:*")]
+        statement_named(documents[DELIVERY_BOUNDARY], "the delivery boundary", "ReadDhiToken")["Resource"] = arn("secretsmanager", "secret:*")
+
+    dhi_delivery_defects: dict[str, tuple[str, Mutation]] = {
+        "the delivery boundary denies the image push role's read of the token": (
+            "delivery allowed: image push reads the hardened image token",
+            deny_token_read(DELIVERY_BOUNDARY, token),
+        ),
+        "the image push role's own policy denies its read of the token": (
+            "delivery allowed: image push reads the hardened image token",
+            deny_token_read(image_push_policy, token),
+        ),
+        "the image push role loses its token read": ("delivery allowed: image push reads the hardened image token", token_read_dropped),
+        "the plan role reads the token": (f"delivery refused: delivery_{DELIVERY_ROLES[2]} reads the hardened image token", token_read_by_plan_role),
+        "the image push role may write the token": ("delivery refused: image push PutSecretValue on the hardened image token", token_write_by_image_push),
+        "the image push role and the delivery boundary may read every secret": (
+            f"delivery refused: delivery_{DELIVERY_ROLES[0]} reads the neighbor secret bls_api_key",
+            token_read_widened,
+        ),
+    }
+
     return {
         **job_defects,
+        **dhi_delivery_defects,
         **serving_execution_defects,
         **research_defects,
         **delivery_defects,
@@ -4452,6 +4629,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         **plan_delivery_defects,
         **aws_pair_defects,
         **openmetadata_defects,
+        **dhi_defects,
         "DescribeContainerInstances is granted on the cluster ARN instead of the container-instance ARN (review round 5 finding 6)": (
             "ecs:DescribeContainerInstances on container-instance",
             container_instance_on_cluster,

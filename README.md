@@ -33,8 +33,17 @@ Prerequisites: macOS on Apple silicon, Python 3.12, Git 2.54 or later, Terraform
    | `ENVIRONMENT` | The environment name (`dev`) |
    | `S3_BUCKET` | The project data bucket |
    | `ALERT_EMAIL` | Optional. One address for every project alert topic (run failures and cost alerts). Empty creates no subscription |
+   | `DHI_USERNAME` | Optional until an image build. The Docker ID that signs in to `dhi.io` for the hardened base images. Not a secret. The bootstrap step `scripts.infrastructure.external_secrets` asks for it |
+   | `DHI_TOKEN_SECRET_NAME`, `BLS_SECRET_NAME`, `CENSUS_SECRET_NAME`, `HUD_SECRET_NAME`, `JEV_SECRET_NAME` | Optional. The Secrets Manager names of the five shared secrets (the Docker read token and the BLS, Census, HUD and Jev API keys). Empty keeps the committed default name. Names only, never a value |
 
-3. Store no secret in `.env` or in any other file on the host. Project secrets live in AWS Systems Manager Parameter Store and the shared API keys in AWS Secrets Manager.
+3. Store no secret in `.env` or in any other file on the host. Project secrets live in AWS Systems Manager Parameter Store. The five shared secrets (the Docker read token `dhi_token` and the BLS, Census, HUD and Jev API keys) live in AWS Secrets Manager. You create each one by hand, because several projects share them and no project's teardown may delete one. Then set up their names in this order:
+
+   1. Record the names: `.venv/bin/python -m scripts.infrastructure.external_secrets`. It asks only for the Docker ID and the five secret names (never a value) and writes them to this checkout's own `.env`. Each name is at most 60 characters. It refuses a `.env` or a checkout folder that is a symbolic link and takes no other file.
+   2. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`.
+   3. Apply the IAM stack and the policies (an owner step), so that the project user may read all five secrets and the image push role may read only the Docker read token (`dhi_token`).
+   4. Run the step from item 1 again. It checks that each secret exists and can be read. If one cannot, it stops with the missing names and the steps to create them by hand. Before the render exists or when the render holds other names than `.env`, it records the names, makes no call and repeats this order.
+
+   The image push workflow also reads two GitHub Actions repository variables that you set: `DHI_USERNAME` (your Docker ID) and `DHI_TOKEN_SECRET_NAME` (the token's secret name). Neither is a secret.
 
 ## Usage
 

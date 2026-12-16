@@ -7408,7 +7408,7 @@ def render_templates(env: Env) -> dict[str, bool]:
     out["ui_reader"] = (
         f["mounts"] == compose_service_mounts("analytics-ui", home)
         and f["ports"] == {"4214/tcp": [("127.0.0.1", "4213")]}
-        and f["entrypoint"] == ["/opt/analytics/ui.sh"]
+        and f["entrypoint"] == ["python", "/opt/analytics/ui.py"]
     )
     f = render("real_dbt", ["build"], {}, snapshot=snapshot, run_folder=run_folder, provenance={"HAI_BUILD_RUN_ID": PINS_RUN})
     out["real_dbt"] = (
@@ -7482,7 +7482,7 @@ def render_templates(env: Env) -> dict[str, bool]:
     pf = render("probe", [], {})
     out["probe"] = (
         pf["image"] == compose.image("analytics")
-        and pf["entrypoint"] == ["true"]
+        and pf["entrypoint"] == ["duckdb", "--version"]
         and pf["cmd"] == []
         and pf["env"] == {}
         and pf["mounts"] == set()

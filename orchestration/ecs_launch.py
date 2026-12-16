@@ -105,7 +105,7 @@ from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 BOUND_FIELDS = ("code_digest", "request_hash", "input_run")
 SHUTDOWN_CODES = frozenset({143})  # SIGTERM: ECS stopped the container because another one failed
 KILLED_CODE = 137  # SIGKILL: a primary failure only when ECS gives a container reason for it, such as OutOfMemoryError
-GUARD_TIMEOUT_LINE = "guard: the task passed its time limit, so it stops"  # the fixed line of scripts/orchestration/task_guard.py
+GUARD_TIMEOUT_LINE = "guard: the task passed its time limit, so it stops"  # the fixed line of services/hai/task_guard.py
 RUN_ID = re.compile(RUN_ID_PATTERN)
 # The run ID of before the run ID redesign: a commit time and eight hex digits, the form ``CODE_STAMP_RUN`` names. Earlier launches of a family are indexed
 # and recorded under it. It is read as history only (the family index listing); a request (``validate``) and a family index write take ``RUN_ID`` alone.

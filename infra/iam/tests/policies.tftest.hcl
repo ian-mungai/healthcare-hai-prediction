@@ -845,8 +845,8 @@ run "project_secret_names" {
   command = plan
 
   assert {
-    condition     = output.project_secret_names.shared_secrets == ["census_api_key", "bls_api_key", "hud_api_key", "jev_api_key"]
-    error_message = "The shared API keys are the four Secrets Manager names, in Secrets Manager and read only."
+    condition     = output.project_secret_names.shared_secrets == ["census_api_key", "bls_api_key", "hud_api_key", "jev_api_key", "dhi_token"]
+    error_message = "The shared secrets are the five Secrets Manager names (the four API keys and the Docker read token), created by hand and read only."
   }
 
   assert {
@@ -878,6 +878,15 @@ run "project_secret_names" {
   assert {
     condition     = output.project_secret_names.mlflow_metadata_reader_password == "/healthcare_hai_prediction/mlflow_metadata_reader_password"
     error_message = "The project user reads exactly one more parameter: the password of the read-only MLflow login, under /healthcare_hai_prediction/."
+  }
+
+  assert {
+    condition = (
+      !anytrue([for action in local.approved_actions : action == "secretsmanager:CreateSecret" || action == "secretsmanager:PutSecretValue" || action == "secretsmanager:UpdateSecret"]) &&
+      length([for action in local.approved_actions : action if startswith(action, "secretsmanager:")]) == 2 &&
+      alltrue([for action in ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"] : contains(local.approved_actions, action)])
+    )
+    error_message = "The project has no Secrets Manager create or put grant: its policy files hold only secretsmanager:GetSecretValue and secretsmanager:DescribeSecret."
   }
 
   assert {

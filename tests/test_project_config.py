@@ -10,7 +10,14 @@ from typing import Any
 import pytest
 
 from scripts.infrastructure import render_project_config as renderer
-from scripts.infrastructure.render_project_config import ConfigurationError, alert_email_input, build_configuration, verify_plan_variables
+from scripts.infrastructure.render_project_config import (
+    SECRET_NAME_SETTINGS,
+    ConfigurationError,
+    alert_email_input,
+    build_configuration,
+    load_docker_id,
+    verify_plan_variables,
+)
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
 from tests.support import check
 
@@ -153,6 +160,130 @@ def test_alert_email_must_be_one_plain_address_and_is_never_echoed(environment: 
     check("ALERT_EMAIL" in str(error.value), "the error names the key")
     with pytest.raises(ConfigurationError):
         alert_email_input(environment)
+
+
+def test_unset_secret_names_and_docker_id_render_no_input(environment: dict[str, Any]) -> None:
+    plain_storage, plain_iam = build_configuration(environment)
+    for key in SECRET_NAME_SETTINGS:
+        environment[key] = ""
+    environment["DHI_USERNAME"] = ""
+    storage, iam = build_configuration(environment)
+    check(storage == plain_storage and iam == plain_iam, "an empty setting renders no input")
+
+
+def test_secret_names_render_as_iam_inputs_only_and_the_docker_id_renders_nowhere(environment: dict[str, Any]) -> None:
+    environment.update({"BLS_SECRET_NAME": "team/bls_key", "CENSUS_SECRET_NAME": "census_key", "HUD_SECRET_NAME": "hud_key", "JEV_SECRET_NAME": "jev_key"})
+    environment.update({"DHI_TOKEN_SECRET_NAME": "docker_read_token", "DHI_USERNAME": "exampleowner"})
+    plain_storage, plain_iam = build_configuration({key: value for key, value in environment.items() if key not in (*SECRET_NAME_SETTINGS, "DHI_USERNAME")})
+    storage, iam = build_configuration(environment)
+    check(storage == plain_storage, "no secret name and no Docker ID reaches the storage inputs")
+    check(
+        {key: value for key, value in iam.items() if key not in plain_iam}
+        == {
+            "bls_secret_name": "team/bls_key",
+            "census_secret_name": "census_key",
+            "hud_secret_name": "hud_key",
+            "jev_secret_name": "jev_key",
+            "dhi_token_secret_name": "docker_read_token",
+        },
+        "each set secret name becomes the Terraform input of its variable",
+    )
+    check("exampleowner" not in json.dumps([storage, iam]), "the Docker ID is no Terraform input")
+
+
+@pytest.mark.parametrize("key", sorted(SECRET_NAME_SETTINGS))
+@pytest.mark.parametrize("value", ["has space", "wild*", "wild?", "arn:aws:x", "a" * 61, "a" * 513, "name\n", "your name"])
+def test_a_secret_name_must_be_one_plain_secret_name_and_is_never_echoed(environment: dict[str, Any], key: str, value: str) -> None:
+    environment[key] = value
+    with pytest.raises(ConfigurationError) as error:
+        build_configuration(environment)
+    check(key in str(error.value) and value not in str(error.value), "the error names the key and does not echo the value")
+
+
+@pytest.mark.parametrize("key", sorted(SECRET_NAME_SETTINGS))
+def test_a_secret_name_of_60_characters_is_accepted_and_the_limit_is_the_one_of_terraform(environment: dict[str, Any], key: str) -> None:
+    from scripts.infrastructure import secret_store
+
+    limit = secret_store.shared_secret_name_max(Path(__file__).parents[1] / "infra" / "iam" / "variables.tf")
+    check(renderer.SECRET_NAME_MAX == limit == 60, "the renderer's limit is the shared_secret_name_max of infra/iam/variables.tf")
+    environment[key] = "a" * 60
+    _, iam = build_configuration(environment)
+    check(iam[SECRET_NAME_SETTINGS[key]] == "a" * 60, "a name of 60 characters is carried")
+    environment[key] = "a" * 61
+    with pytest.raises(ConfigurationError, match=f"{key}.*1 to 60"):
+        build_configuration(environment)
+
+
+DEFAULT_SECRET_NAMES = {
+    "DHI_TOKEN_SECRET_NAME": "dhi_token",
+    "BLS_SECRET_NAME": "bls_api_key",
+    "CENSUS_SECRET_NAME": "census_api_key",
+    "HUD_SECRET_NAME": "hud_api_key",
+    "JEV_SECRET_NAME": "jev_api_key",
+}
+
+
+def test_the_default_names_of_the_renderer_are_the_defaults_of_terraform() -> None:
+    from scripts.infrastructure import secret_store
+
+    declared = secret_store.terraform_variables(Path(__file__).parents[1] / "infra" / "iam" / "variables.tf")
+    check(
+        {key: declared[variable] for key, variable in SECRET_NAME_SETTINGS.items()} == DEFAULT_SECRET_NAMES == renderer.SECRET_NAME_DEFAULTS,
+        "one table of default names in the renderer, equal to the variable defaults",
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "named"),
+    [
+        ({"DHI_TOKEN_SECRET_NAME": "bls_api_key"}, ("DHI_TOKEN_SECRET_NAME", "BLS_SECRET_NAME")),
+        ({"BLS_SECRET_NAME": "dhi_token"}, ("BLS_SECRET_NAME", "DHI_TOKEN_SECRET_NAME")),
+        ({"JEV_SECRET_NAME": "census_api_key"}, ("JEV_SECRET_NAME", "CENSUS_SECRET_NAME")),
+        ({"HUD_SECRET_NAME": "team/x", "CENSUS_SECRET_NAME": "team/x"}, ("HUD_SECRET_NAME", "CENSUS_SECRET_NAME")),
+    ],
+)
+def test_the_effective_names_after_defaults_must_be_five_different_secrets(
+    environment: dict[str, Any], settings: dict[str, str], named: tuple[str, str]
+) -> None:
+    environment.update(settings)
+    with pytest.raises(ConfigurationError) as error:
+        build_configuration(environment)
+    check(all(key in str(error.value) for key in named), f"the message names both settings: {error.value}")
+    check(not any(value in str(error.value) for value in settings.values()), "the message echoes no name")
+
+
+def test_names_that_differ_from_every_default_and_each_other_are_accepted(environment: dict[str, Any]) -> None:
+    environment.update({"DHI_TOKEN_SECRET_NAME": "bls_api_key", "BLS_SECRET_NAME": "team/bls_key"})
+    _, iam = build_configuration(environment)
+    check(
+        iam.get("dhi_token_secret_name") == "bls_api_key" and iam.get("bls_secret_name") == "team/bls_key",
+        "a default of another setting is free once that one moves",
+    )
+
+
+def test_two_settings_cannot_name_one_secret(environment: dict[str, Any]) -> None:
+    environment.update({"BLS_SECRET_NAME": "shared_key", "JEV_SECRET_NAME": "shared_key"})
+    with pytest.raises(ConfigurationError, match="different secrets"):
+        build_configuration(environment)
+
+
+@pytest.mark.parametrize("value", ["Upper", "abc", "has space", "a" * 31, "owner@example.org", "dash-id", "tab\there"])
+def test_the_docker_id_must_be_a_docker_id_and_is_never_echoed(environment: dict[str, Any], value: str) -> None:
+    environment["DHI_USERNAME"] = value
+    with pytest.raises(ConfigurationError) as error:
+        build_configuration(environment)
+    check("DHI_USERNAME" in str(error.value) and value not in str(error.value), "the error names the key and does not echo the value")
+
+
+def test_the_docker_id_reader_returns_the_setting_or_names_the_bootstrap_step(tmp_path: Path) -> None:
+    present, absent, blank = tmp_path / "present.env", tmp_path / "absent.env", tmp_path / "blank.env"
+    present.write_text("PROJECT_NAME=example_project\nDHI_USERNAME=exampleowner\n", encoding="utf-8")
+    absent.write_text("PROJECT_NAME=example_project\n", encoding="utf-8")
+    blank.write_text("DHI_USERNAME=\n", encoding="utf-8")
+    check(load_docker_id(present) == "exampleowner", "the setting is returned")
+    for path in (absent, blank, tmp_path / "missing.env"):
+        with pytest.raises(ConfigurationError, match="external_secrets"):
+            load_docker_id(path)
 
 
 def test_profile_follows_project_and_environment(environment: dict[str, Any]) -> None:
@@ -558,6 +689,21 @@ def test_live_inputs_fixture_holds_no_account_number_or_bucket() -> None:
 def derived_inputs(tmp_path: Path, environment: dict[str, Any], **extra: Any) -> dict[str, object]:
     _, iam = build_configuration(environment)
     return renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"], preparation_file(tmp_path, **extra)), iam)
+
+
+def test_the_publisher_secret_arns_follow_the_configured_secret_names(tmp_path: Path, environment: dict[str, Any]) -> None:
+    environment.update({"BLS_SECRET_NAME": "team/bls_key", "HUD_SECRET_NAME": "team.hud+key"})
+    inputs = derived_inputs(tmp_path, environment, publisher_secret_arns_enabled=True)
+    account, region = environment["AWS_ACCOUNT_ID"], environment["AWS_REGION"]
+    check(
+        inputs["publisher_secret_arns"]
+        == {
+            "bls_api_key": f"arn:aws:secretsmanager:{region}:{account}:secret:team/bls_key-??????",
+            "census_api_key": f"arn:aws:secretsmanager:{region}:{account}:secret:census_api_key-??????",
+            "hud_api_key": f"arn:aws:secretsmanager:{region}:{account}:secret:team.hud+key-??????",
+        },
+        "each logical key maps to the ARN of the secret that .env names, and an unset name keeps its default",
+    )
 
 
 def test_derived_inputs_are_built_from_env_and_their_flags_are_not_stack_inputs(tmp_path: Path, environment: dict[str, Any]) -> None:

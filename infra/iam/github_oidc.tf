@@ -36,25 +36,27 @@ locals {
   github_boundary_limit = 6144
   github_boundary_names = {
     actual = {
-      AWS_REGION       = var.aws_region
-      AWS_ACCOUNT_ID   = var.expected_account_id
-      PROJECT_NAME     = var.project_name
-      ENVIRONMENT      = var.environment
-      DATA_BUCKET_NAME = var.data_bucket_name
+      AWS_REGION            = var.aws_region
+      AWS_ACCOUNT_ID        = var.expected_account_id
+      PROJECT_NAME          = var.project_name
+      ENVIRONMENT           = var.environment
+      DATA_BUCKET_NAME      = var.data_bucket_name
+      DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     }
     at_bounds = {
-      AWS_REGION       = join("", [for position in range(14) : "r"])
-      AWS_ACCOUNT_ID   = join("", [for position in range(12) : "9"])
-      PROJECT_NAME     = join("", [for position in range(37) : "p"])
-      ENVIRONMENT      = "prod"
-      DATA_BUCKET_NAME = join("", [for position in range(63) : "b"])
+      AWS_REGION            = join("", [for position in range(14) : "r"])
+      AWS_ACCOUNT_ID        = join("", [for position in range(12) : "9"])
+      PROJECT_NAME          = join("", [for position in range(37) : "p"])
+      ENVIRONMENT           = "prod"
+      DATA_BUCKET_NAME      = join("", [for position in range(63) : "b"])
+      DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     }
   }
   # Each boundary as the administrator renders it for each set of names. A shared secret name repeats its resource once per name.
   github_boundary_rendered = {
     for case, names in local.github_boundary_names : case => {
       for key, boundary in local.github_boundaries : key => jsondecode(templatefile("${path.module}/boundary/${boundary.file}", merge(names, {
-        SHARED_SECRET_NAME = "%SHARED_SECRET_NAME%"
+        API_KEY_SECRET_NAME = "%API_KEY_SECRET_NAME%"
       })))
     }
   }
@@ -67,7 +69,7 @@ locals {
             for statement in document.Statement : merge(statement, {
               Resource = flatten([
                 for resource in flatten([statement.Resource]) :
-                strcontains(resource, "%SHARED_SECRET_NAME%") ? [for name in local.github_policy_shared_secrets : replace(resource, "%SHARED_SECRET_NAME%", name)] : [resource]
+                strcontains(resource, "%API_KEY_SECRET_NAME%") ? [for name in local.github_policy_shared_secrets : replace(resource, "%API_KEY_SECRET_NAME%", name)] : [resource]
               ])
             }) if can(statement.Resource)
           ],
@@ -152,8 +154,12 @@ locals {
   # delivery plan role; the project user's ssmcap policy listed them for the host job cap parameter until Nov 11 2026).
   # sns:GetSubscriptionAttributes returns the alert address of a subscription. The project user may read the subscriptions of the project alert topics, and
   # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI).
-  github_plan_unreadable       = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes"]
+  github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes"]
+  # The four API key secrets that the plan role and the delivery boundary describe, as before the Docker read token: the plan role never describes or reads the token, and
+  # the boundary names the token on its own (ReadDhiToken) for the one read of the image push role.
   github_policy_shared_secrets = [var.census_secret_name, var.bls_secret_name, var.hud_secret_name, var.jev_secret_name]
+  # The Docker read token as IAM names it: Secrets Manager appends six random characters to a secret name as part of its ARN, so the ARN ends in "-??????".
+  dhi_token_arn = "arn:aws:secretsmanager:${var.aws_region}:${var.expected_account_id}:secret:${var.dhi_token_secret_name}-??????"
   github_plan_read_statements = flatten([
     for file in sort(tolist(local.approved_policy_files)) : [
       for statement in jsondecode(
@@ -233,6 +239,15 @@ locals {
           "ecr:PutImage", "ecr:BatchGetImage", "ecr:DescribeImages", "ecr:DescribeRepositories"
         ]
         Resource = ["arn:aws:ecr:${var.aws_region}:${var.expected_account_id}:repository/${var.project_name}_*_${var.environment}"]
+      },
+      # The hardened base images (dhi.io) refuse an anonymous pull. The push workflow signs in with the owner's read-only Docker token, the shared Secrets Manager
+      # secret that the owner creates by hand (project rule 35, amended Dec 15 2026). The role reads exactly that one secret, by the name that var.dhi_token_secret_name
+      # sets, and holds no other Secrets Manager action. The plan role stays unable to read any secret value.
+      {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [local.dhi_token_arn]
       }
     ]
 
@@ -366,8 +381,9 @@ locals {
   # The boundaries as the administrator renders them: the same files, the same values. A shared secret name repeats its resource once per name.
   github_boundary_documents = {
     for key, boundary in local.github_boundaries : key => jsondecode(templatefile("${path.module}/boundary/${boundary.file}", merge(local.owner_policy_values, {
-      DATA_BUCKET_NAME   = var.data_bucket_name
-      SHARED_SECRET_NAME = "%SHARED_SECRET_NAME%"
+      DATA_BUCKET_NAME      = var.data_bucket_name
+      API_KEY_SECRET_NAME   = "%API_KEY_SECRET_NAME%"
+      DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     })))
   }
   github_boundary_allows = {
@@ -376,7 +392,7 @@ locals {
         actions = flatten([statement.Action])
         resources = flatten([
           for resource in flatten([statement.Resource]) :
-          strcontains(resource, "%SHARED_SECRET_NAME%") ? [for name in local.github_policy_shared_secrets : replace(resource, "%SHARED_SECRET_NAME%", name)] : [resource]
+          strcontains(resource, "%API_KEY_SECRET_NAME%") ? [for name in local.github_policy_shared_secrets : replace(resource, "%API_KEY_SECRET_NAME%", name)] : [resource]
         ])
       } if statement.Effect == "Allow"
     ]
@@ -400,7 +416,7 @@ locals {
         for pair in setproduct(flatten([statement.Action]), flatten([statement.Resource])) : "${key}: ${pair[0]} on ${pair[1]}"
         if pair[1] != "*" && !anytrue([
           for allow in local.github_boundary_allows[local.github_role_boundary[key]] :
-          anytrue([for action in allow.actions : can(regex("^${replace(action, "*", ".*")}$", pair[0]))]) && anytrue([for pattern in allow.resources : can(regex("^${replace(replace(replace(pattern, ".", "\\."), "?", "."), "*", ".*")}$", pair[1]))])
+          anytrue([for action in allow.actions : can(regex("^${replace(action, "*", ".*")}$", pair[0]))]) && anytrue([for pattern in allow.resources : can(regex("^${replace(replace(replace(replace(pattern, ".", "\\."), "+", "\\+"), "?", "."), "*", ".*")}$", pair[1]))])
         ])
       ] if statement.Effect == "Allow"
     ]

@@ -85,11 +85,8 @@ locals {
     { name = "OPENLINEAGE__TRANSPORT__AUTH__API_KEY", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.openmetadata_lineage_token_name}" },
   ] : []
   layer_driver = "cd /workspace/code && python -m scripts.lakehouse.layer_run %s --layer %s --run \"$RUN_ID\""
-  # The task has no code before the first step. It downloads the staged archive, checks it against CODE_SHA256 and unpacks it; the pin phase checks it again.
-  layer_fetch_python = trimspace(<<-EOT
-    import boto3, hashlib, os, re, tarfile; d = os.environ["DATA_BUCKET_NAME"]; r = os.environ["CODE_RUN_ID"]; assert re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}|[a-z]+(?:_[a-z]+)*_[a-f0-9]{8}(?:_[0-9]{1,2}){0,2}", r), "CODE_RUN_ID is not a code run ID"; p = "/workspace/code.tar.gz"; boto3.client("s3").download_file(d, "lakehouse/run_stage/" + r + "/inputs/code.tar.gz", p); assert hashlib.sha256(open(p, "rb").read()).hexdigest() == os.environ["CODE_SHA256"], "code.tar.gz differs from CODE_SHA256"; tarfile.open(p).extractall("/workspace/code", filter="data")
-  EOT
-  )
+  # The task has no code before the first step. Its fetch downloads the staged archive, checks it against CODE_SHA256 and unpacks it (services/hai/stage_fetch.py); the
+  # pin phase checks it again.
   layer_phase_images = { fetch = "spark", pin = "spark", build = "analytics", validate = "quality", verify = "spark", export = "quality", publish = "spark", upload = "spark", maintain = "spark", feast = "feature_store" }
   # The silver build reads the catalog through dbt, whose profile names the pair DBT_ENV_SECRET_POLARIS_CLIENT_ID and _SECRET so that dbt scrubs them from its logs.
   layer_build_secrets = [for item in local.reader_parameters : { name = "DBT_ENV_SECRET_${item.name}", valueFrom = item.valueFrom }]
@@ -106,12 +103,20 @@ locals {
     gold     = ["fetch", "pin", "build", "validate", "export", "publish", "upload", "maintain"]
     features = ["fetch", "pin", "build", "validate", "export", "publish", "upload", "feast"]
   }
+  # The init step and the Spark phases run in the Spark image, which keeps its shell. The phases of the analytics, quality and feature store images have no shell:
+  # their entry point is the step program (/opt/hai/task_step.py in each of these images) with the same working folder and run variable.
+  layer_shell_free_images = ["analytics", "quality", "feature_store"]
   layer_steps = {
     for layer in local.layer_jobs : layer => concat(
-      [{ name = "init", script = "date +%s > /workspace/task_started && chown 10001:10001 /workspace /tmp /workspace/task_started" }],
+      [{ name = "init", entry = ["sh", "-c"], command = ["date +%s > /workspace/task_started && chown 10001:10001 /workspace /tmp /workspace/task_started"] }],
       [for phase in local.layer_phases[layer] : {
-        name   = phase
-        script = phase == "fetch" ? "timeout 1800 python -I -c '${local.layer_fetch_python}'" : format(local.layer_driver, phase, layer)
+        name  = phase
+        entry = contains(local.layer_shell_free_images, local.layer_phase_images[phase]) ? local.task_step_entry : ["sh", "-c"]
+        command = contains(local.layer_shell_free_images, local.layer_phase_images[phase]) ? [
+          "layer", "--cwd", "/workspace/code", "--", phase, "--layer", layer, "--run", "$RUN_ID"
+          ] : [
+          phase == "fetch" ? "timeout 1800 python -I ${local.stage_fetch_path}" : format(local.layer_driver, phase, layer)
+        ]
       }]
     )
   }
@@ -125,8 +130,8 @@ locals {
         readonlyRootFilesystem = true
         user                   = step.name == "init" ? "0:0" : "10001:10001"
         workingDirectory       = "/workspace"
-        entryPoint             = ["sh", "-c"]
-        command                = [step.script]
+        entryPoint             = step.entry
+        command                = step.command
         stopTimeout            = 90
         linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
         ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]
@@ -177,7 +182,7 @@ locals {
 
 # A phase that exits with an error does not stop the task: the phases after it wait for its success and never start, and the one essential container (the last
 # phase) never runs, so the task stays PENDING until somebody stops it. The guard is a second essential container with no dependency. It reads the task metadata
-# endpoint and exits with an error as soon as a phase has failed, which stops the whole task (scripts/orchestration/task_guard.py). It also ends the task 900 seconds
+# endpoint and exits with an error as soon as a phase has failed, which stops the whole task (services/hai/task_guard.py, which the Spark image holds at /opt/hai/task_guard.py). It also ends the task 900 seconds
 # after the job deadline of the job catalog (config/orchestration/ecs_broker_jobs.json), so a hand-started task has a limit too. The deadline counts from the init
 # container and covers the fetch phase and every other phase, so the order is: the driver stops a phase at the deadline, the guard stops the task 900 seconds later
 # and the owner's last resort in the guide is 900 seconds after that. The driver also derives the time of the features build from the deadline that is left.
@@ -191,8 +196,8 @@ locals {
       privileged             = false
       readonlyRootFilesystem = true
       user                   = "10001:10001"
-      entryPoint             = ["python", "-I", "-c"]
-      command                = [file("${path.module}/../../scripts/orchestration/task_guard.py")]
+      entryPoint             = ["python", "-I"]
+      command                = ["/opt/hai/task_guard.py"]
       stopTimeout            = 5
       linuxParameters        = { capabilities = { add = [], drop = ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

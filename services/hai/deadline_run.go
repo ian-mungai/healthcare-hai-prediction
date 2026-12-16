@@ -16,17 +16,25 @@
 //     At E the group gets TERM; at E + K (K = 55 s) it gets KILL; the program then exits 124. Only ESRCH proves a group ended:
 //     a denied signal (EPERM) is bounded by a 5 s absence-proof wait and reported on stderr with exit code 123.
 //
+// The command gets the environment the kernel gave this process, read from /proc/self/environ byte for byte (os.Environ drops a repeated name), without
+// the relay's own variable. A command named with a slash is that file; a bare name is looked up in each absolute folder of the environment's first PATH,
+// in order, as a shell does (the same rules as services/hai/subreaper_exec.go; services/hai/exec_status_cases.json is the table of statuses that both
+// programs pass).
+//
 // Exit codes: the command's own code (128 + signal when it was killed); 124 on a missed boundary or a deadline stop; 125 when the
-// deadline variable or the command is missing or malformed; 127 when the command is not found; 123 when a group is not proved ended.
+// deadline variable or the command is missing or malformed; 126 when the command exists but cannot be executed or the environment cannot be read;
+// 127 when no file of that name exists; 123 when a group is not proved ended.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -43,6 +51,7 @@ const (
 	timeoutExit    = 124
 	usageExit      = 125
 	unconfirmed    = 123
+	refusedExit    = 126
 	notFoundExit   = 127
 	relayVariable  = "HAI_DEADLINE_RELAY_B"
 	clockMonotonic = 1
@@ -130,28 +139,113 @@ func notProved(group int, what string) int {
 	return unconfirmed
 }
 
-// relay runs in the new process group: recheck B immediately before exec, then become the command.
+// environ is the environment the kernel gave this process at execve, entry by entry, repeated names and entries without "=" kept.
+func environ() ([]string, error) {
+	block, err := os.ReadFile("/proc/self/environ")
+	if err != nil {
+		return nil, err
+	}
+	if len(block) == 0 {
+		return []string{}, nil
+	}
+	return strings.Split(strings.TrimSuffix(string(block), "\x00"), "\x00"), nil
+}
+
+// readEnviron reads the environment of this process; the tests replace it.
+var readEnviron = environ
+
+// relayEnvironment is the environment of the relay process: the one this process was given, byte for byte, and the relay's own variable last.
+func relayEnvironment(boundary float64) ([]string, error) {
+	given, err := readEnviron()
+	if err != nil {
+		return nil, err
+	}
+	return append(given, relayVariable+"="+strconv.FormatFloat(boundary, 'f', -1, 64)), nil
+}
+
+// candidates are the files that a command name names, in the order a shell tries them.
+func candidates(name string, environment []string) []string {
+	if strings.Contains(name, "/") {
+		return []string{name}
+	}
+	if name == "" {
+		return nil
+	}
+	search := ""
+	for _, entry := range environment {
+		if value, found := strings.CutPrefix(entry, "PATH="); found {
+			search = value
+			break
+		}
+	}
+	var files []string
+	for _, folder := range filepath.SplitList(search) {
+		if filepath.IsAbs(folder) {
+			files = append(files, filepath.Join(folder, name))
+		}
+	}
+	return files
+}
+
+// exists says whether the program path names a file, as execve resolves it (a link is followed): execve answers ENOENT or ENOTDIR for a script or an ELF
+// file whose interpreter is missing too, and a shell gives 126 then, not 127.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// become replaces this process with the command through execve and returns only when it does not become the command: 127 when no file of the name
+// exists (ENOENT or ENOTDIR for every candidate, and no candidate that exists), 126 when any candidate exists and cannot be executed.
+func become(command []string, environment []string, execve func(string, []string, []string) error) int {
+	status := notFoundExit
+	for _, path := range candidates(command[0], environment) {
+		if err := execve(path, command, environment); (!errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR)) || exists(path) {
+			status = refusedExit
+		}
+	}
+	return status
+}
+
+// withoutRelay is the environment without the relay's own variable, every other entry as given.
+func withoutRelay(environment []string) []string {
+	kept := make([]string, 0, len(environment))
+	for _, entry := range environment {
+		if !strings.HasPrefix(entry, relayVariable+"=") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+var errMissedBoundary = errors.New("the start boundary is missed")
+
+// relay runs in the new process group: recheck B immediately before every exec, then become the command.
 func relay(command []string, boundary float64) int {
 	if mono() >= boundary {
 		return timeoutExit
 	}
-	path, err := exec.LookPath(command[0])
+	given, err := readEnviron()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "deadline_run: %s not found\n", command[0])
-		return notFoundExit
+		fmt.Fprintln(os.Stderr, "deadline_run: the environment of this process could not be read, so it starts nothing")
+		return refusedExit
 	}
-	environment := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
-		if len(entry) < len(relayVariable)+1 || entry[:len(relayVariable)+1] != relayVariable+"=" {
-			environment = append(environment, entry)
+	missed := false
+	status := become(command, withoutRelay(given), func(path string, arguments []string, environment []string) error {
+		if mono() >= boundary {
+			missed = true
+			return errMissedBoundary
 		}
-	}
-	if mono() >= boundary {
+		return syscall.Exec(path, arguments, environment)
+	})
+	switch {
+	case missed:
 		return timeoutExit
+	case status == notFoundExit:
+		fmt.Fprintf(os.Stderr, "deadline_run: %s not found\n", command[0])
+	default:
+		fmt.Fprintf(os.Stderr, "deadline_run: %s could not be executed\n", command[0])
 	}
-	err = syscall.Exec(path, command, environment)
-	fmt.Fprintf(os.Stderr, "deadline_run: exec %s failed: %v\n", command[0], err)
-	return usageExit
+	return status
 }
 
 func run(command []string, deadline float64) int {
@@ -169,7 +263,11 @@ func run(command []string, deadline float64) int {
 		fmt.Fprintf(os.Stderr, "deadline_run: cannot find itself: %v\n", err)
 		return usageExit
 	}
-	environment := append(os.Environ(), relayVariable+"="+strconv.FormatFloat(boundary, 'f', -1, 64))
+	environment, err := relayEnvironment(boundary)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "deadline_run: the environment of this process could not be read, so it starts nothing")
+		return refusedExit
+	}
 	forwarded := make(chan os.Signal, 4)
 	signal.Notify(forwarded, syscall.SIGTERM, syscall.SIGINT)
 	pid, err := syscall.ForkExec(self, append([]string{self}, command...), &syscall.ProcAttr{

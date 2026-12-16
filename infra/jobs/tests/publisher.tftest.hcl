@@ -107,7 +107,7 @@ run "publisher_definition_equals_the_fixture_the_airflow_mode_rig_reads" {
   assert {
     condition = {
       containers              = [for container in jsondecode(output.publisher_host_container_definitions) : container.name]
-      start_with_scratch_wipe = [for container in jsondecode(output.publisher_host_container_definitions) : container.name if startswith(container.command[0], "find /workspace /tmp -mindepth 1 -delete && ")]
+      start_with_scratch_wipe = [for container in jsondecode(output.publisher_host_container_definitions) : container.name if startswith(container.command[0], "find /workspace /tmp -mindepth 1 -delete && ") || contains(container.command, "--wipe-first")]
       memory_mib              = tonumber(aws_ecs_task_definition.publisher_host[0].memory)
       init_labels             = jsondecode(output.publisher_host_container_definitions)[0].dockerLabels
     } == jsondecode(file("${path.module}/tests/publisher_host_definition.json")).publisher
@@ -185,11 +185,14 @@ run "publisher_containers_fetch_the_code_then_run_the_publisher" {
   }
   assert {
     condition = (
-      startswith(jsondecode(output.publisher_host_container_definitions)[0].command[0], "find /workspace /tmp -mindepth 1 -delete && ") &&
-      strcontains(jsondecode(output.publisher_host_container_definitions)[2].command[0], "python -m scripts.acquisition.publisher_run") &&
-      endswith(jsondecode(output.publisher_host_container_definitions)[2].command[0], ") && find /workspace /tmp -mindepth 1 -delete")
+      jsondecode(output.publisher_host_container_definitions)[0].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      join(" ", slice(jsondecode(output.publisher_host_container_definitions)[0].command, 0, 11)) == "--wipe-first /workspace --wipe-first /tmp none --owner 10001:10001 --chown /workspace --chown /tmp" &&
+      jsondecode(output.publisher_host_container_definitions)[1].entryPoint == ["/opt/hai/deadline_run", "/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(output.publisher_host_container_definitions)[1].command == ["stage_fetch", "--timeout", "1800"] &&
+      jsondecode(output.publisher_host_container_definitions)[2].entryPoint == ["/opt/hai/deadline_run", "/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(output.publisher_host_container_definitions)[2].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "publisher", "--cwd", "/workspace/code"]
     )
-    error_message = "Like every host job, init wipes what the last task left and the run phase wipes its folders only after it succeeds."
+    error_message = "Like every host job, init wipes what the last task left and the run phase wipes its folders only after it succeeds. The analytics image has no shell, so the step program of the image does both, and it ends the fetch at 1800 seconds with status 124, as the timeout command did."
   }
   assert {
     condition = alltrue([
@@ -216,6 +219,77 @@ run "the_key_switch_sets_its_variable_on_the_run_container_and_no_filtered_switc
     )
     error_message = "The key switch reaches the run container. All the data is public, so no container sets a filtered switch."
   }
+}
+
+# The collectors name each key by its logical key. The run container learns which secret each key is read from through three variables that the jobs stack sets from
+# the rendered .env settings; the committed defaults are the logical key names, so no setting means the secrets of before. Without the key switch none is set.
+run "the_run_container_names_the_secret_of_each_key" {
+  command = plan
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = true
+  }
+  assert {
+    condition = alltrue([
+      for item in [
+        { name = "BLS_SECRET_NAME", value = "bls_api_key" },
+        { name = "CENSUS_SECRET_NAME", value = "census_api_key" },
+        { name = "HUD_SECRET_NAME", value = "hud_api_key" },
+      ] : contains(jsondecode(output.publisher_host_container_definitions)[2].environment, item)
+    ])
+    error_message = "With the key switch on and no setting, the run container names the three secrets by their default names."
+  }
+}
+
+run "a_configured_secret_name_reaches_the_run_container" {
+  command = plan
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = true
+    bls_secret_name        = "team/bls_key"
+    census_secret_name     = "team/census_key"
+    hud_secret_name        = "team.hud+key"
+  }
+  assert {
+    condition = alltrue([
+      for item in [
+        { name = "BLS_SECRET_NAME", value = "team/bls_key" },
+        { name = "CENSUS_SECRET_NAME", value = "team/census_key" },
+        { name = "HUD_SECRET_NAME", value = "team.hud+key" },
+      ] : contains(jsondecode(output.publisher_host_container_definitions)[2].environment, item)
+    ])
+    error_message = "The run container carries the configured secret names."
+  }
+  assert {
+    condition     = !strcontains(output.publisher_host_container_definitions, "\"bls_api_key\"") && length(jsondecode(output.publisher_host_container_definitions)[2].secrets) == 0
+    error_message = "The container holds a secret name and never a value: no container secret is set."
+  }
+}
+
+run "no_secret_name_is_set_without_the_key_switch" {
+  command = plan
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = false
+  }
+  assert {
+    condition = !anytrue([
+      for variable in jsondecode(output.publisher_host_container_definitions)[2].environment : contains(["BLS_SECRET_NAME", "CENSUS_SECRET_NAME", "HUD_SECRET_NAME"], variable.name)
+    ])
+    error_message = "Without the key switch the run container names no secret."
+  }
+}
+
+run "an_unusable_secret_name_is_refused" {
+  command = plan
+  variables {
+    publisher_job_enabled  = true
+    publisher_keys_enabled = true
+    bls_secret_name        = "bls*"
+    census_secret_name     = "has space"
+    hud_secret_name        = join("", [for position in range(61) : "h"])
+  }
+  expect_failures = [var.bls_secret_name, var.census_secret_name, var.hud_secret_name]
 }
 
 run "publisher_launch_names_the_variables_the_launch_request_sets" {

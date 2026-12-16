@@ -883,7 +883,8 @@ def write_result(path: Path, result: Mapping[str, Any]) -> None:
 def consume(argv: Sequence[str]) -> int:
     """``consume --sealed P --expected-sha256 H (--result P | --print-result) [--expected-marker JSON]``: 0 ok, 3 digest differs, 4 marker differs.
 
-    A reader container runs this first and its own command only after exit 0 (``sh -c 'consume ... && exec "$@"'``), on the same mounted object.
+    A reader container runs this first and its own command only after exit 0 (``Renderer.SEALED_STEP`` in orchestration/launcher.py names
+    services/hai/task_step.py, whose target ``sealed_read`` runs services/hai/sealed_check.py, then starts the reader), on the same mounted object.
     ``--print-result`` writes the check as the first line of standard error, ``--result`` into a new file.
     """
     parser = argparse.ArgumentParser(prog="consume")

@@ -118,10 +118,10 @@ run "each_phase_runs_the_bronze_driver_and_nothing_else" {
 
   assert {
     condition = (
-      strcontains(jsondecode(output.host_container_definitions["bronze"])[1].command[0], "CODE_SHA256") && strcontains(jsondecode(output.host_container_definitions["bronze"])[1].command[0], "run_stage/") &&
+      jsondecode(output.host_container_definitions["bronze"])[1].command == ["python -I /opt/hai/stage_fetch.py"] &&
       alltrue([for container in jsondecode(output.host_container_definitions["bronze"]) : container.name == "init" || container.image == var.images.spark])
     )
-    error_message = "The fetch step downloads the staged archive and checks it against CODE_SHA256. Every phase runs in the Spark image."
+    error_message = "The fetch step runs the stage_fetch program of the Spark image, which downloads the staged archive and checks it against CODE_SHA256. Every phase runs in the Spark image."
   }
 
   assert {

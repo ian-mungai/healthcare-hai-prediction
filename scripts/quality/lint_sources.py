@@ -310,9 +310,17 @@ def go(check: str) -> int:
     for architecture in ("amd64", "arm64"):
         sys.stdout.write(f"go vet target: linux/{architecture}\n")
         target = {**environment, "GOOS": "linux", "GOARCH": architecture, "CGO_ENABLED": "0"}
-        for name in selected:
-            failed |= bool(call(program, ["vet", "./" + name], environment=target, timeout=180))
+        for files in go_programs(selected):
+            failed |= bool(call(program, ["vet", *["./" + name for name in files]], environment=target, timeout=180))
     return int(failed)
+
+
+def go_programs(selected: list[str]) -> list[list[str]]:
+    """Each tracked Go program is one file built alone; ``go vet`` checks it with its test file ``<name>_test.go`` beside it, which needs the program.
+    A test file without its program is vetted alone and fails."""
+    programs = [[name, *([name[:-3] + "_test.go"] if name[:-3] + "_test.go" in selected else [])] for name in selected if not name.endswith("_test.go")]
+    paired = {name for files in programs for name in files}
+    return programs + [[name] for name in selected if name not in paired]
 
 
 def dockerfiles() -> list[str]:

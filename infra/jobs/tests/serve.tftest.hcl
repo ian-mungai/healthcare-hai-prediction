@@ -84,8 +84,10 @@ run "serve_steps_images_and_users" {
 
   assert {
     condition = (
-      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[1].command[0] == "python -I /opt/hai/fetch_code.py" &&
-      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[2].command[0] == "(cd /workspace/code && timeout 600 python -m scripts.serving.deploy_job --run \"$RUN_ID\") && find /workspace /tmp -mindepth 1 -delete"
+      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[1].entryPoint == ["python", "-I"] &&
+      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[1].command == ["/opt/hai/fetch_code.py"] &&
+      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[2].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(aws_ecs_task_definition.host["serve"].container_definitions)[2].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "serve", "--cwd", "/workspace/code", "--timeout", "600", "--", "--run", "$RUN_ID"]
     )
     error_message = "The last step runs the deploy tool under a time limit that is shorter than the job deadline. The tool reads the checked request from its environment."
   }

@@ -14,6 +14,7 @@ from jsonschema import Draft202012Validator
 
 from scripts.infrastructure.capture_reader import CaptureError, read_capture_with_digest
 from scripts.infrastructure.render_project_config import (
+    PUBLISHER_SECRET_VARIABLES,
     REPO_ROOT,
     ConfigurationError,
     load_configuration,
@@ -63,6 +64,11 @@ WRITER_LAYERS = ("silver", "gold", "features")
 def jobs_values(storage: dict[str, str]) -> dict[str, str]:
     """Return the six environment-derived base inputs for the jobs root."""
     return {key: storage[key] for key in ("aws_profile", "aws_region", "data_bucket_name", "environment", "expected_account_id", "project_name")}
+
+
+def publisher_secret_inputs(iam: dict[str, str]) -> dict[str, str]:
+    """The jobs inputs that name the secrets of the three publisher keys: only the names that ``.env`` sets, so an unset name keeps the committed default."""
+    return {variable: iam[variable] for variable in PUBLISHER_SECRET_VARIABLES.values() if variable in iam}
 
 
 def image_digests(path: Path | None = None) -> dict[str, str]:
@@ -227,8 +233,9 @@ def main() -> int:
     try:
         root = "jobs"
         prepared = preparation_values(arguments.preparation_inputs, arguments.preparation_sha256, root)
-        storage, _ = load_configuration(arguments.env_file)
+        storage, iam = load_configuration(arguments.env_file)
         values: dict[str, Any] = jobs_values(storage)
+        values.update(publisher_secret_inputs(iam))
         directory = JOBS_DIRECTORY
         selection = effective_selection(prepared)
         families = set(selection["host_jobs"]) if selection["host_jobs_enabled"] is True else set()

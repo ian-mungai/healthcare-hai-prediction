@@ -24,6 +24,8 @@ STACK = "infra/jobs"
 TEST_FILE = "tests/host_definitions.tftest.hcl"
 FIXTURE = "tests/host_definitions.json"
 SCRATCH_WIPE = "find /workspace /tmp -mindepth 1 -delete && "
+# A container of an image with no shell starts the same deletion as an option of its step program (services/hai/task_step.py).
+SCRATCH_WIPE_OPTION = "--wipe-first"
 AWS_VARIABLES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN")
 DEADLINE_SECONDS = 600
 
@@ -60,7 +62,9 @@ def summary(definitions: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str,
     return {
         family: {
             "containers": [container["name"] for container in containers],
-            "start_with_scratch_wipe": [container["name"] for container in containers if container["command"][0].startswith(SCRATCH_WIPE)],
+            "start_with_scratch_wipe": [
+                container["name"] for container in containers if container["command"][0].startswith(SCRATCH_WIPE) or SCRATCH_WIPE_OPTION in container["command"]
+            ],
         }
         for family, containers in sorted(definitions.items())
     }

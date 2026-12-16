@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition.api_keys import ApiKeyError, number_shaped
+from scripts.acquisition.api_keys import SECRET_NAME_SETTING, SOURCE_NAME, ApiKeyError, number_shaped
 from scripts.acquisition.bls_api_transport import QuotaPause
 from scripts.acquisition.collection_layout import RAW_ROOT, capture_root
 from scripts.acquisition.raw_root import is_test_root
@@ -24,6 +24,8 @@ from scripts.acquisition.stored_mirror import require_task_identity
 from scripts.sdk_logs import quiet_sdk_logs
 
 KEYS_VARIABLE = "HAI_TASK_KEYS"
+# The container variable that names the secret of each key: the jobs stack sets it from the rendered .env settings (infra/jobs/publisher.tf).
+SECRET_NAME_VARIABLE = SECRET_NAME_SETTING
 BUCKET_VARIABLE = "DATA_BUCKET_NAME"
 KEY_OF_MODE = {
     "bls_api_v2": "bls_api_key",
@@ -157,17 +159,23 @@ class TaskKeys:
         """The plain text of this collector's key. Another name is refused before any AWS call."""
         if name != self.name:
             raise ApiKeyError(f"{name} is not the key of this collector")
+        variable = SECRET_NAME_VARIABLE[name]
+        source = self.environment.get(variable, "")
+        if not source:
+            raise ApiKeyError(f"{variable} is not set: the publisher job must name the secret of {name}")
+        if not SOURCE_NAME.fullmatch(source):
+            raise ApiKeyError(f"{variable} is not a usable secret name")
         region = self.environment["AWS_REGION"]
         require_task_identity(self.factory("sts", region), self.environment["EXPECTED_ACCOUNT_ID"], self.environment["TASK_ROLE_NAME"])
         try:
             with quiet_sdk_logs():
-                value = self.factory("secretsmanager", region).get_secret_value(SecretId=name).get("SecretString")
+                value = self.factory("secretsmanager", region).get_secret_value(SecretId=source).get("SecretString")
         except Exception:
-            raise ApiKeyError(f"reading secret {name} failed") from None
+            raise ApiKeyError(f"reading secret {source} failed") from None
         if not isinstance(value, str) or not value:
-            raise ApiKeyError(f"reading secret {name} failed: the secret is missing or empty")
+            raise ApiKeyError(f"reading secret {source} failed: the secret is missing or empty")
         if number_shaped(value):
-            raise ApiKeyError(f"reading secret {name} failed: rotate the key to one with a character a number cannot hold")
+            raise ApiKeyError(f"reading secret {source} failed: rotate the key to one with a character a number cannot hold")
         return value
 
 

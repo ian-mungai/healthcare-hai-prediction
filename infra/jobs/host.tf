@@ -238,7 +238,22 @@ locals {
   # of the family wipes them at its start. Both deletions name only /workspace and /tmp, the mounts of the family's own two folders.
   host_scratch_wipe = "find /workspace /tmp -mindepth 1 -delete"
   host_init_wipe    = "${local.host_scratch_wipe} && "
-  host_init_drop    = ["FSETID", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"]
+  # A container of a hardened image has no shell and no find or chown, so the same deletion is an option of its step program (services/hai/task_step.py), placed
+  # before the target: the init container empties the two folders first, and the last phase empties them after the phase ended with status 0.
+  host_wipe_first = ["--wipe-first", "/workspace", "--wipe-first", "/tmp"]
+  host_wipe_after = ["--wipe-after", "/workspace", "--wipe-after", "/tmp"]
+  # The step program is the command of every container of these images except the fetch. Every job image holds it at /opt/hai/task_step.py (services/hai/task_step.py,
+  # copied in the final stage), so no container depends on the code archive: a publisher retry reuses the archive of its original run, and an older archive has
+  # no copy of it. The init container hands the two folders to the job user as chown did. The fetch runs the installer that the training image holds. The
+  # publisher, layer and bronze jobs fetch the staged code archive with /opt/hai/stage_fetch.py (services/hai/stage_fetch.py), which the analytics and Spark images hold.
+  # The step starts through /opt/hai/subreaper_exec (services/hai/subreaper_exec.go, in each image that holds the step), which makes it the child subreaper of
+  # everything its program starts and replaces itself with it; the step refuses to run its program when it is not one.
+  stage_fetch_path    = "/opt/hai/stage_fetch.py"
+  task_step_path      = "/opt/hai/task_step.py"
+  task_step_entry     = ["/opt/hai/subreaper_exec", "python", "-I", local.task_step_path]
+  task_step_fetch     = { entry = ["python", "-I"], command = ["/opt/hai/fetch_code.py"] }
+  task_step_hand_over = ["none", "--owner", "10001:10001", "--chown", "/workspace", "--chown", "/tmp"]
+  host_init_drop      = ["FSETID", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"]
   host_phase_names = {
     for family in keys(local.host_selected) : family => [for container in lookup(local.host_source_containers, family, []) : container.name if container.name != "guard"]
   }
@@ -260,11 +275,11 @@ locals {
         container,
         { environment = concat(lookup(container, "environment", []), local.host_metrics_environment[family]) },
         { for key, value in {
-          command      = [format("%s%s", local.host_init_wipe, container.command[0])]
+          command      = contains(container.entryPoint, "sh") ? tolist([format("%s%s", local.host_init_wipe, container.command[0])]) : tolist(concat(local.host_wipe_first, container.command))
           dockerLabels = { (local.host_capacity_label) = local.host_family_binding[family] }
         } : key => value if container.name == "init" },
         { for key, value in {
-          command = [format("(%s) && %s", container.command[0], local.host_scratch_wipe)]
+          command = contains(container.entryPoint, "sh") ? tolist([format("(%s) && %s", container.command[0], local.host_scratch_wipe)]) : tolist(concat(local.host_wipe_after, container.command))
         } : key => value if container.name == local.host_last_phase[family] }
       )
     ]

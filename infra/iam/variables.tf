@@ -63,6 +63,11 @@ variable "aws_profile" {
 locals {
   # The environments the stack supports. scripts/infrastructure/role_boundary_matrix.py plans every case of config/iam/activation_cases.json in each one.
   supported_environments = ["dev", "prod"]
+  # The longest name of a shared secret (the four API keys and the Docker read token). The delivery boundary and the project user's Secrets Manager policy repeat each name,
+  # and a managed policy holds 6,144 characters: at the longest region, account, project and bucket names the delivery boundary is 5,836 characters with names of 9
+  # characters and grows by 5 for each more, so 60 keeps it at 6,091. The test run "the_delivery_boundary_fits_at_the_longest_shared_secret_names" and
+  # tests/test_iam_policy_scripts.py check the size at this limit, so a higher limit that does not fit is refused.
+  shared_secret_name_max = 60
 }
 
 variable "environment" {
@@ -82,8 +87,8 @@ variable "census_secret_name" {
   default     = "census_api_key"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.census_secret_name))
-    error_message = "Use 1-512 characters from letters, digits and /_+=.@-; wildcards are not allowed."
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.census_secret_name)) && length(var.census_secret_name) <= local.shared_secret_name_max
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the longest name for which every policy and boundary that repeats the name fits in 6,144 characters."
   }
 }
 
@@ -93,8 +98,8 @@ variable "bls_secret_name" {
   default     = "bls_api_key"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.bls_secret_name))
-    error_message = "Use 1-512 characters from letters, digits and /_+=.@-; wildcards are not allowed."
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.bls_secret_name)) && length(var.bls_secret_name) <= local.shared_secret_name_max
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the longest name for which every policy and boundary that repeats the name fits in 6,144 characters."
   }
 }
 
@@ -104,8 +109,8 @@ variable "hud_secret_name" {
   default     = "hud_api_key"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.hud_secret_name))
-    error_message = "Use 1-512 characters from letters, digits and /_+=.@-; wildcards are not allowed."
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.hud_secret_name)) && length(var.hud_secret_name) <= local.shared_secret_name_max
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the longest name for which every policy and boundary that repeats the name fits in 6,144 characters."
   }
 }
 
@@ -115,8 +120,19 @@ variable "jev_secret_name" {
   default     = "jev_api_key"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9/_+=.@-]{1,512}$", var.jev_secret_name))
-    error_message = "Use 1-512 characters from letters, digits and /_+=.@-; wildcards are not allowed."
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.jev_secret_name)) && length(var.jev_secret_name) <= local.shared_secret_name_max
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the longest name for which every policy and boundary that repeats the name fits in 6,144 characters."
+  }
+}
+
+variable "dhi_token_secret_name" {
+  description = "Secrets Manager name of the Docker Hardened Images read token, a shared secret that the owner creates by hand; the image push role and the project user may read it."
+  type        = string
+  default     = "dhi_token"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.dhi_token_secret_name)) && length(var.dhi_token_secret_name) <= local.shared_secret_name_max
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the longest name for which every policy and boundary that repeats the name fits in 6,144 characters."
   }
 }
 

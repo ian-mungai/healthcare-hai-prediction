@@ -27,7 +27,6 @@ SHARED_FILES = (
     "config/orchestration/ecs_broker_jobs.json",
     "config/orchestration/ecs_broker_jobs.schema.json",
     "config/orchestration/host_jobs.json",
-    "scripts/orchestration/task_guard.py",
 )
 FARGATE_TASK = """
 resource "aws_ecs_task_definition" "planted" {

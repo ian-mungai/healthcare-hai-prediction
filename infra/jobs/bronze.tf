@@ -54,7 +54,7 @@ locals {
       [{ name = "init", script = "chown 10001:10001 /workspace /tmp" }],
       [for phase in set.phases : {
         name   = phase
-        script = phase == "fetch" ? "python -I -c '${local.layer_fetch_python}'" : format(local.bronze_driver, phase)
+        script = phase == "fetch" ? "python -I ${local.stage_fetch_path}" : format(local.bronze_driver, phase)
       }]
     )
   }

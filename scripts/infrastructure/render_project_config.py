@@ -69,6 +69,8 @@ LAUNCH_FAMILIES = (*HOST_JOB_FAMILIES, "bronze_stage", "publisher")
 # to a secret name as part of its ARN, so the ARN ends in the six-character wildcard "-??????" (AWS IAM policy examples, "Example: Wildcards"; never "-*").
 # A secret that is deleted and created again under the same name keeps the access, because the wildcard still matches. The same rule as job_publisher.tf.
 PUBLISHER_SECRET_NAMES = frozenset({"census_api_key", "bls_api_key", "hud_api_key"})
+# The IAM stack variable that names the secret of each logical key (infra/iam/variables.tf); the committed default of each is the logical key itself.
+PUBLISHER_SECRET_VARIABLES = {"bls_api_key": "bls_secret_name", "census_api_key": "census_secret_name", "hud_api_key": "hud_secret_name"}
 OPTIONAL_PREPARATION_NAMES = frozenset({*OPTIONAL_PREPARATION_FLAGS, *OPTIONAL_PREPARATION_TEXT, *OPTIONAL_PREPARATION_LISTS, "publisher_secret_arns"})
 # The same rule as the alerts_topic_arn validation in infra/iam/training_variables.tf: one SNS topic ARN, with no wildcard.
 ALERTS_TOPIC = re.compile(r"arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}")
@@ -81,8 +83,34 @@ COLLECTION_PATTERN = re.compile(r"[a-z0-9_]+/[a-z0-9_]+")
 # One plain address, with no display name, list, scheme or space. The same rule as the alert_email validation in infra/alerts/variables.tf.
 ALERT_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 ALERT_EMAIL_LIMIT = 254
-# .env keys that may be left out; only the alerts root reads them.
-OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL"})
+# The non-secret settings of the external shared secrets (project decisions of Dec 15 2026): the Docker ID that signs in to dhi.io and the Secrets Manager name
+# of each of the five shared secrets, which the owner creates by hand. A name becomes the Terraform input of its variable in the IAM stack; an unset name keeps
+# the variable's committed default. The Docker ID is no Terraform input: the image build reads it from .env. No value of a secret is ever a setting.
+SECRET_NAME_SETTINGS = {
+    "DHI_TOKEN_SECRET_NAME": "dhi_token_secret_name",
+    "BLS_SECRET_NAME": "bls_secret_name",
+    "CENSUS_SECRET_NAME": "census_secret_name",
+    "HUD_SECRET_NAME": "hud_secret_name",
+    "JEV_SECRET_NAME": "jev_secret_name",
+}
+# The committed default name of each of the five shared secrets: the default of the IAM variable that the setting feeds (infra/iam/variables.tf). A setting
+# that is unset names its default, so two settings collide when one is set to the default of another. tests/test_project_config.py checks the table.
+SECRET_NAME_DEFAULTS = {
+    "DHI_TOKEN_SECRET_NAME": "dhi_token",
+    "BLS_SECRET_NAME": "bls_api_key",
+    "CENSUS_SECRET_NAME": "census_api_key",
+    "HUD_SECRET_NAME": "hud_api_key",
+    "JEV_SECRET_NAME": "jev_api_key",
+}
+DOCKER_ID_KEY = "DHI_USERNAME"
+# The same rule as the five shared secret name variables of infra/iam/variables.tf: at most local.shared_secret_name_max characters, the length at which every
+# policy and boundary that repeats the names fits in 6,144 characters. tests/test_project_config.py checks the two limits are one.
+SECRET_NAME_MAX = 60
+SECRET_NAME = re.compile(rf"[A-Za-z0-9/_+=.@-]{{1,{SECRET_NAME_MAX}}}")
+# A Docker ID is 4 to 30 lower-case letters and digits.
+DOCKER_ID = re.compile(r"[a-z0-9]{4,30}")
+# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names and the image build the Docker ID.
+OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, *SECRET_NAME_SETTINGS})
 # The one rule of every owner principal (--state-admin, --access-logging, their records, and the terraform_state_admin_principals and
 # access_logging_reader_principals validations in infra/variables.tf): role/NAME or user/NAME, where NAME is one or more path parts with none empty, so
 # role/, role//, user//x and role/x/ name no one; no wildcard, no full ARN, no account ID.
@@ -90,6 +118,20 @@ OWNER_PRINCIPAL = re.compile(r"(user|role)/([A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,
 OWNER_PRINCIPAL_RULE = "role/NAME or user/NAME with no empty name, no wildcard, no full ARN and no 12-digit account ID"
 DVC_LOCAL_CONFIG = REPO_ROOT / ".dvc" / "config.local"
 DVC_REMOTE_NAME = "data"
+
+
+class Settings(dict[str, str]):
+    """The storage settings of a validated ``.env``, as the dictionary that every caller holds, and the secrets that the three publisher keys read.
+
+    ``source_names`` maps each logical key (``bls_api_key``, ``census_api_key``, ``hud_api_key``) to the Secrets Manager name that ``.env`` sets for it,
+    or to the key itself when ``.env`` sets none (the committed default of the IAM variable). The collectors name a key by its logical key, which stays in
+    the hash-pinned plans; the read goes to the secret that this map names. The names are no storage input: no item of the dictionary holds one, and no
+    render writes one.
+    """
+
+    def __init__(self, items: Mapping[str, str], source_names: Mapping[str, str]) -> None:
+        super().__init__(items)
+        self.source_names = dict(source_names)
 
 
 class ConfigurationError(ValueError):
@@ -108,6 +150,8 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
     if environment.keys() - (rules.keys() | {"AWS_PROFILE"} | OPTIONAL_ENV_KEYS):
         raise ConfigurationError("Unsupported .env settings; keep only the keys documented in .env.example.")
     alert_email_input(environment)
+    docker_id_input(environment)
+    secret_names = secret_name_inputs(environment)
     for name, pattern in rules.items():
         value = environment.get(name)
         if not isinstance(value, str) or not re.fullmatch(pattern, value) or value.startswith("your-"):
@@ -124,12 +168,13 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
         "environment": str(environment["ENVIRONMENT"]),
     }
     storage = {**common, "aws_profile": profile}
-    iam = dict(storage)
+    iam = {**storage, **secret_names}
+    settings = Settings(storage, {key: secret_names.get(variable, key) for key, variable in PUBLISHER_SECRET_VARIABLES.items()})
     if admin_profile is not None:
         if not admin_profile.strip() or admin_profile == profile:
             raise ConfigurationError("IAM permission updates require an explicitly selected administrator profile.")
         iam["admin_profile"] = admin_profile
-    return storage, iam
+    return settings, iam
 
 
 def owner_principal(name: object) -> bool:
@@ -147,6 +192,58 @@ def alert_email_input(environment: Mapping[str, str | None]) -> dict[str, str]:
             "Set ALERT_EMAIL in .env to empty or one plain address (a name, an at sign and a domain with a dot), without a display name, list, space or scheme."
         )
     return {"alert_email": value}
+
+
+def require_distinct_names(effective: Mapping[str, str]) -> None:
+    """Refuse two settings that name one secret once every unset setting has taken its default; the message names the two settings and no name.
+
+    The five shared secrets are five different secrets: with one name twice, the grants of the project user and the image push role would drop one of them.
+    """
+    seen: dict[str, str] = {}
+    for key, name in effective.items():
+        if name in seen:
+            raise ConfigurationError(
+                f"{seen[name]} and {key} name the same secret (a setting that is unset names its default); the five shared secrets are different secrets."
+            )
+        seen[name] = key
+
+
+def secret_name_inputs(environment: Mapping[str, str | None]) -> dict[str, str]:
+    """The IAM stack inputs of the secret name settings that are set, by variable name; an unset or empty setting keeps the variable's default.
+
+    A rejected value is never echoed, and two settings that name one secret are refused.
+    """
+    inputs: dict[str, str] = {}
+    for key, variable in SECRET_NAME_SETTINGS.items():
+        value = environment.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not SECRET_NAME.fullmatch(value):
+            raise ConfigurationError(
+                f"Set {key} in .env to empty or one Secrets Manager secret name of 1 to 60 letters, digits and /_+=.@- (no wildcard, no space)."
+            )
+        inputs[variable] = value
+    require_distinct_names({key: environment.get(key) or SECRET_NAME_DEFAULTS[key] for key in SECRET_NAME_SETTINGS})
+    return inputs
+
+
+def docker_id_input(environment: Mapping[str, str | None]) -> str | None:
+    """The Docker ID setting, or ``None`` when it is unset or empty; a value that is no Docker ID is refused and never echoed."""
+    value = environment.get(DOCKER_ID_KEY)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not DOCKER_ID.fullmatch(value):
+        raise ConfigurationError(f"Set {DOCKER_ID_KEY} in .env to empty or your Docker ID: 4 to 30 lower-case letters and digits.")
+    return value
+
+
+def load_docker_id(path: Path) -> str:
+    """The Docker ID that signs in to dhi.io, read from the dotenv file; no setting names the bootstrap step that asks for it."""
+    environment = dict(dotenv_values(path, interpolate=False)) if path.is_file() else {}
+    value = docker_id_input(environment)
+    if value is None:
+        raise ConfigurationError(f"{DOCKER_ID_KEY} is not set in .env; run the bootstrap step: .venv/bin/python -m scripts.infrastructure.external_secrets")
+    return value
 
 
 def load_alert_email(path: Path) -> dict[str, str]:
@@ -280,7 +377,11 @@ def derive_environment_inputs(preparation: Mapping[str, object], iam: Mapping[st
             raise ConfigurationError("The project policy user built from .env is not a valid IAM user name; check PROJECT_NAME and ENVIRONMENT.")
         inputs["athena_owner_user"] = owner
     if preparation.get("publisher_secret_arns_enabled"):
-        inputs["publisher_secret_arns"] = {name: f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-??????" for name in sorted(PUBLISHER_SECRET_NAMES)}
+        # The key keeps its logical name; the secret is the one that .env names (an unset name keeps the variable's default, which is the logical name).
+        inputs["publisher_secret_arns"] = {
+            name: f"arn:aws:secretsmanager:{region}:{account}:secret:{iam.get(PUBLISHER_SECRET_VARIABLES[name], name)}-??????"
+            for name in sorted(PUBLISHER_SECRET_NAMES)
+        }
     return inputs
 
 

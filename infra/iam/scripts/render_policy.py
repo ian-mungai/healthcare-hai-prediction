@@ -5,12 +5,14 @@ A template holds ``${AWS_REGION}``, ``${AWS_ACCOUNT_ID}``, ``${PROJECT_NAME}``, 
 The S3 policies repeat the bucket name. The single-copy statements are in their own s3content policy, so that both S3 policies stay under the 6,144 character
 limit for every bucket name the validators accept (3 to 63 characters). A policy over the limit stops the render with a size error.
 
-The secret, parameter and lakehouse role names are not in any template. A list element that holds ``${SHARED_SECRET_NAME}``, ``${READ_PARAMETER_NAME}``
-or ``${MANAGED_PARAMETER_NAME}`` is repeated once per name. A single name is a placeholder that is its variable's name in upper case, for example
-``${LAKEHOUSE_READER_ROLE_NAME}`` or ``${POSTGRES_PASSWORD_NAME}``. All of them are the defaults of the root variables in ``infra/iam/variables.tf``, the same
-variables the Terraform stack and ``scripts/infrastructure/secret_store.py`` use. Add a secret there and its policy follows.
+The secret, parameter and lakehouse role names are not in any template. A list element that holds ``${SHARED_SECRET_NAME}``, ``${API_KEY_SECRET_NAME}``,
+``${READ_PARAMETER_NAME}`` or ``${MANAGED_PARAMETER_NAME}`` is repeated once per name. A single name is a placeholder that is its variable's name in upper
+case, for example ``${LAKEHOUSE_READER_ROLE_NAME}`` or ``${POSTGRES_PASSWORD_NAME}``. All of them are the defaults of the root variables in
+``infra/iam/variables.tf``, the same variables the Terraform stack and ``scripts/infrastructure/secret_store.py`` use. Add a secret there and its policy
+follows.
 The two catalog password names, the registry reader password name and the two features pair names are the defaults of the IAM variable files beside it
-(``secret_store.openmetadata_names`` and ``secret_store.features_pair_names``).
+(``secret_store.openmetadata_names`` and ``secret_store.features_pair_names``). The five shared secret names (the four API keys and the Docker read token) are
+variable defaults too, and the secret name settings of ``.env`` (``render_project_config.SECRET_NAME_SETTINGS``) replace them when they are set.
 
 A permissions boundary takes each name that an input of the IAM stack can move from that input: a ``${BOUNDARY_...}`` placeholder is repeated once per name
 of ``boundary_names``, and an Allow statement left without a resource is dropped. Terraform decides the names: ``boundary_names`` asks ``terraform console``
@@ -31,7 +33,9 @@ from typing import Any
 
 from scripts.infrastructure.render_project_config import (
     PREPARATION_PATH,
+    PUBLISHER_SECRET_VARIABLES,
     REPO_ROOT,
+    SECRET_NAME_SETTINGS,
     ConfigurationError,
     derive_environment_inputs,
     load_configuration,
@@ -58,7 +62,7 @@ BOUNDARY_PLACEHOLDERS = (
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 TEMPLATE_PREFIX = "healthcare_hai_prediction_"
 PLACEHOLDER_NAMES = ("AWS_REGION", "AWS_ACCOUNT_ID", "PROJECT_NAME", "ENVIRONMENT", "DATA_BUCKET_NAME")
-NAME_PLACEHOLDERS = ("SHARED_SECRET_NAME", "READ_PARAMETER_NAME", "MANAGED_PARAMETER_NAME", *BOUNDARY_PLACEHOLDERS)
+NAME_PLACEHOLDERS = ("SHARED_SECRET_NAME", "API_KEY_SECRET_NAME", "READ_PARAMETER_NAME", "MANAGED_PARAMETER_NAME", *BOUNDARY_PLACEHOLDERS)
 MAX_POLICY_CHARACTERS = 6144
 
 
@@ -82,12 +86,15 @@ def non_whitespace_length(document: Mapping[str, Any]) -> int:
     return len(re.sub(r"\s", "", json.dumps(document, separators=(",", ":"))))
 
 
-def terraform_names(variables: Path = VARIABLES_FILE) -> dict[str, Sequence[str]]:
-    """The names of the Terraform variable defaults, by placeholder: the three name lists, and each single name as a string."""
+def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, str] | None = None) -> dict[str, Sequence[str]]:
+    """The names of the Terraform variable defaults, by placeholder: the three name lists, and each single name as a string.
+
+    ``overrides`` are the secret name settings of ``.env`` by variable name (``render_project_config``); each replaces its variable's default.
+    """
     try:
         return {
-            **policy_names(variables),
-            **variable_names(variables),
+            **policy_names(variables, overrides),
+            **variable_names(variables, overrides),
             **openmetadata_names(variables),
             **features_pair_names(variables),
             **launch_hold_names(variables),
@@ -104,8 +111,10 @@ def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH
         "project_name": values["PROJECT_NAME"],
         "environment": values["ENVIRONMENT"],
     }
+    # The publisher secret ARNs are built from the secret names of .env, so the names are applied before they are derived and again as stack inputs.
+    names = {name: value for name, value in (overrides or {}).items() if name in PUBLISHER_SECRET_VARIABLES.values()}
     return {
-        **derive_environment_inputs(load_preparation(values["DATA_BUCKET_NAME"], preparation), identity),
+        **derive_environment_inputs(load_preparation(values["DATA_BUCKET_NAME"], preparation), {**identity, **names}),
         **identity,
         "data_bucket_name": values["DATA_BUCKET_NAME"],
         "aws_profile": f"{identity['project_name']}_{identity['environment']}",
@@ -164,17 +173,24 @@ def expand_names(node: Any, names: Mapping[str, Sequence[str]]) -> Any:
 
 
 def render_template(
-    text: str, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None, *, check_size: bool = True, stack: Path = IAM_DIRECTORY
+    text: str,
+    values: Mapping[str, str],
+    names: Mapping[str, Sequence[str]] | None = None,
+    *,
+    check_size: bool = True,
+    stack: Path = IAM_DIRECTORY,
+    overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Replace every upper-case ``${NAME}`` placeholder, repeat the list elements of the name placeholders and parse the policy.
 
     ``names`` replaces the Terraform variable defaults and the Terraform evaluation of ``stack`` as the source of the names; only a test passes it.
-    ``check_size=False`` returns a policy over the size limit instead of stopping, for a check that reports the size.
+    ``check_size=False`` returns a policy over the size limit instead of stopping, for a check that reports the size. ``overrides`` are the secret name settings
+    of ``.env`` by variable name; they replace the variable defaults, and they reach the stack inputs of the boundary names too.
     """
     found = set(PLACEHOLDER.findall(text))
     scalars = found - set(PLACEHOLDER_NAMES) - set(NAME_PLACEHOLDERS)
     if names is None and (scalars or found & set(NAME_PLACEHOLDERS)):
-        names = boundary_names(values, stack) if found & set(BOUNDARY_PLACEHOLDERS) else terraform_names()
+        names = boundary_names(values, stack, overrides=overrides) if found & set(BOUNDARY_PLACEHOLDERS) else terraform_names(overrides=overrides)
     unknown = sorted(scalars - {key for key in (names or {}) if key not in NAME_PLACEHOLDERS})
     if unknown:
         raise PolicyRenderError(f"unknown placeholders: {', '.join(unknown)}")
@@ -202,11 +218,15 @@ def render_template(
 
 
 def render_policy_document(
-    source: Path, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None, stack: Path = IAM_DIRECTORY
+    source: Path,
+    values: Mapping[str, str],
+    names: Mapping[str, Sequence[str]] | None = None,
+    stack: Path = IAM_DIRECTORY,
+    overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Render one template file."""
     try:
-        return render_template(source.read_text(encoding="utf-8"), values, names, stack=stack)
+        return render_template(source.read_text(encoding="utf-8"), values, names, stack=stack, overrides=overrides)
     except PolicyRenderError as error:
         raise PolicyRenderError(f"{source.name}: {error}") from None
 
@@ -222,6 +242,7 @@ def load_documents(
     directory: Path = POLICIES_DIRECTORY,
     names: Mapping[str, Sequence[str]] | None = None,
     stack: Path = IAM_DIRECTORY,
+    overrides: Mapping[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Render every ``*_policy.json`` (or the selected services) in the directory, keyed by service."""
     paths = {template_service(path.stem): path for path in sorted(directory.glob(f"{TEMPLATE_PREFIX}*_policy.json"))}
@@ -231,7 +252,7 @@ def load_documents(
         unknown = services - paths.keys()
         if unknown:
             raise PolicyRenderError(f"unknown policy templates: {', '.join(sorted(unknown))}")
-    return {service: render_policy_document(path, values, names, stack) for service, path in paths.items() if not services or service in services}
+    return {service: render_policy_document(path, values, names, stack, overrides) for service, path in paths.items() if not services or service in services}
 
 
 def main() -> None:
@@ -255,12 +276,13 @@ def main() -> None:
     )
     arguments = parser.parse_args()
     try:
-        storage, _ = load_configuration(arguments.env_file)
+        storage, iam = load_configuration(arguments.env_file)
         documents = load_documents(
             placeholder_values(storage),
             set(arguments.policies) if arguments.policies else None,
             arguments.stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
             stack=arguments.stack,
+            overrides={name: iam[name] for name in SECRET_NAME_SETTINGS.values() if name in iam},
         )
     except (ConfigurationError, PolicyRenderError, OSError) as error:
         parser.error(str(error))

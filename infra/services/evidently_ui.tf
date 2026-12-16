@@ -56,7 +56,7 @@ locals {
   # image (docker stats, Nov 17 2026). The restore step runs once before the UI and holds a Python process and boto3 for a few seconds, so it reserves 16 MiB (like
   # the monitoring preparation step) and may use 256 MiB. Both reservations come off the host job room (host_job_cap_mib).
   evidently_ui_containers = [for container in [
-    # The restore step rebuilds the workspace folder from the completed runs under drift_demo/ in S3 (monitoring.live_restore, run from the reviewed checkout). It runs as
+    # The restore step rebuilds the workspace folder from the completed runs under drift_demo/ in S3 (monitoring.live_restore, run from the reviewed checkout by /opt/hai/evidently_restore.py, a file of the training image from services/hai). It runs as
     # root with only the capabilities to write and hand over the folder, and the folder then belongs to the user that the UI and the drift check run as. The task role
     # lets it read and list drift_demo/ and nothing else, and the root file system is read-only.
     merge(local.container_defaults, {
@@ -68,8 +68,8 @@ locals {
       memory                 = 256
       memoryReservation      = 16
       stopTimeout            = 30
-      entryPoint             = ["sh", "-c"]
-      command                = ["cd /opt/hai/repo && python -m monitoring.live_restore --bucket \"$DATA_BUCKET_NAME\" --workspace /workspace && chown -R 10001:10001 /workspace"]
+      entryPoint             = ["python", "-I", "-B"]
+      command                = ["/opt/hai/evidently_restore.py"]
       environment = [
         for name, value in {
           AWS_REGION                = var.aws_region

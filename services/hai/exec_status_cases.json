@@ -1,0 +1,37 @@
+{
+  "note": "One table of the statuses of a program that cannot start. services/hai/subreaper_exec_test.go and services/hai/deadline_run_test.go both read it and both programs must give these statuses: 127 for a missing file (a missing folder, a path below a file or a link to a missing file counts as missing), 126 for a file that exists and cannot be executed (an executable script whose interpreter is missing included, though the kernel then answers ENOENT or ENOTDIR for the script's own path), and for a bare name the first file of the first absolute PATH folders that executes wins, else 126 when any exists, else 127.",
+  "real_files": [
+    {"name": "missing file", "program": "{folder}/missing", "status": 127},
+    {"name": "missing folder", "program": "{folder}/not_executable/below_a_file", "status": 127},
+    {"name": "file without execution", "program": "{folder}/not_executable", "status": 126},
+    {"name": "folder", "program": "{folder}", "status": 126},
+    {"name": "executable file whose interpreter is missing", "program": "{folder}/script_without_interpreter", "status": 126},
+    {"name": "executable file whose interpreter is below a file", "program": "{folder}/script_below_a_file", "status": 126},
+    {"name": "link to a missing file", "program": "{folder}/dangling_link", "status": 127}
+  ],
+  "path_search": {
+    "environment": ["PATH=/missing:relative:/denied:/opt/venv/bin", "PATH=/second"],
+    "name": "python",
+    "cases": [
+      {
+        "name": "found after a missing and a denied one",
+        "answers": {"/denied/python": "EACCES", "/opt/venv/bin/python": "executed"},
+        "executed": ["/missing/python", "/denied/python", "/opt/venv/bin/python"],
+        "status": 126
+      },
+      {
+        "name": "only one that cannot execute",
+        "answers": {"/denied/python": "EACCES"},
+        "executed": ["/missing/python", "/denied/python", "/opt/venv/bin/python"],
+        "status": 126
+      },
+      {
+        "name": "none",
+        "answers": {},
+        "executed": ["/missing/python", "/denied/python", "/opt/venv/bin/python"],
+        "status": 127
+      }
+    ],
+    "empty_name": {"executed": [], "status": 127}
+  }
+}

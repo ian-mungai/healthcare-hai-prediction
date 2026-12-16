@@ -47,7 +47,6 @@ FILES_READ_ABOVE_STACKS = (
     "data_contracts/lakehouse/gold_contract.json",
     "data_contracts/lakehouse/silver_publish.json",
     "data_contracts/lakehouse/features_publish.json",
-    "scripts/orchestration/task_guard.py",
     "tests/fixtures/iam_boundary_names.json",
     "tests/fixtures/iam_role_families.json",
 )

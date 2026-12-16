@@ -72,11 +72,11 @@ run "a_failed_phase_ends_the_task_through_the_guard" {
   assert {
     condition = alltrue([for layer in ["silver", "gold", "features"] : (
       one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).dependsOn == [] &&
-      one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).entryPoint == ["python", "-I", "-c"] &&
-      one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).command == [file("${path.module}/../../scripts/orchestration/task_guard.py")] &&
+      one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).entryPoint == ["python", "-I"] &&
+      one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).command == ["/opt/hai/task_guard.py"] &&
       one([for container in jsondecode(output.host_container_definitions[layer]) : container if container.name == "guard"]).image == var.images.spark
     )])
-    error_message = "The guard starts with the task, with no dependency, and runs scripts/orchestration/task_guard.py in the Spark image."
+    error_message = "The guard starts with the task, with no dependency, and runs /opt/hai/task_guard.py (services/hai/task_guard.py) of the Spark image."
   }
 
   assert {

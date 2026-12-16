@@ -6,7 +6,7 @@
     "base_image": "apache/airflow@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb",
     "official_tag": "apache/airflow:3.4.0-python3.12",
     "image": "hai-airflow:3.4.0-python3.12",
-    "builder_image": "golang:1.27.3-alpine@sha256:f2c872bcee949b7be9c490efd02b48a8a2fbf947cdf533f1c58525ec9d8170fd",
+    "builder_image": "dhi.io/golang:1.27-dev@sha256:9a8a57d2e4e8b8539d502f819a8fd9d2827b2fe9da344b0d9a10ecff708165cf",
     "dockerfile": "services/orchestration/Dockerfile",
     "labels": {
       "hai.deadline_entrypoint": "1",

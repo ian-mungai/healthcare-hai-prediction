@@ -44,13 +44,16 @@ locals {
   # Two steps after the volume hand-over: fetch the run's code, then deploy. The deploy step logs in to MLflow as the train step does. The derived request arrives in
   # SERVING_REQUEST, which the launch preflight built from the closed launch request (the type and the mode), and the tool reads it from there. The time limit is
   # shorter than the job deadline, so the task ends itself first, and every MLflow request has its own short limit.
-  serve_phase = "cd /workspace/code && timeout 600 python -m scripts.serving.deploy_job --run \"$RUN_ID\""
+  # The training image has no shell: the init step and the deploy are the step program of the image (services/hai/task_step.py), which also ends the deploy after the time limit,
+  # and the fetch runs the image's installer.
+  serve_phase = ["serve", "--cwd", "/workspace/code", "--timeout", "600", "--", "--run", "$RUN_ID"]
   serve_steps = [
-    { name = "init", script = "chown 10001:10001 /workspace /tmp", secrets = [], variables = [] },
-    { name = "fetch", script = "python -I /opt/hai/fetch_code.py", secrets = [], variables = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256"] },
+    { name = "init", entry = local.task_step_entry, command = local.task_step_hand_over, secrets = [], variables = [] },
+    { name = "fetch", entry = local.task_step_fetch.entry, command = local.task_step_fetch.command, secrets = [], variables = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256"] },
     {
       name      = "serve"
-      script    = local.serve_phase
+      entry     = local.task_step_entry
+      command   = local.serve_phase
       secrets   = [{ name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_admin_password_name}" }]
       variables = ["RUN_ID", "SERVING_REQUEST", "MLFLOW_TRACKING_URI"]
     },
@@ -64,8 +67,8 @@ locals {
       readonlyRootFilesystem = true
       user                   = step.name == "init" ? "0:0" : "10001:10001"
       workingDirectory       = "/workspace"
-      entryPoint             = ["sh", "-c"]
-      command                = [step.script]
+      entryPoint             = step.entry
+      command                = step.command
       stopTimeout            = 90
       linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

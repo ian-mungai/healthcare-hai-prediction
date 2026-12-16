@@ -90,7 +90,7 @@ run "host_definitions_equal_the_fixture_the_airflow_mode_rig_reads" {
     condition = {
       for family, task in aws_ecs_task_definition.host : family => {
         containers              = [for container in jsondecode(task.container_definitions) : container.name]
-        start_with_scratch_wipe = [for container in jsondecode(task.container_definitions) : container.name if startswith(container.command[0], "find /workspace /tmp -mindepth 1 -delete && ")]
+        start_with_scratch_wipe = [for container in jsondecode(task.container_definitions) : container.name if startswith(container.command[0], "find /workspace /tmp -mindepth 1 -delete && ") || contains(container.command, "--wipe-first")]
       }
     } == jsondecode(file("${path.module}/tests/host_definitions.json"))
     error_message = "The containers of the ten host definitions differ from tests/host_definitions.json, which the Airflow mode rig reads. If the change is intended, regenerate it with: .venv/bin/python -m scripts.orchestration.host_definitions_fixture"
@@ -112,5 +112,66 @@ run "no_host_definition_has_more_containers_than_ecs_allows" {
       alltrue([for family, task in aws_ecs_task_definition.host : length(jsondecode(task.container_definitions)) <= 10])
     )
     error_message = "A host task definition holds more than 10 containers, which ECS refuses at registration (ClientException: Too many containers): ${jsonencode({ for family, task in aws_ecs_task_definition.host : family => length(jsondecode(task.container_definitions)) })}"
+  }
+}
+
+# The hardened runtime images (analytics, quality, feature store, training and drift) hold no shell and no core utility, so a command that names one cannot start.
+# Spark and the OpenMetadata ingestion image keep their shell commands.
+run "no_container_of_a_hardened_image_needs_a_shell" {
+  command = plan
+
+  variables {
+    host_jobs_enabled     = true
+    publisher_job_enabled = true
+    job_role_arns = {
+      execution           = "arn:aws:iam::111111111111:role/example_project_job_execution_dev"
+      publisher_task      = "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev"
+      write_silver_task   = "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev"
+      write_gold_task     = "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev"
+      write_features_task = "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev"
+      write_bronze_task   = "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev"
+    }
+  }
+
+  # A publisher retry reuses the code archive of its original run, so an archive from before the step program has no copy of it: no entry point may name a file of the
+  # fetched code, and the step program is the file that every image holds.
+  assert {
+    condition = alltrue([
+      for container in concat(flatten([for task in aws_ecs_task_definition.host : jsondecode(task.container_definitions)]), jsondecode(output.publisher_host_container_definitions)) :
+      alltrue([for word in container.entryPoint : !startswith(word, "/workspace")])
+      if contains([var.images["analytics"], var.images["quality"], var.train_images["training"], var.train_images["feature_store"], var.drift_images["drift"]], container.image)
+    ])
+    error_message = "An entry point of a container of a hardened image names a file of the fetched code archive, which an older archive does not hold."
+  }
+
+  assert {
+    condition = alltrue([
+      for container in concat(flatten([for task in aws_ecs_task_definition.host : jsondecode(task.container_definitions)]), jsondecode(output.publisher_host_container_definitions)) : (
+        contains(
+          ["python -I", "/opt/hai/subreaper_exec python -I /opt/hai/task_step.py", "/opt/hai/deadline_run /opt/hai/subreaper_exec python -I /opt/hai/task_step.py"],
+          join(" ", container.entryPoint)
+        ) &&
+        alltrue([for word in container.command : !contains(["sh", "bash", "find", "chown", "date", "timeout"], word)])
+      )
+      if contains([var.images["analytics"], var.images["quality"], var.train_images["training"], var.train_images["feature_store"], var.drift_images["drift"]], container.image)
+    ])
+    error_message = "A container of a hardened runtime image starts through a shell or names a core utility, which the image does not hold."
+  }
+
+  assert {
+    condition = alltrue([
+      for image in [var.images["analytics"], var.images["quality"], var.train_images["training"], var.train_images["feature_store"], var.drift_images["drift"]] :
+      anytrue([
+        for container in concat(flatten([for task in aws_ecs_task_definition.host : jsondecode(task.container_definitions)]), jsondecode(output.publisher_host_container_definitions)) :
+        container.image == image
+      ])
+    ])
+    error_message = "The check above read no container of one of the hardened images, so it proves nothing about that image."
+  }
+
+  # ECS refuses RegisterTaskDefinition above 64 KiB, which a plan does not check; the step program is a file of every image (/opt/hai/task_step.py), so no definition carries its text.
+  assert {
+    condition     = alltrue([for task in aws_ecs_task_definition.host : length(task.container_definitions) < 60000])
+    error_message = "A host task definition is close to the 64 KiB that ECS accepts: ${jsonencode({ for family, task in aws_ecs_task_definition.host : family => length(task.container_definitions) })}"
   }
 }

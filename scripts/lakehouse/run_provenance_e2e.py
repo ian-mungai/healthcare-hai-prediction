@@ -52,6 +52,9 @@ TOOLS_DBT = ROOT / ".tools" / "sqlfluff" / "bin" / "dbt"
 INTERFACE_HASH = "1b2ddecae18c84d32d26669ac460a04d601b0a4557b8d9dfb115d878229fe3d7"
 RELEASE_COPY_TEST = "release_copy_consistency_dim_release_"
 TASKS = ("build", "run", "seed", "snapshot", "test")
+# The reader runs as a target of the step program, which checks the sealed copy before it starts the reader (services/hai/task_step.py). The deadline
+# entrypoint starts the step through the helper that makes it the child subreaper (services/hai/subreaper_exec.go).
+SEALED_ENTRYPOINT = ["/opt/hai/deadline_run", "/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py", "sealed_read", "--"]
 
 Case = Callable[[Env], dict[str, bool]]
 CASES: dict[str, tuple[Case, str]] = {}
@@ -1684,7 +1687,7 @@ def reader_behind_consumer(env: Env) -> dict[str, bool]:
     body: dict[str, Any] = env.daemon.create_bodies[first[0]["name"]] if first else {"HostConfig": {"Mounts": []}, "Cmd": [], "Entrypoint": []}
     mounts = {m["Target"]: m for m in body["HostConfig"]["Mounts"]}
     sealed_mount = mounts.get("/workspace/sealed/build.duckdb", {})
-    checks["the reader runs behind the entrypoint that checks first"] = body["Entrypoint"][-4:-2] == ["sh", "-c"] and "consume" in body["Entrypoint"][-2]
+    checks["the reader runs behind the entrypoint that checks first"] = body["Entrypoint"] == SEALED_ENTRYPOINT
     checks["the digest and the expected marker are in the command, from the launcher's record"] = (
         body["Cmd"][:1] == ["/opt/hai/provenance.py"]
         and completion["sha256"] in body["Cmd"]
@@ -1791,7 +1794,9 @@ def quality_reader_behind_consumer(env: Env) -> dict[str, bool]:
     body: dict[str, Any] = env.daemon.create_bodies[first[0]["name"]] if first else {"HostConfig": {"Mounts": []}, "Cmd": [], "Entrypoint": []}
     targets = {m["Target"]: m for m in body["HostConfig"]["Mounts"]}
     checks["the validation runs behind the entrypoint that checks first"] = (
-        body["Cmd"][:1] == ["/opt/hai/provenance.py"] and "consume" in body["Entrypoint"][-2]
+        body["Entrypoint"] == SEALED_ENTRYPOINT
+        and body["Cmd"][:1] == ["/opt/hai/provenance.py"]
+        and body["Cmd"][4:7] == ["python", "-m", "scripts.lakehouse.silver_quality"]
     )
     checks["the validation reads the sealed copy and not the build folder"] = (
         "/workspace/build" not in targets

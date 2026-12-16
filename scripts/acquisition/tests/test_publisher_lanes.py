@@ -468,14 +468,19 @@ def test_a_run_of_some_sources_captures_only_them_and_stores_no_run_record_or_st
     check(len(state["attempts"]) == 2 and state["bytes_downloaded"] > 0, f"the lane hands its state back: {state}")
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["top_level", "in_the_step_session"])
 @pytest.mark.parametrize("stop_with", [signal.SIGTERM, signal.SIGKILL], ids=["sigterm", "sigkill"])
-def test_a_stopped_publisher_leaves_no_lane(lanes: LaneHost, stop_with: signal.Signals) -> None:
-    """The publisher's own entry point in a process group of its own, as in the job container, with the first MMD sub-lane held on a request that never
-    answers. The signal goes to the publisher's group, which no lane is in. Before SIGTERM that sub-lane is frozen: a frozen process runs no check of its
-    own, so only the job's stop of its processes can end it. SIGKILL leaves the job nothing to run, so only a process's own check of its job can end it."""
+def test_a_stopped_publisher_leaves_no_lane(lanes: LaneHost, stop_with: signal.Signals, nested: bool) -> None:
+    """The publisher's own entry point as the leader of a session of its own, with the first MMD sub-lane held on a request that never answers. In the
+    job container the step program (services/hai/task_step.py) starts it that way with SESSION_VARIABLE set, so each lane is a nested launch in a group of
+    its own inside that session; without the variable each lane is a session of its own. The signal goes to the publisher's group, which no lane is in.
+    Before SIGTERM that sub-lane is frozen: a frozen process runs no check of its own, so only the job's stop of its processes can end it. SIGKILL leaves the
+    job nothing to run, so only a process's own check of its job can end it."""
     lanes.plant(hang_url=lanes.url("mmd_1.csv"))
     environment = {**os.environ, **lanes.environment()}
     environment.pop(SESSION_VARIABLE, None)
+    if nested:
+        environment[SESSION_VARIABLE] = "1"
     job = start([sys.executable, "-m", "scripts.acquisition.publisher_run"], lanes.code, environment, new_session=True)
     found: set[int] = set()
     try:

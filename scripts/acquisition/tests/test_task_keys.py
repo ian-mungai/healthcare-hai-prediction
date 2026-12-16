@@ -33,7 +33,11 @@ from tests.support import check
 
 ACCOUNT = "1" * 12
 ROLE = "example_project_job_publisher_task_dev"
-ENVIRONMENT = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": ROLE, "DATA_BUCKET_NAME": "example-bucket"}
+# The jobs stack sets one variable for each key: the name of the secret that the key is read from. The committed defaults are the logical key names.
+DEFAULT_NAMES = {"BLS_SECRET_NAME": "bls_api_key", "CENSUS_SECRET_NAME": "census_api_key", "HUD_SECRET_NAME": "hud_api_key"}
+CUSTOM_NAMES = {"BLS_SECRET_NAME": "team/bls_key", "CENSUS_SECRET_NAME": "team/census_key", "HUD_SECRET_NAME": "team.hud+key"}
+VARIABLE_OF_KEY = {"bls_api_key": "BLS_SECRET_NAME", "census_api_key": "CENSUS_SECRET_NAME", "hud_api_key": "HUD_SECRET_NAME"}
+ENVIRONMENT = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": ROLE, "DATA_BUCKET_NAME": "example-bucket", **DEFAULT_NAMES}
 PLANTED = {name: f"planted{name.split('_')[0].upper()}value{'0123456789' * 2}" for name in ("bls_api_key", "census_api_key", "hud_api_key")}
 KEY_OF_MODE = {"bls_api_v2": "bls_api_key", "census_acs_api": "census_api_key", "census_acs_detailed": "census_api_key", "hud_api": "hud_api_key"}
 TASK_IDENTITY = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/session"}
@@ -53,8 +57,10 @@ class Cloud:
     def __init__(self, identity: dict | None = None, values: dict | None = None, failure: Exception | None = None) -> None:
         self.identity, self.values, self.failure = identity or TASK_IDENTITY, PLANTED if values is None else values, failure
         self.reads: list[str] = []
+        self.clients: list[str] = []
 
     def factory(self, service: str, region: str) -> Any:
+        self.clients.append(service)
         check(service in {"sts", "secretsmanager", "s3"} and region == "us-west-2", f"unexpected client {service} {region}")
         return self
 
@@ -74,8 +80,8 @@ class Cloud:
         return {"SecretString": self.values[SecretId]}
 
 
-def keys_for(cloud: Cloud, mode: str) -> task_role.TaskKeys:
-    return task_role.TaskKeys(mode, ENVIRONMENT, cloud.factory)
+def keys_for(cloud: Cloud, mode: str, environment: dict[str, str] | None = None) -> task_role.TaskKeys:
+    return task_role.TaskKeys(mode, ENVIRONMENT if environment is None else environment, cloud.factory)
 
 
 @pytest.mark.parametrize("mode", sorted(KEY_OF_MODE))
@@ -87,6 +93,67 @@ def test_each_collector_reads_its_own_key_and_no_other(mode: str) -> None:
         with pytest.raises(api_keys.ApiKeyError, match="not the key of this collector"):
             keys_for(cloud, mode).read_api_key(other)
     check(cloud.reads == [KEY_OF_MODE[mode]], "another collector's secret is never requested")
+
+
+def test_the_container_variables_are_the_env_settings_of_the_same_keys() -> None:
+    from scripts.infrastructure import render_project_config as config
+
+    check(task_role.SECRET_NAME_VARIABLE == VARIABLE_OF_KEY, "each logical key has one container variable")
+    check(
+        {key: config.SECRET_NAME_SETTINGS[variable] for key, variable in VARIABLE_OF_KEY.items()}
+        == {"bls_api_key": "bls_secret_name", "census_api_key": "census_secret_name", "hud_api_key": "hud_secret_name"},
+        "each container variable is the .env setting that names the secret, so the jobs stack takes it from the rendered settings",
+    )
+
+
+@pytest.mark.parametrize("mode", sorted(KEY_OF_MODE))
+def test_a_configured_name_is_the_secret_that_the_collector_reads(mode: str) -> None:
+    logical = KEY_OF_MODE[mode]
+    name = CUSTOM_NAMES[VARIABLE_OF_KEY[logical]]
+    cloud = Cloud(values={name: PLANTED[logical]})
+    environment = {**ENVIRONMENT, **CUSTOM_NAMES}
+    check(keys_for(cloud, mode, environment).read_api_key(logical) == PLANTED[logical], "the key is read from the configured secret")
+    check(cloud.reads == [name], "one read, of the configured name and never of the logical name")
+    for other in sorted(set(PLANTED) - {logical}):
+        with pytest.raises(api_keys.ApiKeyError, match="not the key of this collector"):
+            keys_for(cloud, mode, environment).read_api_key(other)
+    check(cloud.reads == [name], "another collector's secret is never requested, under either name")
+
+
+@pytest.mark.parametrize("mode", sorted(KEY_OF_MODE))
+@pytest.mark.parametrize("value", [None, ""])
+def test_a_missing_or_empty_name_setting_fails_closed_and_names_the_variable(mode: str, value: str | None) -> None:
+    logical = KEY_OF_MODE[mode]
+    variable = VARIABLE_OF_KEY[logical]
+    environment = {name: item for name, item in ENVIRONMENT.items() if name != variable}
+    if value is not None:
+        environment[variable] = value
+    cloud = Cloud()
+    with pytest.raises(api_keys.ApiKeyError, match=variable):
+        keys_for(cloud, mode, environment).read_api_key(logical)
+    check(cloud.clients == [] and cloud.reads == [], "no client is made and no secret is requested without the setting")
+
+
+@pytest.mark.parametrize("value", ["has space", "wild*", "wild?", "arn:aws:secretsmanager:us-west-2:111111111111:secret:x", "a" * 61, "a" * 513, "tab\there"])
+def test_an_unusable_name_setting_is_refused_before_any_call(value: str) -> None:
+    cloud = Cloud()
+    with pytest.raises(api_keys.ApiKeyError, match="BLS_SECRET_NAME") as caught:
+        keys_for(cloud, "bls_api_v2", {**ENVIRONMENT, "BLS_SECRET_NAME": value}).read_api_key("bls_api_key")
+    check(value not in str(caught.value), "the message does not echo the setting")
+    check(cloud.clients == [] and cloud.reads == [], "no client is made and no secret is requested")
+
+
+def test_a_configured_name_is_never_logged_or_raised_with_a_value(caplog: pytest.LogCaptureFixture) -> None:
+    name = CUSTOM_NAMES["BLS_SECRET_NAME"]
+    environment = {**ENVIRONMENT, **CUSTOM_NAMES}
+    secret = PLANTED["bls_api_key"]
+    with caplog.at_level(logging.DEBUG):
+        check(keys_for(Cloud(values={name: secret}), "bls_api_v2", environment).read_api_key("bls_api_key") == secret, "the read succeeds")
+        failing = Cloud(failure=RuntimeError(f"provider said {secret} about {name}"))
+        with pytest.raises(api_keys.ApiKeyError) as caught:
+            keys_for(failing, "bls_api_v2", environment).read_api_key("bls_api_key")
+    check(name in str(caught.value) and not carries(secret, str(caught.value)), "the failure names the configured secret and holds no value")
+    check(not any(carries(secret, record.getMessage()) for record in caplog.records), "no log record holds the value")
 
 
 def test_a_mode_without_a_key_gets_no_key_reader() -> None:

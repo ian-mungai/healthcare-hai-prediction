@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import signal
 import sys
 import threading
@@ -39,6 +40,13 @@ from scripts.process import SubprocessError, TimeoutExpired
 from scripts.sdk_logs import quiet_sdk_logs
 
 SHARED_KEYS = ("bls_api_key", "census_api_key", "hud_api_key")
+# The collectors name a key by its logical key. The setting that names the secret it is read from is, for the local read, a ``.env`` setting that the
+# settings object carries and, on the task, the container variable of the same name; the owner creates each secret by hand under that name.
+SECRET_NAME_SETTING = {"bls_api_key": "BLS_SECRET_NAME", "census_api_key": "CENSUS_SECRET_NAME", "hud_api_key": "HUD_SECRET_NAME"}
+# The same rule as the secret name variables of infra/iam/variables.tf and infra/jobs/publisher.tf: at most 60 characters, so no reader accepts a name that
+# Terraform refuses. scripts/acquisition/tests/test_configured_key_names.py checks the limit against variables.tf.
+SOURCE_NAME_MAX = 60
+SOURCE_NAME = re.compile(rf"[A-Za-z0-9/_+=.@-]{{1,{SOURCE_NAME_MAX}}}")
 READ_DEADLINE_SECONDS = 60.0
 CLEANUP_MARGIN_SECONDS = 5.0
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,14 +109,27 @@ def answer(text: str) -> str | None:
     return None
 
 
-def read(name: str, profile: str, region: str, account: str, arn: str, seconds: float = READ_DEADLINE_SECONDS, endpoint: str | None = None) -> str:
+def read(
+    name: str,
+    profile: str,
+    region: str,
+    account: str,
+    arn: str,
+    seconds: float = READ_DEADLINE_SECONDS,
+    endpoint: str | None = None,
+    source_name: str | None = None,
+) -> str:
     """The plain-text value of one shared publisher key, read by a child process whose credentials must belong to ``account`` and ``arn``.
 
-    ``profile``, ``region``, ``account`` and ``arn`` are the settings and the answer of the caller's identity check. The child process ends within
-    ``seconds``; ``endpoint`` is a loopback stand-in for STS and Secrets Manager that only tests name.
+    ``name`` is the logical key. ``source_name`` is the Secrets Manager name that the key is read from (the logical key when it is ``None``). ``profile``,
+    ``region``, ``account`` and ``arn`` are the settings and the answer of the caller's identity check. The child process ends within ``seconds``;
+    ``endpoint`` is a loopback stand-in for STS and Secrets Manager that only tests name.
     """
     if name not in SHARED_KEYS:
         raise ApiKeyError(f"{name} is not a shared publisher key")
+    if source_name is not None and not SOURCE_NAME.fullmatch(source_name):
+        raise ApiKeyError(f"reading secret {name} failed: the secret name is not usable")
+    source = source_name or name
     if not (isinstance(profile, str) and profile and isinstance(region, str) and region):
         raise ApiKeyError(f"reading secret {name} failed: the checked client has no usable profile or region")
     if not (isinstance(account, str) and account and isinstance(arn, str) and arn):
@@ -124,7 +145,7 @@ def read(name: str, profile: str, region: str, account: str, arn: str, seconds: 
     started = True
     try:
         result = run_argv(
-            [sys.executable, "-B", "-E", "-s", "-m", "scripts.acquisition.api_keys", name, profile, region, account, arn, limit, endpoint or ""],
+            [sys.executable, "-B", "-E", "-s", "-m", "scripts.acquisition.api_keys", name, profile, region, account, arn, limit, endpoint or "", source],
             cwd=ROOT,
             env=aws_environment(),
             timeout=seconds,
@@ -147,16 +168,33 @@ def read(name: str, profile: str, region: str, account: str, arn: str, seconds: 
     return value
 
 
+def source_of(settings: Any, name: str) -> str | None:
+    """The configured secret of a logical key, or ``None`` when it is the key itself (an unset name, or a plain dictionary of settings).
+
+    A settings object that carries names but none for this key fails closed and names the setting; no secret is requested.
+    """
+    names = getattr(settings, "source_names", None)
+    if names is None:
+        return None
+    source = names.get(name)
+    if not source:
+        raise ApiKeyError(f"{SECRET_NAME_SETTING.get(name, 'the secret name setting')} is not set: the secret of {name} cannot be named")
+    return None if source == name else str(source)
+
+
 def checked_read(client: Any, name: str, label: str) -> str:
     """The key for one request. A task's key reader answers for itself. Otherwise the project client's identity must be its same-named IAM user."""
     reader = getattr(client, "read_api_key", None)
     if reader is not None:
         return str(reader(name))
     identity, settings = client.call("sts", "get-caller-identity"), client.configuration
+    source = source_of(settings, name)
     expected = f"arn:aws:iam::{settings['expected_account_id']}:user/{settings['aws_profile']}"
     if identity.get("Account") != settings["expected_account_id"] or identity.get("Arn") != expected:
         raise ValueError(f"{label} project identity differs; secret not read")
-    return read(name, settings.get("aws_profile", ""), settings.get("aws_region", ""), identity["Account"], identity["Arn"])
+    if source is None:
+        return read(name, settings.get("aws_profile", ""), settings.get("aws_region", ""), identity["Account"], identity["Arn"])
+    return read(name, settings.get("aws_profile", ""), settings.get("aws_region", ""), identity["Account"], identity["Arn"], source_name=source)
 
 
 def number_shaped(value: str) -> bool:
@@ -169,7 +207,7 @@ def usable(text: object) -> bool:
     return isinstance(text, str) and bool(text)
 
 
-def fetch(name: str, profile: str, region: str, account: str, arn: str, endpoint: str | None) -> str:
+def fetch(name: str, profile: str, region: str, account: str, arn: str, endpoint: str | None, source_name: str | None = None) -> str:
     """In the child: resolve the profile's credentials once, then check their identity with STS and read the key with exactly that frozen set.
 
     Both clients come from a session that holds the frozen access key, secret key, session token and the region. It also names the profile, so the
@@ -200,7 +238,7 @@ def fetch(name: str, profile: str, region: str, account: str, arn: str, endpoint
         if caller.get("Account") != account or caller.get("Arn") != arn:
             raise Refused("identity_mismatch")
         with quiet_sdk_logs():
-            value = session.client("secretsmanager", **options).get_secret_value(SecretId=name).get("SecretString")
+            value = session.client("secretsmanager", **options).get_secret_value(SecretId=source_name or name).get("SecretString")
     except ClientError as error:
         code = error.response.get("Error", {}).get("Code")
         raise Refused(
@@ -236,15 +274,18 @@ def child(arguments: list[str]) -> int:
     except OSError:
         return failed("session")
     try:
-        name, profile, region, account, arn, limit_text, endpoint = arguments
+        name, profile, region, account, arn, limit_text, endpoint, *named = arguments
         limit = float(limit_text)
     except ValueError:
         return failed("usage")
+    source = named[0] if len(named) == 1 else None
     if name not in SHARED_KEYS or not all((profile, region, account, arn)) or not (math.isfinite(limit) and limit > 0) or (endpoint and not loopback(endpoint)):
+        return failed("usage")
+    if len(named) > 1 or (source is not None and not SOURCE_NAME.fullmatch(source)):
         return failed("usage")
     threading.Thread(target=end_group_at, args=(started + limit,), name="api-key-deadline", daemon=True).start()
     try:
-        value = fetch(name, profile, region, account, arn, endpoint or None)
+        value = fetch(name, profile, region, account, arn, endpoint or None, source if source != name else None)
     except Refused as refusal:
         return failed(refusal.code)
     except Exception:

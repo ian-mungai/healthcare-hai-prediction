@@ -64,16 +64,19 @@ locals {
     extract = ["RUN_ID", "POLARIS_URI"]
     train   = ["RUN_ID", "MLFLOW_TRACKING_URI"]
   }
-  train_phase = "cd /workspace/code && python -m scripts.training.aws_run %s --run \"$RUN_ID\""
+  # The training and feature store images have no shell: every step but the fetch is the step program of
+  # the image (services/hai/task_step.py) with its target and arguments, and the fetch runs the image's installer.
+  train_phase = ["training", "--cwd", "/workspace/code", "--"]
   train_steps = [
-    { name = "init", image = "training", script = "chown 10001:10001 /workspace /tmp", secrets = [] },
-    { name = "fetch", image = "training", script = "python -I /opt/hai/fetch_code.py", secrets = [] },
-    { name = "prepare", image = "training", script = format(local.train_phase, "prepare"), secrets = [] },
-    { name = "extract", image = "feature_store", script = format(local.train_phase, "extract"), secrets = local.reader_parameters },
+    { name = "init", image = "training", entry = local.task_step_entry, command = local.task_step_hand_over, secrets = [] },
+    { name = "fetch", image = "training", entry = local.task_step_fetch.entry, command = local.task_step_fetch.command, secrets = [] },
+    { name = "prepare", image = "training", entry = local.task_step_entry, command = concat(local.train_phase, ["prepare", "--run", "$RUN_ID"]), secrets = [] },
+    { name = "extract", image = "feature_store", entry = local.task_step_entry, command = concat(local.train_phase, ["extract", "--run", "$RUN_ID"]), secrets = local.reader_parameters },
     {
       name    = "train"
       image   = "training"
-      script  = format(local.train_phase, "train")
+      entry   = local.task_step_entry
+      command = concat(local.train_phase, ["train", "--run", "$RUN_ID"])
       secrets = [{ name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_admin_password_name}" }]
     },
   ]
@@ -86,8 +89,8 @@ locals {
       readonlyRootFilesystem = true
       user                   = step.name == "init" ? "0:0" : "10001:10001"
       workingDirectory       = "/workspace"
-      entryPoint             = ["sh", "-c"]
-      command                = [step.script]
+      entryPoint             = step.entry
+      command                = step.command
       stopTimeout            = 90
       linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

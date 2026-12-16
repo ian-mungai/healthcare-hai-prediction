@@ -165,9 +165,8 @@ run "the_restore_step_runs_first_reads_s3_and_writes_only_the_workspace" {
 
   assert {
     condition = (
-      one([for container in jsondecode(aws_ecs_task_definition.service["evidently_ui"].container_definitions) : container.command if container.name == "evidently_ui_restore"]) == [
-        "cd /opt/hai/repo && python -m monitoring.live_restore --bucket \"$DATA_BUCKET_NAME\" --workspace /workspace && chown -R 10001:10001 /workspace"
-      ] &&
+      one([for container in jsondecode(aws_ecs_task_definition.service["evidently_ui"].container_definitions) : container.entryPoint if container.name == "evidently_ui_restore"]) == ["python", "-I", "-B"] &&
+      one([for container in jsondecode(aws_ecs_task_definition.service["evidently_ui"].container_definitions) : container.command if container.name == "evidently_ui_restore"]) == ["/opt/hai/evidently_restore.py"] &&
       contains(one([for container in jsondecode(aws_ecs_task_definition.service["evidently_ui"].container_definitions) : container.environment if container.name == "evidently_ui_restore"]), { name = "DATA_BUCKET_NAME", value = "example-project-data-dev" })
     )
     error_message = "The restore step runs monitoring.live_restore from the reviewed checkout for the data bucket, then hands the rebuilt folder to the job user, which the UI and the drift check run as."

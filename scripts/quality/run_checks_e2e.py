@@ -285,6 +285,89 @@ class Case:
     git_config: dict[str, str] = field(default_factory=dict)  # Repository settings applied before the committed files.
 
 
+# The one supervisor: ``services/hai/task_step.py`` is the only file of services/hai that starts a child. Each defect is one way to start another one, and the
+# blocked case prints the file and the line. The names are assembled here so this file does not hold the calls itself.
+SPAWN = "posix_" + "spawn"
+EXEC_V = "exec" + "v"
+FORK = "for" + "k"
+SYSTEM = "sys" + "tem"
+HAI_CHILD_REASON = "child started outside the supervisor"
+PTY = "p" + "ty"
+ASYNCIO = "async" + "io"
+CREATE_EXEC = "create_" + "subprocess_exec"
+LOOP_EXEC = "sub" + "process_exec"
+LAUNCHER_MODULE = "scripts." + "process"
+MULTIPROCESSING = "multi" + "processing"
+PROCESS_POOL = "Process" + "PoolExecutor"
+# A function that binds the name ``runner`` to a module that starts nothing.
+PATHLIB_RUNNER = "def read() -> object:\n    import pathlib as runner\n\n    return runner.Path.cwd()\n"
+
+
+def hai_case(name: str, source: str, path: str = "services/hai/stage_fetch.py", passes: bool = False, line: int = 3) -> Case:
+    """A case of the supervisor rule. A blocked one prints the file and the line of the call, or of the import that names it."""
+    reason = "" if passes else f"{path}:{line}: {HAI_CHILD_REASON}"
+    return Case(f"services/hai child start: {name}", "subprocess-imports", passes, {path: source}, reason=reason)
+
+
+HAI_CHILD_CASES = (
+    hai_case("the supervisor starts its child", f"import os\n\nos.{SPAWN}('/bin/true', ['true'], {{}})\n", "services/hai/task_step.py", True),
+    hai_case("a file without a start", "import os\n\nVALUE = os.getpid()\nos.kill(1, 0)\n", passes=True),
+    hai_case("the same call outside services/hai", f"import os\n\nos.{SPAWN}('/bin/true', ['true'], {{}})\n", "services/analytics/ui.py", True),
+    hai_case("the unpackaged Python reference of the deadline entrypoint", f"import os\n\nos.{FORK}()\n", "services/hai/deadline_run.py", True),
+    hai_case("a spawn", f"import os\n\nos.{SPAWN}('/bin/true', ['true'], {{}})\n"),
+    hai_case("a spawn on the path", f"import os\n\nos.{SPAWN}p('true', ['true'], {{}})\n"),
+    hai_case("a replacement of the program", f"import os\n\nos.{EXEC_V}p('true', ['true'])\n"),
+    hai_case("a fork", f"import os\n\nos.{FORK}()\n"),
+    hai_case("a shell command", f"import os\n\nos.{SYSTEM}('true')\n"),
+    Case(
+        "services/hai child start: the process module",
+        "subprocess-imports",
+        False,
+        {"services/hai/stage_fetch.py": f"import {PROCESS_MODULE}\n\n{PROCESS_MODULE}.run(['true'])\n"},
+        reason="services/hai/stage_fetch.py:1: process module imported outside the launcher",
+    ),
+    hai_case("a name imported from the os module", f"from os import {SPAWN} as begin\n\nbegin('/bin/true', ['true'], {{}})\n", line=1),
+    hai_case("the os module under another name", f"import os as system_calls\n\nsystem_calls.{FORK}()\n"),
+    hai_case("a file of a subfolder", f"import os\n\nos.{FORK}()\n", "services/hai/bootstrap/run.py"),
+    hai_case("a call inside a function", f"import os\n\n\ndef go() -> None:\n    os.{EXEC_V}('/bin/true', ['true'])\n", line=5),
+    hai_case("a constant module load of another package", "import importlib\n\nimportlib.import_module('hai_bootstrap.outputs')\n", passes=True),
+    hai_case("an event loop call that starts nothing", "import asyncio\n\nasyncio.run(asyncio.sleep(0))\n", passes=True),
+    hai_case("the os module bound to another name", f"import os\n\ncalls = os\ncalls.{FORK}()\n"),
+    hai_case("a start read from the os module by a constant name", f"import os\n\ngetattr(os, '{FORK}')()\n"),
+    hai_case("a start read from the pseudo-terminal module by a constant name", f"import {PTY}\n\ngetattr({PTY}, 'spawn')(['true'])\n"),
+    hai_case("the os module loaded by name", f"import importlib\n\nimportlib.import_module('os').{FORK}()\n"),
+    hai_case("the process module loaded by the import function", f"import sys\n\nMODULE = __import__('{PROCESS_MODULE}')\n"),
+    hai_case("the pseudo-terminal module loaded by name", f"import importlib\n\nMODULE = importlib.import_module('{PTY}')\n"),
+    hai_case("the event loop module loaded by name", f"from importlib import import_module as load\n\nMODULE = load('{ASYNCIO}')\n"),
+    hai_case("a module loaded by a computed name", "import importlib\n\nMODULE = importlib.import_module('o' + 's')\n"),
+    hai_case("a pseudo-terminal spawn", f"import {PTY}\n\n{PTY}.spawn(['true'])\n"),
+    hai_case("a pseudo-terminal spawn imported by name", f"from {PTY} import spawn\n\nspawn(['true'])\n", line=1),
+    hai_case("an event loop process start", f"import {ASYNCIO}\n\n{ASYNCIO}.{CREATE_EXEC}('true')\n"),
+    hai_case("an event loop process start imported by name", f"from {ASYNCIO} import {CREATE_EXEC} as go\n\ngo('true')\n", line=1),
+    hai_case("a process start of a running event loop", f"import {ASYNCIO}\n\n{ASYNCIO}.get_event_loop().{LOOP_EXEC}(object, 'true')\n"),
+    hai_case("the os module bound by a submodule import", f"import os.path\n\nos.{FORK}()\n"),
+    hai_case("the module the os module wraps", f"import posix\n\nposix.{FORK}()\n"),
+    hai_case("every name of the os module imported", "from os import *\n\nVALUE = 1\n", line=1),
+    # The process starts of scripts/quality/docker_calls.py, with the pools and the copies of this process that start no new program.
+    hai_case("the repository launcher", f"from {LAUNCHER_MODULE} import run_command\n\nrun_command('/usr/bin/true', [])\n", line=1),
+    hai_case("the repository launcher module", f"import {LAUNCHER_MODULE}\n\n{LAUNCHER_MODULE}.run_command('/usr/bin/true', [])\n", line=1),
+    hai_case("a process of the multiprocessing module", f"from {MULTIPROCESSING} import Process\n\nProcess(target=print).start()\n", line=1),
+    hai_case("the multiprocessing module", f"import {MULTIPROCESSING}\n\n{MULTIPROCESSING}.Process(target=print).start()\n", line=1),
+    hai_case("a process pool", f"from concurrent.futures import {PROCESS_POOL}\n\n{PROCESS_POOL}()\n", line=1),
+    hai_case("a grouped import of the process module", f"import os, {PROCESS_MODULE}\n\n{PROCESS_MODULE}.run(['true'])\n", line=1),
+    hai_case("a fork of the pseudo-terminal module", f"import {PTY}\n\n{PTY}.{FORK}()\n"),
+    hai_case(
+        "an os alias of one function under a name a later function binds to another module",
+        f"def start() -> None:\n    import os as runner\n    runner.{FORK}()\n\n\n{PATHLIB_RUNNER}",
+    ),
+    hai_case(
+        "an os alias of a later function under a name an earlier function binds to another module",
+        f"{PATHLIB_RUNNER}\n\ndef start() -> None:\n    import os as runner\n    runner.{FORK}()\n",
+        line=9,
+    ),
+)
+
+
 def read_sample(name: str) -> str:
     """A Python file that reads the environment variable ``name``."""
     return "import os\n\nVALUE = " + ENVIRON + f'.get("{name}", "")\n'
@@ -1076,6 +1159,120 @@ LATIN1_CASES = [
 ]
 
 
+# A deleted script is a removed name by its file name. A path that resolves to another tracked file of the same name names that file, not the removed one.
+SCRIPT_STEM = "ui" + "_start"
+SCRIPT_NAME = f"{SCRIPT_STEM}.sh"
+REMOVED_SCRIPT = f"services/app/{SCRIPT_NAME}"
+LIVE_SCRIPT = f"scripts/tools/{SCRIPT_NAME}"
+REMOVED_SCRIPT_CASES = [
+    Case(
+        "deleted script, a path to a live tracked script of the same name is no reference",
+        "removed-names",
+        True,
+        committed={
+            REMOVED_SCRIPT: "echo old\n",
+            LIVE_SCRIPT: "echo live\n",
+            "tools/run.sh": f"bash {LIVE_SCRIPT}\n",
+            "docs/guide.md": f"Start it with `bash ./{LIVE_SCRIPT}`.\n",
+        },
+        delete=[REMOVED_SCRIPT],
+    ),
+    Case(
+        "deleted script, a name beside a live tracked script of the same folder is no reference",
+        "removed-names",
+        True,
+        committed={REMOVED_SCRIPT: "echo old\n", f"tools/{SCRIPT_NAME}": "echo live\n", "tools/run.sh": f"bash ./{SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+    ),
+    Case(
+        "deleted script, a name that resolves to both the removed root script and a live script of the referring folder remains",
+        "removed-names",
+        False,
+        committed={SCRIPT_NAME: "echo old\n", f"tools/{SCRIPT_NAME}": "echo live\n", "tools/run.sh": f"bash ./{SCRIPT_NAME}\n"},
+        delete=[SCRIPT_NAME],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a name that resolves to two live scripts is ambiguous and remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", SCRIPT_NAME: "echo live\n", f"tools/{SCRIPT_NAME}": "echo live\n", "tools/run.sh": f"bash ./{SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a bare name after a change into the removed script's folder remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", SCRIPT_NAME: "echo live\n", "tools/run.sh": f"cd services/app && bash {SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a bare name after a change into a live script's folder is no reference",
+        "removed-names",
+        True,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f"cd scripts/tools && bash ./{SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+    ),
+    Case(
+        "deleted script, a quoted change of folder does not change the folder of a later bare name",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "services/app/run.sh": f"echo 'cd ../../scripts/tools'; bash {SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"services/app/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a change of folder inside a subshell does not change the folder of a later bare name",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "services/app/run.sh": f"(cd ../../scripts/tools && true); bash {SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"services/app/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a change into a quoted live folder is a change of folder",
+        "removed-names",
+        True,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f'cd "scripts/tools" && bash ./{SCRIPT_NAME}\n'},
+        delete=[REMOVED_SCRIPT],
+    ),
+    Case(
+        "deleted script, a path to the removed script remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f"bash {REMOVED_SCRIPT}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a bare name with no such script beside the reference remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f"bash {SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a container path of the same name remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f"exec /opt/app/{SCRIPT_NAME}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+    Case(
+        "deleted script, a line with a live path and the removed path remains",
+        "removed-names",
+        False,
+        committed={REMOVED_SCRIPT: "echo old\n", LIVE_SCRIPT: "echo live\n", "tools/run.sh": f"bash {LIVE_SCRIPT} && bash {REMOVED_SCRIPT}\n"},
+        delete=[REMOVED_SCRIPT],
+        reason=f"tools/run.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+    ),
+]
+
+
 POLICY_DOCUMENT = "scripts/quality/repo_checks.py"
 RUFF_STANDARD = '[tool.ruff]\nline-length = 160\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["E", "F", "I", "B", "UP", "S", "SIM", "T20"]\n'
 NO_ATTRIBUTE = f'has no attribute "{OLD_FUNCTION}"'
@@ -1508,6 +1705,7 @@ DELETED_MODULE_CASES = [
         delete=[DEAD_FILE],
         reason=f"app/paths.py:1: {DEAD_STEM}.py {LEFTOVER}",
     ),
+    *REMOVED_SCRIPT_CASES,
     *DELETED_MODULE_ROUND_TWO,
     *DELETED_MODULE_ROUND_THREE,
     *DELETED_MODULE_ROUND_FOUR,
@@ -2841,6 +3039,14 @@ CASES = [
     Case("type ignore", "suppressions", False, {"scripts/tool.py": f"x: int = 'a'  # {TYPE_IGNORE}\n"}),
     Case("launcher import", "subprocess-imports", True, {"scripts/tool.py": "from scripts.process import run_command\n"}),
     Case("process module import", "subprocess-imports", False, {"scripts/tool.py": f"import {PROCESS_MODULE}\n"}),
+    Case(
+        "grouped process module import",
+        "subprocess-imports",
+        False,
+        {"scripts/tool.py": f"import os, {PROCESS_MODULE}\n"},
+        reason="scripts/tool.py:1: process module imported outside the launcher",
+    ),
+    *HAI_CHILD_CASES,
     Case("standard Ruff settings", "lint-settings", True, {"pyproject.toml": RUFF_STANDARD}),
     Case("Ruff rule set removed", "lint-settings", False, {"pyproject.toml": RUFF_STANDARD.replace(', "T20"', "")}),
     Case("Ruff ignore added", "lint-settings", False, {"pyproject.toml": RUFF_STANDARD + 'ignore = ["E501"]\n'}),
@@ -4792,6 +4998,7 @@ def run_case(case: Case) -> tuple[bool, str]:
             "task-ids",
             "command-modules",
             "env-example",
+            "subprocess-imports",
             IMPORTERS_HOOK,
             LAUNCHER_HOOK,
             COLLECTOR_HOOK,
@@ -5878,7 +6085,109 @@ def run_workflow_range_case() -> tuple[bool, str]:
                 "exit": scoped.returncode,
             }
         )
+        results += restore_cases(repo)
         return all(result["passed"] for result in results), json.dumps(results, indent=2) + "\n"
+
+
+RESTORE_FLAG = "--zeta" + "-limit"
+RESTORE_SCRIPT = "tools/" + "boot" + "_up.py"
+
+
+def restore_cases(repo: Path) -> list[dict[str, object]]:
+    """A file that one commit deletes and the next restores is not removed by the branch, whatever the kind of name its deletion makes (a script, a module or a
+    dbt model), so no reference to it is a leftover. The same file left deleted still is. A restored file that no longer declares a name loses that name."""
+    # Each row: the kind, the file the branch deletes, its text, the file that refers to it with that text, and the line the check must print for a leftover.
+    rows = [
+        (
+            "script path",
+            REMOVED_SCRIPT,
+            "echo kept\n",
+            "tools/restore_caller.sh",
+            f"bash {REMOVED_SCRIPT}\n",
+            f"tools/restore_caller.sh:1: {SCRIPT_NAME} {LEFTOVER}",
+        ),
+        (
+            "script installed path",
+            "services/app/boot_up.sh",
+            "echo kept\n",
+            "tools/boot_caller.sh",
+            "bash /opt/app/boot_up.sh\n",
+            f"tools/boot_caller.sh:1: boot_up.sh {LEFTOVER}",
+        ),
+        (
+            "python module",
+            DEAD_FILE,
+            UTIL_FUNCTION,
+            "dags/restore_dag.py",
+            f"from app.{DEAD_STEM} import {OLD_FUNCTION}\nVALUE: int = {OLD_FUNCTION}()\n",
+            f"dags/restore_dag.py:1: {DEAD_PATH} {LEFTOVER}",
+        ),
+        (
+            "dbt model",
+            f"dbt/models/staging/{OLD_MODEL}.sql",
+            "select 1\n",
+            "dbt/models/silver/restore_orders.sql",
+            "select id from {{ ref('MODEL') }}\n".replace("MODEL", OLD_MODEL),
+            f"dbt/models/silver/restore_orders.sql:1: {OLD_MODEL} {LEFTOVER}",
+        ),
+    ]
+    results = []
+    for kind, path, text, caller, call, marker in rows:
+        write(repo, {path: text, caller: call})
+        git(repo, "add", "--", path, caller)
+        git(repo, "commit", "-qm", f"feat: add a {kind} and its caller")
+        base = git(repo, "rev-parse", "HEAD").strip()
+        git(repo, "rm", "-q", "--", path)
+        git(repo, "commit", "-qm", f"refactor: drop the {kind}")
+        dropped = git(repo, "rev-parse", "HEAD").strip()
+        write(repo, {path: text})
+        git(repo, "add", "--", path)
+        git(repo, "commit", "-qm", f"fix: restore the {kind}")
+        restored = git(repo, "rev-parse", "HEAD").strip()
+        for label, head, want_exit in (
+            (f"a_{kind}_deleted_and_left_deleted_is_still_a_removed_name", dropped, 1),
+            (f"a_{kind}_deleted_in_one_commit_and_restored_in_the_next_is_no_removed_name", restored, 0),
+        ):
+            results.append(removed_names_range_case(repo, label.replace(" ", "_"), base, head, want_exit, marker))
+    # A restored script that lost a flag: the deletion and the restore do not hide the loss.
+    caller = "tools/flag_caller.sh"
+    write(
+        repo,
+        {
+            RESTORE_SCRIPT: f'import argparse\n\nP = argparse.ArgumentParser()\nP.{ADD_ARGUMENT}("{RESTORE_FLAG}")\n',
+            caller: f"python {RESTORE_SCRIPT} {RESTORE_FLAG}\n",
+        },
+    )
+    git(repo, "add", "--", RESTORE_SCRIPT, caller)
+    git(repo, "commit", "-qm", "feat: add a script with a flag and its caller")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "rm", "-q", "--", RESTORE_SCRIPT)
+    git(repo, "commit", "-qm", "refactor: drop the script")
+    write(repo, {RESTORE_SCRIPT: "VALUE = 1\n"})
+    git(repo, "add", "--", RESTORE_SCRIPT)
+    git(repo, "commit", "-qm", "fix: restore the script without the flag")
+    restored = git(repo, "rev-parse", "HEAD").strip()
+    results.append(
+        removed_names_range_case(
+            repo,
+            "a_script_restored_without_a_flag_still_loses_the_flag",
+            base,
+            restored,
+            1,
+            f"{RESTORE_FLAG} {LEFTOVER}",
+        )
+    )
+    return results
+
+
+def removed_names_range_case(repo: Path, label: str, base: str, head: str, want_exit: int, marker: str) -> dict[str, object]:
+    """Run ``removed-names --per-commit`` over ``base..head`` as hosted CI does. A leftover is found exactly when ``want_exit`` is 1: the log has ``marker``."""
+    git(repo, "checkout", "-q", "--detach", head)
+    env = {**os.environ, "PRE_COMMIT_FROM_REF": base, "PRE_COMMIT_TO_REF": head}
+    result = run_command(".venv/bin/python", ["-m", "scripts.quality.repo_checks", "removed-names", "--per-commit"], cwd=repo, env=env, timeout=120)
+    log = result.stdout + result.stderr
+    marked = marker in log
+    return {"case": label, "passed": result.returncode == want_exit and marked == (want_exit == 1), "exit": result.returncode, "log": log}
 
 
 def run_verbose_case() -> tuple[bool, str]:

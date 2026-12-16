@@ -106,10 +106,10 @@ run "the_stage_phase_runs_the_bronze_driver_in_the_spark_image_with_no_secret" {
   assert {
     condition = (
       jsondecode(output.host_container_definitions["bronze_stage"])[2].command == ["(cd /workspace/code && python -m scripts.lakehouse.bronze_run stage --run \"$RUN_ID\") && find /workspace /tmp -mindepth 1 -delete"] &&
-      strcontains(jsondecode(output.host_container_definitions["bronze_stage"])[1].command[0], "CODE_SHA256") &&
+      jsondecode(output.host_container_definitions["bronze_stage"])[1].command == ["python -I /opt/hai/stage_fetch.py"] &&
       alltrue([for container in jsondecode(output.host_container_definitions["bronze_stage"]) : container.name == "init" || container.image == var.images.spark])
     )
-    error_message = "The fetch step downloads the staged archive and checks it against CODE_SHA256, the stage phase runs the driver with the run ID only and then the scratch cleanup, and every phase runs in the Spark image."
+    error_message = "The fetch step runs the stage_fetch program of the Spark image, which downloads the staged archive and checks it against CODE_SHA256, the stage phase runs the driver with the run ID only and then the scratch cleanup, and every phase runs in the Spark image."
   }
 
   assert {

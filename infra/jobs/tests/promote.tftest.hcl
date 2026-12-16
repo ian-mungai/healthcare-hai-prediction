@@ -81,8 +81,12 @@ run "promote_steps_images_and_users" {
 
   assert {
     condition = (
-      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[2].command[0] == "(cd /workspace/code && python -m scripts.training.aws_run \"$PHASE\" --run \"$RUN_ID\") && find /workspace /tmp -mindepth 1 -delete" &&
-      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[1].command[0] == "python -I /opt/hai/fetch_code.py"
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[2].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[2].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "training", "--cwd", "/workspace/code", "--", "$PHASE", "--run", "$RUN_ID"] &&
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[1].entryPoint == ["python", "-I"] &&
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[1].command == ["/opt/hai/fetch_code.py"] &&
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[0].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[0].command == ["--wipe-first", "/workspace", "--wipe-first", "/tmp", "none", "--owner", "10001:10001", "--chown", "/workspace", "--chown", "/tmp"]
     )
     error_message = "The last step runs the phase of the runner that the PHASE variable names: promote, research, canary or notify."
   }

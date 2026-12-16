@@ -2136,7 +2136,10 @@ class Renderer:
         return self.assemble(inp, name, self.image("analytics-dbt"), entrypoint, command, env, mounts, int(inp.values["JOB_MEMORY_LIMIT"]), "none")
 
     SEALED_DATABASE = "/workspace/sealed/build.duckdb"
-    SEALED_CHECK = 'python "$1" consume --sealed "$2" --expected-sha256 "$3" --expected-marker "$4" --print-result && shift 4 && exec "$@"'
+    SEALED_STEP = (
+        "/opt/hai/task_step.py"  # services/hai/task_step.py, a file of the quality and analytics images; its target sealed_read runs the check, then the reader
+    )
+    SUBREAPER_EXEC = "/opt/hai/subreaper_exec"  # services/hai/subreaper_exec.go: makes the step the child subreaper, then replaces itself with it
 
     def sealed_reader(self, inp: RenderInput, entrypoint: Sequence[str], command: Sequence[str]) -> tuple[list[str], list[str], list[Mount]]:
         """Put a reader behind the consumer entrypoint: the same container hashes the sealed copy it attached, prints the check as the first line of
@@ -2153,7 +2156,11 @@ class Renderer:
             Mount(str(inp.run_folder / build_provenance.SEALED_FOLDER / f"{digest}.duckdb"), self.SEALED_DATABASE, True),
             Mount(str(self.checkout / "scripts/lakehouse/provenance.py"), "/opt/hai/provenance.py", True),
         ]
-        return ["sh", "-c", self.SEALED_CHECK, "sh"], ["/opt/hai/provenance.py", self.SEALED_DATABASE, digest, expected, *entrypoint, *command], mounts
+        return (
+            [self.SUBREAPER_EXEC, "python", "-I", self.SEALED_STEP, "sealed_read", "--"],
+            ["/opt/hai/provenance.py", self.SEALED_DATABASE, digest, expected, *entrypoint, *command],
+            mounts,
+        )
 
     def render_dbt_deps(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
         """``dbt deps`` from the lock file into the shared package folder, the only writable mount."""
@@ -2332,7 +2339,7 @@ class Renderer:
             inp,
             name,
             self.image("analytics-ui"),
-            ["/opt/analytics/ui.sh"],
+            ["python", "/opt/analytics/ui.py"],
             [],
             env,
             mounts,
@@ -2340,6 +2347,7 @@ class Renderer:
             self.network_name(registry_id),
             ports=self.compose.ports("analytics-ui"),
             finite=False,
+            workdir="/workspace",
         )
 
     def render_real_dbt(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
@@ -2813,10 +2821,10 @@ class Renderer:
         raise LauncherError("the drift job runs only as the AWS drift task; this route has no container for it", "aws_only")
 
     def render_probe(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """The fixed probe container: analytics image, entrypoint ``true``, no mounts, no network (D1 section 2 item 6)."""
+        """The fixed probe container: analytics image, a command that prints the DuckDB version and ends, no mounts, no network (D1 section 2 item 6)."""
         body: dict[str, Any] = {
             "Image": self.image("analytics"),
-            "Entrypoint": ["true"],
+            "Entrypoint": ["duckdb", "--version"],
             "Cmd": [],
             "Env": [],
             "Labels": dict(inp.labels),

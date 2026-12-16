@@ -152,7 +152,7 @@ run "init_writes_the_task_start_and_fetch_is_bounded" {
 
   assert {
     condition = alltrue([for layer in ["silver", "gold", "features"] : (
-      startswith(one([for container in [for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"] : container.command[0] if container.name == "fetch"]), "timeout 1800 python -I -c '")
+      one([for container in [for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"] : container.command if container.name == "fetch"]) == ["timeout 1800 python -I /opt/hai/stage_fetch.py"]
     )])
     error_message = "The fetch step is not run by the driver, so it carries its own deadline. The driver counts the whole task from the start time that the init step writes."
   }
@@ -168,9 +168,13 @@ run "each_phase_runs_the_driver_for_its_own_layer" {
   assert {
     condition = alltrue([for layer in ["silver", "gold", "features"] : alltrue([
       for container in slice([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"], 2, length([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"])) :
-      contains(["feast", "maintain"], container.name) || (layer == "silver" && container.name == "upload") || container.command == ["cd /workspace/code && python -m scripts.lakehouse.layer_run ${container.name} --layer ${layer} --run \"$RUN_ID\""]
+      contains(["feast", "maintain"], container.name) || (layer == "silver" && container.name == "upload") || (
+        contains(["build", "validate", "export"], container.name) ?
+        (container.entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] && container.command == ["layer", "--cwd", "/workspace/code", "--", container.name, "--layer", layer, "--run", "$RUN_ID"]) :
+        container.command == ["cd /workspace/code && python -m scripts.lakehouse.layer_run ${container.name} --layer ${layer} --run \"$RUN_ID\""]
+      )
     ])])
-    error_message = "Every phase container runs the driver phase of its own name for its own layer, and no other layer."
+    error_message = "Every phase container runs the driver phase of its own name for its own layer, and no other layer. The build, validate and export phases run in images that have no shell, so they run it through the step program of the image."
   }
 
   assert {
@@ -181,7 +185,8 @@ run "each_phase_runs_the_driver_for_its_own_layer" {
   assert {
     condition = (
       [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].name == "feast" &&
-      [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].command == ["(cd /workspace/code && python -m scripts.lakehouse.layer_run feast --layer features --run \"$RUN_ID\") && find /workspace /tmp -mindepth 1 -delete"] &&
+      [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "layer", "--cwd", "/workspace/code", "--", "feast", "--layer", "features", "--run", "$RUN_ID"] &&
+      [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
       [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].dependsOn == [{ containerName = "upload", condition = "SUCCESS" }] &&
       [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].essential &&
       [for entry in jsondecode(output.host_container_definitions["features"]) : entry if entry.name != "guard"][8].image == var.train_images.feature_store &&
@@ -206,10 +211,10 @@ run "each_phase_runs_the_driver_for_its_own_layer" {
 
   assert {
     condition = alltrue([for layer in ["silver", "gold", "features"] : (
-      strcontains([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].command[0], "CODE_SHA256") && strcontains([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].command[0], "CODE_RUN_ID") && !strcontains([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].command[0], "environ[\"RUN_ID\"]") && strcontains([for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].command[0], "run_stage/") &&
+      [for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].command == ["timeout 1800 python -I /opt/hai/stage_fetch.py"] &&
       [for entry in jsondecode(output.host_container_definitions[layer]) : entry if entry.name != "guard"][1].image == var.images.spark
     )])
-    error_message = "The fetch step downloads the staged archive of the run, checks it against CODE_SHA256 and unpacks it."
+    error_message = "The fetch step runs the stage_fetch program of the Spark image, which downloads the staged archive of the run, checks it against CODE_SHA256 and unpacks it."
   }
 
   assert {

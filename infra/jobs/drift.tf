@@ -69,22 +69,24 @@ locals {
   # LIVE_HAI_TYPE is empty for the gate task. drift_live_check_dag fills it, and every phase then runs the on-demand live check of that one type
   # (monitoring.live_check): the baseline fetches that type only, the current phase reads nothing, the check writes the Evidently UI workspace mounted at
   # /evidently and the publish phase writes to drift_demo/<run>/, never to drift/<run>/.
-  drift_phase = "cd /workspace/code && python -m monitoring.aws_run %s --run \"$RUN_ID\"%s --live-type \"$LIVE_HAI_TYPE\""
+  # The images have no shell: every step but the fetch is the step program of the image (services/hai/task_step.py) and the fetch runs the training image's installer.
+  drift_phase = ["drift", "--cwd", "/workspace/code", "--"]
   # The workspace of the Evidently UI lives in its own host folder of the drift family (host.tf: <scratch root>/drift/evidently_workspace), which no wipe reaches. Only the
   # init step, which hands it to the job user, and the check step, which writes the snapshots, mount it.
   drift_workspace_mount = { sourceVolume = "evidently_workspace", containerPath = "/evidently", readOnly = false }
   drift_steps = [
-    { name = "init", image = "training", script = "chown 10001:10001 /workspace /tmp /evidently", secrets = [] },
-    { name = "fetch", image = "training", script = "python -I /opt/hai/fetch_code.py", secrets = [] },
+    { name = "init", image = "training", entry = local.task_step_entry, command = concat(local.task_step_hand_over, ["--chown", "/evidently"]), secrets = [] },
+    { name = "fetch", image = "training", entry = local.task_step_fetch.entry, command = local.task_step_fetch.command, secrets = [] },
     {
       name    = "baseline"
       image   = "training"
-      script  = format(local.drift_phase, "baseline", " --model \"$FEATURE_SET\"")
+      entry   = local.task_step_entry
+      command = concat(local.drift_phase, ["baseline", "--run", "$RUN_ID", "--model", "$FEATURE_SET", "--live-type", "$LIVE_HAI_TYPE"])
       secrets = [{ name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.drift_mlflow_password_name}" }]
     },
-    { name = "current", image = "feature_store", script = format(local.drift_phase, "current", " --features-run \"$INPUT_RUN_ID\""), secrets = local.reader_parameters },
-    { name = "check", image = "drift", script = format(local.drift_phase, "check", ""), secrets = [] },
-    { name = "publish", image = "training", script = format(local.drift_phase, "publish", ""), secrets = [] },
+    { name = "current", image = "feature_store", entry = local.task_step_entry, command = concat(local.drift_phase, ["current", "--run", "$RUN_ID", "--features-run", "$INPUT_RUN_ID", "--live-type", "$LIVE_HAI_TYPE"]), secrets = local.reader_parameters },
+    { name = "check", image = "drift", entry = local.task_step_entry, command = concat(local.drift_phase, ["check", "--run", "$RUN_ID", "--live-type", "$LIVE_HAI_TYPE"]), secrets = [] },
+    { name = "publish", image = "training", entry = local.task_step_entry, command = concat(local.drift_phase, ["publish", "--run", "$RUN_ID", "--live-type", "$LIVE_HAI_TYPE"]), secrets = [] },
   ]
   drift_containers = var.drift_enabled ? [
     for index, step in local.drift_steps : {
@@ -95,8 +97,8 @@ locals {
       readonlyRootFilesystem = true
       user                   = step.name == "init" ? "0:0" : "10001:10001"
       workingDirectory       = "/workspace"
-      entryPoint             = ["sh", "-c"]
-      command                = [step.script]
+      entryPoint             = step.entry
+      command                = step.command
       stopTimeout            = 90
       linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

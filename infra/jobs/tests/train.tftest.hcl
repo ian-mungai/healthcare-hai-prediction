@@ -75,9 +75,9 @@ run "train_definition_shape" {
     condition = alltrue([for container in slice(jsondecode(output.host_container_definitions["train"]), 1, 5) : (
       !container.privileged && container.readonlyRootFilesystem && container.user == "10001:10001" && container.linuxParameters.capabilities.drop == ["ALL"] &&
       container.logConfiguration.options["awslogs-group"] == "example_project_jobs_dev" && container.logConfiguration.options["awslogs-stream-prefix"] == "train" &&
-      container.entryPoint == ["sh", "-c"] && container.workingDirectory == "/workspace"
+      join(" ", container.entryPoint) == (container.name == "fetch" ? "python -I" : "/opt/hai/subreaper_exec python -I /opt/hai/task_step.py") && container.workingDirectory == "/workspace"
     )])
-    error_message = "Every container after the init step is unprivileged with a read-only root, no capability, the numeric user and the existing jobs log group."
+    error_message = "Every container after the init step is unprivileged with a read-only root, no capability, the numeric user and the existing jobs log group. The fetch step runs the installer of the image and every other step the step program of the image, because the images have no shell."
   }
 }
 
@@ -92,7 +92,8 @@ run "train_init_step_makes_the_volumes_writable_for_the_job_user" {
     condition = (
       jsondecode(output.host_container_definitions["train"])[0].name == "init" &&
       jsondecode(output.host_container_definitions["train"])[0].user == "0:0" &&
-      jsondecode(output.host_container_definitions["train"])[0].command == ["find /workspace /tmp -mindepth 1 -delete && chown 10001:10001 /workspace /tmp"] &&
+      jsondecode(output.host_container_definitions["train"])[0].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(output.host_container_definitions["train"])[0].command == ["--wipe-first", "/workspace", "--wipe-first", "/tmp", "none", "--owner", "10001:10001", "--chown", "/workspace", "--chown", "/tmp"] &&
       !jsondecode(output.host_container_definitions["train"])[0].privileged &&
       jsondecode(output.host_container_definitions["train"])[0].readonlyRootFilesystem &&
       jsondecode(output.host_container_definitions["train"])[0].linuxParameters.capabilities.add == [] &&
@@ -121,11 +122,11 @@ run "train_commands_and_environment" {
 
   assert {
     condition = (
-      jsondecode(output.host_container_definitions["train"])[0].command == ["find /workspace /tmp -mindepth 1 -delete && chown 10001:10001 /workspace /tmp"] &&
-      jsondecode(output.host_container_definitions["train"])[1].command == ["python -I /opt/hai/fetch_code.py"] &&
-      jsondecode(output.host_container_definitions["train"])[2].command == ["cd /workspace/code && python -m scripts.training.aws_run prepare --run \"$RUN_ID\""] &&
-      jsondecode(output.host_container_definitions["train"])[3].command == ["cd /workspace/code && python -m scripts.training.aws_run extract --run \"$RUN_ID\""] &&
-      jsondecode(output.host_container_definitions["train"])[4].command == ["(cd /workspace/code && python -m scripts.training.aws_run train --run \"$RUN_ID\") && find /workspace /tmp -mindepth 1 -delete"]
+      jsondecode(output.host_container_definitions["train"])[0].command == ["--wipe-first", "/workspace", "--wipe-first", "/tmp", "none", "--owner", "10001:10001", "--chown", "/workspace", "--chown", "/tmp"] &&
+      jsondecode(output.host_container_definitions["train"])[1].command == ["/opt/hai/fetch_code.py"] &&
+      jsondecode(output.host_container_definitions["train"])[2].command == ["training", "--cwd", "/workspace/code", "--", "prepare", "--run", "$RUN_ID"] &&
+      jsondecode(output.host_container_definitions["train"])[3].command == ["training", "--cwd", "/workspace/code", "--", "extract", "--run", "$RUN_ID"] &&
+      jsondecode(output.host_container_definitions["train"])[4].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "training", "--cwd", "/workspace/code", "--", "train", "--run", "$RUN_ID"]
     )
     error_message = "The fetch step runs the script baked into the image. The other three run the phases of the fetched code."
   }
@@ -192,7 +193,7 @@ run "train_secrets_reach_only_the_extract_and_train_steps" {
         { name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/mlflow_admin_password" },
       ] &&
       contains(jsondecode(output.host_container_definitions["train"])[4].environment, { name = "MLFLOW_TRACKING_USERNAME", value = "admin" }) &&
-      !strcontains(jsondecode(output.host_container_definitions["train"])[4].command[0], "MLFLOW_TRACKING_PASSWORD")
+      !strcontains(join(" ", jsondecode(output.host_container_definitions["train"])[4].command), "MLFLOW_TRACKING_PASSWORD")
     )
     error_message = "The train step logs in to MLflow with the administrator account. The password comes from the secret store and never appears in the command."
   }

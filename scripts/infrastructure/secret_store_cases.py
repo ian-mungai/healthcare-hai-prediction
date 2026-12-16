@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -188,6 +189,16 @@ def store_behaviour(root: Path) -> dict[str, bool]:
 
         store.parameters.put_parameter = altering
         readback = refusal(lambda: store.put(secret_store.POLARIS_GOLD_CLIENT_ID, sentinel + "-readback"))
+        retyped_name = next(name for name in secret_store.MANAGED if name not in stand_in.values)
+
+        def retyping(**arguments: Any) -> Any:
+            reply = real_put(**arguments)
+            with stand_in.lock:
+                stand_in.types[arguments["Name"]] = "String"
+            return reply
+
+        store.parameters.put_parameter = retyping
+        retyped = refusal(lambda: store.put(retyped_name, sentinel + "-retyped"))
         store.parameters.put_parameter = real_put
         written_types = {(item["type"], item["tier"]) for item in stand_in.writes_seen}
         stored_names = set(stand_in.values)
@@ -234,6 +245,10 @@ def store_behaviour(root: Path) -> dict[str, bool]:
         "a write that the service stores differently is caught by the readback": readback is not None
         and secret_store.POLARIS_GOLD_CLIENT_ID in readback
         and "readback" in readback,
+        "a write that the service stores as String is refused by the type readback and names the secret": retyped is not None
+        and retyped_name in retyped
+        and "String" in retyped.replace("SecureString", "")
+        and sentinel not in retyped,
         "every write is a SecureString on the standard tier": written_types == {("SecureString", "Standard")},
         "the client allows two requests in all, not two retries": secret_store.CLIENT_OPTIONS["retries"] == {"total_max_attempts": 2, "mode": "standard"},
         "only managed names reach the stand-in": stored_names <= set(secret_store.MANAGED) | set(secret_store.READ_ONLY),
@@ -301,8 +316,17 @@ def store_races(root: Path) -> dict[str, bool]:
         began = time.monotonic()
         never = refusal(lambda: store.ensure(stuck, lambda: sentinel + "-never", wait=0.6))
         never_seconds = time.monotonic() - began
-        store.parameters.put_parameter = real_put
         never_wrote = len(stand_in.changed()) == changes_before and stuck not in stand_in.values
+        plain = next(name for name in secret_store.MANAGED if name not in stand_in.values and name not in (NAME, slow, stuck))
+
+        def collide_plain(**arguments: Any) -> Any:
+            with stand_in.lock:
+                stand_in.values[plain], stand_in.types[plain] = "plain-" + sentinel, "String"
+            raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
+
+        store.parameters.put_parameter = collide_plain
+        plain_winner = refusal(lambda: store.ensure(plain, lambda: sentinel + "-plain", wait=0.6))
+        store.parameters.put_parameter = real_put
     return {
         "two initializers return one value": len(values) == 1 and stored in values,
         "exactly one initializer created the secret and the stored value is the one returned": created_flags == [False, True] and len(creates) == 1,
@@ -313,6 +337,10 @@ def store_races(root: Path) -> dict[str, bool]:
         and secret_store.POLARIS_READER_CLIENT_ID in never
         and 0.5 <= never_seconds < 4
         and never_wrote,
+        "a winner stored as String is refused and named with its type, and its value is not returned": plain_winner is not None
+        and plain in plain_winner
+        and "String" in plain_winner.replace("SecureString", "")
+        and sentinel not in plain_winner,
     }
 
 
@@ -389,7 +417,7 @@ def terraform_names(root: Path) -> dict[str, bool]:
     offenders = source_offenders(root)
     family = ("aws_secretsmanager_secret", "aws_secretsmanager_secret_version", "aws_secretsmanager_random_password", "aws_secretsmanager_secrets")
     parameters = ("aws_ssm_parameter", "aws_ssm_parameters_by_path")
-    shared_defaults = variable_defaults(root, ("census_secret_name", "bls_secret_name", "hud_secret_name", "jev_secret_name"))
+    shared_defaults = variable_defaults(root, ("census_secret_name", "bls_secret_name", "hud_secret_name", "jev_secret_name", "dhi_token_secret_name"))
     ordered = (*secret_store.MANAGED, *secret_store.READ_ONLY)
     return {
         "the source check matches every kind of block of the Secrets Manager and Parameter Store types": all(
@@ -397,18 +425,20 @@ def terraform_names(root: Path) -> dict[str, bool]:
         ),
         "the 23 variable defaults equal the module's managed names in order": declared == list(secret_store.MANAGED),
         "the 23 managed names and the read-only name are all different": len(set(ordered)) == len(ordered) == 24,
-        "the policy files grant the module's names: four shared keys read only, 24 parameters read and the 23 managed ones written": secret_store.policy_names(
+        "the policy files grant the module's names: five shared secrets read only, 24 parameters read, 23 written": secret_store.policy_names(
             root / secret_store.VARIABLES
         )
         == {
             "SHARED_SECRET_NAME": sorted(secret_store.SHARED),
+            "API_KEY_SECRET_NAME": sorted(name for name in secret_store.SHARED if name != "dhi_token"),
             "READ_PARAMETER_NAME": sorted(ordered),
             "MANAGED_PARAMETER_NAME": sorted(secret_store.MANAGED),
         },
         "every name is a slash path under the project prefix with underscores": all(
             re.fullmatch(r"/healthcare_hai_prediction/[a-z0-9_]+", name) for name in ordered
         ),
-        "the shared keys keep their Secrets Manager names and are not parameters": sorted(name or "" for name in shared_defaults) == sorted(secret_store.SHARED)
+        "the shared secrets keep their Secrets Manager names and are not parameters": sorted(name or "" for name in shared_defaults)
+        == sorted(secret_store.SHARED)
         and not any(name.startswith("/") for name in secret_store.SHARED),
         "no Terraform file declares a secret, a secret version, a parameter or a secret data source": not offenders,
         "a parameter resource in the services stack is an offender, with no exemption by name": a_parameter_resource_is_always_an_offender(),
@@ -592,6 +622,345 @@ def openmetadata_passwords(root: Path) -> dict[str, bool]:
         "no file under the scratch folder or the repository holds a password": not files_holding(
             secrets_seen, [Path(tempfile.gettempdir()), root], began, report_links=False
         ),
+    }
+
+
+GAP = re.compile(r": (?:not covered|not finished|changed):")
+
+
+def scan_secret_values(values: Iterable[str], folder: Path, since: float) -> tuple[list[str], list[str]]:
+    """The files of ``folder`` that hold one of the values, and, apart from them, what the scan could not cover (a read that did not finish, a file that changed
+    while it was read, a link to a target outside the folder). An incomplete scan is no match, and a match is never hidden by a gap."""
+    reports = files_holding(values, [folder], since, report_links=True)
+    return [item for item in reports if not GAP.search(item)], [item for item in reports if GAP.search(item)]
+
+
+def external_secrets(root: Path) -> dict[str, bool]:
+    """The bootstrap step asks for the Docker ID and the five secret names, never a value; keeps its answers in the checkout's own .env, which it never replaces
+    through a link and never takes from another place; follows the order record, render, apply, check; checks with read-only calls that each named secret exists
+    and can be read by the project profile; and stops with the missing names and the steps to create them by hand."""
+    from scripts.infrastructure import external_secrets as tool
+
+    began = time.time() - 1
+    values = {
+        name: "synthetic-" + os.urandom(10).hex()
+        for name in ("dhi_token", "bls_api_key", "census_api_key", "hud_api_key", "jev_api_key", "team/bls_key", "b" * 60)
+    }
+    docker_id = "owner" + os.urandom(3).hex()
+    other_lines = "# a comment that stays\nAWS_REGION=us-west-2\nPROJECT_NAME=example_project\n"
+    asked: list[str] = []
+
+    def answers(chosen: dict[str, str]) -> Callable[[str], str]:
+        def ask(prompt: str) -> str:
+            asked.append(prompt)
+            return next((answer for key, answer in chosen.items() if tool.LABELS[key] in prompt), "")
+
+        return ask
+
+    def checkout(parent: Path, name: str, rendered: dict[str, str] | None) -> Path:
+        """A scratch checkout: the variables file of the IAM stack as the repository holds it and, unless ``rendered`` is None, the rendered inputs."""
+        folder = parent / name
+        (folder / "infra" / "iam").mkdir(parents=True)
+        shutil.copy(root / "infra" / "iam" / "variables.tf", folder / "infra" / "iam" / "variables.tf")
+        if rendered is not None:
+            (folder / "infra" / "deployment.auto.tfvars.json").write_text(
+                json.dumps({"aws_profile": "example_dev", "aws_region": "us-west-2"}), encoding="utf-8"
+            )
+            (folder / "infra" / "iam" / "deployment.auto.tfvars.json").write_text(json.dumps(rendered), encoding="utf-8")
+        return folder
+
+    def run(stand_in: StandIn, folder: Path, ask: Callable[[str], str] | None, extra: list[str] | None = None) -> tuple[int, str]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = tool.main(["--root", str(folder), *(extra or [])], endpoint=stand_in.endpoint, ask=ask)
+            except SystemExit as stop:
+                code = int(stop.code) if isinstance(stop.code, int) else 1
+        return code, buffer.getvalue()
+
+    chosen = {"DHI_USERNAME": docker_id, "BLS_SECRET_NAME": "team/bls_key"}
+    custom = {"bls_secret_name": "team/bls_key"}
+    with tempfile.TemporaryDirectory(prefix="external_secrets_cases_") as scratch_name:
+        scratch = Path(scratch_name)
+        main_root = checkout(scratch, "main", custom)
+        env = main_root / ".env"
+        env.write_text(other_lines, encoding="utf-8")
+        env.chmod(0o600)
+        with StandIn(shared=values) as full:
+            first, first_output = run(full, main_root, answers(chosen))
+            asked_first, written = list(asked), env.read_text(encoding="utf-8")
+            first_requests, first_writes = full.requests(), full.writes()
+            asked.clear()
+            second, second_output = run(full, main_root, answers({}))
+            asked_second, rewritten, second_mode = list(asked), env.read_text(encoding="utf-8"), stat.S_IMODE(env.stat().st_mode)
+            asked.clear()
+        settings = dict(render_project_config.dotenv_values(env))
+        with StandIn(shared={name: value for name, value in values.items() if name != "team/bls_key"}) as missing:
+            absent_exit, absent_output = run(missing, main_root, answers({}))
+            absent_env = env.read_text(encoding="utf-8")
+        with StandIn(shared=values, denied={"GetSecretValue"}) as denied:
+            denied_exit, denied_output = run(denied, main_root, answers({}))
+        before = env.read_bytes()
+        refused: dict[str, tuple[int, str, int]] = {}
+        for label, typed in (
+            ("a wildcard", {"JEV_SECRET_NAME": "jev_*"}),
+            ("a space", {"HUD_SECRET_NAME": "hud api key"}),
+            ("an ARN", {"CENSUS_SECRET_NAME": "arn:aws:secretsmanager:us-west-2:111111111111:secret:x"}),
+            ("a repeated name", {"JEV_SECRET_NAME": "hud_api_key"}),
+            ("a Docker ID in capitals", {"DHI_USERNAME": "Owner"}),
+            ("a name of 61 characters", {"JEV_SECRET_NAME": "j" * 61}),
+        ):
+            with StandIn(shared=values) as stand_in:
+                asked.clear()
+                code, text = run(stand_in, main_root, answers(typed))
+                refused[label] = (code, text, len(stand_in.requests()))
+        unchanged_after_refusals = env.read_bytes() == before
+        longest_root = checkout(scratch, "longest", {"bls_secret_name": "b" * 60})
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            longest_exit, _ = run(stand_in, longest_root, answers({"DHI_USERNAME": docker_id, "BLS_SECRET_NAME": "b" * 60}))
+        longest_written = dict(render_project_config.dotenv_values(longest_root / ".env")).get("BLS_SECRET_NAME") == "b" * 60
+        # A name that is the default of another setting collides when that setting is unset: the settings are checked after the defaults are taken.
+        collide_root = checkout(scratch, "collide", {})
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            collide_exit, collide_output = run(stand_in, collide_root, answers({"DHI_USERNAME": docker_id, "DHI_TOKEN_SECRET_NAME": "bls_api_key"}))
+            collide_calls = len(stand_in.requests())
+        # A quoted value may hold lines that look like settings. They belong to that value: the step changes parsed assignments only, leaves every other record
+        # byte for byte and reads .env back with the project's reader before it reports success.
+        note = b'NOTE="line one\nDHI_USERNAME=embedded\nBLS_SECRET_NAME=inside\nline three"\n'
+        unrelated = b"# a comment with BLS_SECRET_NAME=in_a_comment\r\nexport OTHER='kept as typed'   # trailing comment\r\n\nSPACED = two words\n"
+        multiline_root = checkout(scratch, "multiline", {"bls_secret_name": "team/bls_key"})
+        multiline_env = multiline_root / ".env"
+        multiline_env.write_bytes(note + unrelated + b"BLS_SECRET_NAME=old_bls_name\n")
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            multiline_exit, _ = run(stand_in, multiline_root, answers(chosen))
+        multiline_bytes = multiline_env.read_bytes()
+        multiline_settings = dict(render_project_config.dotenv_values(multiline_env, interpolate=False))
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            multiline_again, _ = run(stand_in, multiline_root, answers({}))
+        multiline_rerun = multiline_env.read_bytes()
+        # A UTF-8 file may start with a byte-order mark. The dotenv parser leaves the mark out of its records, so the step keeps it apart and writes it back.
+        mark = b"\xef\xbb\xbf"
+        marked_root = checkout(scratch, "marked", {"bls_secret_name": "team/bls_key"})
+        marked_env = marked_root / ".env"
+        marked_env.write_bytes(mark + b"BLS_SECRET_NAME=old_bls_name\nAWS_REGION=us-west-2\n")
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            marked_exit, _ = run(stand_in, marked_root, answers(chosen))
+        marked_bytes = marked_env.read_bytes()
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            marked_again, _ = run(stand_in, marked_root, answers({} if marked_exit == 0 else chosen))
+        marked_rerun = marked_env.read_bytes()
+        unread_root = checkout(scratch, "unread", {"bls_secret_name": "team/bls_key"})
+        (unread_root / ".env").write_text(other_lines, encoding="utf-8")
+        with StandIn(shared=values) as stand_in, mock.patch.object(Path, "replace", lambda self, target: None):
+            asked.clear()
+            unread_exit, unread_output = run(stand_in, unread_root, answers(chosen))
+            unread_calls = len(stand_in.requests())
+        blank_root = checkout(scratch, "blank", {})
+        with StandIn(shared=values) as nobody:
+            asked.clear()
+            blank_exit, blank_output = run(nobody, blank_root, answers({}))
+            blank_calls, blank_exists = len(nobody.requests()), (blank_root / ".env").exists()
+        with StandIn(shared=values) as silent, mock.patch.object(sys.stdin, "isatty", return_value=False):
+            asked.clear()
+            no_terminal_exit, no_terminal_output = run(silent, blank_root, None)
+        blank_still_absent = not (blank_root / ".env").exists()
+        created_root = checkout(scratch, "created", {})
+        with StandIn(shared=values) as creator:
+            asked.clear()
+            created_exit, _ = run(creator, created_root, answers({"DHI_USERNAME": docker_id}))
+        created_mode = stat.S_IMODE((created_root / ".env").stat().st_mode) if (created_root / ".env").exists() else 0
+        kept_root = checkout(scratch, "kept", {})
+        (kept_root / ".env").write_text(other_lines, encoding="utf-8")
+        (kept_root / ".env").chmod(0o640)
+        with StandIn(shared=values) as keeper:
+            asked.clear()
+            kept_exit, _ = run(keeper, kept_root, answers({"DHI_USERNAME": docker_id}))
+        kept_mode = stat.S_IMODE((kept_root / ".env").stat().st_mode)
+        typed_root = checkout(scratch, "typed", {})
+        with StandIn(shared=values) as prompted, mock.patch.object(sys.stdin, "isatty", return_value=True):
+            with mock.patch("builtins.input", side_effect=[docker_id, "", "", "", "", ""]) as plain, mock.patch("getpass.getpass") as hidden:
+                default_exit, _ = run(prompted, typed_root, None)
+            plain_prompts, hidden_calls = [call.args[0] for call in plain.call_args_list], hidden.call_count
+        # An external file is never updated: the option that named one is gone, and the file that it named stays as it was.
+        outside = scratch / "outside.env"
+        outside.write_text("KEEP=this\n", encoding="utf-8")
+        outside_before = outside.read_bytes()
+        outside_root = checkout(scratch, "outside_option", {})
+        with StandIn(shared=values) as stray:
+            asked.clear()
+            outside_exit, outside_output = run(stray, outside_root, answers(chosen), ["--env-file", str(outside)])
+            outside_calls = len(stray.requests())
+        outside_untouched = outside.read_bytes() == outside_before and not (outside_root / ".env").exists()
+        # A link at .env is refused, not followed and not replaced; a link at the checkout is refused, and nothing is written behind it.
+        target = scratch / "link_target.env"
+        target.write_text("KEEP=target\n", encoding="utf-8")
+        target_before = target.read_bytes()
+        linked_env_root = checkout(scratch, "linked_env", {})
+        (linked_env_root / ".env").symlink_to(target)
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            linked_env_exit, linked_env_output = run(stand_in, linked_env_root, answers(chosen))
+            linked_env_calls = len(stand_in.requests())
+        still_a_link = (linked_env_root / ".env").is_symlink() and target.read_bytes() == target_before
+        real_root = checkout(scratch, "real_checkout", {})
+        link_root = scratch / "link_to_checkout"
+        link_root.symlink_to(real_root, target_is_directory=True)
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            linked_root_exit, linked_root_output = run(stand_in, link_root, answers(chosen))
+            linked_root_calls = len(stand_in.requests())
+        nothing_behind_the_link = not (real_root / ".env").exists()
+        # The order: with no rendered inputs the step records the names, then stops with the order and no call; so it does with inputs of other names.
+        unrendered_root = checkout(scratch, "unrendered", None)
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            unrendered_exit, unrendered_output = run(stand_in, unrendered_root, answers(chosen))
+            unrendered_calls = len(stand_in.requests())
+        unrendered_settings = dict(render_project_config.dotenv_values(unrendered_root / ".env")) if (unrendered_root / ".env").exists() else {}
+        stale_root = checkout(scratch, "stale", {"bls_secret_name": "old_bls_name"})
+        with StandIn(shared=values) as stand_in:
+            asked.clear()
+            stale_exit, stale_output = run(stand_in, stale_root, answers(chosen))
+            stale_calls = len(stand_in.requests())
+        everything = "".join(
+            [first_output, second_output, absent_output, denied_output, blank_output, no_terminal_output, outside_output, linked_env_output, linked_root_output]
+            + [unrendered_output, stale_output, *(text for _, text, _ in refused.values())]
+        )
+        secrets_seen = list(values.values())
+        matches, gaps = scan_secret_values(secrets_seen, scratch, began)
+    kinds = {action for action, _ in first_requests}
+    return {
+        "a first run exits zero and asks once for the Docker ID and once for each of the five secret names": first == 0 and len(asked_first) == 6,
+        "each prompt shows the committed default name as the answer to keep and asks for a name, not a value": all(
+            default in prompt
+            for default, prompt in zip(("", "dhi_token", "bls_api_key", "census_api_key", "hud_api_key", "jev_api_key"), asked_first, strict=True)
+        )
+        and not any(value in prompt for value in secrets_seen for prompt in asked_first),
+        "the six settings are written to .env, the typed ones and the kept defaults, and every other line is untouched": settings
+        == {
+            "AWS_REGION": "us-west-2",
+            "PROJECT_NAME": "example_project",
+            "DHI_USERNAME": docker_id,
+            "DHI_TOKEN_SECRET_NAME": "dhi_token",
+            "BLS_SECRET_NAME": "team/bls_key",
+            "CENSUS_SECRET_NAME": "census_api_key",
+            "HUD_SECRET_NAME": "hud_api_key",
+            "JEV_SECRET_NAME": "jev_api_key",
+        }
+        and written.startswith(other_lines),
+        "the step makes only read calls: one GetSecretValue for each of the five names and no write of any kind": kinds == {"GetSecretValue"}
+        and sorted(name for _, name in first_requests) == sorted(["dhi_token", "team/bls_key", "census_api_key", "hud_api_key", "jev_api_key"])
+        and first_writes == 0,
+        "no hidden prompt is used, because no answer is a value": hidden_calls == 0 and default_exit == 0 and len(plain_prompts) == 6,
+        "a rerun shows each current value as the answer to keep, keeps all of them and changes nothing in .env": second == 0
+        and len(asked_second) == 6
+        and "team/bls_key" in asked_second[2]
+        and docker_id in asked_second[0]
+        and rewritten == written,
+        ".env keeps its mode: an existing 0600 and 0640 file stays as it was, and a new file is owner only": second_mode == 0o600
+        and kept_exit == 0
+        and kept_mode == 0o640
+        and created_exit == 0
+        and created_mode == 0o600,
+        "a named secret that does not exist stops the step with its name, the readable names and the steps to create it by hand": absent_exit != 0
+        and "team/bls_key: missing" in absent_output
+        and "dhi_token: readable" in absent_output
+        and "by hand" in absent_output
+        and "Plaintext" in absent_output
+        and absent_env == rewritten,
+        "a secret the project profile cannot read stops the step and names it with the error code": denied_exit != 0
+        and "dhi_token: not readable (AccessDeniedException)" in denied_output
+        and "team/bls_key: not readable (AccessDeniedException)" in denied_output,
+        "a wildcard, a space, an ARN, a repeated name, a bad Docker ID, and 61 characters are each refused with no call": all(
+            code != 0 and calls == 0 for code, _, calls in refused.values()
+        )
+        and unchanged_after_refusals,
+        "a refusal names the setting and echoes no rejected value": all(
+            key in text
+            for key, (_, text, _) in zip(
+                ("JEV_SECRET_NAME", "HUD_SECRET_NAME", "CENSUS_SECRET_NAME", "JEV_SECRET_NAME", "DHI_USERNAME", "JEV_SECRET_NAME"),
+                refused.values(),
+                strict=True,
+            )
+        )
+        and not any(
+            bad in text for bad, (_, text, _) in zip(("jev_*", "hud api key", "arn:aws", "hud_api_key", "Owner", "j" * 61), refused.values(), strict=True)
+        ),
+        "a name that is the default of an unset setting is refused, names both settings, echoes no name and makes no call and writes no .env": collide_exit != 0
+        and "DHI_TOKEN_SECRET_NAME" in collide_output
+        and "BLS_SECRET_NAME" in collide_output
+        and "bls_api_key" not in collide_output
+        and collide_calls == 0
+        and not (collide_root / ".env").exists(),
+        "a line that looks like a setting inside a quoted value is part of that value, and the six settings read back as answered": multiline_exit == 0
+        and multiline_settings
+        == {
+            "NOTE": "line one\nDHI_USERNAME=embedded\nBLS_SECRET_NAME=inside\nline three",
+            "OTHER": "kept as typed",
+            "SPACED": "two words",
+            "DHI_USERNAME": docker_id,
+            "DHI_TOKEN_SECRET_NAME": "dhi_token",
+            "BLS_SECRET_NAME": "team/bls_key",
+            "CENSUS_SECRET_NAME": "census_api_key",
+            "HUD_SECRET_NAME": "hud_api_key",
+            "JEV_SECRET_NAME": "jev_api_key",
+        },
+        "every other record stays byte for byte, with its ending, quoting and comments, and a rerun changes nothing": multiline_bytes.startswith(
+            note + unrelated + b"BLS_SECRET_NAME=team/bls_key\n"
+        )
+        and multiline_again == 0
+        and multiline_rerun == multiline_bytes,
+        "a .env that starts with a byte-order mark is updated, with the mark kept once at the start and the settings read back as answered": marked_exit == 0
+        and marked_bytes
+        == mark
+        + b"BLS_SECRET_NAME=team/bls_key\nAWS_REGION=us-west-2\n"
+        + f"DHI_USERNAME={docker_id}\n".encode()
+        + b"DHI_TOKEN_SECRET_NAME=dhi_token\nCENSUS_SECRET_NAME=census_api_key\nHUD_SECRET_NAME=hud_api_key\nJEV_SECRET_NAME=jev_api_key\n",
+        "a rerun on a .env with a byte-order mark keeps every byte": marked_exit == 0 and marked_again == 0 and marked_rerun == marked_bytes,
+        "a .env that does not read back as answered stops the step, names the settings, makes no call and reports no success": unread_exit != 0
+        and "DHI_USERNAME" in unread_output
+        and "read back" in unread_output
+        and "written" not in unread_output
+        and "readable" not in unread_output
+        and unread_calls == 0,
+        "a name of exactly 60 characters is accepted and written to .env": longest_exit == 0 and longest_written,
+        "a first run with no Docker ID typed is refused, names the setting, makes no call and creates no .env": blank_exit != 0
+        and "DHI_USERNAME" in blank_output
+        and blank_calls == 0
+        and not blank_exists,
+        "without a terminal the step ends before any call": no_terminal_exit != 0 and "terminal" in no_terminal_output and blank_still_absent,
+        "the step takes no other .env than the checkout's own: --env-file is refused and the file it named is not touched": outside_exit != 0
+        and outside_untouched
+        and outside_calls == 0,
+        "a .env that is a link is refused with a message, is not followed, replaced or written, and no call is made": linked_env_exit != 0
+        and "symbolic link" in linked_env_output
+        and still_a_link
+        and linked_env_calls == 0,
+        "a checkout folder that is a link is refused, and nothing is written behind the link": linked_root_exit != 0
+        and "symbolic link" in linked_root_output
+        and nothing_behind_the_link
+        and linked_root_calls == 0,
+        "without rendered inputs the step records the names, makes no call and says the order in four steps with the render command": unrendered_exit != 0
+        and unrendered_calls == 0
+        and unrendered_settings.get("BLS_SECRET_NAME") == "team/bls_key"
+        and "render_project_config" in unrendered_output
+        and all(f"{number}." in unrendered_output for number in (1, 2, 3, 4))
+        and "the image push role only the Docker read token" in unrendered_output
+        and "Traceback" not in unrendered_output,
+        "rendered inputs that hold other names than .env stop the step, name the setting and make no call": stale_exit != 0
+        and stale_calls == 0
+        and "BLS_SECRET_NAME" in stale_output
+        and "render_project_config" in stale_output
+        and "old_bls_name" not in stale_output,
+        "no output holds a secret value or the Docker ID": not any(value in everything for value in (*secrets_seen, docker_id)),
+        "no file in the scratch folder of the run holds a secret value": not matches,
+        "the scan of the scratch folder covered every file": not gaps,
     }
 
 
@@ -1322,6 +1691,7 @@ CASES: dict[str, Case] = {
     "terraform_names": terraform_names,
     "saved_plan": saved_plan,
     "openmetadata_passwords": openmetadata_passwords,
+    "external_secrets": external_secrets,
     "model_api_redis_password": model_api_redis_password,
     "redis_exporter_password": redis_exporter_password,
     "postgres_exporter_password": postgres_exporter_password,

@@ -22,6 +22,42 @@ variable "publisher_keys_enabled" {
   nullable    = false
 }
 
+variable "bls_secret_name" {
+  description = "Secrets Manager name of the BLS API key, which the publisher task reads. The run container gets it as BLS_SECRET_NAME. The owner creates the secret by hand; it matches the variable of the same name in infra/iam."
+  type        = string
+  default     = "bls_api_key"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.bls_secret_name)) && length(var.bls_secret_name) <= 60
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the limit of the shared secret names in infra/iam."
+  }
+}
+
+variable "census_secret_name" {
+  description = "Secrets Manager name of the Census API key, which the publisher task reads. The run container gets it as CENSUS_SECRET_NAME. The owner creates the secret by hand; it matches the variable of the same name in infra/iam."
+  type        = string
+  default     = "census_api_key"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.census_secret_name)) && length(var.census_secret_name) <= 60
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the limit of the shared secret names in infra/iam."
+  }
+}
+
+variable "hud_secret_name" {
+  description = "Secrets Manager name of the HUD USPS crosswalk token, which the publisher task reads. The run container gets it as HUD_SECRET_NAME. The owner creates the secret by hand; it matches the variable of the same name in infra/iam."
+  type        = string
+  default     = "hud_api_key"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9/_+=.@-]+$", var.hud_secret_name)) && length(var.hud_secret_name) <= 60
+    error_message = "Use 1-60 characters from letters, digits and /_+=.@-; wildcards are not allowed. 60 is the limit of the shared secret names in infra/iam."
+  }
+}
+
 locals {
   publisher_selected = var.publisher_job_enabled ? toset(["publisher"]) : toset([])
   publisher_role     = "publisher_task"
@@ -38,13 +74,21 @@ locals {
       { name = "EXPECTED_ACCOUNT_ID", value = var.expected_account_id },
       { name = "TASK_ROLE_NAME", value = "${var.project_name}_job_publisher_task_${var.environment}" },
     ],
-    var.publisher_keys_enabled ? [{ name = "HAI_TASK_KEYS", value = "1" }] : []
+    # The secret that each key is read from, by the name that .env sets (scripts/acquisition/task_role.py reads these three; an unset name is the key's own name).
+    var.publisher_keys_enabled ? [
+      { name = "HAI_TASK_KEYS", value = "1" },
+      { name = "BLS_SECRET_NAME", value = var.bls_secret_name },
+      { name = "CENSUS_SECRET_NAME", value = var.census_secret_name },
+      { name = "HUD_SECRET_NAME", value = var.hud_secret_name },
+    ] : []
   )
-  # Like every host job, init deletes what the last task left in the family's two folders, and the last phase deletes them again only after it succeeds.
+  # Like every host job, init deletes what the last task left in the family's two folders, and the last phase deletes them again only after it succeeds. The analytics
+  # image has no shell: the init step, the fetch and the last phase are the step program of the image (services/hai/task_step.py), which also ends the fetch at 1800
+  # seconds with status 124, as the timeout command did.
   publisher_steps = [
-    { name = "init", script = "${local.host_init_wipe}chown 10001:10001 /workspace /tmp" },
-    { name = "fetch", script = "timeout 1800 python -I -c '${local.layer_fetch_python}'" },
-    { name = "run", script = "(cd /workspace/code && python -m scripts.acquisition.publisher_run) && ${local.host_scratch_wipe}" },
+    { name = "init", entry = local.task_step_entry, command = concat(local.host_wipe_first, local.task_step_hand_over) },
+    { name = "fetch", entry = concat(["/opt/hai/deadline_run"], local.task_step_entry), command = ["stage_fetch", "--timeout", "1800"] },
+    { name = "run", entry = concat(["/opt/hai/deadline_run"], local.task_step_entry), command = concat(local.host_wipe_after, ["publisher", "--cwd", "/workspace/code"]) },
   ]
   # Like every host revision, the init container carries the capacity binding the revision was sized from (orchestration/ecs_preflight.py checked_revision).
   publisher_containers = [
@@ -56,8 +100,8 @@ locals {
       readonlyRootFilesystem = true
       user                   = step.name == "init" ? "0:0" : "10001:10001"
       workingDirectory       = "/workspace"
-      entryPoint             = step.name == "init" ? ["sh", "-c"] : ["/opt/hai/deadline_run", "sh", "-c"]
-      command                = [step.script]
+      entryPoint             = step.entry
+      command                = step.command
       stopTimeout            = 90
       linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

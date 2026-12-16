@@ -65,14 +65,17 @@ def unresolve(path: Path) -> None:
 
 
 def scratch_root(directory: Path) -> Path:
-    """A scratch repository root: links to everything in the repository except the folders of the two image files, which hold copies.
+    """A scratch repository root: links to everything in the repository except the folders of the two image files, which hold copies, and its own ``.env``.
+
+    The ``.env`` holds only the Docker ID of ``LOGIN``, so a plan that builds an image finds its login.
 
     The metadata copy starts with the three OpenMetadata digests unresolved, as before the owner records them, whatever the repository file holds.
 
     The check reads build contexts and local pins through the root, so the links keep it valid. Only the two copies and the variable file are written.
     """
     for entry in REPO_ROOT.iterdir():
-        if entry.name not in ("infra", "config", ".git"):
+        # Never link .env: a case that writes one in the scratch root would write through the link into the real file.
+        if entry.name not in ("infra", "config", ".git", ".env"):
             (directory / entry.name).symlink_to(entry)
     for top, copied in (("infra", "services"), ("config", "metadata")):
         (directory / top).mkdir()
@@ -92,6 +95,7 @@ def scratch_root(directory: Path) -> Path:
     for key in METADATA_KEY.values():
         document["images"][key]["digest"] = "TO_RESOLVE: owner reads the linux/arm64 digest and pushes; image pushes need the owner"
     metadata.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    (directory / ".env").write_text(f"DHI_USERNAME={LOGIN.docker_id}\n", encoding="utf-8")
     return directory
 
 
@@ -275,7 +279,7 @@ def drift_image() -> dict[str, bool]:
     with tempfile.TemporaryDirectory(prefix="push_images_drift_") as directory:
         urls = push_images.repository_urls(repository_urls(Path(directory)))
     try:
-        lines = push_images.plan(config, urls, "example_profile", "us-west-2", ["drift"])
+        lines = push_images.plan(config, urls, "example_profile", "us-west-2", ["drift"], LOGIN)
     except push_images.ImagesError:
         lines = []
     text = "\n".join(lines)
@@ -284,16 +288,218 @@ def drift_image() -> dict[str, bool]:
         "the drift image builds the drift context and its Dockerfile": drift.get("kind") == "build"
         and drift.get("context") == "services/drift"
         and "dockerfile" not in drift,
-        "the drift image needs no shared build context, because its Dockerfile copies only the lock's requirement file": "build_contexts" not in drift,
+        "the drift image builds with the hai context, which holds the step program its Dockerfile copies": drift.get("build_contexts")
+        == {"hai": "services/hai"},
         "the drift tags follow the Evidently release of the lock": drift.get("local_tag") == "hai-drift:evidently0.7.23"
         and drift.get("tag") == "evidently0.7.23-arm64",
         "the requirement file the lock writes for the drift group is in that context": lock_env.IMAGE_FILES["drift"]
         == {"requirements.txt": "services/drift/requirements.txt"},
         "every image the drift task runs is in the list": all(images.get(name, {}).get("kind") == "build" for name in ("training", "feature_store", "drift")),
         "the plan for the drift image alone writes the requirement files and builds it for linux/arm64": (
-            "scripts.quality.lock_env images" in text and "docker build --platform linux/arm64 --tag hai-drift:evidently0.7.23 services/drift" in text
+            "scripts.quality.lock_env images" in text
+            and "docker build --platform linux/arm64 --tag hai-drift:evidently0.7.23 --build-context hai=services/hai services/drift" in text
         ),
         "the plan names the drift record command": "push_images record drift=sha256:<DIGEST>" in text,
+    }
+
+
+LOGIN = push_images.DhiLogin(docker_id="exampleowner", credential_id="dhi_token")
+OTHER_LOGIN = push_images.DhiLogin(docker_id="otherowner", credential_id="team/docker_read_token")
+# A name may start with a dash: the bootstrap accepts it, so the plan names it in the --secret-id=<name> form, which the AWS CLI never reads as an option.
+DASH_LOGIN = push_images.DhiLogin(docker_id="exampleowner", credential_id="-dhi_token")
+
+
+def dhi_sign_in() -> dict[str, bool]:
+    """Every build pulls hardened bases from dhi.io, which refuses an anonymous pull: each plan that builds an image signs in to it before the first build.
+
+    The token is read from its Secrets Manager secret by the configured name and goes in on standard input; the Docker ID is the .env setting.
+    """
+    config = real_config()
+    images = config["images"]
+    builds = [name for name, image in images.items() if image["kind"] == "build"]
+    with tempfile.TemporaryDirectory(prefix="push_images_dhi_") as directory:
+        urls = push_images.repository_urls(repository_urls(Path(directory)))
+
+    def plan_lines(only: list[str], login: push_images.DhiLogin | None = LOGIN) -> list[str]:
+        return push_images.plan(config, urls, "example_profile", "us-west-2", only, login)
+
+    def sign_ins(only: list[str], login: push_images.DhiLogin | None = LOGIN) -> list[int]:
+        return [number for number, line in enumerate(plan_lines(only, login)) if "docker login dhi.io" in line and not line.startswith("#")]
+
+    def first_build(only: list[str]) -> int:
+        return next(number for number, line in enumerate(plan_lines(only)) if line.startswith("docker build "))
+
+    def sign_in_lines(only: list[str], login: push_images.DhiLogin = LOGIN) -> list[str]:
+        lines = plan_lines(only, login)
+        return [lines[number] for number in sign_ins(only, login)]
+
+    def read(name: str) -> str:
+        return f"aws secretsmanager get-secret-value --profile example_profile --region us-west-2 --secret-id={name} --query SecretString --output text"
+
+    def reads_the_login(only: list[str], login: push_images.DhiLogin) -> bool:
+        """The token is read from its secret by the configured name and goes in on standard input; the Docker ID is the setting; the plan holds no value."""
+        expected = f"{read(login.credential_id)} | docker login dhi.io --username {login.docker_id} --password-stdin"
+        return all(line.split("   #")[0] == expected for line in sign_in_lines(only, login))
+
+    def credential_free(only: list[str]) -> bool:
+        return all(not re.search(r"--password(?!-stdin)|\s-p\s|dckr_pat", line) for line in sign_in_lines(only))
+
+    def refuses_without_a_login() -> bool:
+        try:
+            push_images.plan(config, urls, "example_profile", "us-west-2", [builds[0]], None)
+        except push_images.ImagesError as error:
+            return "external_secrets" in str(error)
+        return False
+
+    def cli(env_text: str | None, *only: str, command: str = "plan") -> tuple[int, str]:
+        with tempfile.TemporaryDirectory(prefix="push_images_dhi_cli_") as directory:
+            root = scratch_root(Path(directory))
+            (root / ".env").unlink()
+            if env_text is not None:
+                (root / ".env").write_text(env_text, encoding="utf-8")
+            result = run(
+                root,
+                command,
+                "--repository-urls",
+                str(repository_urls(Path(directory))),
+                "--profile",
+                "example_profile",
+                "--region",
+                "us-west-2",
+                "--only",
+                *only,
+            )
+        return result[0], said(result)
+
+    set_login = cli(f"DHI_USERNAME={OTHER_LOGIN.docker_id}\nDHI_TOKEN_SECRET_NAME={OTHER_LOGIN.credential_id}\n", builds[0])
+    default_name = cli(f"DHI_USERNAME={LOGIN.docker_id}\n", builds[0])
+    no_username = cli("PROJECT_NAME=example_project\n", builds[0])
+    long_name = cli(f"DHI_USERNAME={LOGIN.docker_id}\nDHI_TOKEN_SECRET_NAME={'t' * 61}\n", builds[0])
+    limit_name = cli(f"DHI_USERNAME={LOGIN.docker_id}\nDHI_TOKEN_SECRET_NAME={'t' * 60}\n", builds[0])
+    no_file = cli(None, builds[0])
+    mirrors_only = cli(None, *UPSTREAM)
+    # The five names are checked together, after the defaults: the token's setting alone does not show that it names the secret of another setting.
+    colliding = {
+        "DHI_TOKEN_SECRET_NAME": "DHI_TOKEN_SECRET_NAME=bls_api_key\n",
+        "BLS_SECRET_NAME": "BLS_SECRET_NAME=dhi_token\n",
+        "JEV_SECRET_NAME": "DHI_TOKEN_SECRET_NAME=team/one\nJEV_SECRET_NAME=team/one\n",
+    }
+    collided = {
+        (command, key): cli(f"DHI_USERNAME={LOGIN.docker_id}\n{settings}", "analytics", command=command)
+        for command in ("plan", "require")
+        for key, settings in colliding.items()
+    }
+    compose = (REPO_ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
+    header = compose.split("\nservices:\n", maxsplit=1)[0]
+    return {
+        "the list has image builds and mirrors, so both kinds of plan are covered": bool(builds)
+        and any(image["kind"] == "mirror" for image in images.values()),
+        "each build image alone has one dhi.io sign-in, before its first build": all(
+            len(sign_ins([name])) == 1 and sign_ins([name])[0] < first_build([name]) for name in builds
+        ),
+        "the plan of every image has one dhi.io sign-in, before the first build": len(sign_ins([])) == 1 and sign_ins([])[0] < first_build([]),
+        "the sign-in carries no credential": all(credential_free([name]) for name in builds),
+        "the sign-in reads the token from its Secrets Manager secret by the configured name, on standard input, with the Docker ID from the setting": all(
+            reads_the_login([name], login) for name in builds for login in (LOGIN, OTHER_LOGIN)
+        )
+        and reads_the_login([], OTHER_LOGIN),
+        "a secret name with a leading dash is the value of --secret-id= and never an argument of its own": all(
+            reads_the_login([name], DASH_LOGIN) and all(" -dhi_token " not in line for line in sign_in_lines([name], DASH_LOGIN)) for name in builds
+        ),
+        "no sign-in reads a parameter": all("ssm" not in line for name in builds for line in sign_in_lines([name])),
+        "a plan that builds an image without a login is refused and names the bootstrap step": refuses_without_a_login(),
+        "the command line takes the Docker ID and the token's secret name from .env": set_login[0] == 0
+        and f"--secret-id={OTHER_LOGIN.credential_id} " in set_login[1]
+        and f"--username {OTHER_LOGIN.docker_id} " in set_login[1],
+        "an unset secret name in .env is the committed default name of the IAM variable": default_name[0] == 0
+        and f"--secret-id={LOGIN.credential_id} " in default_name[1],
+        "a missing Docker ID setting or a missing .env stops the plan and names the bootstrap step": all(
+            code != 0 and "external_secrets" in text and "docker login" not in text for code, text in (no_username, no_file)
+        ),
+        "a token secret name of 61 characters stops the plan and names the setting; one of 60 is used": long_name[0] != 0
+        and "DHI_TOKEN_SECRET_NAME" in long_name[1]
+        and "docker login" not in long_name[1]
+        and limit_name[0] == 0
+        and f"--secret-id={'t' * 60} " in limit_name[1],
+        "plan refuses names that collide after the defaults, names the setting and prints no sign-in": all(
+            code != 0 and key in text and "same secret" in text and "docker login" not in text and "get-secret-value" not in text
+            for (command, key), (code, text) in collided.items()
+            if command == "plan"
+        ),
+        "require refuses names that collide after the defaults, names the setting and prints no sign-in": all(
+            code != 0 and key in text and "same secret" in text and "docker login" not in text and "get-secret-value" not in text
+            for (command, key), (code, text) in collided.items()
+            if command == "require"
+        ),
+        "a plan of mirrors only has no dhi.io sign-in and needs no .env": sign_ins(list(UPSTREAM), None) == [] and mirrors_only[0] == 0,
+        "the local Compose file tells the reader to run the plan's dhi.io sign-in before a build": "push_images" in header
+        and "dhi_token" in header
+        and "external_secrets" in header
+        and "Parameter Store" not in header,
+    }
+
+
+STEP_PROGRAM_IMAGES = ("analytics", "quality", "feature_store", "training", "drift")
+STEP_PROGRAM_COPY = re.compile(r"^COPY --from=hai (?:--chmod=\d+ )?task_step\.py /opt/hai/task_step\.py$", re.MULTILINE)
+STAGE_FETCH_IMAGES = ("analytics", "spark")
+STAGE_FETCH_COPY = re.compile(r"^COPY --from=hai (?:--chmod=\d+ )?stage_fetch\.py /opt/hai/stage_fetch\.py$", re.MULTILINE)
+
+
+def step_program_images() -> dict[str, bool]:
+    """Every image that runs a job task through the step program holds it, so no task reads it from the code archive that a retry reuses."""
+    config = real_config()
+    images = config["images"]
+    host = (REPO_ROOT / "infra/jobs/host.tf").read_text(encoding="utf-8")
+    dockerfiles = {name: (REPO_ROOT / images[name]["context"] / "Dockerfile").read_text(encoding="utf-8") for name in STEP_PROGRAM_IMAGES}
+    fetchers = {name: (REPO_ROOT / images[name]["context"] / "Dockerfile").read_text(encoding="utf-8") for name in STAGE_FETCH_IMAGES}
+    return {
+        "the stack runs the step program from the path every image holds": re.search(r'task_step_path\s*=\s*"/opt/hai/task_step\.py"', host) is not None,
+        "the program is the file of the hai context": (REPO_ROOT / "services/hai/task_step.py").is_file(),
+        "each image builds with the hai context": all(images[name].get("build_contexts", {}).get("hai") == "services/hai" for name in STEP_PROGRAM_IMAGES),
+        "each Dockerfile copies the program from that context to the path": all(STEP_PROGRAM_COPY.search(text) for text in dockerfiles.values()),
+        "each entry check reads the file in the built image": all(
+            "/opt/hai/task_step.py" in images[name]["entry_check"]["files"] for name in STEP_PROGRAM_IMAGES
+        ),
+        "the stack runs the fetch program from the path the publisher and Spark images hold": re.search(
+            r'stage_fetch_path\s*=\s*"/opt/hai/stage_fetch\.py"', host
+        )
+        is not None,
+        "the fetch program is the file of the hai context": (REPO_ROOT / "services/hai/stage_fetch.py").is_file(),
+        "each fetch image builds with the hai context and copies the program from it to the path": all(
+            images[name].get("build_contexts", {}).get("hai") == "services/hai" and STAGE_FETCH_COPY.search(fetchers[name]) for name in STAGE_FETCH_IMAGES
+        ),
+        "each fetch image's entry check reads the program in the built image": all(
+            "/opt/hai/stage_fetch.py" in images[name]["entry_check"]["files"] for name in STAGE_FETCH_IMAGES
+        ),
+    }
+
+
+# Every image that holds the step program or the deadline entrypoint holds the helper that starts the step as a child subreaper
+# (services/hai/subreaper_exec.go), built in the image's pinned golang stage with the flags of deadline_run.
+HELPER_IMAGES = (*STEP_PROGRAM_IMAGES, "spark", "airflow", "polaris_admin")
+HELPER_SOURCE_COPY = re.compile(r"^COPY --from=hai subreaper_exec\.go /src/subreaper_exec\.go$", re.MULTILINE)
+HELPER_BUILD = re.compile(r'CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /subreaper_exec subreaper_exec\.go$', re.MULTILINE)
+HELPER_COPY = re.compile(r"^COPY --from=\w+ --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec$", re.MULTILINE)
+HELPER_ENTRY = re.compile(r'task_step_entry\s*=\s*\["/opt/hai/subreaper_exec", "python", "-I", local\.task_step_path\]')
+
+
+def subreaper_helper_images() -> dict[str, bool]:
+    """The step program starts as a child subreaper wherever it runs: each task definition starts it through the helper, and each image that holds the step
+    or the deadline entrypoint builds the helper from the hai context, copies it to /opt/hai/subreaper_exec and checks for it in the built image."""
+    config = real_config()
+    images = config["images"]
+    host = (REPO_ROOT / "infra/jobs/host.tf").read_text(encoding="utf-8")
+    dockerfiles = {name: (REPO_ROOT / images[name]["context"] / "Dockerfile").read_text(encoding="utf-8") for name in HELPER_IMAGES}
+    return {
+        "the stack starts the step program through the helper": HELPER_ENTRY.search(host) is not None,
+        "the helper is the file of the hai context": (REPO_ROOT / "services/hai/subreaper_exec.go").is_file(),
+        "each image builds with the hai context": all(images[name].get("build_contexts", {}).get("hai") == "services/hai" for name in HELPER_IMAGES),
+        "each Dockerfile builds the helper from that context and copies it to the path": all(
+            HELPER_SOURCE_COPY.search(text) and HELPER_BUILD.search(text) and HELPER_COPY.search(text) for text in dockerfiles.values()
+        ),
+        "each entry check that reads files reads the helper in the built image": all(
+            "/opt/hai/subreaper_exec" in images[name]["entry_check"].get("files", ["/opt/hai/subreaper_exec"]) for name in HELPER_IMAGES
+        ),
     }
 
 
@@ -354,7 +560,7 @@ def publisher_analytics_image() -> dict[str, bool]:
     with tempfile.TemporaryDirectory(prefix="push_images_publisher_") as directory:
         urls = push_images.repository_urls(repository_urls(Path(directory)))
     try:
-        lines = push_images.plan(config, urls, "example_profile", "us-west-2", ["analytics"])
+        lines = push_images.plan(config, urls, "example_profile", "us-west-2", ["analytics"], LOGIN)
     except push_images.ImagesError:
         lines = []
     builds = [line for line in lines if line.startswith("docker build ")]
@@ -484,7 +690,7 @@ def run_plan(
     with sandbox(images, pushed_digest, platform, run, config["images"][name].get("entry_check"), absent, unreadable) as (folder, environment):
         urls = push_images.repository_urls(repository_urls(folder))
         with patched("ENTRY_DEADLINE_SECONDS", deadline or push_images.ENTRY_DEADLINE_SECONDS):
-            lines = [line for line in push_images.plan(config, urls, "example_profile", "us-west-2", [name]) if "scripts.quality.lock_env" not in line]
+            lines = [line for line in push_images.plan(config, urls, "example_profile", "us-west-2", [name], LOGIN) if "scripts.quality.lock_env" not in line]
         (folder / "plan.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
         started = time.monotonic()
         if errexit:
@@ -586,7 +792,9 @@ def registry_file() -> dict[str, bool]:
         registry = folder / "ecr.json"
         before_push = fingerprint(registry)
         urls = push_images.repository_urls(repository_urls(folder))
-        (folder / "plan.sh").write_text("\n".join(push_images.plan(real_config(), urls, "example_profile", "us-west-2", [name])) + "\n", encoding="utf-8")
+        (folder / "plan.sh").write_text(
+            "\n".join(push_images.plan(real_config(), urls, "example_profile", "us-west-2", [name], LOGIN)) + "\n", encoding="utf-8"
+        )
         pushed = run_command("sh", ["-e", "plan.sh"], cwd=folder, env=environment, timeout=60)
         after_push = fingerprint(registry)
         leftovers = sorted(item.name for item in folder.iterdir() if item.name.startswith("ecr.json") and item.name != "ecr.json")
@@ -842,7 +1050,7 @@ ENTRY_IMAGES = {
     ],
     "streamlit": ["file:scripts/streamlit_app/app.py", "file:.streamlit/config.toml"],
     "mlflow": ["file:/opt/mlflow/start_server.py", "file:/opt/mlflow/schema_check.py"],
-    "training": ["file:/opt/hai/fetch_code.py"],
+    "training": ["file:/opt/hai/fetch_code.py", "file:/opt/hai/task_step.py", "file:/opt/hai/evidently_restore.py", "file:/opt/hai/subreaper_exec"],
 }
 
 
@@ -850,7 +1058,7 @@ def printed(name: str, config: dict[str, Any] | None = None) -> list[str]:
     """The printed plan lines of one image of the real list (or of ``config``)."""
     with tempfile.TemporaryDirectory(prefix="push_images_entry_") as directory:
         urls = push_images.repository_urls(repository_urls(Path(directory)))
-    return push_images.plan(config or real_config(), urls, "example_profile", "us-west-2", [name])
+    return push_images.plan(config or real_config(), urls, "example_profile", "us-west-2", [name], LOGIN)
 
 
 def docker_ran(commands: Sequence[str], *words: str) -> bool:
@@ -1014,6 +1222,9 @@ CASES: dict[str, Case] = {
     "repository_groups": repository_groups,
     "plan_lines": plan_lines,
     "drift_image": drift_image,
+    "dhi_sign_in": dhi_sign_in,
+    "step_program_images": step_program_images,
+    "subreaper_helper_images": subreaper_helper_images,
     "entry_checks": entry_checks,
     "entry_run_status": entry_run_status,
     "entry_deadline": entry_deadline,

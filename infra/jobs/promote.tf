@@ -24,13 +24,15 @@ variable "alerts_topic_arn" {
 locals {
   # Two steps after the volume hand-over: fetch the run's code, then run one phase. The promote task runs the phase its PHASE variable names (promote, research,
   # canary or notify), which the launch library sets for each step (config/orchestration/ecs_broker_jobs.json). The phase logs in to MLflow as the train step does.
-  promote_phase = "cd /workspace/code && python -m scripts.training.aws_run \"$PHASE\" --run \"$RUN_ID\""
+  # The training image has no shell: the init step and the phase are the step program of the image (services/hai/task_step.py) and the fetch runs the image's installer.
+  promote_phase = ["training", "--cwd", "/workspace/code", "--", "$PHASE", "--run", "$RUN_ID"]
   promote_steps = [
-    { name = "init", script = "chown 10001:10001 /workspace /tmp", secrets = [], variables = [] },
-    { name = "fetch", script = "python -I /opt/hai/fetch_code.py", secrets = [], variables = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256"] },
+    { name = "init", entry = local.task_step_entry, command = local.task_step_hand_over, secrets = [], variables = [] },
+    { name = "fetch", entry = local.task_step_fetch.entry, command = local.task_step_fetch.command, secrets = [], variables = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256"] },
     {
       name      = "promote"
-      script    = local.promote_phase
+      entry     = local.task_step_entry
+      command   = local.promote_phase
       secrets   = [{ name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_admin_password_name}" }]
       variables = ["RUN_ID", "CODE_SHA256", "TRAINING_PARAMETERS", "MLFLOW_TRACKING_URI", "PHASE"]
     },
@@ -44,8 +46,8 @@ locals {
       readonlyRootFilesystem = true
       user                   = step.name == "init" ? "0:0" : "10001:10001"
       workingDirectory       = "/workspace"
-      entryPoint             = ["sh", "-c"]
-      command                = [step.script]
+      entryPoint             = step.entry
+      command                = step.command
       stopTimeout            = 90
       linuxParameters        = { capabilities = { add = [], drop = step.name == "init" ? local.host_init_drop : ["ALL"] }, initProcessEnabled = true }
       ulimits                = [{ name = "core", softLimit = 0, hardLimit = 0 }]

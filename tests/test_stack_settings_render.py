@@ -78,9 +78,11 @@ def environment(project: str = PROJECT) -> dict[str, str]:
     }
 
 
-def write_environment(tmp_path: Path, project: str = PROJECT, bucket: str = BUCKET) -> Path:
+def write_environment(tmp_path: Path, project: str = PROJECT, bucket: str = BUCKET, settings: dict[str, str] | None = None) -> Path:
     path = tmp_path / ".env"
-    path.write_text("\n".join(f"{key}={value}" for key, value in {**environment(project), "S3_BUCKET": bucket}.items()) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(f"{key}={value}" for key, value in {**environment(project), "S3_BUCKET": bucket, **(settings or {})}.items()) + "\n", encoding="utf-8"
+    )
     return path
 
 
@@ -165,6 +167,7 @@ def render_jobs(
     project: str = PROJECT,
     record: Path | None = None,
     outputs: dict[tuple[str, str], object] | None = None,
+    settings: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the jobs render command line in a synthetic workspace with stand-ins for the services and platform outputs."""
     answers = stack_outputs() if outputs is None else outputs
@@ -179,7 +182,7 @@ def render_jobs(
     monkeypatch.setattr(jobs_renderer, "JOBS_DIRECTORY", tmp_path / "infra" / "jobs")
     monkeypatch.setattr(jobs_renderer, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(jobs_renderer, "IMAGE_RECORD", record or image_record(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["renderer", "--env-file", str(write_environment(tmp_path, project)), *extra])
+    monkeypatch.setattr(sys, "argv", ["renderer", "--env-file", str(write_environment(tmp_path, project, settings=settings)), *extra])
     jobs_renderer.main()
     OUTPUTS_ASKED[:] = requested
     return load(tmp_path / "infra" / "jobs" / "deployment.auto.tfvars.json")
@@ -254,6 +257,29 @@ def test_jobs_environment_values_follow_the_project(tmp_path: Path, monkeypatch:
             f"{ACCOUNT}.dkr.ecr.us-west-2.amazonaws.com/example_project_openmetadata_ingestion_dev@sha256:"
         ),
         "images name it",
+    )
+
+
+def test_the_publisher_secret_names_of_env_reach_the_jobs_inputs_and_unset_names_do_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    unset = render_jobs(tmp_path, monkeypatch)
+    check(not {"bls_secret_name", "census_secret_name", "hud_secret_name"} & unset.keys(), "an unset name leaves the committed default of the jobs variable")
+    named = render_jobs(
+        tmp_path,
+        monkeypatch,
+        settings={
+            "BLS_SECRET_NAME": "team/bls_key",
+            "HUD_SECRET_NAME": "team.hud+key",
+            "JEV_SECRET_NAME": "team/jev_key",
+            "DHI_TOKEN_SECRET_NAME": "team/token",
+        },
+    )
+    check(
+        {name: named[name] for name in ("bls_secret_name", "hud_secret_name")} == {"bls_secret_name": "team/bls_key", "hud_secret_name": "team.hud+key"},
+        "each set name of a publisher key is an input of the jobs stack",
+    )
+    check(
+        not {"census_secret_name", "jev_secret_name", "dhi_token_secret_name"} & named.keys(),
+        "a name the publisher does not read, or leave unset, is no jobs input",
     )
 
 

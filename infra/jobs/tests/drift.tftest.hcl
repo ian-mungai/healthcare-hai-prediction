@@ -78,9 +78,9 @@ run "drift_definition_shape" {
     condition = alltrue([for container in slice(jsondecode(output.host_container_definitions["drift"]), 1, 6) : (
       !container.privileged && container.readonlyRootFilesystem && container.user == "10001:10001" && container.linuxParameters.capabilities.drop == ["ALL"] &&
       container.logConfiguration.options["awslogs-group"] == "example_project_jobs_dev" && container.logConfiguration.options["awslogs-stream-prefix"] == "drift" &&
-      container.entryPoint == ["sh", "-c"] && container.workingDirectory == "/workspace"
+      join(" ", container.entryPoint) == (container.name == "fetch" ? "python -I" : "/opt/hai/subreaper_exec python -I /opt/hai/task_step.py") && container.workingDirectory == "/workspace"
     )])
-    error_message = "Every container after the init step is unprivileged with a read-only root, no capability, the numeric user and the existing jobs log group."
+    error_message = "Every container after the init step is unprivileged with a read-only root, no capability, the numeric user and the existing jobs log group. The fetch step runs the installer of the image and every other step the step program of the image, because the images have no shell."
   }
 }
 
@@ -95,7 +95,11 @@ run "drift_init_step_makes_the_volumes_writable_for_the_job_user" {
     condition = (
       jsondecode(output.host_container_definitions["drift"])[0].name == "init" &&
       jsondecode(output.host_container_definitions["drift"])[0].user == "0:0" &&
-      jsondecode(output.host_container_definitions["drift"])[0].command == ["find /workspace /tmp -mindepth 1 -delete && chown 10001:10001 /workspace /tmp /evidently"] &&
+      jsondecode(output.host_container_definitions["drift"])[0].entryPoint == ["/opt/hai/subreaper_exec", "python", "-I", "/opt/hai/task_step.py"] &&
+      jsondecode(output.host_container_definitions["drift"])[0].command == concat(
+        ["--wipe-first", "/workspace", "--wipe-first", "/tmp", "none", "--owner", "10001:10001"],
+        ["--chown", "/workspace", "--chown", "/tmp", "--chown", "/evidently"]
+      ) &&
       !jsondecode(output.host_container_definitions["drift"])[0].privileged &&
       jsondecode(output.host_container_definitions["drift"])[0].readonlyRootFilesystem &&
       jsondecode(output.host_container_definitions["drift"])[0].linuxParameters.capabilities.add == [] &&
@@ -126,7 +130,7 @@ run "drift_init_step_makes_the_volumes_writable_for_the_job_user" {
   }
 
   assert {
-    condition     = !strcontains(jsondecode(output.host_container_definitions["drift"])[0].command[0], "-delete /evidently") && !strcontains(jsondecode(output.host_container_definitions["drift"])[5].command[0], "/evidently")
+    condition     = !strcontains(join(" ", jsondecode(output.host_container_definitions["drift"])[0].command), "--wipe-first /evidently") && !strcontains(join(" ", jsondecode(output.host_container_definitions["drift"])[5].command), "/evidently")
     error_message = "No wipe reaches the Evidently workspace: the snapshots of earlier runs stay for the UI."
   }
 }
@@ -140,11 +144,11 @@ run "drift_commands_and_environment" {
 
   assert {
     condition = (
-      jsondecode(output.host_container_definitions["drift"])[1].command == ["python -I /opt/hai/fetch_code.py"] &&
-      jsondecode(output.host_container_definitions["drift"])[2].command == ["cd /workspace/code && python -m monitoring.aws_run baseline --run \"$RUN_ID\" --model \"$FEATURE_SET\" --live-type \"$LIVE_HAI_TYPE\""] &&
-      jsondecode(output.host_container_definitions["drift"])[3].command == ["cd /workspace/code && python -m monitoring.aws_run current --run \"$RUN_ID\" --features-run \"$INPUT_RUN_ID\" --live-type \"$LIVE_HAI_TYPE\""] &&
-      jsondecode(output.host_container_definitions["drift"])[4].command == ["cd /workspace/code && python -m monitoring.aws_run check --run \"$RUN_ID\" --live-type \"$LIVE_HAI_TYPE\""] &&
-      jsondecode(output.host_container_definitions["drift"])[5].command == ["(cd /workspace/code && python -m monitoring.aws_run publish --run \"$RUN_ID\" --live-type \"$LIVE_HAI_TYPE\") && find /workspace /tmp -mindepth 1 -delete"]
+      jsondecode(output.host_container_definitions["drift"])[1].command == ["/opt/hai/fetch_code.py"] &&
+      jsondecode(output.host_container_definitions["drift"])[2].command == ["drift", "--cwd", "/workspace/code", "--", "baseline", "--run", "$RUN_ID", "--model", "$FEATURE_SET", "--live-type", "$LIVE_HAI_TYPE"] &&
+      jsondecode(output.host_container_definitions["drift"])[3].command == ["drift", "--cwd", "/workspace/code", "--", "current", "--run", "$RUN_ID", "--features-run", "$INPUT_RUN_ID", "--live-type", "$LIVE_HAI_TYPE"] &&
+      jsondecode(output.host_container_definitions["drift"])[4].command == ["drift", "--cwd", "/workspace/code", "--", "check", "--run", "$RUN_ID", "--live-type", "$LIVE_HAI_TYPE"] &&
+      jsondecode(output.host_container_definitions["drift"])[5].command == ["--wipe-after", "/workspace", "--wipe-after", "/tmp", "drift", "--cwd", "/workspace/code", "--", "publish", "--run", "$RUN_ID", "--live-type", "$LIVE_HAI_TYPE"]
     )
     error_message = "The fetch step runs the script baked into the image. The other four run the phases of the fetched code, the baseline phase for the model of the run, the current phase for its model run, and each phase for the type of a live check, which an ordinary run leaves empty."
   }
@@ -197,7 +201,7 @@ run "drift_secrets_reach_only_the_baseline_and_current_steps" {
   assert {
     condition = (
       contains(jsondecode(output.host_container_definitions["drift"])[2].environment, { name = "MLFLOW_TRACKING_USERNAME", value = "admin" }) &&
-      !strcontains(jsondecode(output.host_container_definitions["drift"])[2].command[0], "MLFLOW_TRACKING_PASSWORD")
+      !strcontains(join(" ", jsondecode(output.host_container_definitions["drift"])[2].command), "MLFLOW_TRACKING_PASSWORD")
     )
     error_message = "The baseline step logs in to MLflow with the administrator account. The password never appears in the command."
   }

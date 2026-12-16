@@ -20,7 +20,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ParamValidationError
 
 from infra.iam.scripts import manage_policies, render_policy
-from scripts.infrastructure import role_boundary_checks, terraform_eval
+from scripts.infrastructure import role_boundary_checks, secret_store, terraform_eval
 from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded
 from scripts.infrastructure.render_project_config import ConfigurationError
 from scripts.process import run_command
@@ -386,6 +386,53 @@ def statement_resources(documents: dict[str, dict[str, Any]], service: str, sid:
     return [resource for statement in documents[service]["Statement"] if statement["Sid"] == sid for resource in statement["Resource"]]
 
 
+def test_the_five_shared_secret_names_have_one_length_limit_that_every_policy_and_boundary_fits_at() -> None:
+    """The five name variables cap their names at ``local.shared_secret_name_max``; with each name at that length, at the longest region, account, project and
+    bucket names, the project user's Secrets Manager policy and the delivery boundary stay inside the 6,144 characters of a managed policy."""
+    variables = REPO_ROOT / "infra/iam/variables.tf"
+    limit = secret_store.shared_secret_name_max(variables)
+    check(1 <= limit <= 512, "the limit is a valid Secrets Manager name length")
+    text = variables.read_text(encoding="utf-8")
+    for name in secret_store.SHARED_VARIABLES:
+        block = text[text.index(f'variable "{name}" {{') :]
+        block = block[: block.index("\n}\n")]
+        check("length(var." + name + ") <= local.shared_secret_name_max" in block, f"{name} is capped by the one limit")
+    bounds = {"AWS_REGION": "r" * 14, "AWS_ACCOUNT_ID": "9" * 12, "PROJECT_NAME": "p" * 37, "ENVIRONMENT": "prod", "DATA_BUCKET_NAME": "b" * 63}
+    overrides = {name: chr(97 + index) * limit for index, name in enumerate(secret_store.SHARED_VARIABLES)}
+    for template in ("policies/healthcare_hai_prediction_secretsmanager_policy.json", "boundary/healthcare_hai_prediction_delivery_boundary_policy.json"):
+        document = render_policy.render_template(
+            (REPO_ROOT / "infra/iam" / template).read_text(encoding="utf-8"), bounds, check_size=False, overrides=overrides
+        )
+        check(render_policy.non_whitespace_length(document) <= render_policy.MAX_POLICY_CHARACTERS, f"{template} fits at the longest shared secret names")
+        check(all(item * limit in json.dumps(document) for item in "abcde"), f"{template} holds the long names")
+
+
+def test_the_env_secret_names_replace_the_variable_defaults_in_every_grant() -> None:
+    values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
+    overrides = {"bls_secret_name": "team/bls_key", "dhi_token_secret_name": "team/docker_read_token"}
+    documents = render_policy.load_documents(values, overrides=overrides)
+    prefix = f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:"
+    check(
+        statement_resources(documents, "secretsmanager", "ReadSharedApiKeys")
+        == [prefix + name + "-??????" for name in ("census_api_key", "hud_api_key", "jev_api_key", "team/bls_key", "team/docker_read_token")],
+        "the grant names the five secrets by the names of .env, sorted, each once and with the six character suffix",
+    )
+    actions = {
+        action
+        for statement in documents["secretsmanager"]["Statement"]
+        for action in ([statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"])
+    }
+    check(actions == {"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"}, "the project has no Secrets Manager create or put grant")
+    boundary = render_policy.render_template(
+        (REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_delivery_boundary_policy.json").read_text(encoding="utf-8"), values, overrides=overrides
+    )
+    token = [item for item in boundary["Statement"] if item["Sid"] == "ReadDhiToken"]
+    check(
+        len(token) == 1 and token[0]["Resource"] == prefix + "team/docker_read_token-??????" and token[0]["Action"] == "secretsmanager:GetSecretValue",
+        "the delivery boundary reads the Docker read token by the name of .env and nothing else",
+    )
+
+
 def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() -> None:
     values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
     prefix = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter"
@@ -410,7 +457,11 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
         "the Airflow administrator password is read only",
     )
-    check(len(declared["SHARED_SECRET_NAME"]) == 4, "four shared API keys")
+    check(
+        declared["SHARED_SECRET_NAME"] == ["bls_api_key", "census_api_key", "dhi_token", "hud_api_key", "jev_api_key"],
+        "five shared secrets: the four API keys and the Docker read token",
+    )
+    check(declared.get("DHI_TOKEN_SECRET_NAME") == "dhi_token", "the delivery boundary names the Docker read token on its own")
     roles = [f"arn:aws:iam::{ACCOUNT}:role/{declared[key]}" for key in ("LAKEHOUSE_READER_ROLE_NAME", "LAKEHOUSE_WRITER_ROLE_NAME")]
     check(statement_resources(documents, "sts", "AssumeLakehouseRolesOnly") == roles, "the sts roles must be the role-name variable defaults, not PROJECT_NAME")
     owner = render_policy.render_template((REPO_ROOT / "infra/iam/owner_policies/task_execution.json").read_text(encoding="utf-8"), values)
@@ -507,6 +558,61 @@ def refused_plan(env_file: Path, iam: FakeIam, action: str = "plan", policies: l
         manage_policies.run(arguments(env_file, action, policies=policies, digest=UNMATCHED_DIGEST), CONFIRMED, FakeSession(iam))
     check(iam.writes() == [], f"a refused run must write nothing: {iam.writes()}")
     return str(error.value)
+
+
+OWNER_NAMES = {"DHI_TOKEN_SECRET_NAME": "team/docker+read", "BLS_SECRET_NAME": "team/bls+api"}
+
+
+def env_with_names(env_file: Path, names: dict[str, str], folder: Path) -> Path:
+    """A copy of the test .env with the secret name settings added, in a folder of its own."""
+    folder.mkdir(exist_ok=True)
+    custom = folder / ".env"
+    custom.write_text(env_file.read_text(encoding="utf-8") + "".join(f"{key}={value}\n" for key, value in names.items()), encoding="utf-8")
+    return custom
+
+
+def installed_secret_resources(iam: FakeIam) -> set[str]:
+    document = iam.policies[f"{PROJECT}_secretsmanager_policy"]["document"]
+    return {resource for statement in document["Statement"] for resource in as_list(statement["Resource"])}
+
+
+def test_the_plan_and_the_apply_follow_the_secret_names_of_env(env_file: Path, tmp_path: Path) -> None:
+    """The owner's plan digest and the grants that the apply installs name the secrets of .env, not the committed default names."""
+    default_iam, custom_iam = FakeIam(), FakeIam()
+    custom = env_with_names(env_file, OWNER_NAMES, tmp_path / "custom")
+    default_digest, custom_digest = planned_digest(env_file, default_iam), planned_digest(custom, custom_iam)
+    check(default_digest != custom_digest, "the plan digest holds the configured names, so it differs from the digest of the default names")
+    check(plan_and_apply(env_file, default_iam) == 0 and plan_and_apply(custom, custom_iam) == 0, "both applies succeed")
+    prefix = f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:"
+    installed = installed_secret_resources(custom_iam)
+    check(
+        prefix + "team/docker+read-??????" in installed and prefix + "team/bls+api-??????" in installed,
+        f"the configured secrets are granted: {sorted(installed)}",
+    )
+    check(
+        prefix + "dhi_token-??????" not in installed and prefix + "bls_api_key-??????" not in installed,
+        "the default names are not granted when others are configured",
+    )
+    check(prefix + "dhi_token-??????" in installed_secret_resources(default_iam), "with no setting the default names are granted, as before")
+
+
+def test_names_that_collide_after_defaults_are_refused_before_any_policy_or_client(env_file: Path, tmp_path: Path) -> None:
+    """DHI_TOKEN_SECRET_NAME=bls_api_key with BLS_SECRET_NAME unset names one secret twice: plan and apply stop before any policy or IAM client."""
+    custom = env_with_names(env_file, {"DHI_TOKEN_SECRET_NAME": "bls_api_key"}, tmp_path / "collide")
+    sessions: list[object] = []
+
+    def session_factory(*args: Any, **options: Any) -> Any:
+        sessions.append(options)
+        raise AssertionError("no AWS session may start")
+
+    for action in ("plan", "apply"):
+        with pytest.raises(ConfigurationError, match="DHI_TOKEN_SECRET_NAME.*BLS_SECRET_NAME|BLS_SECRET_NAME.*DHI_TOKEN_SECRET_NAME"):
+            manage_policies.run(arguments(custom, action, digest=UNMATCHED_DIGEST), CONFIRMED, session_factory)
+    check(sessions == [], "no session started")
+    rendered = run_cli("infra.iam.scripts.render_policy", custom, "--output-directory", str(tmp_path / "rendered"))
+    check(
+        rendered.returncode == 2 and "BLS_SECRET_NAME" in rendered.stderr and not (tmp_path / "rendered").exists(), f"the render refuses too: {rendered.stderr}"
+    )
 
 
 def test_a_group_with_another_member_is_refused_before_any_change(env_file: Path) -> None:
@@ -1047,6 +1153,48 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
     names = sorted(path.name for path in (tmp_path / "boundaries").glob("*.json"))
     expected = sorted(path.name for path in (REPO_ROOT / "infra/iam/boundary").glob("*_policy.json"))
     check(boundaries.returncode == 0 and names == expected and len(names) == 8, f"the boundary render must write every boundary: {boundaries.stderr} {names}")
+
+
+PUBLISHER_NAMES = {"BLS_SECRET_NAME": "team/bls+review", "CENSUS_SECRET_NAME": "team/census_key", "HUD_SECRET_NAME": "team.hud+key"}
+
+
+def test_the_boundary_command_line_names_the_configured_secrets_of_the_three_publishers(env_file: Path, tmp_path: Path, iam_stack: Path) -> None:
+    """The ARNs of the publisher keys are built from the names of .env before the stack evaluates them: a name with ``/`` or ``+`` renders, and the ingest
+    boundary allows exactly the three configured secrets, each with the six-character suffix wildcard."""
+    custom = tmp_path / "custom.env"
+    custom.write_text(env_file.read_text(encoding="utf-8") + "".join(f"{key}={value}\n" for key, value in PUBLISHER_NAMES.items()), encoding="utf-8")
+    stack = fresh_stack(tmp_path)
+    result = run_cli(
+        "infra.iam.scripts.render_policy",
+        custom,
+        "--boundary",
+        "--policy",
+        "ingest_boundary",
+        "--stack",
+        str(stack),
+        "--output-directory",
+        str(tmp_path / "out"),
+    )
+    check(result.returncode == 0, f"the boundary command line must render with custom names: {result.stderr}")
+    document = json.loads((tmp_path / "out" / "healthcare_hai_prediction_ingest_boundary_policy.json").read_text(encoding="utf-8"))
+    named = {
+        resource.split(":secret:", 1)[1]
+        for statement in document["Statement"]
+        for resource in as_list(statement.get("Resource", []))
+        if ":secretsmanager:" in resource
+    }
+    check(named == {f"{name}-??????" for name in PUBLISHER_NAMES.values()}, f"the ingest boundary names the three configured secrets: {sorted(named)}")
+
+
+def test_the_stack_inputs_build_the_publisher_arns_from_the_configured_names() -> None:
+    inputs = render_policy.stack_inputs(BOUNDARY_VALUES, overrides={"bls_secret_name": "team/bls+review", "hud_secret_name": "team.hud+key"})
+    arns = inputs["publisher_secret_arns"]
+    check(
+        arns["bls_api_key"].endswith(":secret:team/bls+review-??????") and arns["hud_api_key"].endswith(":secret:team.hud+key-??????"),
+        "configured names are built in",
+    )
+    check(arns["census_api_key"].endswith(":secret:census_api_key-??????"), "an unset name keeps the committed default")
+    check(inputs.get("bls_secret_name") == "team/bls+review", "the name is a stack input too")
 
 
 S3 = f"{PROJECT}_s3_policy"

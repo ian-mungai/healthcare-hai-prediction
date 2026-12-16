@@ -63,6 +63,26 @@ check "the terraform_checks group no longer skips the Redis cases on a hosted ru
 check "the group runs the Redis cases in every environment" group_runs_the_cases_in_every_environment
 check "the group installs nothing itself, so local CI keeps using the machine's server" local_ci_uses_the_installed_server
 
+# --- the subreaper helper of the step program's tests ----------------------------------------------------------------------------------------------------
+# On Linux the tests of services/hai/task_step.py start the step as every job image does, through a build of services/hai/subreaper_exec.go in the folder that
+# HAI_SUBREAPER_EXEC_DIR names (tests/support.py subreaper_exec_folder), and refuse to run without it. No local run is on Linux, so these cases read the core job: it
+# builds the helper with the pinned Go of Setup Go, before the part runs, and hands its folder to the part.
+helper_build="CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o \"${dollar}RUNNER_TEMP/subreaper_exec/subreaper_exec\" services/hai/subreaper_exec.go"
+helper_folder="          HAI_SUBREAPER_EXEC_DIR: ${dollar}{{ runner.temp }}/subreaper_exec"
+core_line() { core_job | grep -nF -- "$1" | head -1 | cut -d: -f1; }
+part_step() { core_job | awk '/^      - name: Run this part of local CI/ {on = 1; print; next} on && /^      - / {exit} on {print}'; }
+core_builds_the_helper() { [[ "$(core_job | grep -cxF -- "        run: $helper_build")" -eq 1 ]]; }
+part_gets_the_helper_folder() { [[ "$(part_step | grep -cxF -- "$helper_folder")" -eq 1 ]]; }
+helper_is_built_after_go_and_before_the_part() {
+  local go build part
+  go="$(core_line '- *setup_go')" build="$(core_line "$helper_build")" part="$(core_line '- name: Run this part of local CI')"
+  [[ -n "$go" && -n "$build" && -n "$part" ]] && ((go < build && build < part))
+}
+
+check "the core job builds the subreaper helper with the flags of the images" core_builds_the_helper
+check "the core job hands the helper's folder to the part as HAI_SUBREAPER_EXEC_DIR" part_gets_the_helper_folder
+check "the helper is built with the pinned Go and before the part runs" helper_is_built_after_go_and_before_the_part
+
 # --- the hosted caches: keys and paths -----------------------------------------------------------------------------------------------------------------
 # The hosted caches (the pip and npm caches of the setup steps, the dbt package archive and the Terraform providers) cannot be tried on this machine, and a bad key
 # fails quietly: a hashFiles over a file that does not exist hashes nothing, so the key never changes and an old entry is restored for ever. These cases read the
@@ -161,5 +181,22 @@ check "the job listing check fails and names a failed job" gate_fails_naming "Jo
 check "the job listing check fails and names a job that has not completed" gate_fails_naming "Job A: status 'in_progress'" "CI Checks|completed|success" "Job A|in_progress|" "${all_green[@]:2}"
 check "the job listing check fails for an empty listing and names every expected job" gate_fails_naming "Job A: expected" "CI Checks|completed|success"
 rm -rf "$gate_dir"
+
+# --- the push workflow's own settings --------------------------------------------------------------------------------------------------------------
+# The Docker ID and the Secrets Manager name of the Docker read token are repository variables (owner decision, Dec 15 2026). A step takes every input and variable
+# through its env block: an expression inside a script would put the owner's text into the shell. The sign-in step names both variables and reads the token with the
+# image push role from Secrets Manager.
+push_workflow=.github/workflows/push_image.yml
+push_scripts() { awk '/^        run: \|$/ {run = 1; next} run && /^      - / {run = 0} run' "$push_workflow"; }
+push_scripts_hold_no_expression() { [[ -n "$(push_scripts)" ]] && ! push_scripts | grep -qF "${dollar}{{"; }
+push_sign_in_names_both_variables() {
+  grep -qxF "          DHI_USERNAME: ${dollar}{{ vars.DHI_USERNAME }}" "$push_workflow" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" "$push_workflow"
+}
+push_reads_the_token_from_secrets_manager() {
+  grep -qF "aws secretsmanager get-secret-value --secret-id=\"${dollar}DHI_TOKEN_SECRET_NAME\" --output json" "$push_workflow" && ! grep -q 'ssm get-parameter' "$push_workflow"
+}
+check "the push workflow's scripts hold no expression: every input and variable comes through env" push_scripts_hold_no_expression
+check "the push workflow's sign-in step takes the Docker ID and the token's secret name from the two repository variables" push_sign_in_names_both_variables
+check "the push workflow reads the token from Secrets Manager by the variable's name and reads no parameter" push_reads_the_token_from_secrets_manager
 
 [[ $failures -eq 0 ]]

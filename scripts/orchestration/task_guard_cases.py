@@ -4,7 +4,7 @@
 
 A phase that exits with an error does not stop a layer task: the phases after it wait for its success and never start, and the one essential container
 (the last phase) never runs, so the task stays PENDING until somebody stops it. The guard is a second essential container that ends the task as soon as a
-phase has failed. Each case runs ``scripts/orchestration/task_guard.py`` as the container does, with the endpoint address in its environment."""
+phase has failed. Each case runs ``services/hai/task_guard.py`` as the container does, with the endpoint address in its environment."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-GUARD = Path(__file__).resolve().with_name("task_guard.py")
+GUARD = Path(__file__).resolve().parents[2] / "services" / "hai" / "task_guard.py"
 PHASES = ["init", "fetch", "pin", "build", "validate", "verify", "export", "publish", "upload"]
 
 

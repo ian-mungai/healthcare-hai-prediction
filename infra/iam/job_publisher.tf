@@ -16,21 +16,23 @@ variable "publisher_keys_enabled" {
 # documents it in the IAM policy examples, "Example: Wildcards"; never "-*"). The grant matches the secret of that name only. A secret that is deleted and
 # created again under the same name keeps the access, because the six characters change and the wildcard still matches.
 variable "publisher_secret_arns" {
-  description = "The ARNs of census_api_key, bls_api_key and hud_api_key by name, each ending in the six-character wildcard -?????? for the suffix Secrets Manager appends, in this account and region. Empty until publisher_keys_enabled is true."
+  description = "The ARNs of census_api_key, bls_api_key and hud_api_key, each of the secret that its name variable (census_secret_name, bls_secret_name, hud_secret_name) names, ending in the six-character wildcard -?????? for the suffix Secrets Manager appends, in this account and region. Empty until publisher_keys_enabled is true."
   type        = map(string)
   default     = {}
   nullable    = false
 
   validation {
     condition = (
-      alltrue([for name, arn in var.publisher_secret_arns : arn == "arn:aws:secretsmanager:${var.aws_region}:${var.expected_account_id}:secret:${name}-??????"]) &&
+      alltrue([for name, arn in var.publisher_secret_arns : arn == "arn:aws:secretsmanager:${var.aws_region}:${var.expected_account_id}:secret:${lookup(local.publisher_secret_names, name, name)}-??????"]) &&
       (!var.publisher_keys_enabled || toset(keys(var.publisher_secret_arns)) == toset(["bls_api_key", "census_api_key", "hud_api_key"]))
     )
-    error_message = "Name exactly census_api_key, bls_api_key and hud_api_key, each as an ARN of its own name in this account and region ending in -?????? (six question marks) and never -*."
+    error_message = "Name exactly census_api_key, bls_api_key and hud_api_key, each as the ARN of the secret that census_secret_name, bls_secret_name or hud_secret_name names (the key's own name by default) in this account and region, ending in -?????? (six question marks) and never -*."
   }
 }
 
 locals {
+  # The collectors name each key by its logical key; the secret it reads is the one that .env names. The grant, the ingest boundary and the contract follow the names.
+  publisher_secret_names  = { bls_api_key = var.bls_secret_name, census_api_key = var.census_secret_name, hud_api_key = var.hud_secret_name }
   publisher_keys_active   = var.publisher_job_enabled && var.publisher_keys_enabled
   publisher_job_role_name = format(local.platform_name, "job_publisher_task")
   publisher_job_inputs = {
@@ -87,5 +89,6 @@ output "publisher_job_contract" {
     delete_actions  = []
     writes_to_lakes = false
     secrets         = local.publisher_keys_active ? sort(keys(var.publisher_secret_arns)) : []
+    secret_names    = local.publisher_keys_active ? local.publisher_secret_names : {}
   } : null
 }

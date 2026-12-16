@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.process import run_command
-from scripts.quality import document_paths
+from scripts.quality import docker_calls, document_paths
 from scripts.quality.markdown_links import check_links
 from scripts.quality.scan_secrets import scan_environment
 
@@ -77,6 +77,33 @@ OTHER_SUPPRESSIONS = re.compile("|".join([r"#\s*type:\s*" + "ignore", "eslint" +
 APPROVED_SUPPRESSIONS = {"S603": "scripts/process.py"}  # Rule code: the one file allowed to carry it.
 REASON = re.compile(r"^\s+-\s+\S")
 LAUNCHER = "scripts/process.py"
+HAI_FOLDER = "services/hai/"
+HAI_SUPERVISOR = "services/hai/task_step.py"
+HAI_SUPERVISOR_FILES = {HAI_SUPERVISOR, "services/hai/deadline_run.py"}
+# The process starts of services/hai are the ones scripts/quality/docker_calls.py knows (``docker_calls.PROCESS``, by module), and the ones it does not
+# follow because they start no new program or start this one again: the copies of this process (fork, forkpty), the module that os wraps (posix) and the
+# process pool. ``asyncio.loop`` holds the methods of a running event loop.
+HAI_START_NAMES: dict[str, frozenset[str]] = {
+    module: frozenset(name for owner, name in docker_calls.PROCESS if owner == module) for module, _ in docker_calls.PROCESS
+}
+HAI_START_NAMES = {
+    **HAI_START_NAMES,
+    "os": HAI_START_NAMES["os"] | {"fork", "forkpty"},
+    "posix": HAI_START_NAMES["os"] | {"fork", "forkpty"},
+    "pty": HAI_START_NAMES["pty"] | {"fork"},
+    "concurrent.futures": frozenset({"Process" + "PoolExecutor"}),
+}
+# Names that start a child on any object: the event loop module's starts, also through asyncio.subprocess, and the methods of a running event loop.
+HAI_START_METHODS = HAI_START_NAMES["asyncio"] | HAI_START_NAMES["asyncio.loop"]
+# The modules a file of services/hai may not import, or load by name, at all: the process modules of docker_calls (the standard process module, the
+# pseudo-terminal module, the event loop's process module and the repository launcher), the multiprocessing module and the process pool module.
+HAI_IMPORT_REFUSED = frozenset({*docker_calls.PROCESS_MODULES, "multi" + "processing", "concurrent.futures.process"})
+# The modules a file of services/hai may not load by name: those, and the modules whose start names it reads.
+HAI_LOAD_REFUSED = HAI_IMPORT_REFUSED | {module for module in HAI_START_NAMES if module != "asyncio.loop"}
+HAI_LOADERS = {"import_module", "__import__"}
+PROCESS_MODULE_NAME = "sub" + "process"
+# A change of folder in a shell line, with its folder: ``cd scripts``, ``pushd "services/app"``.
+FOLDER_CHANGE = re.compile(r"(?<![\w.-])(?:cd|pushd)\s+(['\"]?)([\w./-]+)\1")
 SUBPROCESS_IMPORT = re.compile(r"^\s*(?:import\s+" + "sub" + r"process\b|from\s+" + "sub" + r"process\s+import\b)", re.MULTILINE)
 
 RUFF_SELECT = {"E", "F", "I", "B", "UP", "S", "SIM", "T20"}
@@ -483,15 +510,112 @@ def suppressions(paths: list[str]) -> list[Finding]:
     return findings
 
 
+def refused_module(name: str, refused: frozenset[str] | set[str]) -> str | None:
+    """The module of ``refused`` that ``name`` is or lies inside, or None."""
+    parts = name.split(".")
+    return next((".".join(parts[:end]) for end in range(1, len(parts) + 1) if ".".join(parts[:end]) in refused), None)
+
+
+def dotted(node: ast.expr, modules: dict[str, set[str]]) -> set[str]:
+    """Every module a chain of names and attributes can name (``os``, ``concurrent.futures``), read through the imported names in ``modules``."""
+    if isinstance(node, ast.Name):
+        return modules.get(node.id, set())
+    if isinstance(node, ast.Attribute):
+        return {f"{owner}.{node.attr}" for owner in dotted(node.value, modules)}
+    return set()
+
+
+def hai_child_starts(path: str, text: str) -> list[Finding]:
+    """Every way to start a child in a file of services/hai other than the supervisor.
+
+    ``services/hai/task_step.py`` is the only program of the job images that starts and watches a child, so each signal fix is made once. The check reads:
+
+    - an import of a refused module (``HAI_IMPORT_REFUSED``) or of a module inside one, each name of a grouped import included;
+    - a start name of a start module (``HAI_START_NAMES``) as an attribute of the module under any alias (``import os as x``, ``import os.path``,
+      ``import concurrent.futures``) or imported from it (``from os import fork``, ``from os import *``). A name that any import of the file binds to a
+      module stands for that module in every scope of the file, whatever else the name is bound to;
+    - a start method (``HAI_START_METHODS``) on any object, which covers a running event loop and asyncio.subprocess;
+    - a start module used by name other than as ``module.name``: bound to another name, passed to ``getattr`` or to any other call;
+    - a refused or start module loaded by ``importlib.import_module`` or ``__import__`` under any alias, and any such load by a computed name.
+
+    The reference Python copy of the deadline entrypoint is not in an image (the images hold the Go build), so it is not checked;
+    ``scripts/quality/docker_calls.py`` exempts it for the same reason. ``getattr`` with a computed name and ``ctypes`` are refused everywhere by
+    ``docker_calls``. A module reached through ``sys.modules`` is not read.
+    """
+    if not path.startswith(HAI_FOLDER) or path in HAI_SUPERVISOR_FILES:
+        return []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    modules: dict[str, set[str]] = {}
+    loaders = set(HAI_LOADERS)
+    hits: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if refused := refused_module(alias.name, HAI_IMPORT_REFUSED):
+                    hits.setdefault(node.lineno, f"the {refused} module imported")
+                top = alias.name.split(".")[0]
+                modules.setdefault(alias.asname or top, set()).add(alias.name if alias.asname else top)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                if node.module == "importlib" and alias.name == "import_module" or node.module == "builtins" and alias.name == "__import__":
+                    loaders.add(alias.asname or alias.name)
+                full = f"{node.module}.{alias.name}"
+                if refused := refused_module(full if alias.name != "*" else node.module, HAI_IMPORT_REFUSED):
+                    hits.setdefault(node.lineno, f"the {refused} module imported")
+                elif node.module in HAI_START_NAMES and (alias.name == "*" or alias.name in HAI_START_NAMES[node.module] or alias.name in HAI_START_METHODS):
+                    hits.setdefault(node.lineno, full)
+                modules.setdefault(alias.asname or alias.name, set()).add(full)
+    used_as_attribute = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            owners = sorted(owner for owner in dotted(node.value, modules) if owner in HAI_START_NAMES and node.attr in HAI_START_NAMES[owner])
+            if owners or node.attr in HAI_START_METHODS:
+                hits.setdefault(node.lineno, f"{owners[0]}.{node.attr}" if owners else node.attr)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in used_as_attribute:
+            if starts := sorted(module for module in modules.get(node.id, set()) if module in HAI_START_NAMES):
+                hits.setdefault(node.lineno, f"the {starts[0]} module used by name, not as {starts[0]}.<name>")
+        elif isinstance(node, ast.Call):
+            function = node.func
+            name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ""
+            if name in loaders:
+                first = node.args[0] if node.args else None
+                if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+                    hits.setdefault(node.lineno, "a module loaded by a computed name")
+                elif refused := refused_module(first.value, HAI_LOAD_REFUSED):
+                    hits.setdefault(node.lineno, f"the {refused} module loaded by name")
+    fix = f"start the program as a target of the supervisor, {HAI_SUPERVISOR}"
+    return [
+        Finding(f"{path}:{number}", f"child started outside the supervisor ({name})", f"{POLICY}: lint settings", fix) for number, name in sorted(hits.items())
+    ]
+
+
+def process_module_imports(text: str) -> list[int]:
+    """The lines that import the standard library's process module, each name of a grouped import included. A file that does not parse is read line by
+    line with ``SUBPROCESS_IMPORT``."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [text.count("\n", 0, match.start()) + 1 for match in SUBPROCESS_IMPORT.finditer(text)]
+    imports = [
+        (node.lineno, [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import) or isinstance(node, ast.ImportFrom) and node.level == 0
+    ]
+    return sorted({number for number, names in imports if any(name.split(".")[0] == PROCESS_MODULE_NAME for name in names)})
+
+
 def subprocess_imports(paths: list[str]) -> list[Finding]:
-    """Only the process launcher may import the standard library's process module."""
+    """Only the process launcher may import the standard library's process module, and only the supervisor may start a child in services/hai."""
     findings = []
     for path in paths:
         if path == LAUNCHER:
             continue
         text = Path(path).read_text()
-        for match in SUBPROCESS_IMPORT.finditer(text):
-            number = text.count("\n", 0, match.start()) + 1
+        findings += hai_child_starts(path, text)
+        for number in process_module_imports(text):
             fix = f"start programs with run_command from {LAUNCHER}"
             findings.append(Finding(f"{path}:{number}", "process module imported outside the launcher", f"{POLICY}: lint settings", fix))
     return findings
@@ -1525,6 +1649,58 @@ def file_name_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
 
 
+def enclosed(line: str, index: int) -> bool:
+    """Whether the character at ``index`` of a shell line lies inside quotes, backquotes or parentheses, read from the start of the line."""
+    quote = ""
+    depth = 0
+    escaped = False
+    for character in line[:index]:
+        if escaped:
+            escaped = False
+        elif character == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if character == quote else quote
+        elif character in "'\"`":
+            quote = character
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth = max(depth - 1, 0)
+    return bool(quote) or depth > 0
+
+
+def live_path_reference(line: str, pattern: re.Pattern[str], referrer: str, tracked: set[str], deleted: set[str]) -> bool:
+    """Whether every match of a removed file name in ``line`` sits in a path that resolves to one tracked file that still exists.
+
+    The path is read from the repository root and from the folder of the referring file. A path that resolves to a deleted file is a reference to the
+    removed name, even when it also resolves to a live file: which one runs depends on the folder the command starts from. Two live files make it
+    ambiguous too. An absolute path, such as a path inside an image, resolves to none, so it stays a reference to the removed name. After a ``cd`` or
+    ``pushd`` earlier on the line the path is read only from the folder those changes lead to (from the repository root and from the folder of the referring
+    file), and a change to an absolute folder resolves it to none. A change inside quotes, backquotes or parentheses may not change the folder of the rest
+    of the line, so the path after it resolves to none either.
+    """
+    found = list(pattern.finditer(line))
+    for match in found:
+        start, end = match.start(), match.end()
+        while start > 0 and re.fullmatch(r"[\w./-]", line[start - 1]):
+            start -= 1
+        while end < len(line) and re.fullmatch(r"[\w./-]", line[end]):
+            end += 1
+        token = line[start:end].rstrip(".")
+        found_changes = list(FOLDER_CHANGE.finditer(line[:start]))
+        if any(enclosed(line, change.start()) for change in found_changes):
+            return False
+        folder = functools.reduce(posixpath.join, [change.group(2) for change in found_changes], "")
+        if folder.startswith("/"):
+            return False
+        bases = ("", posixpath.dirname(referrer))
+        resolved = {posixpath.normpath(posixpath.join(base, folder, token)) for base in bases}
+        if token.startswith("/") or resolved & deleted or len(resolved & tracked) != 1:
+            return False
+    return bool(found)
+
+
 def lost_flags(before: dict[str, list[str]], files: dict[str, list[str]]) -> dict[str, set[str]]:
     """Return each flag that an edited script lost, with the scripts that lost it: defined in the file before and in no definition of the same file now.
 
@@ -2021,9 +2197,15 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
     files = reference_files(record_skips=True)
     kinds: dict[str, dict[tuple[str, str], tuple[str, re.Pattern[str]]]] = {}
     declarers: dict[tuple[str, str], str] = {}
+    deleted_paths: set[str] = set()
+    # Deletions are resolved against the final tree before any candidate is made (a script, a module or a dbt model): a file that one commit deletes and a later
+    # one restores is not removed by the branch. What its restored text no longer declares is still found, as for an edited file (``removed_definitions``).
+    final_tree = {path for path in git("ls-files").splitlines() if Path(path).is_file()}
     for refs in diff_steps(per_commit):
         # One diff at a time finds what it removed; the text of every file is searched once, for the names of all the diffs.
         removed, deleted = changed_lines_and_deletions(refs)
+        deleted = [path for path in deleted if path not in final_tree]
+        deleted_paths.update(deleted)
         before = before_texts(changed_paths(refs), refs[0] if len(refs) == 2 else "HEAD")
         for kind, names in removed_definitions(removed, deleted, files, before).items():
             for name, pattern in names.items():
@@ -2038,6 +2220,8 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
             del kinds["flag"][key]
         findings += deleted_modules_left(removed, deleted, files, allowed)
     unchecked = mypy_uncovered_files() if kinds.get("python") else set()
+    tracked = final_tree if kinds.get("script") else set()
+    still_deleted = deleted_paths - tracked
     for kind, found in kinds.items():
         ordered = sorted(found.values(), key=lambda entry: entry[0])
         # The text searched in a file depends on the kind and the file, not on the name: read it once for all the names of the kind.
@@ -2062,7 +2246,7 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
                 if view is None or (kind != "dependency" and name not in blobs[path]):
                     continue
                 for number, line in enumerate(view, 1):
-                    if pattern.search(line):
+                    if pattern.search(line) and not (kind == "script" and live_path_reference(line, pattern, path, tracked, still_deleted)):
                         fix = f"remove or update the reference, or add '{kind} {path} -- <why the reference stays> -- <expiry>' to {CLEANUP_ALLOWLIST}"
                         findings.append(Finding(f"{path}:{number}", f"{name} was removed but is still referenced", CLEANUP_RULE, fix))
     return list({(finding.location, finding.problem): finding for finding in findings}.values())
