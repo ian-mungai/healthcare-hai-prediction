@@ -35,7 +35,7 @@ PAUSE_EVENT_NAMES = (
     "bulk_dags",
     "cli_dag_pause",
     "cli_dag_unpause",
-)  # Airflow 3.4.0: the routes and CLI commands that set is_paused
+)  # Airflow 3.4.1: the routes and CLI commands that set is_paused
 
 DATE = "Wed, 09 Dec 2026 10:00:00 GMT"  # an HTTP Date header (IMF-fixdate), as uvicorn sends it
 LOCAL = 1_796_810_400.5  # this machine's wall clock (epoch seconds) when a stand-in reply came
@@ -1273,7 +1273,7 @@ def identity_cases() -> dict[str, bool]:
         },
         "--runs lists every row of the closed pause-event list once each, in order, whatever DAG or regex it names, and no other event": audit_code == 0
         and (audit_out or {}).get("pause_events") == expected_events,
-        "the pause and resume events are the closed list of Airflow 3.4.0 (the API's patch_dag, patch_dags and bulk_dags, the CLI's dag_pause and "
+        "the pause and resume events are the closed list of Airflow 3.4.1 (the API's patch_dag, patch_dags and bulk_dags, the CLI's dag_pause and "
         "dag_unpause)": tuple(trigger_dag.PAUSE_EVENTS) == PAUSE_EVENT_NAMES,
         **{
             f"--runs lists a {name} row of the DAG": alone[name][0] == 0 and [row["event"] for row in (alone[name][1] or {}).get("pause_events", [])] == [name]

@@ -1,6 +1,6 @@
 """A stand-in of the Amazon provider's ``EcsRunTaskOperator``, for operator cases that run without Airflow installed.
 
-It mirrors only the parts of ``airflow/providers/amazon/aws/operators/ecs.py`` in apache-airflow-providers-amazon 9.39.0 that the launch operator
+It mirrors only the parts of ``airflow/providers/amazon/aws/operators/ecs.py`` in apache-airflow-providers-amazon 9.42.0 that the launch operator
 subclasses or relies on. Cases that use it are stand-in based: rerun them against the real provider in the Airflow image after any provider upgrade.
 ``MIRRORED_PROVIDER_VERSION`` is compared with the version pinned in ``services/orchestration/constraints-3.12.txt`` by the ``provider_pin`` case.
 """
@@ -12,14 +12,14 @@ import logging
 from typing import Any
 from uuid import NAMESPACE_OID, UUID, uuid5
 
-MIRRORED_PROVIDER_VERSION = "9.39.0"
-# operators/ecs.py line 473: ``deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False)``. The real default is read from
+MIRRORED_PROVIDER_VERSION = "9.42.0"
+# operators/ecs.py line 489: ``deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False)``. The real default is read from
 # the Airflow configuration when the class is defined. The stand-in reads this setting when an operator is built, so a case can switch it.
 OPERATORS_CONFIG = {"default_deferrable": False}
 
 
 class Deferred(Exception):
-    """operators/ecs.py lines 555-575: ``self.defer`` raises a special exception that hands the wait to a trigger, so ``execute`` stops there."""
+    """operators/ecs.py lines 579-599: ``self.defer`` raises a special exception that hands the wait to a trigger, so ``execute`` stops there."""
 
 
 def generate_uuid(*values: str | None) -> str:
@@ -31,7 +31,7 @@ def generate_uuid(*values: str | None) -> str:
 
 
 class StandInOperatorMeta(type):
-    """airflow/sdk/bases/operator.py ``BaseOperatorMeta.__new__`` (Airflow 3.4.0): ``__init__`` is wrapped only when it differs from the first superclass's.
+    """airflow/sdk/bases/operator.py ``BaseOperatorMeta.__new__`` (Airflow 3.4.1): ``__init__`` is wrapped only when it differs from the first superclass's.
 
     A subclass with no ``__init__`` of its own is never wrapped, so the wrapper's check ``func == self.__init__.__wrapped__`` (line 584) raises AttributeError.
     """
@@ -70,7 +70,7 @@ class StandInEcsRunTaskOperator(metaclass=StandInOperatorMeta):
         do_xcom_push: bool = False,
         **kwargs: Any,
     ) -> None:
-        # operators/ecs.py lines 480-518: the attributes the hooks read.
+        # operators/ecs.py lines 497-535: the attributes the hooks read.
         self.task_definition = task_definition
         self.cluster = cluster
         self.overrides = overrides
@@ -84,40 +84,40 @@ class StandInEcsRunTaskOperator(metaclass=StandInOperatorMeta):
         self.client: Any = None
 
     def execute(self, context: dict[str, Any]) -> None:
-        # operators/ecs.py lines 526-597. Left out: the defer call's trigger arguments (557-574), the CloudWatch log fetcher
-        # thread (573-582, only with awslogs_group) and the WaiterError clean-up (591-612, the launch operator's wait raises no WaiterError).
+        # operators/ecs.py lines 550-643. Left out: the defer call's trigger arguments (581-598), the CloudWatch log fetcher
+        # thread (604-613, only with awslogs_group) and the WaiterError clean-up (622-643, the launch operator's wait raises no WaiterError).
         if self.reattach:
-            ti = context["ti"]  # lines 542-545: the started-by value is a UUID of the task instance key, and the hook gets it
+            ti = context["ti"]  # lines 566-569: the started-by value is a UUID of the task instance key, and the hook gets it
             self._started_by = generate_uuid(*map(str, [ti.dag_id, ti.task_id, ti.run_id, ti.map_index]))
             self._try_reattach_task(started_by=self._started_by)
-        if not self.arn:  # lines 547-550
+        if not self.arn:  # lines 571-574
             self._start_task()
-        if self.do_xcom_push:  # lines 552-553
+        if self.do_xcom_push:  # lines 576-577
             context["ti"].xcom_push(key="ecs_task_arn", value=self.arn)
-        if self.deferrable:  # lines 555-575: the task is handed to a trigger, with no deadline, stop or record of ours
+        if self.deferrable:  # lines 579-599: the task is handed to a trigger, with no deadline, stop or record of ours
             raise Deferred("TaskDoneTrigger")
-        if not self.wait_for_completion:  # lines 577-578
+        if not self.wait_for_completion:  # lines 601-602
             return
-        self._wait_for_task_ended()  # line 591
-        self._after_execution()  # line 593
+        self._wait_for_task_ended()  # line 615
+        self._after_execution()  # line 617
 
     def _after_execution(self) -> None:
-        self._check_success_task()  # lines 647-648
+        self._check_success_task()  # lines 671-672
 
     def _start_task(self) -> None:
-        raise NotImplementedError("operators/ecs.py lines 650-701: the provider body is not mirrored, the launch operator replaces it")
+        raise NotImplementedError("operators/ecs.py lines 674-725: the provider body is not mirrored, the launch operator replaces it")
 
     def _try_reattach_task(self, started_by: str) -> None:
-        raise NotImplementedError("operators/ecs.py lines 703-716: the provider body is not mirrored, the launch operator replaces it")
+        raise NotImplementedError("operators/ecs.py lines 727-740: the provider body is not mirrored, the launch operator replaces it")
 
     def _wait_for_task_ended(self) -> None:
-        raise NotImplementedError("operators/ecs.py lines 718-730: the provider body is not mirrored, the launch operator replaces it")
+        raise NotImplementedError("operators/ecs.py lines 742-754: the provider body is not mirrored, the launch operator replaces it")
 
     def _check_success_task(self) -> None:
-        raise NotImplementedError("operators/ecs.py lines 766-813: the provider body is not mirrored, the launch operator replaces it")
+        raise NotImplementedError("operators/ecs.py lines 790-852: the provider body is not mirrored, the launch operator replaces it")
 
     def on_kill(self) -> None:
-        # operators/ecs.py lines 815-825: the provider stops the task at once and does not wait for STOPPED.
+        # operators/ecs.py lines 854-864: the provider stops the task at once and does not wait for STOPPED.
         if not self.client or not self.arn:
             return
         self.client.stop_task(cluster=self.cluster, task=self.arn, reason="Task killed by the user")

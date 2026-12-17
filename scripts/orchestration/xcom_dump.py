@@ -3,7 +3,7 @@
 It runs inside the thin Airflow image as a finite job of the ``orchestration_dump`` template, on the stack's network, with the repository file mounted
 read-only. The connection string comes from the job's environment, which the launcher fills from AWS Parameter Store, and is never printed.
 ``metadata`` writes every table of the ``public`` schema as COPY text (a column of bytes appears as hexadecimal text) to
-``/out/metadata.sql``; ``xcom`` writes the rows of both XCom tables of Airflow 3.4.0 (``xcom_v1``, the renamed legacy table, and ``xcom_v2``) to
+``/out/metadata.sql``; ``xcom`` writes the rows of both XCom tables of Airflow 3.4.1 (``xcom_v1``, the renamed legacy table, and ``xcom_v2``) to
 ``/out/xcom.txt``, each after a comment line with its name, and refuses a database that lacks either table. The session is read-only.
 The job prints only the number of tables and rows it wrote.
 
@@ -71,7 +71,7 @@ def dump_xcom(connection: Any, handle: Any) -> tuple[int, int]:
     present = set(table_names(connection))
     for name in XCOM_TABLES:
         if name not in present:
-            raise SystemExit(f"the XCom table {name} is missing from the public schema; the dump needs the Airflow 3.4.0 tables {' and '.join(XCOM_TABLES)}")
+            raise SystemExit(f"the XCom table {name} is missing from the public schema; the dump needs the Airflow 3.4.1 tables {' and '.join(XCOM_TABLES)}")
     rows = 0
     for name in XCOM_TABLES:
         handle.write(f"-- table {name}\n")

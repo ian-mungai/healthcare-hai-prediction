@@ -2603,7 +2603,7 @@ def model_sets_launch_in_their_own_task_definitions() -> None:
 def pool_makespan(order: tuple[str, ...], weights: dict[str, int], priorities: dict[str, int]) -> float:
     """The minutes the six sets take in a pool of ``POOL_SLOTS`` slots when their job tasks arrive in ``order``: the scheduler walks the waiting tasks by
     descending priority weight, then by arrival, and starts each one that fits; a task that does not fit is skipped and a smaller one behind it can start
-    (scheduler_job_runner.py of apache-airflow-core 3.4.0, ``_executable_task_instances_to_queued``)."""
+    (scheduler_job_runner.py of apache-airflow-core 3.4.1, ``_executable_task_instances_to_queued``)."""
     waiting = sorted(order, key=lambda model: (-priorities[model], order.index(model)))
     running: dict[str, float] = {}
     now = 0.0
@@ -2802,7 +2802,7 @@ def training_schedule(arrivals: Mapping[str, float], limits: Mapping[str, int], 
     """The start and end minute of each training in a pool of ``POOL_SLOTS`` slots: at every arrival or end the scheduler walks the waiting launch tasks that
     ``eligible`` lets go (the wait of the run) by descending priority weight, then by arrival, and starts each one that fits the free slots and whose launch
     task is not at its ``max_active_tis_per_dag`` limit; a task that does not fit is skipped and one behind it can start (scheduler_job_runner.py of
-    apache-airflow-core 3.4.0, ``_executable_task_instances_to_queued``)."""
+    apache-airflow-core 3.4.1, ``_executable_task_instances_to_queued``)."""
     waiting = dict(arrivals)
     running: dict[str, float] = {}
     found: dict[str, tuple[float, float]] = {}

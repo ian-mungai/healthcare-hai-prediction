@@ -1,9 +1,9 @@
-"""The launch operator on the real Amazon provider, apache-airflow-providers-amazon 9.39.0 (the version pinned in the Airflow image constraints).
+"""The launch operator on the real Amazon provider, apache-airflow-providers-amazon 9.42.0 (the version pinned in the Airflow image constraints).
 
 Only the Airflow image can import this module. The guarantees are in ``orchestration/ecs_launch_operator.py``, which the offline cases run over a stand-in
 of the provider operator. After any provider upgrade, re-read ``operators/ecs.py`` (``execute``, the four hooks and ``on_kill``) and rerun the operator cases.
-The lineage is turned into the OpenLineage provider's ``OperatorLineage`` here, written against apache-airflow-providers-openlineage 2.20.1 and
-openlineage-python 1.53.0 (the constraints pins). Those imports run only when the provider asks for lineage, so a missing provider never stops a launch.
+The lineage is turned into the OpenLineage provider's ``OperatorLineage`` here, written against apache-airflow-providers-openlineage 2.21.2 and
+openlineage-python 1.55.0 (the constraints pins). Those imports run only when the provider asks for lineage, so a missing provider never stops a launch.
 """
 
 from __future__ import annotations

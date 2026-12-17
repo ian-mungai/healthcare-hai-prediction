@@ -27,13 +27,13 @@ AUDIENCE = "apache-airflow"
 TERMINAL_RUN_STATES = ("success", "failed")
 PAGE_SIZE = 100
 TASK_LIMIT = 200
-# Airflow 3.4.0 (apache_airflow_core, airflow/api_fastapi): the run listing filters updated_at by <name>_gte (common/parameters/range.py:191, routes/public/
-# dag_run.py:533), a column set on insert and on every update (models/dagrun.py:313). The audit log row's ID (models/log.py:67, an integer primary key that
-# the database assigns on insert) is its order: the listing sorts by it (event_logs.py:119 and 131, order_by event_log_id, a leading "-" for descending:
-# common/parameters/sort.py:122-131), and no filter bounds it (the filters of event_logs.py:150-175 name no ID); rows with no time are never listed (:220)
+# Airflow 3.4.1 (apache_airflow_core, airflow/api_fastapi): the run listing filters updated_at by <name>_gte (common/parameters/range.py:191, routes/public/
+# dag_run.py:534), a column set on insert and on every update (models/dagrun.py:313). The audit log row's ID (models/log.py:67, an integer primary key that
+# the database assigns on insert) is its order: the listing sorts by it (event_logs.py:130 and 142, order_by event_log_id, a leading "-" for descending:
+# common/parameters/sort.py:122-131), and no filter bounds it (the filters of event_logs.py:161-186 name no ID); rows with no time are never listed (:251)
 RUNS_WINDOW = "updated_at_gte"
 WINDOW_FORM = "%Y-%m-%dT%H:%M:%SZ"
-# Airflow 3.4.0 (core_api/datamodels/dag_run.py:191, task_instances.py:127): a listing's reply holds its rows and total_entries, and, for the cursor mode, these
+# Airflow 3.4.1 (core_api/datamodels/dag_run.py:190, task_instances.py:127): a listing's reply holds its rows and total_entries, and, for the cursor mode, these
 # three members, which an offset request leaves null: a total_entries_limit caps the total, a next_cursor names a next page and a previous_cursor a previous one
 CURSOR_MEMBERS = ("total_entries_limit", "next_cursor", "previous_cursor")
 TASK_ID = re.compile(r"[A-Za-z0-9_.-]{1,250}")  # Airflow's task key (validate_key: KEY_REGEX, at most 250 characters), ASCII only

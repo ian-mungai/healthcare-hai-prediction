@@ -627,7 +627,7 @@ def require_active(api: AirflowApi, dag: str, dags: tuple[str, ...]) -> None:
             )
 
 
-PAUSE_EVENTS = ("patch_dag", "patch_dags", "bulk_dags", "cli_dag_pause", "cli_dag_unpause")  # Airflow 3.4.0: the routes and CLI commands that set is_paused
+PAUSE_EVENTS = ("patch_dag", "patch_dags", "bulk_dags", "cli_dag_pause", "cli_dag_unpause")  # Airflow 3.4.1: the routes and CLI commands that set is_paused
 
 
 RUNS_UNREAD = "the DAG run listing was not read whole"

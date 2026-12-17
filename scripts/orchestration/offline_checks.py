@@ -21,7 +21,7 @@ checks make no Docker call: the image checks are launcher requests (``image``, `
    finished DAG run. The pass row is judged only from this execution: every recorded step ended in success or failed as expected, the image's run time lies
    inside this attempt, and the inputs it ran equal the inventory taken before the attempt and unchanged after it. A result without that binding fails the
    row. ``run_real_image_dags_e2e`` starts the image itself and records that result; it reads no saved report.
-6. The logical XCom dump (``xcom_dump.py``) on a stand-in metadata database with the Airflow 3.4.0 layout (``xcom_v1`` and ``xcom_v2``, no ``xcom``).
+6. The logical XCom dump (``xcom_dump.py``) on a stand-in metadata database with the Airflow 3.4.1 layout (``xcom_v1`` and ``xcom_v2``, no ``xcom``).
 7. Ruff over ``dags/``, ``orchestration/`` and ``scripts/orchestration/``; strict MyPy on the orchestration host scope.
    Files needing Airflow or PostgreSQL types are listed as pending in the report and in ``config/quality/mypy_runtimes.json``.
    Check them in their runtime environment with ``scripts.quality.typecheck --runtime orchestration_image`` and both strict flags.
@@ -452,7 +452,7 @@ def mutation_cases(platform: dict[str, Any]) -> dict[str, bool]:
         "compose with another PostgreSQL digest refused": bool(compose_problems(compose.replace(postgres_digest, "f" * 64), platform)),
         "compose with an unpinned PostgreSQL tag refused": bool(compose_problems(compose.replace(f"@sha256:{postgres_digest}", ""), platform)),
         "compose with another Airflow image refused": bool(
-            compose_problems(compose.replace("image: hai-airflow:3.4.0-python3.12", "image: apache/airflow:latest", 1), platform)
+            compose_problems(compose.replace("image: hai-airflow:3.4.1-python3.12", "image: apache/airflow:latest", 1), platform)
         ),
         "compose with a socket mount refused": bool(
             compose_problems(compose.replace(volume, f"{volume}    - /var/run/engine.sock:/var/run/engine.sock\n", 1), platform)
@@ -500,7 +500,7 @@ def distribution_cases() -> dict[str, dict[str, Any]]:
     with mock.patch.dict(sys.modules, stubs):
         namespace = runpy.run_path(str(ROOT / IN_IMAGE), run_name="distribution_check")
     function = namespace["constraints"]
-    release = {"apache-airflow": "3.4.0", "apache-airflow-core": "3.4.0", "apache-airflow-task-sdk": "1.4.0"}
+    release = {"apache-airflow": "3.4.1", "apache-airflow-core": "3.4.1", "apache-airflow-task-sdk": "1.4.1"}
     with tempfile.TemporaryDirectory(prefix="a1_dist_") as folder:
         constraints_file = Path(folder) / "constraints.txt"
         constraints_file.write_text("jsonschema==4.26.0\napache-airflow-providers-standard==1.19.0\n")
@@ -520,7 +520,7 @@ def distribution_cases() -> dict[str, dict[str, Any]]:
         extra = run({**good, "ordinary-unreviewed": "9.9.9", "apache-airflow-unreviewed": "9.9.9", "apache-airflow-providers-extra": "1.0.0"})
         moved = run({**good, "apache-airflow-core": "3.3.1", "jsonschema": "4.25.0"})
         absent = run({name: version for name, version in good.items() if name != "apache-airflow-task-sdk"})
-        renamed = run({**good, "apache-airflow-task-sdk-extra": "1.4.0"})
+        renamed = run({**good, "apache-airflow-task-sdk-extra": "1.4.1"})
     cases = {
         "a tree equal to its pins passes (control)": (
             not control.get("unpinned") and not control.get("differing") and not control.get("release_problems"),

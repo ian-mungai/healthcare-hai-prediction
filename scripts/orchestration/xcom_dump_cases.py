@@ -110,11 +110,12 @@ def dump(module: ModuleType, tables: dict[str, list[tuple[str, ...]]]) -> tuple[
 
 
 def xcom_dump_cases() -> dict[str, bool]:
-    """The logical XCom dump reads both XCom tables of an Airflow 3.4.0 metadata database.
+    """The logical XCom dump reads both XCom tables of an Airflow 3.4.1 metadata database.
 
-    That release's migration renames ``xcom`` to ``xcom_v1`` and creates ``xcom_v2``, so a database has no table named ``xcom``. Failure modes: a query on
-    ``xcom`` ends in an undefined-table error and the dump file stays empty; only one of the two tables is dumped, so the rows of the other are never
-    scanned; a missing XCom table is skipped and the job still reports success; a table name is written into the query text without identifier quoting.
+    Migration 0142, which is in Airflow 3.4.0 and whose layout 3.4.1 keeps, renames ``xcom`` to ``xcom_v1`` and creates ``xcom_v2``, so a database has no table
+    named ``xcom``. Failure modes: a query on ``xcom`` ends in an undefined-table error and the dump file stays empty; only one of the two tables is dumped, so
+    the rows of the other are never scanned; a missing XCom table is skipped and the job still reports success; a table name is written into the query text
+    without identifier quoting.
     """
     module = load_xcom_dump()
     release_340: dict[str, list[tuple[str, ...]]] = {
@@ -127,7 +128,7 @@ def xcom_dump_cases() -> dict[str, bool]:
     no_v1 = dump(module, {name: rows for name, rows in release_340.items() if name != "xcom_v1"})
     release_332 = dump(module, {"task_instance": [("1",)], "xcom": [("1", "task", "-1", "key", LEGACY_MARKER)]})
     return {
-        "the dump of the 3.4.0 layout (xcom_v1 and xcom_v2, no xcom) ends without an error": error == "",
+        "the dump of the 3.4.1 layout (xcom_v1 and xcom_v2, no xcom) ends without an error": error == "",
         "it holds the row of xcom_v1 and the row of xcom_v2": LEGACY_MARKER in text and CURRENT_MARKER in text,
         "it reports two tables and two rows": counts == (2, 2),
         "each table follows a comment line with its name": "-- table xcom_v1\n" in text and "-- table xcom_v2\n" in text,

@@ -29,9 +29,11 @@ import argparse
 import copy
 import json
 import os
+import shlex
 import shutil
 import stat
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -47,10 +49,7 @@ BASE_REVISION = 99
 LATER_REVISION = 100
 NEW_DIGEST = "sha256:" + "5" * 64
 CHANGED_DIGEST = "sha256:" + "6" * 64
-# The release step starts with literal arguments only (the docker-calls guard proves them), so the step, the stand-in and the definitions go to fixed paths.
-STEP = Path("data/e2e/.transition_step.sh")
-BIN = Path("data/e2e/.transition_bin")
-FIXTURE = Path("data/e2e/.transition_fixture")
+SCRATCH_PARENT = Path("data/e2e")
 STAND_IN = """#!/usr/bin/env bash
 # Stand-in for the AWS command: it answers the four calls of the release step from files and refuses every other call.
 set -euo pipefail
@@ -253,40 +252,46 @@ def later_apply_problems(plan: dict[str, Any] | None, text: str) -> list[str]:
     return found
 
 
-def environment() -> dict[str, str]:
+def environment(scratch: Path) -> dict[str, str]:
+    fixture = scratch / "fixture"
     return {
         **release.environment(),
-        "PATH": f"{REPO_ROOT / BIN}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
-        "TRANSITION_FIXTURE": str(REPO_ROOT / FIXTURE),
+        "PATH": f"{scratch / 'bin'}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+        "TRANSITION_FIXTURE": str(fixture),
         "CLUSTER": "example-project-dev",
-        "RUNNER_TEMP": str(REPO_ROOT / FIXTURE / "tmp"),
-        "GITHUB_OUTPUT": str(REPO_ROOT / FIXTURE / "github_output"),
+        "RUNNER_TEMP": str(fixture / "tmp"),
+        "GITHUB_OUTPUT": str(fixture / "github_output"),
     }
 
 
 def run_step(service: str, running: dict[str, Any], revision: int) -> dict[str, Any]:
-    """Run the release step on a running definition. Return its exit code, its last lines and the definition that it registered (or None)."""
-    fixture = REPO_ROOT / FIXTURE
-    if fixture.exists():
-        shutil.rmtree(fixture)
-    (fixture / "definitions").mkdir(parents=True)
-    (fixture / "tmp").mkdir()
-    arn = revision_arn(service, revision)
-    release.write(FIXTURE / "account", release.ACCOUNT)
-    release.write(FIXTURE / "running_arn", arn)
-    release.write(FIXTURE / "registered_arn", revision_arn(service, revision + 1))
-    release.write(FIXTURE / "definitions" / (arn.replace("/", "_").replace(":", "_") + ".json"), json.dumps(running))
-    release.write(BIN / "aws", STAND_IN)
-    os.chmod(REPO_ROOT / BIN / "aws", stat.S_IRWXU)
-    release.write(STEP, "set -euo pipefail\n" + release_step())
-    env = {**environment(), "SERVING_SERVICE": service, "IMAGE_DIGEST": NEW_DIGEST}
-    result = run_command("bash", [str(STEP)], cwd=REPO_ROOT, env=env, timeout=120.0)
-    registered = fixture / "registered.json"
-    return {
-        "exit": result.returncode,
-        "text": release.text_of(result)[-300:],
-        "registered": json.loads(registered.read_text(encoding="utf-8")) if registered.is_file() else None,
-    }
+    """Run the release step on a running definition. Return its exit code, its last lines and the definition that it registered (or None).
+
+    The step, the stand-in and the definitions live in a new folder of this call, which is the only thing it removes."""
+    (REPO_ROOT / SCRATCH_PARENT).mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=".transition_", dir=REPO_ROOT / SCRATCH_PARENT))
+    try:
+        fixture = scratch / "fixture"
+        (fixture / "definitions").mkdir(parents=True)
+        (fixture / "tmp").mkdir()
+        arn = revision_arn(service, revision)
+        release.write(fixture / "account", release.ACCOUNT)
+        release.write(fixture / "running_arn", arn)
+        release.write(fixture / "registered_arn", revision_arn(service, revision + 1))
+        release.write(fixture / "definitions" / (arn.replace("/", "_").replace(":", "_") + ".json"), json.dumps(running))
+        release.write(scratch / "bin" / "aws", STAND_IN)
+        os.chmod(scratch / "bin" / "aws", stat.S_IRWXU)
+        release.write(scratch / "step.sh", f"set -euo pipefail\ncd {shlex.quote(str(REPO_ROOT))}\n" + release_step())
+        env = {**environment(scratch), "SERVING_SERVICE": service, "IMAGE_DIGEST": NEW_DIGEST}
+        result = run_command("bash", ["step.sh"], cwd=scratch, env=env, timeout=120.0)
+        registered = fixture / "registered.json"
+        return {
+            "exit": result.returncode,
+            "text": release.text_of(result)[-300:],
+            "registered": json.loads(registered.read_text(encoding="utf-8")) if registered.is_file() else None,
+        }
+    finally:
+        shutil.rmtree(scratch)
 
 
 def chain_problems(plan: dict[str, Any] | None) -> list[str]:
@@ -380,23 +385,17 @@ def run(output: Path, plugin_directory: Path | None, source: Path = release.STAC
     release.prepare(source, base, plugin_directory)
     release.write_variables(base)
     report: dict[str, Any] = {"checks": {}, "defects": []}
-    try:
-        report["checks"] = proof = checks(base, output, "proof")
-        proved = all(not found for found in proof.values()) and bool(proof)
-        for name, file, mutate in DEFECTS if proved else []:
-            planted = output / f"defect_{len(report['defects'])}"
-            shutil.copytree(base, planted, ignore=shutil.ignore_patterns("plan.bin"))
-            (planted / file).write_text(mutate((planted / file).read_text(encoding="utf-8")), encoding="utf-8")
-            found = checks(planted, output, f"defect_{len(report['defects'])}")
-            caught = {kind: items[:2] for kind, items in found.items() if items}
-            # Each copy holds the provider binary: keep one at a time, and only the copy of an uncaught defect stays as evidence.
-            proof_copies.discard_copy(planted, keep=not caught)
-            report["defects"].append({"defect": name, "caught": bool(caught), "caught_by": caught})
-    finally:
-        # The step, the stand-in and the definitions are scratch files of this run.
-        shutil.rmtree(REPO_ROOT / FIXTURE, ignore_errors=True)
-        shutil.rmtree(REPO_ROOT / BIN, ignore_errors=True)
-        (REPO_ROOT / STEP).unlink(missing_ok=True)
+    report["checks"] = proof = checks(base, output, "proof")
+    proved = all(not found for found in proof.values()) and bool(proof)
+    for name, file, mutate in DEFECTS if proved else []:
+        planted = output / f"defect_{len(report['defects'])}"
+        shutil.copytree(base, planted, ignore=shutil.ignore_patterns("plan.bin"))
+        (planted / file).write_text(mutate((planted / file).read_text(encoding="utf-8")), encoding="utf-8")
+        found = checks(planted, output, f"defect_{len(report['defects'])}")
+        caught = {kind: items[:2] for kind, items in found.items() if items}
+        # Each copy holds the provider binary: keep one at a time, and only the copy of an uncaught defect stays as evidence.
+        proof_copies.discard_copy(planted, keep=not caught)
+        report["defects"].append({"defect": name, "caught": bool(caught), "caught_by": caught})
     report["passed"] = proved and len(report["defects"]) == len(DEFECTS) and all(item["caught"] for item in report["defects"])
     return report
 

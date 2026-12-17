@@ -69,7 +69,7 @@
     "PGUSER": {"category": "tool", "reason": "The standard PostgreSQL client variable; the heavy real-server proof of the Postgres dump and restore reads the superuser name from it."},
     "PG_BACKUP_TASK_ID": {"category": "container", "set_in": "scripts/infrastructure/host_session.py", "reason": "Set by the final backup launch of host_session stop in both containers of the postgres_final_backup task: the dump step writes it into its result file and the upload step takes only a result file that carries it."},
     "PG_BACKUP_ONCE": {"category": "shell", "reason": "Optional: 1 makes the Postgres backup dump and upload steps run once instead of in a loop; the Postgres backup runner sets it."},
-    "PG_BIN": {"category": "test", "reason": "Set only by a person who runs the heavy real-server proof of the Postgres dump and restore (scripts/infrastructure/run_postgres_restore_real_e2e.py): a folder that holds the version 17 PostgreSQL programs first on PATH."},
+    "PG_BIN": {"category": "test", "reason": "Set only by a person who runs a proof against a real PostgreSQL server (scripts/infrastructure/run_postgres_restore_real_e2e.py, scripts/infrastructure/run_airflow_migration_rehearsal_e2e.py): a folder that holds the PostgreSQL programs to use, first on PATH."},
     "PG_DATABASES": {"category": "container", "reason": "Set by the Postgres backup and restore tasks of infra/services (postgres_backup.tf and postgres.tf)."},
     "PLANT": {"category": "test", "reason": "Set and read only by the startup check tests (tests/test_startup_check_*.py)"},
     "PLANTED_GUARD": {"category": "test", "reason": "A throwaway name that the planted and clean sources of the entry copy and open_ui cases read."},

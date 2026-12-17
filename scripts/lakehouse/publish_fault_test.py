@@ -181,7 +181,7 @@ version, so reads cannot tell it from the history the publish wrote. Ordering an
 CloudTrail plus ``STOP_GRACE``) with ``BAND``
 assumes each AWS service's clock stayed within the plan's measured ``CLOCK_ALLOWANCE`` between the event and the read. The publish_runs row's snapshot_set
 column is not read from the data file (no Parquet reader runs in
-memory here, and the column's bounds are truncated); the recovery record's ledger carries it. A pause by an event outside ``PAUSE_EVENTS`` (Airflow 3.4.0's
+memory here, and the column's bounds are truncated); the recovery record's ledger carries it. A pause by an event outside ``PAUSE_EVENTS`` (Airflow 3.4.1's
 routes and CLI commands that set ``is_paused``) is not seen. A recovery record of another mode than ``real`` (a fixture publish) gives ``unproven``: a live
 verdict judges a real publish only. A StopTask record without the answered task in its ``responseElements`` binds no task, so the verdict is ``unproven``
 whether or not ECS still lists the task (the owner's read-only CloudTrail lookup found it in every successful call and in no failed one).
@@ -694,7 +694,7 @@ DATA_FILE = rec(
 MANIFEST_ENTRY = rec(
     {"status": Int(0, 2), "data_file": DATA_FILE}, {"snapshot_id": Maybe(SNAPSHOT), "sequence_number": Maybe(COUNT), "file_sequence_number": Maybe(COUNT)}
 )
-PAUSE_EVENTS = ("patch_dag", "patch_dags", "bulk_dags", "cli_dag_pause", "cli_dag_unpause")  # Airflow 3.4.0, as trigger_dag.PAUSE_EVENTS
+PAUSE_EVENTS = ("patch_dag", "patch_dags", "bulk_dags", "cli_dag_pause", "cli_dag_unpause")  # Airflow 3.4.1, as trigger_dag.PAUSE_EVENTS
 CLI_PAUSE = {"cli_dag_pause": True, "cli_dag_unpause": False}  # the CLI commands' effect, named by the event
 CONF = Maybe(Table(Text(), Free(), per_key={"run_id": text("airflow"), "silver_snapshot_run": text("silver"), "mode": Text()}))
 PAUSE_EVENT = rec(

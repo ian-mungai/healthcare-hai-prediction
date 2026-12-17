@@ -10,7 +10,7 @@ read-only and runs ``python in_image_checks.py``. It prints one JSON object:
 - ``transform_graph``: the validator on the real ``transform_dag`` object that Airflow imported from the DAG folder.
 - ``task_ids``: every DAG that Airflow loaded with the ID of every task in it. ``config/quality/airflow_task_ids.json`` is this section, written by
   ``scripts/orchestration/offline_checks.py --write-task-ids`` and compared with it by every image run. ``--task-ids`` prints only this section.
-- ``constraints``: every installed distribution is either in the Airflow 3.4.0 constraints file at the pinned version, or one of the pip and uv build
+- ``constraints``: every installed distribution is either in the Airflow 3.4.1 constraints file at the pinned version, or one of the pip and uv build
   tools at the version the image records, or in the exact release set of ``config/orchestration/platform.json`` at its own pinned version. Nothing is
   exempt by name prefix: any other distribution, an extra provider or the task SDK included, is reported as unpinned.
 

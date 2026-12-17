@@ -12099,7 +12099,7 @@ def known_limits() -> dict[str, str]:
         "a data file deleted and restored by removing its delete marker leaves its first version current, with no trace the verifier reads": recorded,
         "a deliberately forged metadata history made by someone with S3 and catalog write access during the test (a copy under fresh keys with the catalog "
         "pointed at it, or a rewrite whose earlier versions were permanently deleted) is not detected (accepted limit)": recorded,
-        "a pause by an Airflow event outside the closed list PAUSE_EVENTS (Airflow 3.4.0's routes and CLI commands that set is_paused) is not seen": recorded,
+        "a pause by an Airflow event outside the closed list PAUSE_EVENTS (Airflow 3.4.1's routes and CLI commands that set is_paused) is not seen": recorded,
         "a StopTask record without its answered task in responseElements makes the verdict unproven, whether or not ECS still lists the task": recorded,
         "snapshot_times compares an interrupted-branch snapshot's S3 LastModified against ECS stoppedAt (or CloudTrail StopTask plus STOP_GRACE) "
         f"with a {pf.BAND:g} s band (2 * CLOCK_ALLOWANCE + ONE_SECOND): this assumes each AWS service's clock stayed within the plan's measured "

@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
   "airflow": {
-    "version": "3.4.0",
+    "version": "3.4.1",
     "python": "3.12",
-    "base_image": "apache/airflow@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb",
-    "official_tag": "apache/airflow:3.4.0-python3.12",
-    "image": "hai-airflow:3.4.0-python3.12",
+    "base_image": "apache/airflow@sha256:b988b8debfe3aa993395fb5d276547e50c0e4dd38f53ecac457cb38586b8e3e7",
+    "official_tag": "apache/airflow:3.4.1-python3.12",
+    "image": "hai-airflow:3.4.1-python3.12",
     "base_history_sha256": [
       "c807020ea8e1f74468a3b1384f1d3224aee93508ba557056782773009920277c",
       "5cc5539bbead5a9123d3d465fc1bb05d0e880bbe44f0f6af589151e46a34041e",
-      "8c35ceb7254bb4bb78b36c8fb37e80505f8018bed6e8d8721a5ab6511e45bdb0",
-      "b6f00db285782bb5ab516440285fe2c70a33b00fd48ccc4cf0d66889134b7e1a"
+      "e560e2737cbb3832ef53f9835752ae887992e4cd98782b2019f69ecb08d1f5d8",
+      "721ece2683296887ffcc315e021f277de900b6c2c14186ad0d6991c508fbc5fd"
     ],
-    "base_history_source": "The SHA-256 of each of the four newest history entries of the pinned base image, newest first, over the text Docker reports (read from an arm64 image built on that digest; none of the entries names an architecture). The image check takes every history entry newer than these as added by services/orchestration/Dockerfile and checks each one. A new base digest needs its own values here.",
+    "base_history_source": "The SHA-256 of each of the four newest history entries of the pinned base image, newest first, over the text Docker reports (read from the arm64 image of that digest; none of the entries names an architecture). The image check takes every history entry newer than these as added by services/orchestration/Dockerfile and checks each one. A new base digest needs its own values here.",
     "builder_image": "dhi.io/golang:1.27-dev@sha256:9a8a57d2e4e8b8539d502f819a8fd9d2827b2fe9da344b0d9a10ecff708165cf",
     "dockerfile": "services/orchestration/Dockerfile",
     "labels": {
@@ -22,15 +22,15 @@
     "constraints": {
       "path": "services/orchestration/constraints-3.12.txt",
       "generated_from": "the orchestration group of uv.lock (python -m scripts.quality.lock_env images); Git ignores the file",
-      "url": "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt",
-      "upstream_sha256": "3cecb4fe4a11d69bd772aef18434825bbed9b344703302ca0a55d50e30a33eda",
-      "sha256": "1e3ffc5ba953df8918638ecb37592a93ff65ff750028df4f72d5ad894c2b534b"
+      "url": "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.12.txt",
+      "upstream_sha256": "dbd0a9fe315eab527fe1bca014421bb03e046dc4e8b007e45ed067565f1a3c8e",
+      "sha256": "05f5e4174641f9839c897b30d782fe7c4bb66287cf02ced806f44a761f815a2d"
     },
     "user": "50000",
     "release_packages": {
-      "apache-airflow": "3.4.0",
-      "apache-airflow-core": "3.4.0",
-      "apache-airflow-task-sdk": "1.4.0"
+      "apache-airflow": "3.4.1",
+      "apache-airflow-core": "3.4.1",
+      "apache-airflow-task-sdk": "1.4.1"
     },
     "release_packages_source": "The only installed distributions the constraints file does not list; read once from the pinned base image digest (its content is fixed by the digest) and pinned here apart from the constraints file. Any other installed distribution must be in the constraints file."
   },
