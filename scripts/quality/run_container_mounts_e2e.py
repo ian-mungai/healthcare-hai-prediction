@@ -7,6 +7,7 @@ No application import, container, install or network operation runs. Evidence st
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -18,9 +19,11 @@ import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
+from scripts.quality import container_mounts, dockerfile_layouts
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER = "scripts/quality/container_mounts.py"
@@ -793,6 +796,38 @@ def stack_file_read_guard_case() -> dict[str, object]:
     return {"name": "stack_file_read_guard", "passed": all(checks.values()), "guard_checks": checks, "found": sorted(found)}
 
 
+def image_bind_parsing_case() -> dict[str, object]:
+    """The files an image copies into its final stage are the same however Docker lets the FROM and COPY instructions be written: every layout of
+    ``dockerfile_layouts``, a line that ends in an escaped backslash and a file with another escape character."""
+    plain = "\n".join(("FROM base AS build", "COPY builder_only.py /app/", "FROM base", "COPY kept.py /app/", "COPY --from=build /app/builder_only.py /app/"))
+    texts = {layout: dockerfile_layouts.written(plain, layout) for layout in dockerfile_layouts.LAYOUTS}
+    texts["a comment line that names a copy"] = plain + "\n# COPY comment.py /app/"
+    texts["a copy after a line that ends in an escaped backslash"] = plain.replace("COPY kept.py", dockerfile_layouts.ESCAPED_BACKSLASH + "COPY kept.py")
+    texts["an escape directive"] = "# escape=`\n" + plain.replace("COPY kept.py /app/", "COPY `\n  kept.py /app/")
+    expected = [("image/kept.py", "/app/kept.py")]
+    wrong = {}
+    with tempfile.TemporaryDirectory(prefix="image_binds.") as folder:
+        (Path(folder) / "image").mkdir()
+        checker: Any = SimpleNamespace(root=Path(folder), files={"image/Dockerfile"})
+        for name, text in texts.items():
+            (Path(folder) / "image/Dockerfile").write_text(text + "\n", encoding="utf-8")
+            try:
+                found: object = [(bind.source, bind.target) for bind in container_mounts.Declarations.image_binds(checker, "image")]
+            except ValueError as error:
+                found = f"refused: {error}"
+            if found != expected:
+                wrong[name] = found
+        for name, start in dockerfile_layouts.REFUSED_STARTS.items():
+            (Path(folder) / "image/Dockerfile").write_text(start + plain + "\n", encoding="utf-8")
+            with contextlib.suppress(ValueError):
+                wrong[name] = [(bind.source, bind.target) for bind in container_mounts.Declarations.image_binds(checker, "image")]
+    output = (
+        "".join(f"{name}: read {found}, expected {expected} or a refusal\n" for name, found in wrong.items())
+        or f"{len(texts)} layouts read alike and {len(dockerfile_layouts.REFUSED_STARTS)} starts refused"
+    )
+    return {"name": "image_bind_parsing", "passed": not wrong, "output": output}
+
+
 def remaining(deadline: float, cap: float) -> float:
     seconds = min(cap, deadline - time.monotonic())
     if seconds <= 0:
@@ -1151,10 +1186,10 @@ def main() -> int:
         if unknown := set(args.case) - {case.name for case in selected}:
             parser.error("Unknown case: " + ", ".join(sorted(unknown)))
         selected = [case for case in selected if case.name in args.case]
-    total = len(selected) + 2 * int(not args.case) + (5 + len(checker_mutations()) if args.mutants else 0)
+    total = len(selected) + 3 * int(not args.case) + (5 + len(checker_mutations()) if args.mutants else 0)
     run_limit = args.run_seconds or default_run_limit(total)
     deadline = clock_start + run_limit
-    expected = [case.name for case in selected] + ([] if args.case else ["ci_selection_and_dispatch", "stack_file_read_guard"])
+    expected = [case.name for case in selected] + ([] if args.case else ["ci_selection_and_dispatch", "stack_file_read_guard", "image_bind_parsing"])
     report: dict[str, object] = {
         "started_at_utc": started.isoformat(),
         "run_limit_seconds": run_limit,
@@ -1172,6 +1207,7 @@ def main() -> int:
         if not args.case:
             results.append(ci_case(source, workspace, deadline))
             results.append(stack_file_read_guard_case())
+            results.append(image_bind_parsing_case())
         if args.mutants:
             results.extend(mutant_cases(source, workspace, deadline, all_cases))
     except (ChildProcessError, TimeoutExpired) as error:

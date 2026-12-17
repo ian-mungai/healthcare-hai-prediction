@@ -129,14 +129,20 @@ def resolve(tree: Tree, target: str) -> tuple[str | None, bool]:
     return resolved or ".", hops > 0
 
 
+def front_matter_length(lines: list[str]) -> int:
+    """The number of lines that front matter takes: from a first line of three dashes to the next such line, or 0 when the file has none or it never closes."""
+    if lines and lines[0].strip() == "---":
+        for end in range(1, len(lines)):
+            if lines[end].strip() == "---":
+                return end + 1
+    return 0
+
+
 def strip_front_matter(text: str) -> str:
     """Blank the front matter lines, so the lines that follow keep their numbers."""
     lines = text.split("\n")
-    if lines[0].strip() == "---":
-        for end in range(1, len(lines)):
-            if lines[end].strip() == "---":
-                return "\n" * (end + 1) + "\n".join(lines[end + 1 :])
-    return text
+    length = front_matter_length(lines)
+    return "\n" * length + "\n".join(lines[length:]) if length else text
 
 
 def slug_text(text: str) -> str:

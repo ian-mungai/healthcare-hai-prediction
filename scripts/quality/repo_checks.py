@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import configparser
 import datetime
 import fnmatch
@@ -30,14 +31,24 @@ import tomllib
 import unicodedata
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, NamedTuple
+
+from markdown_it import MarkdownIt
+from markdown_it.common import html_re
+from markdown_it.rules_inline import StateInline
+from markdown_it.rules_inline import backtick as backtick_rule
+from markdown_it.rules_inline import html_inline as html_inline_rule
+from markdown_it.rules_inline import image as image_rule
+from markdown_it.rules_inline import newline as newline_rule
+from markdown_it.token import Token
 
 from scripts.process import run_command
 from scripts.quality import docker_calls, document_paths
-from scripts.quality.markdown_links import check_links
+from scripts.quality.markdown_links import check_links, front_matter_length
 from scripts.quality.scan_secrets import scan_environment
 
 POLICY = "scripts/quality/repo_checks.py"
@@ -141,7 +152,7 @@ CLEANUP_ALLOWLIST = ".cleanup_allowlist"
 CLEANUP_RULE = f"{POLICY}: removed and unused code"
 # The collectors' code-version records list the code hashes of stored captures; the file path of each fingerprint is history, like the changelog.
 CODE_VERSION_RECORDS = re.compile(r"config/acquisition/[^/]*_code_versions\.json")
-REMOVED_KINDS = ["script", "flag", "env", "python", "config", "terraform", "dbt", "dependency"]
+REMOVED_KINDS = ["script", "flag", "env", "python", "config", "terraform", "dbt", "airflow", "dependency"]
 UNUSED_KINDS = ["unused-code", "unused-dependencies", "orphan", "terraform-unused", "docs-path"]
 CODE_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".sql", ".tf", ".yaml", ".yml", ".toml", ".json", ".ini", ".cfg", ".j2", ".jinja"}
 CODE_NAMES = {"Dockerfile", "Makefile", ".env.example"}
@@ -157,6 +168,140 @@ TF_NESTED_BLOCK = re.compile(r"^\s*([A-Za-z_][\w-]*)\s*\{")
 SCHEMA_ID = re.compile(r'"\$id"\s*:\s*"([^"]+)"')
 TASK_IDS_RULE = f"{POLICY}: a task ID beside a shipped DAG names a task the DAG has"
 TASK_KEY = re.compile(r'"task_id"\s*:\s*"')
+# Removed Airflow task IDs. The declaration is the inventory (``removed_task_ids``): the file that Airflow's own load of the DAGs writes. A reference is read
+# only in a closed place, each with its own parser: Markdown code spans and blocks, YAML and JSON values under a task key, and command arguments.
+TASK_INVENTORY = "config/quality/airflow_task_ids.json"
+TASK_KEYS = {"task_id", "task_ids", "tasks"}
+TASK_FLAGS = {"--task-id", "--task_id"}
+SHELL_DEPTH = 16
+OPERAND_DEPTH = 8
+SHELL_LANGUAGES = {"", "sh", "bash", "shell", "zsh", "console", "shell-session", "terminal"}
+SHELL_SUFFIXES = {".sh", ".bash", ".zsh"}
+# The shells whose ``-c`` option runs their first operand as shell text (``executed_texts``).
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+# The characters that end a word of shell text: bash's metacharacters (bash manual, Definitions: space, tab, newline, |, &, ;, (, ), < and >). Any other
+# character, a carriage return, form feed or vertical tab too, belongs to the word, as bash reads it.
+SHELL_METACHARACTERS = " \t\n|&;()<>"
+# The characters that separate the words of an ``env -S`` text, as GNU env splits it (coreutils manual, env invocation, -S): space, tab, newline, carriage
+# return, form feed and vertical tab.
+SPLIT_SEPARATORS = " \t\n\r\f\v"
+# One step through an ``env -S`` text: a run of separators, or a word (group 1) of characters that are no separator and whole single- or double-quoted
+# parts, which keep their separators.
+SPLIT_TOKEN = re.compile(f"[{re.escape(SPLIT_SEPARATORS)}]+|((?:[^'\"{re.escape(SPLIT_SEPARATORS)}]|'[^']*'|\"[^\"]*\")+)")
+# The parts of one word of an ``env -S`` text: a single-quoted part, a double-quoted part (each without its quotes) or a run of other characters.
+SPLIT_PART = re.compile("'([^']*)'|\"([^\"]*)\"|([^'\"]+)")
+# The option kinds of an option table (``option_table``): a flag; an option that takes a value, attached (``-uNAME``, ``--user=NAME``) or as the next word;
+# one whose value is only ever attached (``-i[R]`` of xargs, ``--preserve-env[=LIST]`` of sudo); one whose value is attached or the next word and that
+# takes none when no word follows (``sudo -h``: alone it is ``--help``, ``-h host`` names a host); and ``env -S``, whose value is split into words that are
+# read in its place.
+OPTION_FLAG, OPTION_VALUE, OPTION_ATTACHED, OPTION_OPTIONAL, OPTION_SPLIT = "flag", "value", "attached", "optional", "split"
+# The role of each word of the argument vector of one command as ``command_words`` rewrites it: the words before a command word (variable assignments,
+# reserved words), a command word, an option of a wrapper, the value of one given as its own word, an operand of a wrapper or a runner before the command it
+# runs, and an argument of the command that runs. Only the command word and the arguments of the command that runs are read for a task option
+# (``program_words``).
+ROLE_HEAD, ROLE_COMMAND, ROLE_OPTION, ROLE_VALUE, ROLE_OPERAND, ROLE_ARGUMENT = "head", "command", "option", "value", "operand", "argument"
+Vector = list[tuple[str, str]]
+
+
+class Wrapper(NamedTuple):
+    """The options of one command that runs a command its arguments name (``read_options``): ``options`` maps each option (``-u``, ``--user``) to its
+    kind; ``operands`` is the number of operands before the command word (the duration of ``timeout``); with ``permute`` options may follow operands
+    (``su``, ``runuser``); ``numeric`` makes ``-N`` an option (``nice -10``) and ``dash`` makes ``-`` alone one (``env -``, ``su -``)."""
+
+    options: Mapping[str, str]
+    operands: int = 0
+    permute: bool = False
+    numeric: bool = False
+    dash: bool = False
+
+
+def option_table(short: str, long: str = "") -> Mapping[str, str]:
+    """The options of one command from its getopt specification: in ``short`` a letter alone is a flag, ``x:`` takes a value, ``x::`` takes one only
+    attached, ``x?`` takes one attached or as the next word when one follows and ``x!`` is split into words; ``long`` holds the long names in the same
+    form, separated by spaces."""
+    kinds = {"": OPTION_FLAG, ":": OPTION_VALUE, "::": OPTION_ATTACHED, "?": OPTION_OPTIONAL, "!": OPTION_SPLIT}
+    table: dict[str, str] = {f"-{letter}": kinds[mark] for letter, mark in re.findall(r"([^:!?])(::|:|\?|!|)", short)}
+    for name in long.split():
+        bare = name.rstrip(":!?")
+        table[f"--{bare}"] = kinds[name[len(bare) :]]
+    return MappingProxyType(table)
+
+
+LOGIN_SHORT = "c:fg:G:lmpPs:hVw:"
+LOGIN_LONG = "command: session-command: fast group: supp-group: login preserve-environment pty shell: help version whitelist-environment:"
+# Every command that runs the command its own arguments name, each with every option it has (GNU coreutils, sudo, util-linux, GNU findutils and the BSD
+# commands of the same name together), read by ``read_options``. An option that is not listed makes the text unreadable: the command that runs is not known.
+WRAPPER_OPTIONS: Mapping[str, Wrapper] = MappingProxyType(
+    {
+        "sudo": Wrapper(
+            option_table(
+                "Aa:BbC:c:D:Eeg:Hh?iKklNnPp:R:r:SsT:t:U:u:Vv",
+                "askpass auth-type: background bell close-from: chdir: chroot: login-class: preserve-env:: edit group: set-home help host: login"
+                " remove-timestamp reset-timestamp list non-interactive no-update preserve-groups prompt: role: stdin shell type: command-timeout:"
+                " other-user: user: version validate",
+            )
+        ),
+        "env": Wrapper(
+            option_table(
+                "0a:C:iL:P:S!U:u:v",
+                "ignore-environment null unset: chdir: split-string! debug default-signal:: ignore-signal:: block-signal:: list-signal-handling argv0:"
+                " help version",
+            ),
+            dash=True,
+        ),
+        "exec": Wrapper(option_table("a:cl")),
+        "command": Wrapper(option_table("pvV")),
+        "nohup": Wrapper(option_table("", "help version")),
+        "time": Wrapper(option_table("af:hlo:pqvV", "append format: output: portability quiet verbose help version")),
+        "nice": Wrapper(option_table("n:", "adjustment: help version"), numeric=True),
+        "timeout": Wrapper(option_table("fk:ps:v", "foreground kill-after: preserve-status signal: verbose help version"), operands=1),
+        "setsid": Wrapper(option_table("cfhVw", "ctty fork wait help version")),
+        "stdbuf": Wrapper(option_table("e:i:o:", "error: input: output: help version")),
+        "xargs": Wrapper(
+            option_table(
+                "0a:d:E:e::I:i::J:L:l::n:oP:pR:rS:s:tx",
+                "null arg-file: delimiter: eof:: replace:: max-lines:: max-args: open-tty max-procs: interactive no-run-if-empty max-chars: verbose exit"
+                " show-limits process-slot-var: help version",
+            )
+        ),
+        "su": Wrapper(option_table(LOGIN_SHORT, LOGIN_LONG), permute=True, dash=True),
+        "runuser": Wrapper(option_table(LOGIN_SHORT + "u:", LOGIN_LONG + " user:"), permute=True, dash=True),
+    }
+)
+# The commands of ``WRAPPER_OPTIONS`` whose operands are the command they run; su and runuser are command runners (``login_texts``).
+COMMAND_WRAPPERS = frozenset(WRAPPER_OPTIONS) - {"su", "runuser"}
+# The words that may stand before the command word of a command: a variable assignment, or a reserved word of the shell grammar.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
+SHELL_KEYWORDS = {"!", "{", "if", "then", "elif", "else", "do", "while", "until"}
+# The option letters of ssh that take the next word as their value.
+SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw"
+# A shell redirection operator: its target (the next word) is a file or a descriptor, never an argument. ``<<`` and ``<<-`` are here documents.
+REDIRECTION = re.compile(r"&>>?|[<>]&|>>|>\||<>|<<<|<|>")
+# The word that bash reads as the descriptor of the redirection glued after it: an unquoted number or ``{name}``. Before ``&>`` and ``&>>`` none is.
+DESCRIPTOR = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+ANSI_C_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+ANSI_C_NUMBER = re.compile(r"([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.)", re.DOTALL)
+STRUCTURED_PLACES = ("config/", "dags/", "airflow_plugins/")
+SHELL_SHEBANG = re.compile(r"#!\s*(?:/usr/bin/env\s+)?\S*\b(?:bash|zsh|sh)\b")
+References = dict[str, list[int]]
+REFERENCE_PARSER = MarkdownIt("commonmark").enable("table")
+TASK_LITERAL_RULE = f"{POLICY}: a task_id argument in a DAG or plugin file is one plain ASCII string literal"
+TASK_LITERAL_FOLDERS = ("dags/", "airflow_plugins/")
+PLAIN_TASK_ID = re.compile(r"""(?:"[A-Za-z0-9_.-]+"|'[A-Za-z0-9_.-]+')""")
 GROUPED_M = re.compile(r"-[A-Za-z]*m")
 ELLIPSIS_MODULE = re.compile(r"(-[A-Za-z]*m\s*)(?:([\"'`])[\w.]+\.\.\.\2|[\w.]+\.\.\.)")
 COMMAND_STRING = re.compile(r'"([^"]*)"|\'([^\']*)\'')
@@ -373,12 +518,9 @@ WRITING_PATTERNS = {
         "if the sentence records a past state, state the current rule only. A current rule such as 'remove the files it no longer reads' stays",
     ),
 }
-# A line that follows a prose line and starts no structure of its own continues that line.
+# A soft break (a line end the parser reads as prose) makes the next line a wrapped line if the line before it ends mid-sentence.
 WRAP = ("hard-wrapped prose line", "join the line to the one before it. This repository writes each paragraph and list item on one line")
-WRAP_START = re.compile(r"\s*(?:[-*+] |\d+[.)] |#|\||>|<|\[[^\]]*\]:|$)")
-LIST_ITEM = re.compile(r"\s*(?:[-*+] |\d+[.)] )")
 SENTENCE_END = re.compile(r"[.!?:][\"')\]*_]*$")
-SETEXT_UNDERLINE = re.compile(r"\s*(?:=+|-+)\s*$")
 HISTORY_EXEMPT = {"CHANGELOG.md"}
 ARTICLE_ONLY = {"em-dash"}
 WARN_FIRST = {"dash", "semicolon", "slash", "internal-reference", "history", "no-longer", "wrap"}
@@ -450,6 +592,7 @@ class Runtime:
 BINARY_DIFF = re.compile(r"Binary files (?:/dev/null|a/(?P<old>.+?)) and (?:/dev/null|b/(?P<new>.+)) differ")
 BINARY_NOTICE = ": skipped: binary data (NUL bytes), not checked for removed names"
 SKIPPED: dict[str, str] = {}  # Changed file -> the notice for it, for each file the removed-names check skipped as binary in this run.
+UNREADABLE: dict[str, str] = {}  # Tracked file -> why it could not be read, for each file the removed-names check could not open in this run.
 
 
 def skip_binary(path: str) -> None:
@@ -1058,7 +1201,7 @@ def changed_lines_and_deletions(refs: list[str]) -> tuple[dict[str, list[str]], 
     inputs: dict[str, set[int]] = {}
     codecs: dict[str, str] = {}
     current, new_path, in_header, old_number = "", "", False, 0
-    for line in git_text("diff", *refs, "-U0", "--inter-hunk-context=0", "--no-color").splitlines():
+    for line in text_lines(git_text("diff", *refs, "-U0", "--inter-hunk-context=0", "--no-color")):
         binary = BINARY_DIFF.fullmatch(line) if in_header else None
         if line.startswith("diff --git "):
             current, new_path, in_header = "", "", True
@@ -1105,22 +1248,50 @@ def without_fingerprint_files(text: str) -> str:
     return json.dumps(record, indent=2, ensure_ascii=False) + "\n"
 
 
-def reference_files(record_skips: bool = False) -> dict[str, list[str]]:
+def exact_lines(text: str) -> list[str]:
+    """The lines of a file's text, split only at a newline, each with every carriage return it holds, as bash reads it: a shell ends a line at a line feed
+    only. Every other character stays inside its line, also one that ``str.splitlines`` breaks at (a lone carriage return, form feed, vertical tab, U+001C
+    to U+001E, U+0085, U+2028, U+2029). The shell lexer reads these lines (``reference_files``, ``exact``): a here document ends at the line that equals its
+    delimiter byte for byte, and a delimiter or a word may end in a carriage return."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def text_lines(text: str) -> list[str]:
+    """The lines of a file's text for every check but the shell lexer: split only at a newline, the line end of every format the checks read, with a carriage
+    return before it (CRLF) left out. A Markdown or YAML parser reads a lone carriage return in the joined text itself."""
+    return [line[:-1] if line.endswith("\r") else line for line in exact_lines(text)]
+
+
+def reference_files(record_skips: bool = False, binary: dict[str, bytes] | None = None, exact: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """Return the lines of every tracked text file that describes current behavior; history and the allowlist are exempt.
 
-    Each file is read with one codec (see ``text_codec``). A file with NUL bytes is binary and left out; ``record_skips`` names it in ``SKIPPED``.
+    Each file is read with one codec (see ``text_codec``). A file with NUL bytes is binary and left out; ``record_skips`` names it in ``SKIPPED`` and
+    ``binary`` receives its first bytes, so a check can still judge where it lies. ``exact`` receives the lines of each shell script with every carriage
+    return kept (``exact_lines``): the shell lexer reads them, and every other check reads the returned lines.
     """
     files: dict[str, list[str]] = {}
     for path in git("ls-files").splitlines():
         if path == "CHANGELOG.md" or path.startswith("e2e/") or path == CLEANUP_ALLOWLIST or not Path(path).is_file():
             continue
-        data = Path(path).read_bytes()
+        try:
+            data = Path(path).read_bytes()
+        except OSError as error:
+            UNREADABLE[path] = type(error).__name__
+            continue
         codec = text_codec(data)
         if codec is not None:
             text = data.decode(codec)
-            files[path] = (without_fingerprint_files(text) if CODE_VERSION_RECORDS.fullmatch(path) else text).splitlines()
-        elif record_skips:
-            skip_binary(path)
+            files[path] = text_lines(without_fingerprint_files(text) if CODE_VERSION_RECORDS.fullmatch(path) else text)
+            if exact is not None and reference_reader(path, files[path][0] if files[path] else "") is command_references:
+                exact[path] = exact_lines(text)
+        else:
+            if record_skips:
+                skip_binary(path)
+            if binary is not None:
+                binary[path] = data[:512]
     return files
 
 
@@ -1508,7 +1679,7 @@ def structured_declarations(path: str, text: str) -> tuple[set[str], set[str]] |
             documents = list(yaml.safe_load_all(text))
         else:
             documents = [tomllib.loads(text)]
-    except (ValueError, yaml.YAMLError):
+    except (ValueError, yaml.YAMLError, RecursionError, MemoryError):
         return None
     keys: set[str] = set()
     ids: set[str] = set()
@@ -1608,7 +1779,7 @@ def before_texts(paths: list[str], old_ref: str) -> dict[str, list[str]]:
         if Path(path).suffix in STRUCTURED_SUFFIXES | {".tf", ".py"}:
             data = git_blob(f"{old_ref}:{path}")
             if (codec := text_codec(data)) is not None:
-                before[path] = data.decode(codec).splitlines()
+                before[path] = text_lines(data.decode(codec))
     return before
 
 
@@ -1730,6 +1901,881 @@ def flag_pattern(flag: str, scripts: set[str]) -> re.Pattern[str]:
     return re.compile(rf"^(?=.*(?<![\w-]){re.escape(flag)}(?![\w-]))(?=.*(?<![\w./-]){script}(?![\w/-]|\.\w))")
 
 
+class Unreadable(Exception):
+    """A file, or a text of one, that a check must read cannot be read or parsed. The check names the file and blocks the commit."""
+
+
+class ShellError(ValueError):
+    """Shell text that does not lex: a quote or a substitution that is never closed, a here document that never ends, or nesting past its limit."""
+
+
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """The object of ``STRICT_JSON``: one that holds a key twice is no object the check can read, since a reader would see only one of the values."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+def refuse_constant(name: str) -> Any:
+    """The constants of ``STRICT_JSON``: NaN, Infinity and -Infinity are no JSON numbers (RFC 8259), so a text that holds one is no JSON."""
+    raise ValueError(f"{name} is no JSON number")
+
+
+# The one decoder of every JSON text that the removed task ID check reads: the standard decoder with the two refusals above.
+STRICT_JSON = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=refuse_constant)
+
+
+def inventory_ids(text: str) -> frozenset[str]:
+    """The task IDs of one text of the task ID inventory, ``{"dags": {<DAG ID>: [<task ID>, ...]}}``; any other shape or a text that is no strict JSON
+    (``STRICT_JSON``) raises ``Unreadable``."""
+    try:
+        data = STRICT_JSON.decode(text)
+    except (ValueError, RecursionError, MemoryError) as error:
+        raise Unreadable(f"not JSON: {type(error).__name__}") from error
+    dags = data.get("dags") if isinstance(data, dict) else None
+    if not isinstance(dags, dict) or not all(isinstance(ids, list) and all(isinstance(task, str) for task in ids) for ids in dags.values()):
+        raise Unreadable('not {"dags": {<DAG ID>: [<task ID>, ...]}}')
+    return frozenset(task for ids in dags.values() for task in ids)
+
+
+def removed_task_ids(refs: list[str], files: dict[str, list[str]]) -> set[str]:
+    """The task IDs that the inventory of the old side of one diff lists and the inventory of the tree now lists in no DAG.
+
+    The inventory is the only declaration the check reads: Airflow's own load of the DAGs writes it, so a removed task is a diff of the file and no source
+    code is searched for a declaration. A diff that leaves the file alone, or that adds it, removes no task. A deleted file, or a version of the file that is
+    not the inventory, raises ``Unreadable``: the removed tasks cannot be known.
+    """
+    old_ref = refs[0] if len(refs) == 2 else "HEAD"
+    tree = run_command("git", ["ls-tree", old_ref, "--", TASK_INVENTORY], check=False)
+    if not git("diff", *refs, "--no-renames", "--name-only", "--", TASK_INVENTORY).strip() or tree.returncode or not tree.stdout.strip():
+        return set()
+    if TASK_INVENTORY not in files:
+        raise Unreadable("the task ID inventory was deleted, so no removed ID can be found")
+    versions: dict[str, Callable[[], str]] = {
+        "committed": lambda: git_blob(f"{old_ref}:{TASK_INVENTORY}").decode("utf-8"),
+        "staged": lambda: "\n".join(files[TASK_INVENTORY]),
+    }
+    ids: dict[str, frozenset[str]] = {}
+    for version, read in versions.items():
+        try:
+            ids[version] = inventory_ids(read())
+        except (Unreadable, UnicodeDecodeError) as error:
+            raise Unreadable(f"cannot be read as the task ID inventory ({version} version: {error})") from error
+    return set(ids["committed"] - ids["staged"])
+
+
+def merge_references(found: References, part: References, shift: int) -> None:
+    """Add the references of ``part`` to ``found``, each line moved down by ``shift`` lines."""
+    for token, numbers in part.items():
+        found.setdefault(token, []).extend(number + shift for number in numbers)
+
+
+def after_single(text: str, start: int) -> int:
+    """The index after the single quote that closes the one opened just before ``start``."""
+    end = text.find("'", start)
+    if end < 0:
+        raise ShellError("a single quote is never closed")
+    return end + 1
+
+
+def after_backtick(text: str, start: int) -> int:
+    """The index after the backtick that closes the one opened just before ``start``."""
+    index = start
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == "`":
+            return index + 1
+        else:
+            index += 1
+    raise ShellError("a backtick is never closed")
+
+
+def after_double(text: str, start: int, depth: int) -> int:
+    """The index after the double quote that closes the one opened just before ``start``; a substitution inside may hold quotes of its own."""
+    index = start
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == '"':
+            return index + 1
+        elif text.startswith("$(", index):
+            index = after_substitution(text, index + 2, depth + 1)
+        elif text[index] == "`":
+            index = after_backtick(text, index + 1)
+        else:
+            index += 1
+    raise ShellError("a double quote is never closed")
+
+
+def after_substitution(text: str, start: int, depth: int) -> int:
+    """The index after the parenthesis that closes the ``$(`` whose body starts at ``start``."""
+    if depth > SHELL_DEPTH:
+        raise ShellError("command substitutions nest too deeply")
+    index, parens = start, 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+        elif char == "'":
+            index = after_single(text, index + 1)
+        elif char == '"':
+            index = after_double(text, index + 1, depth)
+        elif char == "`":
+            index = after_backtick(text, index + 1)
+        elif char == "#" and text[index - 1 : index] in ("", " ", "\t", "\n", ";", "|", "&", "("):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+        else:
+            parens += (char == "(") - (char == ")")
+            index += 1
+            if parens == 0:
+                return index
+    raise ShellError("a command substitution is never closed")
+
+
+def ansi_c(body: str) -> str:
+    """The text of the body of an ANSI-C quote (``$'...'``) as bash reads it: each backslash escape stands for its character, and one that stands for NUL ends
+    the text, since bash passes a word as a C string."""
+    out, index = [], 0
+    while index < len(body):
+        if body[index] != "\\" or index + 1 >= len(body):
+            out.append(body[index])
+            index += 1
+        elif body[index + 1] in ANSI_C_ESCAPES:
+            out.append(ANSI_C_ESCAPES[body[index + 1]])
+            index += 2
+        elif number := ANSI_C_NUMBER.match(body, index + 1):
+            octal, hexa, short, long, control = number.groups()
+            if control is not None:
+                character = chr(ord(control.upper()) ^ 0x40) if control != "?" else "\x7f"
+            else:
+                code = int(octal, 8) if octal else int(hexa or short or long, 16)
+                character = chr(code) if code <= 0x10FFFF else "\ufffd"
+            if character == "\0":
+                break
+            out.append(character)
+            index = number.end()
+        else:
+            out.append(body[index : index + 2])
+            index += 2
+    return "".join(out)
+
+
+def shell_commands(text: str, depth: int = 0, placeholders: bool = False) -> list[tuple[int, list[str]]]:
+    """The commands of a shell text as (line, words): quotes and escapes are removed from each word, as a shell does (an ANSI-C quote ``$'...'`` gives the
+    characters its escapes stand for), and a command ends at ``;``, ``&``, ``|``, a parenthesis or a line end. A substitution (``$(...)`` or backticks) is
+    read as commands of its own and leaves one placeholder in its word; so is a process substitution (``<(...)``, ``>(...)``). A redirection (``>file``,
+    ``2>&1``, ``<<<text``) is no word: its operator, its descriptor and its target are left out, so the word after it is the next argument. The descriptor is
+    the word glued before the operator only where bash reads it so (``DESCRIPTOR``): an unquoted number or ``{name}`` before an operator that does not start
+    with ``&``. Any other word glued before an operator (``'123'>file``, ``123&>file``) is an argument.
+
+    A comment, and the body of a here document, are data and give no words. A quote, a substitution or a here document that never ends, a redirection with no
+    target, a here document with no delimiter and nesting past ``SHELL_DEPTH`` raise ``ShellError``: the text is never read as if it were clean. Parameter
+    expansions are not resolved. With ``placeholders`` (a Markdown code span, prose that names a ``<value>``), a redirection may lack its target.
+    """
+    if depth > SHELL_DEPTH:
+        raise ShellError("command substitutions nest too deeply")
+    commands: list[tuple[int, list[str]]] = []
+    words: list[str] = []
+    word: list[str] = []
+    state = {"open": 0, "line": 1, "begin": 1, "first": 1, "target": 0, "plain": 1}
+    pending: list[tuple[str, bool]] = []
+
+    def add(part: str, plain: bool = True) -> None:
+        if not state["open"]:
+            state["open"], state["begin"], state["plain"] = 1, state["line"], 1
+        state["plain"] &= plain
+        word.append(part)
+
+    def end_word() -> None:
+        if state["open"] and state["target"]:
+            word.clear()
+            state["open"] = state["target"] = 0
+        elif state["open"]:
+            if not words:
+                state["first"] = state["begin"]
+            words.append("".join(word))
+            word.clear()
+            state["open"] = 0
+
+    def end_command() -> None:
+        end_word()
+        if state["target"] and not placeholders:
+            raise ShellError("a redirection has no target")
+        state["target"] = 0
+        if words:
+            commands.append((state["first"], list(words)))
+            words.clear()
+
+    def inner(body: str, at: int) -> None:
+        commands.extend((at + number - 1, found) for number, found in shell_commands(body, depth + 1, placeholders))
+
+    def double(body: str) -> str:
+        out, index = [], 0
+        while index < len(body):
+            if body[index] == "\\" and body[index + 1 : index + 2] in ('"', "\\", "$", "`"):
+                out.append(body[index + 1])
+                index += 2
+            elif body[index] == "\\" and body[index + 1 : index + 2] == "\n":
+                index += 2
+            elif body.startswith("$(", index):
+                stop = after_substitution(body, index + 2, depth + 1)
+                inner(body[index + 2 : stop - 1], state["line"] + body.count("\n", 0, index))
+                out.append("\0")
+                index = stop
+            elif body[index] == "`":
+                stop = after_backtick(body, index + 1)
+                inner(body[index + 1 : stop - 1].replace("\\`", "`"), state["line"] + body.count("\n", 0, index))
+                out.append("\0")
+                index = stop
+            else:
+                out.append(body[index])
+                index += 1
+        return "".join(out)
+
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char == "\n":
+            end_command()
+            state["line"] += 1
+            index += 1
+            while pending:
+                delimiter, strip = pending.pop(0)
+                while True:
+                    if index >= size:
+                        raise ShellError("a here document never ends")
+                    end = text.find("\n", index)
+                    end = size if end < 0 else end
+                    row = text[index:end]
+                    index = min(end + 1, size)
+                    state["line"] += 1
+                    if (row.lstrip("\t") if strip else row) == delimiter:
+                        break
+        elif char == "\\":
+            if text.startswith("\n", index + 1):
+                state["line"] += 1
+            else:
+                add(text[index + 1 : index + 2], False)
+            index += 2
+        elif char == "#" and not state["open"]:
+            end = text.find("\n", index)
+            index = size if end < 0 else end
+        elif char == "'":
+            end = after_single(text, index + 1)
+            add(text[index + 1 : end - 1], False)
+            state["line"] += text.count("\n", index, end)
+            index = end
+        elif char == '"':
+            end = after_double(text, index + 1, depth)
+            add(double(text[index + 1 : end - 1]), False)
+            state["line"] += text.count("\n", index, end)
+            index = end
+        elif text.startswith(("$(", "<(", ">("), index):
+            end = after_substitution(text, index + 2, depth)
+            inner(text[index + 2 : end - 1], state["line"])
+            add("\0", False)
+            state["line"] += text.count("\n", index, end)
+            index = end
+        elif char == "`":
+            end = after_backtick(text, index + 1)
+            inner(text[index + 1 : end - 1].replace("\\`", "`"), state["line"])
+            add("\0", False)
+            state["line"] += text.count("\n", index, end)
+            index = end
+        elif text.startswith("$'", index):
+            end = index + 2
+            while end < size and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            if end >= size:
+                raise ShellError("a single quote is never closed")
+            add(ansi_c(text[index + 2 : end]), False)
+            index = end + 1
+        elif text.startswith('$"', index):
+            index += 1
+        elif char in "<>" or text.startswith("&>", index):
+            if state["target"] and not state["open"] and not placeholders:
+                raise ShellError("a redirection has no target")
+            if state["open"] and state["plain"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):
+                word.clear()
+                state["open"] = 0
+            end_word()
+            if text.startswith("<<", index) and not text.startswith("<<<", index):
+                begin = index + 2
+                strip = text.startswith("-", begin)
+                begin += strip
+                while text[begin : begin + 1] in (" ", "\t") and begin < size:
+                    begin += 1
+                if text[begin : begin + 1] in ("'", '"') and begin < size:
+                    end = text.find(text[begin], begin + 1)
+                    if end < 0:
+                        raise ShellError("a quote of a here document delimiter is never closed")
+                    delimiter, index = text[begin + 1 : end], end + 1
+                else:
+                    end = begin
+                    while end < size and text[end] not in SHELL_METACHARACTERS:
+                        end += 1
+                    if end == begin:
+                        raise ShellError("a here document has no delimiter")
+                    delimiter, index = text[begin:end].replace("\\", ""), end
+                pending.append((delimiter, strip))
+            else:
+                operator = REDIRECTION.match(text, index)
+                index = operator.end() if operator else index + 1
+                state["target"] = 1
+        elif char in ";&|()":
+            end_command()
+            index += 1
+        elif char in SHELL_METACHARACTERS:
+            end_word()
+            index += 1
+        else:
+            add(char)
+            index += 1
+    end_command()
+    if pending:
+        raise ShellError("a here document never ends")
+    return commands
+
+
+def after_options(arguments: list[str], start: int, letters: str, names: frozenset[str] = frozenset()) -> int:
+    """The index of the first operand among ``arguments`` from ``start``: an option starts with ``-``, ``--`` ends the options, and an option letter of
+    ``letters`` that ends its word (``-u name``) or a long option of ``names`` without ``=`` takes the next word as its value."""
+    index = start
+    while index < len(arguments):
+        word = arguments[index]
+        if word == "--":
+            return index + 1
+        if not word.startswith("-") or word == "-":
+            return index
+        index += 1
+        if word.startswith("--"):
+            index += word in names
+            continue
+        for position, letter in enumerate(word[1:], 2):
+            if letter in letters:
+                index += position == len(word)
+                break
+    return index
+
+
+def option_values(arguments: list[str], letter: str, names: tuple[str, ...], letters: str) -> list[str]:
+    """The values of one option anywhere among ``arguments`` before ``--``: ``-c VALUE``, ``-cVALUE``, a cluster that ends in the letter (``-lc VALUE``),
+    ``--name VALUE`` and ``--name=VALUE``. ``letters`` are the other option letters that take a value: one ends its cluster."""
+    values, index = [], 0
+    while index < len(arguments):
+        word = arguments[index]
+        index += 1
+        if word == "--":
+            break
+        option, equals, value = word.partition("=")
+        if option in names:
+            values += [value] if equals else arguments[index : index + 1]
+            index += not equals
+        elif word.startswith("-") and not word.startswith("--"):
+            for position, found in enumerate(word[1:], 2):
+                if found == letter or found in letters:
+                    attached = word[position:]
+                    value_words = [attached] if attached else arguments[index : index + 1]
+                    index += not attached
+                    values += value_words if found == letter else []
+                    break
+    return values
+
+
+def shell_text(arguments: list[str]) -> list[str]:
+    """The text that a shell runs: with ``-c`` among its options, its first operand. ``-o`` and ``-O`` take the next word, as do ``--rcfile`` and
+    ``--init-file``; ``-`` and ``--`` end the options."""
+    index, runs = 0, False
+    while index < len(arguments) and arguments[index][:1] in ("-", "+") and arguments[index] not in ("-", "--"):
+        word = arguments[index]
+        index += 1
+        if word.startswith("--"):
+            index += word in ("--rcfile", "--init-file")
+            continue
+        runs = runs or (word[0] == "-" and "c" in word[1:])
+        index += ("o" in word[1:]) + ("O" in word[1:])
+    index += index < len(arguments) and arguments[index] in ("-", "--")
+    return arguments[index : index + 1] if runs else []
+
+
+def ssh_text(arguments: list[str]) -> list[str]:
+    """The remote command of ssh: the words after the host and the options, joined by spaces as ssh joins them."""
+    host = after_options(arguments, 0, SSH_VALUES)
+    start = after_options(arguments, host + 1, SSH_VALUES)
+    return [" ".join(arguments[start:])] if start < len(arguments) else []
+
+
+def flock_text(arguments: list[str]) -> list[str]:
+    """The command of flock: the value of ``-c``, or the command its operands name after the lock file (``named_command``)."""
+    named = named_command("flock", arguments)
+    return executed_texts(named[1]) if named else option_values(arguments, "c", ("--command",), "wE")
+
+
+def watch_text(arguments: list[str]) -> list[str]:
+    """The command of watch: its operands joined by spaces, which watch runs with ``sh -c``, or with ``-x`` the command they name (``named_command``)."""
+    named = named_command("watch", arguments)
+    start = after_options(arguments, 0, "n", frozenset({"--interval"}))
+    return executed_texts(named[1]) if named else [" ".join(arguments[start:])] if start < len(arguments) else []
+
+
+def long_option(name: str, given: str) -> str:
+    """The long option of ``name`` that ``given`` spells: itself, or the one option it abbreviates. Another spelling raises ``ShellError``."""
+    options = WRAPPER_OPTIONS[name].options
+    if given in options:
+        return given
+    matches = [option for option in options if option.startswith("--") and option.startswith(given)]
+    if len(matches) != 1:
+        raise ShellError("a long option of a wrapper names no option or more than one")
+    return matches[0]
+
+
+def split_words(text: str) -> list[str]:
+    """The words of an ``env -S`` text, split at each of ``SPLIT_SEPARATORS``, single and double quotes kept together, as env splits them. A text with a
+    backslash, a ``$`` or a ``#`` (an escape, a variable or a comment of env) or a quote that is never closed raises ``ShellError``."""
+    if any(char in text for char in "\\$#"):
+        raise ShellError("an env -S text holds an escape, a variable or a comment")
+    words: list[str] = []
+    position = 0
+    while position < len(text):
+        token = SPLIT_TOKEN.match(text, position)
+        if token is None:
+            raise ShellError("a quote of an env -S text is never closed")
+        if token[1] is not None:
+            words.append("".join("".join(part) for part in SPLIT_PART.findall(token[1])))
+        position = token.end()
+    return words
+
+
+def read_options(name: str, arguments: list[str]) -> tuple[list[tuple[str, str]], list[str], Vector]:
+    """The options of one command of ``WRAPPER_OPTIONS`` among its ``arguments``, each with its value (empty for a flag), its operands and the words it read
+    as options, each with its role (``ROLE_OPTION``, or ``ROLE_VALUE`` for a value given as its own word), as getopt reads them: ``--`` ends the options,
+    a cluster of letters ends at the first that takes a value, and a long option may be abbreviated to a prefix that names one. Options end at the first
+    operand unless the command permutes. The value of a split option is split into words that are read in its place (``env -S 'bash -c TEXT'``), so the
+    words read hold those words and not the split option. An option the command does not have, a value given to a flag, a required value that is missing
+    or a split text that ``split_words`` cannot read raises ``ShellError``: the command that runs is not known."""
+    wrapper = WRAPPER_OPTIONS[name]
+    rest, index = list(arguments), 0
+    options: list[tuple[str, str]] = []
+    operands: list[str] = []
+    read: Vector = []
+    while index < len(rest):
+        word = rest[index]
+        index += 1
+        if word == "--":
+            return options, operands + rest[index:], read
+        if (word == "-" and wrapper.dash) or (wrapper.numeric and word[1:].isdigit() and word[:1] == "-"):
+            options.append((word, ""))
+            read.append((ROLE_OPTION, word))
+            continue
+        if not word.startswith("-") or word == "-":
+            operands.append(word)
+            if wrapper.permute:
+                continue
+            return options, operands + rest[index:], read
+        if word.startswith("--"):
+            given, equals, value = word.partition("=")
+            option = long_option(name, given)
+            kind = wrapper.options[option]
+            if kind == OPTION_FLAG and equals:
+                raise ShellError("a flag of a wrapper is given a value")
+            if kind != OPTION_SPLIT:
+                read.append((ROLE_OPTION, word))
+        else:
+            for position, letter in enumerate(word[1:], 2):
+                option, value = f"-{letter}", word[position:]
+                kind = wrapper.options.get(option, "")
+                if not kind:
+                    raise ShellError("a wrapper is given an option it does not have")
+                if kind != OPTION_FLAG:
+                    break
+                options.append((option, ""))
+            else:
+                read.append((ROLE_OPTION, word))
+                continue
+            equals = value
+            if kind != OPTION_SPLIT or position > 2:
+                read.append((ROLE_OPTION, word if kind != OPTION_SPLIT else word[: position - 1]))
+        if kind == OPTION_OPTIONAL and not equals and index < len(rest):
+            kind = OPTION_VALUE
+        if kind in (OPTION_VALUE, OPTION_SPLIT) and not equals:
+            if index == len(rest):
+                raise ShellError("an option of a wrapper that takes a value is given none")
+            value = rest[index]
+            index += 1
+            if kind != OPTION_SPLIT:
+                read.append((ROLE_VALUE, value))
+        options.append((option, value))
+        if kind == OPTION_SPLIT:
+            rest[index:index] = split_words(value)
+    return options, operands, read
+
+
+def named_command(name: str, arguments: list[str]) -> tuple[list[str], list[str]] | None:
+    """The arguments of a command runner that names a command, split before that command: ``runuser -u`` (its options as ``read_options`` reads them,
+    then ``--``), ``flock`` without ``-c`` (after the lock file) and ``watch -x``. None when the runner names no command."""
+    if name == "runuser":
+        options, operands, read = read_options(name, arguments)
+        return ([*(word for _, word in read), "--"], operands) if any(option in ("-u", "--user") for option, _ in options) else None
+    if name == "flock" and not option_values(arguments, "c", ("--command",), "wE"):
+        start = after_options(arguments, 0, "wE", frozenset({"--timeout", "--wait", "--conflict-exit-code"})) + 1
+        return arguments[:start], arguments[start:]
+    if name == "watch":
+        start = after_options(arguments, 0, "n", frozenset({"--interval"}))
+        if any(word == "--exec" or (word[:1] == "-" and word[1:2] != "-" and "x" in word) for word in arguments[:start]):
+            return arguments[:start], arguments[start:]
+    return None
+
+
+def command_words(words: list[str]) -> Vector:
+    """The words of one command as the commands it names read them, each with its role (``ROLE_HEAD`` and the rest), the one argument vector that every
+    later reader reads (``operand_references``): the words before the command word, then for each wrapper (``COMMAND_WRAPPERS``) the words
+    ``read_options`` read as options (each split option replaced by its words), ``--`` and its operands, and for a runner that names a command
+    (``named_command``) its arguments; the command that each names is rewritten the same way. The words after the command word of the command that runs
+    are its arguments; ``su`` and ``runuser`` keep their options and their values apart from their operands, as ``read_options`` reads them."""
+    vector: Vector = []
+    while (index := command_start(words)) < len(words):
+        name = Path(words[index]).name
+        vector += [*((ROLE_HEAD, word) for word in words[:index]), (ROLE_COMMAND, words[index])]
+        if name in COMMAND_WRAPPERS:
+            _, operands, read = read_options(name, words[index + 1 :])
+            skip = WRAPPER_OPTIONS[name].operands
+            vector += [*read, (ROLE_OPTION, "--"), *((ROLE_OPERAND, word) for word in operands[:skip])]
+            words = operands[skip:]
+            continue
+        named = named_command(name, words[index + 1 :])
+        if named is not None:
+            vector += [(ROLE_OPERAND, word) for word in named[0]]
+            words = named[1]
+            continue
+        if name in WRAPPER_OPTIONS:
+            _, operands, read = read_options(name, words[index + 1 :])
+            return [*vector, *read, (ROLE_OPTION, "--"), *((ROLE_ARGUMENT, word) for word in operands)]
+        return [*vector, *((ROLE_ARGUMENT, word) for word in words[index + 1 :])]
+    return [*vector, *((ROLE_HEAD, word) for word in words)]
+
+
+def command_start(words: list[str]) -> int:
+    """The index of the command word of one command: the first word that is no variable assignment and no reserved word (``len(words)`` when none is)."""
+    index = 0
+    while index < len(words) and (words[index] in SHELL_KEYWORDS or ASSIGNMENT.match(words[index])):
+        index += 1
+    return index
+
+
+def login_texts(name: str, arguments: list[str]) -> list[str]:
+    """The texts that ``su`` or ``runuser`` runs: the value of each ``-c``, ``--command`` and ``--session-command``; with ``runuser -u`` (``--user``) also
+    the command its operands name; otherwise the operands after the user, which go to the user's shell as its arguments (``su someone -- -c TEXT``)."""
+    options, operands, _ = read_options(name, arguments)
+    texts = [value for option, value in options if option in ("-c", "--command", "--session-command")]
+    named = named_command(name, arguments)
+    return texts + (executed_texts(named[1]) if named else shell_text(operands[1:]))
+
+
+# The commands that run a text of their arguments as shell commands, each with the reader of that text.
+COMMAND_RUNNERS: dict[str, Callable[[list[str]], list[str]]] = {
+    **dict.fromkeys(SHELLS, shell_text),
+    "eval": lambda arguments: [" ".join(arguments[arguments[:1] == ["--"] :])] if arguments else [],
+    "ssh": ssh_text,
+    "su": lambda arguments: login_texts("su", arguments),
+    "runuser": lambda arguments: login_texts("runuser", arguments),
+    "script": lambda arguments: option_values(arguments, "c", ("--command",), "EIOBTm"),
+    "flock": flock_text,
+    "watch": watch_text,
+}
+
+
+def executed_texts(words: list[str]) -> list[str]:
+    """The texts that one command runs as shell commands, judged by the command word: the first word after variable assignments, reserved words and the
+    options and operands of a wrapper (``COMMAND_WRAPPERS``: ``sudo``, ``env``, ``timeout``, ``xargs``, read by ``read_options``, so an option it does not
+    have raises ``ShellError``). Only a command runner (``COMMAND_RUNNERS``) runs
+    a text: the ``-c`` operand of a shell, the arguments of ``eval``, the remote command of ``ssh``, the ``-c`` value of ``su``. Every word of another
+    command is data, whatever it holds (``printf '%s' bash 'run --task-id ID'``).
+    """
+    while (index := command_start(words)) < len(words):
+        name = Path(words[index]).name
+        if name not in COMMAND_WRAPPERS:
+            reader = COMMAND_RUNNERS.get(name)
+            return reader(words[index + 1 :]) if reader else []
+        words = read_options(name, words[index + 1 :])[1][WRAPPER_OPTIONS[name].operands :]
+    return []
+
+
+def program_words(vector: Vector) -> list[str]:
+    """The command words and the arguments of the command that runs, from the argument vector of ``command_words``: no option, option value or operand of
+    a wrapper or a runner (the command word of a wrapper is its name, never a task option)."""
+    return [word for role, word in vector if role in (ROLE_COMMAND, ROLE_ARGUMENT)]
+
+
+def task_arguments(words: list[str]) -> list[str]:
+    """The argument of each ``--task-id`` and ``--task_id`` option among ``words``, given as the next word or after ``=``."""
+    arguments: list[str] = []
+    for position, word in enumerate(words):
+        option, equals, value = word.partition("=")
+        if option in TASK_FLAGS:
+            arguments += [value] if equals else words[position + 1 : position + 2]
+    return arguments
+
+
+def operand_references(words: list[str], line: int, found: References, depth: int) -> None:
+    """Add to ``found`` the argument of each ``--task-id`` and ``--task_id`` option of one command, given as the next word or after ``=``.
+
+    Each text that the command runs as shell commands (``executed_texts``) is read as commands of its own, up to ``OPERAND_DEPTH`` deep. One that does not
+    lex raises ``ShellError``: it would fail where it runs, so it is never read as clean.
+    """
+    vector = command_words(words)
+    for argument in task_arguments(program_words(vector)):
+        found.setdefault(argument, []).append(line)
+    texts = executed_texts([word for _, word in vector])
+    if texts and depth >= OPERAND_DEPTH:
+        raise ShellError("command strings nest too deeply")
+    for executed in texts:
+        for _, inner_words in shell_commands(executed):
+            operand_references(inner_words, line, found, depth + 1)
+
+
+def command_references(text: str, placeholders: bool = False) -> References:
+    """The task IDs that the commands of a shell text pass as the argument of a task option, each with its lines (from 1).
+
+    A text that does not lex raises ``Unreadable``. ``placeholders`` is for a Markdown code span (``shell_commands``).
+    """
+    found: References = {}
+    try:
+        for line, words in shell_commands(text, placeholders=placeholders):
+            operand_references(words, line, found, 0)
+    except (ShellError, RecursionError, MemoryError) as error:
+        raise Unreadable(f"shell text does not lex: {error}") from error
+    return found
+
+
+def yaml_references(text: str, commands: bool = False) -> References:
+    """The text of every value and every mapping key under a key named ``task_id``, ``task_ids`` or ``tasks`` of a YAML or JSON text, at any depth, with its
+    line. The parser decodes each scalar, so an escape (``\\u005f``) is read as the character it stands for. With ``commands``, the value of the ``run`` key
+    of each step (a mapping in the list under a ``steps`` key of a workflow or action) is a shell text too, read by ``command_references``; a ``run`` key
+    anywhere else is data. A text that does not parse raises ``Unreadable``.
+    """
+    yaml = importlib.import_module("yaml")
+    found: References = {}
+    try:
+        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError, MemoryError, ValueError) as error:
+        raise Unreadable(f"YAML does not parse: {type(error).__name__}") from error
+    seen: set[tuple[int, bool, str]] = set()
+    stack = [(document, False, "") for document in reversed(documents) if document is not None]
+    while stack:
+        node, named, role = stack.pop()
+        if (id(node), named, role) in seen:
+            continue
+        seen.add((id(node), named, role))
+        if isinstance(node, yaml.ScalarNode):
+            if named:
+                found.setdefault(node.value, []).append(node.start_mark.line + 1)
+        elif isinstance(node, yaml.SequenceNode):
+            stack.extend((item, named, "step" if role == "steps" else "") for item in reversed(node.value))
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in reversed(node.value):
+                label = key.value if isinstance(key, yaml.ScalarNode) else None
+                stack.append((value, named or label in TASK_KEYS, "steps" if label == "steps" else ""))
+                stack.append((key, named, ""))
+                if commands and role == "step" and label == "run" and isinstance(value, yaml.ScalarNode):
+                    merge_references(found, command_references(value.value), value.start_mark.line + (1 if value.style in ("|", ">") else 0))
+    return found
+
+
+JSON_DEPTH = 1000  # The deepest nesting read; a deeper text is unreadable, as one past the standard decoder's recursion limit is.
+JSON_SPACE = " \t\n\r"
+
+
+def json_references(text: str) -> References:
+    """The text of every value and every key under a key named ``task_id``, ``task_ids`` or ``tasks`` of a JSON text, at any depth, as the decoder reads it,
+    with the line (from 1) where it starts. A number or a literal stands as its JSON text.
+
+    The text is read once, from left to right: objects and arrays by their brackets, commas and colons, each string, number and literal by the strict
+    decoder (``STRICT_JSON.raw_decode``: no NaN, Infinity or -Infinity), so an escape (``\\u005f``) is read as the character it stands for. A text that
+    does not decode, repeats a key of one object, nests deeper than ``JSON_DEPTH`` or holds more than one value raises ``Unreadable``.
+    """
+    found: References = {}
+    decoder = STRICT_JSON
+    breaks = [index for index, char in enumerate(text) if char == "\n"]
+    size = len(text)
+    # Each open object or array: its bracket, whether it lies under a task key, what may come next (first, after a comma, after an item) and the keys
+    # of an object so far.
+    stack: list[list[Any]] = []
+    expected: bool | None = False
+    index = 0
+
+    def note(value: Any, at: int) -> None:
+        found.setdefault(value if isinstance(value, str) else json.dumps(value), []).append(bisect.bisect_left(breaks, at) + 1)
+
+    def skip(at: int) -> int:
+        while at < size and text[at] in JSON_SPACE:
+            at += 1
+        return at
+
+    try:
+        while True:
+            index = skip(index)
+            char = text[index : index + 1]
+            if expected is not None:
+                named, expected = expected, None
+                if char in ("{", "["):
+                    if len(stack) >= JSON_DEPTH:
+                        raise ValueError("nested too deeply")
+                    stack.append([char, named, "first", set()])
+                    index += 1
+                    continue
+                value, after = decoder.raw_decode(text, index)
+                if named:
+                    note(value, index)
+                index = after
+            elif char == ("}" if stack[-1][0] == "{" else "]") and stack[-1][2] != "next":
+                stack.pop()
+                index += 1
+            elif stack[-1][2] == "after":
+                if char != ",":
+                    raise ValueError("a comma or a closing bracket is missing")
+                stack[-1][2], index = "next", index + 1
+                continue
+            elif stack[-1][0] == "[":
+                expected = stack[-1][1]
+                continue
+            else:
+                if char != '"':
+                    raise ValueError("a key is not a string")
+                key, after = decoder.raw_decode(text, index)
+                if key in stack[-1][3]:
+                    raise ValueError("a key is repeated")
+                stack[-1][3].add(key)
+                if stack[-1][1]:
+                    note(key, index)
+                index = skip(after)
+                if text[index : index + 1] != ":":
+                    raise ValueError("a colon is missing")
+                expected, index = stack[-1][1] or key in TASK_KEYS, index + 1
+                continue
+            if not stack:
+                break
+            stack[-1][2] = "after"
+        if skip(index) != size:
+            raise ValueError("text follows the value")
+    except (ValueError, IndexError, RecursionError, MemoryError) as error:
+        raise Unreadable(f"JSON does not decode: {type(error).__name__}") from error
+    return found
+
+
+def markdown_references(text: str) -> References:
+    """The task IDs that a Markdown text names in a code span or a code block, with their lines (from 1).
+
+    A code span names an ID when its whole text is the ID (one pair of quotes aside) or when it is a command that passes the ID to a task option. A code
+    block is read by its language: shell (also none and an indented block) as commands, JSON as JSON and YAML as YAML under the task keys, any other language
+    not at all.
+    Prose, links and HTML are no code. A span or block of a language that is read and does not parse raises ``Unreadable``.
+    """
+    found: References = {}
+    try:
+        tokens = REFERENCE_PARSER.parse(text)
+    except (RecursionError, MemoryError, ValueError) as error:
+        raise Unreadable(f"Markdown does not parse: {type(error).__name__}") from error
+    for token in tokens:
+        start = (token.map or [0])[0]
+        if token.type in ("fence", "code_block"):
+            language = (token.info.split() or [""])[0].lower() if token.type == "fence" else ""
+            shift = start + (1 if token.type == "fence" else 0)
+            if language in SHELL_LANGUAGES:
+                merge_references(found, command_references(token.content), shift)
+            elif language == "json":
+                merge_references(found, json_references(token.content), shift)
+            elif language in ("yaml", "yml"):
+                merge_references(found, yaml_references(token.content), shift)
+        elif token.type == "inline":
+            breaks = 0
+            for child in token.children or []:
+                if child.type in ("softbreak", "hardbreak"):
+                    breaks += 1
+                elif child.type == "code_inline":
+                    line, span = start + 1 + breaks, child.content.strip()
+                    quoted = len(span) > 1 and span[0] == span[-1] and span[0] in "'\""
+                    found.setdefault(span[1:-1] if quoted else span, []).append(line)
+                    merge_references(found, command_references(span, placeholders=True), line - 1)
+    return found
+
+
+def file_references(path: str, lines: list[str], exact: list[str] | None = None) -> References | None:
+    """The task IDs a file names in its closed places, or None for a file that is no closed place. The closed places, each read with its own parser:
+
+    1. Markdown in ``docs/`` and every ``README.md``: code spans and code blocks (``markdown_references``).
+    2. JSON and YAML under ``config/``, ``dags/`` and ``airflow_plugins/``, and the workflows and actions of ``.github/``: the values under a task key, and
+       the ``run`` commands of a workflow or action step (``json_references``, ``yaml_references``).
+    3. Every shell script (a ``.sh``, ``.bash`` or ``.zsh`` file, or a file with no suffix whose first line runs a shell): command arguments.
+
+    No other file is read: the infra/iam policy templates (``${...}`` placeholders, no JSON) and the test fixtures hold no task reference. A file inside a
+    closed place that does not parse, or that meets a parser limit, raises ``Unreadable``: it is never read as clean. Any other exception of a parser stops
+    the check with its traceback, which blocks the commit too.
+
+    ``exact`` holds the lines of a shell script with every carriage return kept (``exact_lines``): the shell lexer reads those, so a carriage return is a
+    character of a word or a here document delimiter, as in bash. Every other reader gets ``lines``.
+    """
+    reader = reference_reader(path, lines[0] if lines else "")
+    if reader is command_references and exact is not None:
+        return reader("\n".join(exact))
+    return reader("\n".join(lines)) if reader else None
+
+
+def reference_reader(path: str, first_line: str) -> Callable[[str], References] | None:
+    """The parser of the closed place that ``path`` is (``file_references``), or None for a file that is no closed place. ``first_line`` decides for a file
+    with no suffix."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".md" and (path.startswith("docs/") or Path(path).name == "README.md"):
+        return markdown_references
+    structured = path.startswith(STRUCTURED_PLACES) or (path.startswith(".github/") and is_workflow_file(path))
+    if suffix == ".json" and structured:
+        return json_references
+    if suffix in (".yaml", ".yml") and structured:
+        return functools.partial(yaml_references, commands=is_workflow_file(path))
+    if suffix in SHELL_SUFFIXES or (not suffix and SHELL_SHEBANG.match(first_line)):
+        return command_references
+    return None
+
+
+def task_reference_findings(
+    tasks: set[str],
+    files: dict[str, list[str]],
+    allowed: list[tuple[str, str]],
+    binary: dict[str, bytes] | None = None,
+    exact: dict[str, list[str]] | None = None,
+) -> list[Finding]:
+    """The files that still name a removed task ID in a closed place. Each file is read once for all of ``tasks``; one that cannot be read is a finding too.
+
+    ``binary`` holds the first bytes of each tracked file that is no text (a NUL byte): one in a closed place cannot be parsed, so it is a finding. ``exact``
+    holds the lines of each shell script with its carriage returns (``reference_files``).
+    """
+    findings: list[Finding] = []
+    exempt = [glob for kind, glob in allowed if kind == "airflow"]
+    for path, head in sorted((binary or {}).items()):
+        if path in files or path == TASK_INVENTORY or any(fnmatch.fnmatch(path, glob) for glob in exempt):
+            continue
+        if reference_reader(path, head.split(b"\n", 1)[0].decode("latin-1")):
+            fix = f"repair or replace the file, or add 'airflow {path} -- <why it stays unread> -- <expiry>' to {CLEANUP_ALLOWLIST}"
+            findings.append(Finding(path, "cannot be read for removed task IDs: binary data (NUL bytes)", CLEANUP_RULE, fix))
+    for path, lines in files.items():
+        if path == TASK_INVENTORY or any(fnmatch.fnmatch(path, glob) for glob in exempt):
+            continue
+        try:
+            references = file_references(path, lines, (exact or {}).get(path))
+        except Unreadable as error:
+            fix = f"repair or replace the file, or add 'airflow {path} -- <why it stays unread> -- <expiry>' to {CLEANUP_ALLOWLIST}"
+            findings.append(Finding(path, f"cannot be read for removed task IDs: {error}", CLEANUP_RULE, fix))
+            continue
+        if not references:
+            continue
+        for task in sorted(tasks & references.keys()):
+            for number in references[task] or [1]:
+                fix = f"remove or update the reference, or add 'airflow {path} -- <why the reference stays> -- <expiry>' to {CLEANUP_ALLOWLIST}"
+                findings.append(Finding(f"{path}:{number}", f"{task} was removed but is still referenced", CLEANUP_RULE, fix))
+    return findings
+
+
 def removed_definitions(
     removed: dict[str, list[str]], deleted: list[str], files: dict[str, list[str]], before: dict[str, list[str]]
 ) -> dict[str, dict[str, re.Pattern[str]]]:
@@ -1775,7 +2821,7 @@ def removed_definitions(
     # A changed file that does not parse on both sides is read by its removed lines.
     unparsed = {path: lines for path, lines in edited.items() if path not in parsed}
     config_removed = {key for key in removed_keys if re.search(r"[_-]|[a-z][A-Z]", key)}
-    config_removed |= {key for line in joined(unparsed, CONFIG_SUFFIXES).splitlines() if (key := config_key(line)) and re.search(r"[_-]|[a-z][A-Z]", key)}
+    config_removed |= {found for line in text_lines(joined(unparsed, CONFIG_SUFFIXES)) if (found := config_key(line)) and re.search(r"[_-]|[a-z][A-Z]", found)}
     config_left = gone(config_removed, set())
     live = live_names(files, python_left | config_left | removed_ids)
     kinds["script"] |= {schema_id: file_name_pattern(schema_id) for schema_id in removed_ids - live}
@@ -2184,19 +3230,27 @@ def without_deferral_record(lines: list[str]) -> list[str]:
 def removed_names(per_commit: bool = False) -> list[Finding]:
     """A name the change removed is no longer referenced in any file that describes current behavior.
 
-    Kinds: scripts, command-line flags, environment variables, config keys, Terraform declarations, dbt models and
-    dependencies. Code names match code and config files and only the code spans and fences of Markdown, so
-    a removed ``main`` does not flag "the main branch" in prose. Python functions, classes and modules
-    are not read as text: MyPy checks every file that imports a changed module (scripts/quality/typecheck_importers.py).
+    Kinds: scripts, command-line flags, environment variables, config keys, Terraform declarations, dbt models, Airflow task IDs
+    (an ID that the inventory ``TASK_INVENTORY`` lists in no DAG any more, still named in a closed place of a file, ``file_references``) and dependencies.
+    Each file is read once for all the removed task IDs, and a file that cannot be read is a finding: the check fails closed. Code names
+    match code and config files and only the code spans and fences of Markdown, so a removed ``main`` does not flag "the main branch" in prose.
+    Python functions, classes and modules are not read as text: MyPy checks every file that imports a changed module (scripts/quality/typecheck_importers.py).
     Only the Python files MyPy does not cover keep a text check for them, until they join MyPy. The names of a deleted
     module are not part of it: only a reference to the module counts (see ``deleted_module_findings``), in any file. The known limits of that
     reading are listed in ``python_module_uses``. Unreadable import-root declarations stop the check when a Python file is deleted.
     """
     allowed, findings = read_allowlist(CLEANUP_ALLOWLIST, REMOVED_KINDS + UNUSED_KINDS, CLEANUP_RULE, "why the reference stays")
     SKIPPED.clear()
-    files = reference_files(record_skips=True)
+    UNREADABLE.clear()
+    binary: dict[str, bytes] = {}
+    exact: dict[str, list[str]] = {}
+    files = reference_files(record_skips=True, binary=binary, exact=exact)
     kinds: dict[str, dict[tuple[str, str], tuple[str, re.Pattern[str]]]] = {}
     declarers: dict[tuple[str, str], str] = {}
+    findings += [
+        Finding(path, f"cannot be read, so it was not checked for removed names: {reason}", CLEANUP_RULE, UNREADABLE_FIX) for path, reason in UNREADABLE.items()
+    ]
+    gone_tasks: set[str] = set()
     deleted_paths: set[str] = set()
     # Deletions are resolved against the final tree before any candidate is made (a script, a module or a dbt model): a file that one commit deletes and a later
     # one restores is not removed by the branch. What its restored text no longer declares is still found, as for an edited file (``removed_definitions``).
@@ -2207,6 +3261,17 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
         deleted = [path for path in deleted if path not in final_tree]
         deleted_paths.update(deleted)
         before = before_texts(changed_paths(refs), refs[0] if len(refs) == 2 else "HEAD")
+        try:
+            gone_tasks |= removed_task_ids(refs, files)
+        except Unreadable as error:
+            findings.append(
+                Finding(
+                    TASK_INVENTORY,
+                    str(error),
+                    CLEANUP_RULE,
+                    "restore the file by running scripts/orchestration/offline_checks.py --write-task-ids, which writes it from the DAGs",
+                )
+            )
         for kind, names in removed_definitions(removed, deleted, files, before).items():
             for name, pattern in names.items():
                 kinds.setdefault(kind, {})[(name, pattern.pattern)] = (name, pattern)
@@ -2219,6 +3284,7 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
         for key in [key for key in kinds.get("flag", {}) if key not in declarers]:
             del kinds["flag"][key]
         findings += deleted_modules_left(removed, deleted, files, allowed)
+    findings += task_reference_findings(gone_tasks, files, allowed, binary, exact) if gone_tasks else []
     unchecked = mypy_uncovered_files() if kinds.get("python") else set()
     tracked = final_tree if kinds.get("script") else set()
     still_deleted = deleted_paths - tracked
@@ -2245,10 +3311,14 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
                 # Every pattern of a kind but dependency holds the removed name as written, so a file whose text lacks the name has no reference to it.
                 if view is None or (kind != "dependency" and name not in blobs[path]):
                     continue
-                for number, line in enumerate(view, 1):
-                    if pattern.search(line) and not (kind == "script" and live_path_reference(line, pattern, path, tracked, still_deleted)):
-                        fix = f"remove or update the reference, or add '{kind} {path} -- <why the reference stays> -- <expiry>' to {CLEANUP_ALLOWLIST}"
-                        findings.append(Finding(f"{path}:{number}", f"{name} was removed but is still referenced", CLEANUP_RULE, fix))
+                found_at = [
+                    number
+                    for number, line in enumerate(view, 1)
+                    if pattern.search(line) and not (kind == "script" and live_path_reference(line, pattern, path, tracked, still_deleted))
+                ]
+                for number in found_at:
+                    fix = f"remove or update the reference, or add '{kind} {path} -- <why the reference stays> -- <expiry>' to {CLEANUP_ALLOWLIST}"
+                    findings.append(Finding(f"{path}:{number}", f"{name} was removed but is still referenced", CLEANUP_RULE, fix))
     return list({(finding.location, finding.problem): finding for finding in findings}.values())
 
 
@@ -2323,12 +3393,54 @@ def task_ids() -> list[Finding]:
                 ]
             else:
                 found = [(f"{path}:{line}", dag, task) for line, dag, task in python_task_ids(ast.parse(data), dag_at, task_at)]
-        except (OSError, SyntaxError, ValueError):
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
             continue
         for location, dag, task in found:
             if dag in tasks and task not in tasks[dag]:
                 fix = "name a task the DAG has, or use a DAG name that is not shipped if the fixture is not about a real DAG"
                 findings.append(Finding(location, f"task '{task}' is not a task of {dag}. Its tasks are {', '.join(tasks[dag])}", TASK_IDS_RULE, fix))
+    return findings
+
+
+def plain_task_id(source: str, node: ast.expr) -> bool:
+    """Whether ``node`` is one plain ASCII string literal as the source writes it: one pair of quotes round ASCII letters, digits, ``_``, ``-`` and ``.``, with
+    no prefix, no escape, no concatenation and no f-string."""
+    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+        return False
+    segment = ast.get_source_segment(source, node)
+    return segment is not None and PLAIN_TASK_ID.fullmatch(segment) is not None
+
+
+def task_id_literals() -> list[Finding]:
+    """Each ``task_id`` argument in a tracked Python file of ``dags/`` or ``airflow_plugins/`` is one plain ASCII string literal (``plain_task_id``).
+
+    A keyword ``task_id=`` and the ``"task_id"`` key of a dict literal (``**{"task_id": ...}``) are arguments. The rule leaves one spelling of a task ID to
+    read in the source. It does not make the inventory (``TASK_INVENTORY``): Airflow's load of the DAGs does, whatever the source spells. A file that cannot
+    be read or parsed (a syntax error, an expression too deep for the parser, a text that is not in its declared encoding) is a finding.
+    """
+    findings = []
+    fix = "write the task ID as one string literal of ASCII letters, digits, '_', '-' and '.', with no escape, no f-string and no concatenation"
+    for path in sorted(name for name in git("ls-files", "-z", "*.py").split("\0") if name.startswith(TASK_LITERAL_FOLDERS)):
+        if not Path(path).is_file():
+            continue
+        try:
+            data = Path(path).read_bytes()
+            source = data.decode(tokenize.detect_encoding(io.BytesIO(data).readline)[0])
+            tree = ast.parse(source)
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError, LookupError) as error:
+            findings.append(Finding(path, f"cannot be read for the task_id rule: {type(error).__name__}", TASK_LITERAL_RULE, "repair or replace the file"))
+            continue
+        for node in ast.walk(tree):
+            pairs: list[ast.expr] = []
+            if isinstance(node, ast.keyword) and node.arg == "task_id":
+                pairs.append(node.value)
+            elif isinstance(node, ast.Dict):
+                pairs.extend(value for key, value in zip(node.keys, node.values, strict=True) if isinstance(key, ast.Constant) and key.value == "task_id")
+            findings += [
+                Finding(f"{path}:{value.lineno}", "task_id is not one plain ASCII string literal", TASK_LITERAL_RULE, fix)
+                for value in pairs
+                if not plain_task_id(source, value)
+            ]
     return findings
 
 
@@ -3139,51 +4251,256 @@ def pushed_privacy_scan(tips: list[str], excluded: list[str], tags: list[str]) -
     return findings, unreviewed
 
 
-def mask_prose(line: str) -> str:
-    """Replace code spans, link targets and URLs with a neutral word, so only prose is checked.
+LINK_TARGET = re.compile(r"\]\([^)\s]*\)")
+URL = re.compile(r"https?://\S+")
+# The name of an HTML tag as a whole: letters, digits and hyphens, and a namespace prefix before a colon (``svg:a``).
+# ``code-label`` and ``code:label`` are no ``code``.
+TAG_NAME = r"[A-Za-z][A-Za-z0-9-]*(?::[A-Za-z][A-Za-z0-9-]*)*"
+# The markup of HTML text, found in one pass from left to right so that a quote decides where a tag ends: a comment, a processing instruction, a declaration, a
+# CDATA section, or a tag with its whole name and its attributes. A quoted attribute value may hold ``>`` or ``<!--``.
+HTML_MARKUP = re.compile(
+    rf"<!--.*?(?:-->|\Z)|<\?.*?\?>|<!\[CDATA\[.*?\]\]>|<![A-Za-z][^>]*>|</?(?P<name>{TAG_NAME})(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^<>\"'])*>",
+    re.DOTALL,
+)
+CODE_ELEMENTS = {"pre", "code", "script", "style", "textarea"}
+RAW_TEXT_ELEMENTS = {"script", "style", "textarea"}
+CODE_TAG = re.compile(rf"<(/?)(?P<name>{TAG_NAME})(?=[\s/>])")
+# A tag whose name has a namespace prefix. CommonMark reads it as text, so the parser would leave its attributes in the prose.
+NAMESPACED_TAG = re.compile(rf"<{TAG_NAME}:{TAG_NAME}{html_re.attribute}*\s*/?>|</{TAG_NAME}:{TAG_NAME}\s*>")
+
+
+def namespaced_tag(state: StateInline, silent: bool) -> bool:
+    """The inline rule of a tag with a namespace prefix (``<svg:a href="x">``, ``</svg:a>``): an HTML tag, like the one the parser reads."""
+    found = NAMESPACED_TAG.match(state.src, state.pos, state.posMax)
+    if not found:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = found.group()
+    state.pos = found.end()
+    return True
+
+
+def locate(rule: Callable[[StateInline, bool], bool], kind: str, label: int = 0) -> Callable[[StateInline, bool], bool]:
+    """Wrap an inline rule so that the token of ``kind`` it makes records where in the inline source it starts and ends (``span``).
+
+    For an image, ``label`` is where its label starts after the start of the rule (``![``). A rule that makes no token of ``kind`` (a run of backticks with
+    no closing run is plain text) records nothing: the last token is then an earlier one.
+    """
+
+    def located(state: StateInline, silent: bool) -> bool:
+        start, count = state.pos, len(state.tokens)
+        found = rule(state, silent)
+        if found and not silent and len(state.tokens) > count and state.tokens[-1].type == kind:
+            state.tokens[-1].meta["span"] = (start, state.pos)
+            state.tokens[-1].meta["label"] = start + label
+        return found
+
+    return located
+
+
+PROSE_PARSER = MarkdownIt("commonmark").enable("table").enable("strikethrough")
+for rule_name, inline_rule, token_type, label_offset in (
+    ("backticks", backtick_rule, "code_inline", 0),
+    ("image", image_rule, "image", 2),
+    ("html_inline", html_inline_rule, "html_inline", 0),
+    ("newline", newline_rule, "softbreak", 0),
+):
+    PROSE_PARSER.inline.ruler.at(rule_name, locate(inline_rule, token_type, label_offset))
+PROSE_PARSER.inline.ruler.after("html_inline", "namespaced_html", locate(namespaced_tag, "html_inline"))
+CODE_BLOCKS = ("fence", "code_block")
+
+
+def mask_links(line: str) -> str:
+    """Replace link targets and URLs with a neutral word, so only prose is checked.
 
     A neutral word, not blanks: blanking would turn "`a`, `b` and `c`" into a comma followed by spaces and "and".
     """
-    line = re.sub(r"`[^`\n]*`", "code", line)
-    line = re.sub(r"\]\([^)\s]*\)", "]", line)
-    return re.sub(r"https?://\S+", "url", line)
+    return URL.sub("url", LINK_TARGET.sub("]", line))
 
 
-def prose_lines(text: str) -> list[tuple[int, str]]:
-    """Masked prose lines of a Markdown file, outside front matter, fenced code blocks and indented code blocks.
+def blanked_markup(segment: str, word: str) -> str:
+    """The word that replaces a piece of markup and one empty line for each line the piece covers, so no line number moves."""
+    return word + "\n" * segment.count("\n")
 
-    An indented block is code when a blank line precedes it and no list item is open. Inside a list item, an indented paragraph is prose.
+
+def mask_html(text: str) -> str:
+    """The visible text of HTML: comments, tags, attributes and the content of ``pre``, ``code``, ``script``, ``style`` and ``textarea`` are masked.
+
+    The content of ``pre`` and ``code`` ends at the closing tag of that name that matches it among the parsed markup (an element of the same name inside it
+    is counted, and other elements inside it are code), so a comment or an attribute that holds one does not end it. The content of ``script``, ``style``
+    and ``textarea`` is raw text: it ends at the first ``</name`` that a space, ``/`` or ``>`` follows, and nothing inside it (a comment opener, a quote) is
+    markup.
     """
-    lines: list[tuple[int, str]] = []
-    fenced = front = code = listed = False
-    previous_blank = True
-    for number, line in enumerate(text.splitlines(), 1):
-        if number == 1 and line.strip() == "---":
-            front = True
+    masked: list[str] = []
+    position = 0
+    while found := HTML_MARKUP.search(text, position):
+        masked.append(text[position : found.start()])
+        end, word = found.end(), ""
+        name = (found.group("name") or "").lower()
+        if name in CODE_ELEMENTS and not found.group().startswith("</") and not found.group().endswith("/>"):
+            if name in RAW_TEXT_ELEMENTS:
+                closing = re.compile(rf"</{name}(?=[\s/>])[^>]*>", re.IGNORECASE).search(text, end)
+            else:
+                closing, depth = None, 1
+                for tag in HTML_MARKUP.finditer(text, end):
+                    if (tag.group("name") or "").lower() != name or tag.group().endswith("/>"):
+                        continue
+                    depth += -1 if tag.group().startswith("</") else 1
+                    if not depth:
+                        closing = tag
+                        break
+            end, word = (closing.end() if closing else len(text)), "code"
+        masked.append(blanked_markup(text[found.start() : end], word))
+        position = end
+    return "".join(masked) + text[position:]
+
+
+def html_block_lines(lines: list[str], token: Token) -> dict[int, str]:
+    """The masked lines of an HTML block by line index. The parser gives the block's text without its quote marks and list indent, which stay in the line."""
+    first, last = token.map or (0, 0)
+    content = token.content.split("\n")[: last - first]
+    if len(content) != last - first:
+        content = lines[first:last]
+    shown = mask_html("\n".join(content)).split("\n")
+    result: dict[int, str] = {}
+    for index, (part, visible) in enumerate(zip(content, shown, strict=True), first):
+        result[index] = lines[index][: max(0, len(lines[index]) - len(part))] + visible
+    return result
+
+
+def source_columns(source: str, content: str, cursor: int) -> tuple[list[int], int] | None:
+    """Where each character of one content line of an inline token stands in its source line, and where it ends; None when it is not found.
+
+    The parser drops the backslash of an escaped pipe in a table cell, so the match allows it.
+    """
+    pattern = "".join(r"\\?\|" if char == "|" else re.escape(char) for char in content)
+    found = re.compile(pattern).search(source, cursor)
+    if not found:
+        return None
+    columns: list[int] = []
+    index = 0
+    for char in content:
+        columns.append(found.start() + index)
+        index += 2 if char == "|" and found.group()[index] == "\\" else 1
+    return columns, found.end()
+
+
+def child_regions(children: list[Token] | None, base: int, limit: int) -> list[tuple[int, int, str]]:
+    """The regions of the child tokens of an inline token or of an image label, as offsets in the text of the whole inline token.
+
+    ``base`` is where the text of these tokens starts in it: 0 for the inline token, and for an image label the start of the label; ``limit`` is where that
+    text ends. The parser makes the children of an image from the label alone, so their offsets are those of the label. An image label is shown as the text
+    of its text tokens only, so a code span, a tag or a comment in it is masked, and an image in it is read the same way. A code element (``<pre>``,
+    ``<code>``) is code up to the closing tag of its own name that matches it, an element of that name inside it counted, or up to ``limit`` when none does.
+    """
+    regions: list[tuple[int, int, str]] = []
+    opened: int | None = None
+    opener, depth = "", 0
+    for child in children or []:
+        if child.type == "code_inline" and "span" in child.meta:
+            regions.append((base + child.meta["span"][0], base + child.meta["span"][1], "code"))
+        elif child.type == "image":
+            regions += child_regions(child.children, base + child.meta.get("label", 0), base + child.meta.get("span", (0, limit - base))[1])
+        elif child.type == "html_inline" and "span" in child.meta:
+            span = (base + child.meta["span"][0], base + child.meta["span"][1])
+            tag = CODE_TAG.match(child.content)
+            name = tag.group("name").lower() if tag else ""
+            closing, single = bool(tag and tag.group(1)), child.content.endswith("/>")
+            if opened is None and name in CODE_ELEMENTS and not closing and not single:
+                opened, opener, depth = span[0], name, 1
+            elif opened is not None and name == opener and not single:
+                depth += -1 if closing else 1
+                if not depth:
+                    regions.append((opened, span[1], "code"))
+                    opened = None
+            elif opened is None:
+                regions.append((*span, ""))
+    if opened is not None:
+        regions.append((opened, limit, "code"))
+    return regions
+
+
+def soft_breaks(children: list[Token] | None, base: int) -> list[int]:
+    """Where the soft breaks (a line end inside a paragraph that is no hard break) of the child tokens of an inline token are in its text.
+
+    The parser makes one for each line end that it reads as prose. A line end inside a link destination or title, an HTML tag or a code span makes none.
+    """
+    found: list[int] = []
+    for child in children or []:
+        if child.type == "softbreak" and "span" in child.meta:
+            found.append(base + child.meta["span"][0])
+        elif child.type == "image":
+            found += soft_breaks(child.children, base + child.meta.get("label", 0))
+    return found
+
+
+def inline_regions(inline: Token) -> list[tuple[int, int, str]]:
+    """The regions ``(start, end, replacement)`` of the content of one inline token that are not prose, outermost first and none inside another.
+
+    A code span, also one in an image label, becomes the word ``code``. An HTML tag with its attributes, or a comment, becomes nothing. The text from
+    ``<code>`` or ``<pre>`` (or ``<script>``, ``<style>``, ``<textarea>``) to its closing tag becomes the word ``code``.
+    """
+    regions = sorted(child_regions(inline.children, 0, len(inline.content)), key=lambda region: (region[0], -region[1]))
+    kept: list[tuple[int, int, str]] = []
+    for region in regions:
+        if not kept or region[0] >= kept[-1][1]:
+            kept.append(region)
+    return kept
+
+
+def inline_pieces(lines: list[str], inline: Token, cursors: dict[int, int]) -> list[tuple[int, int, int, str]]:
+    """The source pieces ``(line index, start column, end column, replacement)`` of the regions of one inline token: one piece for each line a region covers."""
+    if not inline.map:
+        return []
+    regions = inline_regions(inline)
+    pieces: list[tuple[int, int, int, str]] = []
+    offset = 0
+    for number, content in enumerate(inline.content.split("\n")):
+        index = inline.map[0] + number
+        start, offset = offset, offset + len(content) + 1
+        placed = source_columns(lines[index], content, cursors.get(index, 0)) if content else None
+        if not placed:
             continue
-        if front:
-            front = line.strip() != "---"
-            continue
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
-        if not line.strip():
-            lines.append((number, ""))
-            previous_blank = True
-            continue
-        expanded = line.expandtabs(4)
-        indent = len(expanded) - len(expanded.lstrip())
-        if LIST_ITEM.match(line):
-            listed = True
-        elif indent == 0 and previous_blank:
-            listed = False
-        code = indent >= 4 and (code or (previous_blank and not listed))
-        previous_blank = False
-        if not code:
-            lines.append((number, mask_prose(line)))
-    return lines
+        columns, cursors[index] = placed
+        for first, last, word in regions:
+            begin, end = max(first, start), min(last, offset - 1)
+            if begin < end:
+                pieces.append((index, columns[begin - start], columns[end - start] if end - start < len(columns) else cursors[index], word))
+    return pieces
+
+
+def prose_structure(text: str) -> tuple[list[tuple[int, str]], set[int]]:
+    """Masked prose lines of a Markdown file as ``(line number, text)``, outside front matter, fenced code and indented code, and the numbers of the lines
+    that the parser reads after a soft break, so they continue the line before them inside one paragraph, list item or quote.
+
+    The CommonMark parser (markdown-it-py) decides which lines are code and where each code span starts and ends, also over several lines and in an image
+    label, so a fence, an indented block, a double-backtick span or a list item is read as GitHub reads it. A code span, a link target and a URL become a
+    neutral word. HTML is read as the page shows it: tags, attributes and comments are masked, the text between tags stays prose on its own line, and the
+    content of ``<code>`` and ``<pre>`` is code. Every other line keeps its text, with its list marker, quote mark or heading mark.
+    """
+    lines = re.sub(r"\r\n?", "\n", text).split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    front = front_matter_length(lines)
+    skipped = set(range(front))
+    pieces: list[tuple[int, int, int, str]] = []
+    blocks: dict[int, str] = {}
+    cursors: dict[int, int] = {}
+    continued: set[int] = set()
+    for token in PROSE_PARSER.parse("\n".join([""] * front + lines[front:])):
+        if token.type in CODE_BLOCKS and token.map:
+            skipped.update(range(token.map[0], token.map[1]))
+        elif token.type == "html_block" and token.map:
+            blocks.update(html_block_lines(lines, token))
+        elif token.type == "inline":
+            pieces += inline_pieces(lines, token, cursors)
+            if token.map:
+                continued.update(token.map[0] + token.content.count("\n", 0, offset) + 2 for offset in soft_breaks(token.children, 0))
+    masked = [blocks.get(index, line) for index, line in enumerate(lines)]
+    for index, start, end, word in sorted(pieces, reverse=True):
+        masked[index] = masked[index][:start] + word + masked[index][end:]
+    shown = [(index + 1, mask_links(line) if line.strip() else "") for index, line in enumerate(masked) if index not in skipped]
+    return shown, continued
 
 
 def python_reference_lines(text: str) -> list[tuple[int, str]]:
@@ -3279,18 +4596,6 @@ def line_matches(kind: str, path: str, article: bool, line: str, pattern: re.Pat
     return bool(pattern.search(text))
 
 
-def paragraph_prose(line: str) -> bool:
-    """Whether the line is plain paragraph text: no heading, list marker, quote, HTML, table row, setext underline or link definition."""
-    return not WRAP_START.match(line) and "|" not in line and not SETEXT_UNDERLINE.match(line)
-
-
-def wrapped(previous: str, line: str) -> bool:
-    """Whether the line continues the paragraph or list item line before it: that line stops mid-sentence and has no hard break."""
-    if previous.endswith(("  ", "\\")) or SENTENCE_END.search(previous.rstrip()):
-        return False
-    return paragraph_prose(line) and (paragraph_prose(previous) or (bool(LIST_ITEM.match(previous)) and "|" not in previous))
-
-
 def writing_check(articles: list[str], block: list[str]) -> tuple[list[Finding], list[Finding]]:
     allowed, findings = read_allowlist(WRITING_ALLOWLIST, [*WRITING_PATTERNS, "internal-reference", "wrap"], WRITING_RULE, "why this text is kept as is")
     warnings: list[Finding] = []
@@ -3298,12 +4603,12 @@ def writing_check(articles: list[str], block: list[str]) -> tuple[list[Finding],
         article = any(fnmatch.fnmatch(path, glob) for glob in articles)
         if not (path.endswith(".md") or article) or path.startswith(DATA_FOLDERS) or not os.path.isfile(path):
             continue
-        lines = prose_lines(Path(path).read_text(errors="replace"))
+        lines, continued = prose_structure(Path(path).read_text(errors="replace"))
         for index, (number, line) in enumerate(lines):
             hits = [
                 (kind, description, fix) for kind, (description, pattern, fix) in WRITING_PATTERNS.items() if line_matches(kind, path, article, line, pattern)
             ]
-            if index and lines[index - 1][0] == number - 1 and wrapped(lines[index - 1][1], line):
+            if number in continued and line and index and lines[index - 1][0] == number - 1 and not SENTENCE_END.search(lines[index - 1][1].rstrip()):
                 hits.append(("wrap", *WRAP))
             for kind, description, fix in hits:
                 if not any(kind == entry_kind and fnmatch.fnmatch(path, glob) for entry_kind, glob in allowed):
@@ -3437,6 +4742,7 @@ def main() -> int:
         "env-example",
         "removed-names",
         "task-ids",
+        "task-id-literals",
         "command-modules",
     ]
     checks += ["unused-code", "unused-dependencies", "orphan-files", "terraform-unused", "temporary-code", "collector-code-versions", "launcher-list"]
@@ -3497,7 +4803,8 @@ def run(args: argparse.Namespace) -> int:
         "lint-settings": lint_settings,
         "env-example": env_example,
         "removed-names": lambda: removed_names(args.per_commit),
-        "task-ids": task_ids,
+        "task-ids": lambda: task_ids() + task_id_literals(),
+        "task-id-literals": task_id_literals,
         "command-modules": missing_command_modules,
         "unused-code": unused_code,
         "unused-dependencies": unused_dependencies,

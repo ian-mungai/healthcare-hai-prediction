@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 # Every checkout uses the pushed commit (github.sha). Every run is a full run: no job selects groups from a range.
-# Timeouts are about twice the measured time of each job (config/quality/job_durations.json); scripts/quality/run_ci_groups_e2e.py compares them.
+# Timeouts are at least twice the measured time of each job (config/quality/job_durations.json); scripts/quality/run_ci_groups_e2e.py compares them, and the job CI Headroom Report fails a leg that used over 80% of its timeout.
 jobs:
   hooks:
     name: Repository Hooks (${{ matrix.group }})
@@ -201,19 +201,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # The test-checks hook runs as four shards that split the cases of scripts/quality/run_checks_e2e.py by their saved costs (config/quality/shard_costs.json): the
-  # cases took 3,818 seconds in total on hosted runners (run 44930295246, 845 cases). Each shard writes the manifest of the cases it ran. The combining job
+  # The test-checks hook runs as seven shards that split the cases of scripts/quality/run_checks_e2e.py by their saved costs (config/quality/shard_costs.json): the
+  # saved costs come to 6,202 seconds (hosted runs 44930295246, 45547677850 and 48651851039, and local runs for the removed-names, task-ids and hardened-images cases and their planted regressions). Each shard writes the manifest of the cases it ran. The combining job
   # below is the "Repository Hooks (samples)" gate: it fails when a shard job did not succeed, a case ran in no shard or in two, or a case failed.
   hook_samples:
-    name: Repository Hooks (samples, shard ${{ matrix.shard }} of 5)
+    name: Repository Hooks (samples, shard ${{ matrix.shard }} of 7)
     runs-on: ubuntu-24.04
-    # Hosted run 44930295246 (Nov 21 2026) took 22.6, 15.4, 15.8 and 16.2 minutes per shard with four shards. With the privacy cases of run 48651851039 the saved
-    # case seconds balance five shards at about 816 s of cases (about 16 minutes with setup); 35 minutes is about 2.2 times that.
-    timeout-minutes: 35
+    # Hosted run 44930295246 (Nov 21 2026) took 22.6, 15.4, 15.8 and 16.2 minutes per shard with four shards. The combined saved case seconds (6,202.1 s: the cases of
+    # hosted runs 44930295246, 45547677850 and 48651851039 and the local-run cases of the removed-names, task-ids and hardened-images changes) balance seven shards at about 886 s of cases
+    # (estimate: about 17 minutes with setup); 34 minutes is twice that. Resize from the first hosted run of seven shards.
+    timeout-minutes: 34
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Record hook job start
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -250,7 +251,7 @@ jobs:
         run: .venv/bin/python -m scripts.quality.install_lint_tools --tool import-linter
 
       - name: Run this shard of the test-checks hook
-        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --shard '${{ matrix.shard }}/5'
+        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --shard '${{ matrix.shard }}/7'
 
       - name: Retain the shard manifest and hook evidence
         if: ${{ always() }}
@@ -320,7 +321,7 @@ jobs:
           merge-multiple: true
 
       - name: Combine the manifests and require every case in exactly one shard
-        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --combine --count 5
+        run: .venv/bin/python -m scripts.quality.ci_hooks --group 'samples' --combine --count 7
 
       - name: Retain the combined evidence
         if: ${{ always() }}
@@ -339,7 +340,7 @@ jobs:
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
     # upper bound; the broker E2E and later commands of the orchestration groups were cut short, so the engine and offline figures add the design estimates) plus
-    # about 4 minutes of setup and gates. A timeout is between 1.5 and 2.6 times the wall time.
+    # about 4 minutes of setup and gates. A timeout is between 2 and 2.6 times the wall time.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -347,16 +348,16 @@ jobs:
         include:
           - part: core_static
             title: Core Static Checks
-            timeout: 12  # wall time 7.5 min, estimate: typecheck 203 s
+            timeout: 15  # wall time 7.5 min, estimate: typecheck 203 s
           - part: core_sql_terraform
             title: Core SQL and Terraform Checks
-            timeout: 30  # wall time 17 min, estimate: SQL style 851 s hosted (Nov 21 2026) beside the storage, iam and platform roots, the alert topic root and the services proofs (684 s)
+            timeout: 34  # wall time 17 min, estimate: SQL style 851 s hosted (Nov 21 2026) beside the storage, iam and platform roots, the alert topic root and the services proofs (684 s)
           - part: core_terraform_services
             title: Core Terraform Services and Jobs Checks
-            timeout: 30  # wall time 17 min, estimate: services stack 352 s and jobs stack 435 s hosted (Nov 21 2026) plus their static checks and about 3 minutes of setup and gates
+            timeout: 34  # wall time 17 min, estimate: services stack 352 s and jobs stack 435 s hosted (Nov 21 2026) plus their static checks and about 3 minutes of setup and gates
           - part: core_configuration
             title: Core Configuration Checks
-            timeout: 30  # wall time 17 min, estimate: 10 commands, 760 s hosted (Nov 21 2026: infrastructure E2E 406 s); the policy, monitoring, DVC and drift commands are Core Configuration Policy Checks and the pytest run is Core Configuration Pytest Checks
+            timeout: 34  # wall time 17 min, estimate: 10 commands, 760 s hosted (Nov 21 2026: infrastructure E2E 406 s); the policy, monitoring, DVC and drift commands are Core Configuration Policy Checks and the pytest run is Core Configuration Pytest Checks
           - part: core_configuration_policy
             title: Core Configuration Policy Checks
             timeout: 80  # wall time 36 min, estimate: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (Core Configuration Pytest Checks) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: registry tests 646 s on the Mac, about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay here; 2.2 times the 36 minute estimate
@@ -365,10 +366,10 @@ jobs:
             timeout: 84  # wall time 38 min, estimate: pytest with coverage took 1,020 s wall and 1,462 CPU s for 4,878 tests on the Mac (Dec 11 2026, load average 20 to 200; serial), about 2,040 s hosted at 2.0 times the Mac time; about 4 minutes of setup and gates; under the 45 minute target; 2.2 times the 38 minute estimate; it moved out of Core Configuration Policy Checks
           - part: core_configuration_host
             title: Core Configuration Host Checks
-            timeout: 30  # wall time 16 min, estimate: 10 commands, 757 s hosted (Nov 21 2026: IAM preflight E2E 698 s); the owner scripts, host session plants, catalog and Glue mirror E2Es are Core Configuration Owner and Catalog Checks
+            timeout: 32  # wall time 16 min, estimate: 10 commands, 757 s hosted (Nov 21 2026: IAM preflight E2E 698 s); the owner scripts, host session plants, catalog and Glue mirror E2Es are Core Configuration Owner and Catalog Checks
           - part: core_configuration_owner
             title: Core Configuration Owner and Catalog Checks
-            timeout: 45  # wall time 24 to 27 min on hosted runs (Nov 26 2026), one run passed 30; estimate: 4 commands, 784 s hosted (Nov 21 2026: host session plants 320 s, owner scripts E2E, AWS catalog setup E2E 157 s)
+            timeout: 54  # wall time 24 to 27 min on hosted runs (Nov 26 2026), one run passed 30; estimate: 4 commands, 784 s hosted (Nov 21 2026: host session plants 320 s, owner scripts E2E, AWS catalog setup E2E 157 s)
           - part: core_registry
             title: Core Registry Checks
             timeout: 55  # wall time 25 min, estimate: the ingestion registry tests took 646 s on the Mac (Nov 27 2026) and ran at 2.0 times that hosted (run 46065260865, about 1,290 s) plus about 3.5 minutes of setup and gates; 2.2 times the estimate
@@ -383,13 +384,13 @@ jobs:
             timeout: 60  # wall time 24 min, estimate: container import hook 874 s hosted (329 s on the Mac), worker deadlines about 276 s and rebind 18 s plus about 4 minutes; 2.5 times the measured time, because a slow runner needed over 1,122 s for the hook cases (Nov 23 2026)
           - part: core_code_rules
             title: Core Code Rules
-            timeout: 10  # wall time 5.5 min, estimate: 106 s on the Mac (47 s of commands, 57 s of gates), about twice that hosted, and about 1.5 min of setup
+            timeout: 11  # wall time 5.5 min, estimate: 106 s on the Mac (47 s of commands, 57 s of gates), about twice that hosted, and about 1.5 min of setup
           - part: core_orchestration_engine
             title: Core Orchestration Engine Tests
-            timeout: 30  # wall time 18 min, estimate: broker 502 s, stack 159 s, job catalog 58 s and about 120 s for the supervisor and transform broker
+            timeout: 36  # wall time 18 min, estimate: broker 502 s, stack 159 s, job catalog 58 s and about 120 s for the supervisor and transform broker
           - part: core_orchestration_offline
             title: Core Orchestration Offline Checks
-            timeout: 30  # wall time 18 min, estimate: 483 s measured, the SDK runtime cases alone 197 s, and about 350 s for the offline checks that were cut short
+            timeout: 36  # wall time 18 min, estimate: 483 s measured, the SDK runtime cases alone 197 s, and about 350 s for the offline checks that were cut short
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -841,13 +842,15 @@ jobs:
 
   ci_gate:
     name: CI Checks
-    needs: [hooks, hook_samples, hook_samples_combine, core, policy_script_defects, policy_script_defects_combine, policy_role_boundaries, policy_role_boundaries_combine, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, acquisition_shard, acquisition]
-    # The one context the owner lists in the required checks. It waits for every other job of this workflow (Core parts, hooks, samples, gate stage tests, lakehouse,
-    # feature, gold metadata, launcher and acquisition jobs), so a new job or a split needs no change to the protection. GitHub counts a skipped required job as passing, so it runs
-    # always(): a failed, cancelled or skipped dependency, or a cancelled run, fails it instead of skipping it. Every run is a full run, so every job must have succeeded.
+    needs: [hooks, hook_samples, hook_samples_combine, core, policy_script_defects, policy_script_defects_combine, policy_role_boundaries, policy_role_boundaries_combine, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, orchestration_image, acquisition_shard, acquisition]
+    # The one context the owner lists in the required checks. It waits for every other job of this workflow except the headroom report (Core parts, hooks, samples, policy script
+    # and role boundary jobs, gate stage tests, lakehouse, feature, gold metadata, launcher, orchestration image and acquisition jobs), so a new job or a split needs no change to the
+    # protection. The headroom report is not a gating job. GitHub counts a skipped required job as passing, so it runs always(): a failed, cancelled or skipped dependency, or a
+    # cancelled run, fails it instead of skipping it. Every run is a full run, so every job in the list above must have succeeded.
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    # Only this job reads the jobs of the run (actions: read) and checks out the scripts (contents: read). A gate with three short steps, about 0.5 minutes (estimate: no hosted run yet).
+    # Only this job and the headroom report job read the jobs of the run (actions: read) and check out the scripts (contents: read). A gate with three short steps,
+    # about 0.5 minutes (estimate: no hosted run yet).
     permissions:
       actions: read
       contents: read
@@ -894,12 +897,48 @@ jobs:
           gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" --jq '.jobs[] | [.name, .status, .conclusion] | @tsv' >"$GATE_JOBS_FILE"
           bash .github/scripts/ci_gate_jobs.sh
 
+  ci_headroom:
+    name: CI Headroom Report
+    needs: [ci_gate]
+    # Not a gating job: CI Checks does not need it, so a slow leg never blocks a correct commit by itself. It fails and names each leg that used over 80% of its timeout, is missing
+    # from the jobs of this run or has no timeout limit (config/quality/job_durations.json). It measures the whole job time from the jobs API of this run, so setup and post-steps
+    # such as cache saves count. It runs after CI Checks so that every other job has finished, and unless the run was cancelled, so that a failed run is reported too.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    # A sparse checkout, one jobs API call and one jq run, about 0.5 minutes (estimate: no hosted run yet).
+    timeout-minutes: 5
+    steps:
+      - name: Check out the headroom script and the limits
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: |
+            .github/scripts/
+            config/quality/job_durations.json
+          sparse-checkout-cone-mode: false
+          lfs: true
+
+      - name: List the jobs of this run and report each leg that has no headroom
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          HEADROOM_JOBS_FILE: ${{ runner.temp }}/jobs.tsv
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" --jq '.jobs[] | [.name, .started_at, .completed_at] | @tsv' >"$HEADROOM_JOBS_FILE"
+          bash .github/scripts/ci_headroom.sh
+
   gate_stage:
     name: CI Gate Stage E2E
     runs-on: ubuntu-24.04
     # Estimate (no hosted run yet): the shard and gate stage cases of the CI groups E2E took 88 s and 10 s on the Mac (Oct 30 2026, load 8; about 3 minutes
     # hosted), and the setup and the gates add about 4. They moved out of the former Core job, which took 25.9 of its 30 minutes. Resize from the first complete hosted run.
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -946,7 +985,7 @@ jobs:
             timeout: 20  # max 12.2 min
           - layer: Silver
             part: silver
-            timeout: 10  # max 3.3 min on main (Oct 28 2026); 5.5 min with the build marker cases on PR 72 run 41521618599, cut at 5
+            timeout: 11  # max 3.3 min on main (Oct 28 2026); 5.5 min with the build marker cases on PR 72 run 41521618599, cut at 5
           # The gold layer's model metadata E2E, its longest command, runs in the gold_metadata job; writer_setup has timing assertions and runs
           # alone, before the other gold commands of this job.
           - layer: Gold
@@ -955,7 +994,7 @@ jobs:
             timeout: 25  # max 6.3 min
           - layer: Features
             part: feature_store
-            timeout: 15
+            timeout: 16
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -1009,7 +1048,7 @@ jobs:
     # and gates. The sixteen shards are packed by the saved case costs (config/quality/feature_case_costs.json): at most 440 s of cases in a shard.
     # Hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 min, 230 to 265 s of that setup and gates. Repacked by the measured case seconds (about 381 s of cases per shard):
     # estimate 11 min.
-    timeout-minutes: 20
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:
@@ -1233,7 +1272,7 @@ jobs:
     name: Launcher E2E (Shard ${{ matrix.shard }} of 2)
     runs-on: ubuntu-24.04
     # Hosted run 43730985805 (Nov 15 2026): shard 1 took 15.5 minutes and shard 2 16.7 minutes, after the env-example gate dropped to seconds.
-    timeout-minutes: 30
+    timeout-minutes: 34
     strategy:
       fail-fast: false
       matrix:
@@ -1280,6 +1319,102 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The image checks of scripts/orchestration/offline_checks.py on the thin Airflow image, built here from services/orchestration/Dockerfile (the pinned official
+  # image and the deadline entrypoint, both by digest). A disposable test launcher on the runner's Docker runs the in-image check with no network: the image's labels,
+  # user and layers, every DAG file imports, the graph and display-name validators, the real-image DAG runs, the constraints, and the task ID inventory
+  # (config/quality/airflow_task_ids.json) equal to the tasks of the DAGs Airflow loads, which the removed-names hook reads as the declared task IDs.
+  # The Go builder stage is a hardened base from dhi.io, so the job signs in first: it is the one job here with an OIDC token, and its role (infra/iam/github_oidc.tf ci_image) is trusted only
+  # for this workflow file from the ci-image-checks environment and reads only the Docker read token. GitHub issues no OIDC token to a pull request from a fork.
+  orchestration_image:
+    name: Orchestration Image Checks
+    runs-on: ubuntu-24.04
+    environment: ci-image-checks
+    permissions:
+      contents: read
+      id-token: write
+    # Estimate (no hosted run yet): the image section took 7.8 minutes on the Mac (Dec 9 2026); the image build and the setup add about 4. Resize from the first hosted run.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          lfs: true
+
+      - *setup_tf
+
+      - *setup_py
+
+      - *setup_node
+
+      - *setup_go
+
+      - *setup_dbt_cache
+
+      - *setup_tf_cache
+
+      - *setup_env_cache
+
+      - *setup_deps
+
+      - *save_env_cache
+
+      - name: Check the CI image role variable
+        env:
+          AWS_ROLE_CI_IMAGE: ${{ vars.AWS_ROLE_CI_IMAGE }}
+        run: |
+          [[ -n "${AWS_ROLE_CI_IMAGE:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE to the ARN of the CI image role (gh_ci_image of infra/iam). It is not a secret." >&2; exit 1; }
+
+      - name: Assume the CI image role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_CI_IMAGE }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gh_ci_image
+          mask-aws-account-id: true
+
+      # The sign-in step of .github/workflows/push_image.yml, unchanged: .github/scripts/workflow_input_cases.sh keeps the two scripts identical.
+      - name: Sign in to the hardened image registry
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DHI_USERNAME: ${{ vars.DHI_USERNAME }}
+          DHI_TOKEN_SECRET_NAME: ${{ vars.DHI_TOKEN_SECRET_NAME }}
+        run: |
+          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_USERNAME to your Docker ID. It is not a secret." >&2; exit 1; }
+          [[ -n "${DHI_TOKEN_SECRET_NAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME to the Secrets Manager name of the Docker read token. It is not a secret." >&2; exit 1; }
+          # The token is one line. The decoded value is checked inside jq, before it reaches the shell: command substitution strips the line feeds at the end of its output, and
+          # a value of more than one line would make its first line the text of the mask command and print the rest unmasked. jq exits 3 for a line break and 4 for a value
+          # that is empty or no text, and prints nothing of the value.
+          set -o pipefail
+          status=0
+          token="$(aws secretsmanager get-secret-value --secret-id="$DHI_TOKEN_SECRET_NAME" --output json | jq -j '.SecretString | if type != "string" or . == "" then "" | halt_error(4) elif contains("\n") or contains("\r") then "" | halt_error(3) else . end')" || status=$?
+          case "$status" in
+            0) ;;
+            3) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME holds a line break; the token is one line. Nothing was masked or sent." >&2; exit 1 ;;
+            4) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1 ;;
+            *) echo "Cannot read the Secrets Manager secret $DHI_TOKEN_SECRET_NAME. The owner creates it by hand; the bootstrap step scripts.infrastructure.external_secrets checks it." >&2; exit 1 ;;
+          esac
+          [[ -n "$token" ]] || { echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1; }
+          echo "::add-mask::$token"
+          printf '%s' "$token" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin > /dev/null
+
+      - name: Build the thin Airflow image
+        run: docker build --tag hai-airflow:3.4.0-python3.12 --build-context hai=services/hai services/orchestration
+
+      - name: Run the image checks with a disposable test launcher
+        run: .venv/bin/python -m scripts.orchestration.offline_checks --only image --test-launcher
+
+      - name: Retain the image check evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestration_image_${{ github.run_id }}_${{ github.run_attempt }}
+          path: data/e2e/orchestration_offline/
+          if-no-files-found: warn
+          retention-days: 14
+
   # The acquisition tests run as six shards that share the work by measured time (config/acquisition/shard_weights.json). Each shard records its
   # coverage without a target. The combining job below is the "Acquisition Checks" gate: it needs every shard, merges their coverage and enforces
   # the 90% target on the merged data. It fails when a shard job did not succeed, a shard artifact is missing, a collected test did not run in
@@ -1290,8 +1425,8 @@ jobs:
     # Hosted run 48387217941 (Dec 9 2026) on four shards: shards 2 and 3 took 33.7 and 25.2 minutes and shards 1 and 4 passed the 40 minute timeout (about
     # 8,400 s of tests in all). On its slowest runners four even shards would hold about 35.6 minutes of tests each and five about 28.5 minutes, both
     # above 40 / 1.5 minutes with setup (config/quality/job_durations.json), so the tests run as six shards: the weights of
-    # config/acquisition/shard_weights.json estimate about 23.7 minutes of tests in each.
-    timeout-minutes: 40
+    # config/acquisition/shard_weights.json estimate about 23.7 minutes of tests in each, 26 minutes with setup (estimate); 52 minutes is twice that.
+    timeout-minutes: 52
     strategy:
       fail-fast: false
       matrix:

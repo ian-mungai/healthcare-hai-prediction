@@ -1,5 +1,5 @@
 variable "github_oidc_enabled" {
-  description = "Create the GitHub OpenID Connect provider and the four delivery roles. On by default: the committed default is the live setting, and false plans the removal of all of them."
+  description = "Create the GitHub OpenID Connect provider and the five delivery roles. On by default: the committed default is the live setting, and false plans the removal of all of them."
   type        = bool
   default     = true
   nullable    = false

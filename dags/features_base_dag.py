@@ -8,23 +8,35 @@ trigger for the same base run names the runs that already exist and starts nothi
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, Param
 
 from orchestration.dag_runtime import build_job_chain
-from orchestration.training_contract import (
-    BASE_RUN,
-    FEATURE_DAGS,
-    features_trigger_task,
-    model_choices,
-    model_features_run_id,
-    model_label,
-    run_id_pattern,
-    trigger_display_name,
-)
+from orchestration.training_contract import BASE_RUN, FEATURE_DAGS, model_choices, model_features_run_id, model_label, run_id_pattern, trigger_display_name
 
 TRIGGER_TIMEOUT = timedelta(minutes=5)
+FEATURE_DAG_OF = {model: dag_id for dag_id, model in FEATURE_DAGS.items()}
+
+
+def trigger_settings(model: str) -> dict[str, Any]:
+    """Every argument but the task ID of the task that starts the features DAG of ``model``. The task ID is a literal at each call, and the graph check keeps it
+    equal to ``features_trigger_task``."""
+    run = f"{{{{ model_features_run_id(params.run_id, '{model}') }}}}"
+    return {
+        "task_display_name": trigger_display_name(model),
+        "doc_md": f"Start the features DAG of {model_label(model)} once the base is published.",
+        "trigger_dag_id": FEATURE_DAG_OF[model],
+        "trigger_run_id": run,
+        "conf": {"run_id": run, "mode": "{{ params.mode }}", "base_snapshot_run": "{{ params.run_id }}"},
+        "wait_for_completion": False,
+        "skip_when_already_exists": True,
+        "reset_dag_run": False,
+        "execution_timeout": TRIGGER_TIMEOUT,
+        "retries": 0,
+    }
+
 
 with DAG(
     dag_id="features_base_dag",
@@ -42,18 +54,9 @@ with DAG(
     default_args={"retries": 0},
 ) as dag:
     gate = build_job_chain("pin_gold", asset="features")
-    for dag_id, model in FEATURE_DAGS.items():
-        run = f"{{{{ model_features_run_id(params.run_id, '{model}') }}}}"
-        gate >> TriggerDagRunOperator(
-            task_id=features_trigger_task(model),
-            task_display_name=trigger_display_name(model),
-            doc_md=f"Start the features DAG of {model_label(model)} once the base is published.",
-            trigger_dag_id=dag_id,
-            trigger_run_id=run,
-            conf={"run_id": run, "mode": "{{ params.mode }}", "base_snapshot_run": "{{ params.run_id }}"},
-            wait_for_completion=False,
-            skip_when_already_exists=True,
-            reset_dag_run=False,
-            execution_timeout=TRIGGER_TIMEOUT,
-            retries=0,
-        )
+    gate >> TriggerDagRunOperator(task_id="trigger_m1", **trigger_settings("m1"))
+    gate >> TriggerDagRunOperator(task_id="trigger_m2", **trigger_settings("m2"))
+    gate >> TriggerDagRunOperator(task_id="trigger_m3", **trigger_settings("m3"))
+    gate >> TriggerDagRunOperator(task_id="trigger_m4", **trigger_settings("m4"))
+    gate >> TriggerDagRunOperator(task_id="trigger_m5", **trigger_settings("m5"))
+    gate >> TriggerDagRunOperator(task_id="trigger_m6", **trigger_settings("m6"))

@@ -10,6 +10,7 @@ personal data are assembled at run time, so this file does not trip the checks i
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -23,13 +24,13 @@ import warnings
 import zipfile
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from scripts.process import clear_git_environment, run_command
-from scripts.quality import case_shards, scratch_marker
+from scripts.quality import case_shards, repo_checks, scratch_marker
 from scripts.quality.hook_stage import hook_stage
 from scripts.quality.repo_checks import load_yaml
 
@@ -117,6 +118,10 @@ OLD_CLASS = "Legacy" + "Loader"
 OLD_KEY = "retention" + "_days"
 OLD_VARIABLE = "bucket" + "_label"
 OLD_MODEL = "stg" + "_orders"
+OLD_TASK = "retired" + "_stage"
+NEW_TASK = "current" + "_stage"
+LONE_TASK = "win" + "now"
+SHORT_TASK = "g" + "o"
 SHARED_ARGUMENT = "zone" + "_slots"
 SHARED_FIELD = "window" + "_stamp"
 DATA_FILE_WORD = "epoch" + "_marker"
@@ -142,6 +147,7 @@ PENDING_LIST = "config/quality/mypy_runtimes.json"
 PENDING_FIXTURE = '{"pending": {"dags/pending_dag.py": {"runtime": "fixture", "reason": "synthetic missing dependency"}}}\n'
 PENDING_IMPORT_ONLY = "import hai_missing_dependency\n"
 LEFTOVER = "was removed but is still referenced"
+DEEP_EXPRESSION = "VALUE = 1" + "+1" * 100000 + "\n"
 IMPORTERS_HOOK = "typecheck-importers"
 LAUNCHER_HOOK = "launcher-list"
 LAUNCHER_LIST = "config/quality/launcher_inputs.json"
@@ -283,6 +289,9 @@ class Case:
     symlinks: dict[str, str] = field(default_factory=dict)  # Link path to link target, staged with the files.
     untracked: dict[str, str] = field(default_factory=dict)  # Written after staging, so Git does not track them.
     git_config: dict[str, str] = field(default_factory=dict)  # Repository settings applied before the committed files.
+    unreadable: list[str] = field(default_factory=list)  # Committed files whose permissions are removed after staging, so reading them fails.
+    reasons: tuple[str, ...] = ()  # More texts the hook must print, one for each sample of a case that holds several.
+    native: dict[str, str] = field(default_factory=dict)  # Sample path to what native bash does with it (``NATIVE_MODES``), for the lexer boundary cases.
 
 
 # The one supervisor: ``services/hai/task_step.py`` is the only file of services/hai that starts a child. Each defect is one way to start another one, and the
@@ -2964,6 +2973,927 @@ MODULE_CASES = [
 FLAG_CASES = flag_cases()
 
 
+TASK_INVENTORY = "config/quality/airflow_task_ids.json"
+INVENTORY_UNREADABLE = f"{TASK_INVENTORY}: cannot be read as the task ID inventory"
+INVENTORY_DELETED = f"{TASK_INVENTORY}: the task ID inventory was deleted"
+CANNOT_READ = "cannot be read for removed task IDs"
+UNREADABLE_FILE = "cannot be read, so it was not checked for removed names"
+TASK_LITERAL = "task_id is not one plain ASCII string literal"
+CANNOT_READ_LITERAL = "cannot be read for the task_id rule"
+README_FENCE = "Run it:\n\n```sh\n{}\n```\n"
+# A shell that passes the short ID, run behind each wrapper prefix below.
+WRAPPED_SHELL = f"bash -c 'run --task-id {SHORT_TASK}'"
+# Every option of each listed wrapper that takes a value, in each spelling (separate, attached, long, long with ``=``, abbreviated), and the flags around
+# them: the value is never the command word. Taken from each command's manual (GNU coreutils, sudo, util-linux, GNU findutils and BSD), not from the check.
+WRAPPER_PREFIXES = (
+    *("sudo -u someone", "sudo -usomeone", "sudo --user someone", "sudo --user=someone", "sudo --us someone", "sudo -g staff", "sudo --group staff"),
+    *("sudo -h host", "sudo --host host", "sudo -p prompt", "sudo --prompt=prompt", "sudo -C 3", "sudo --close-from 3", "sudo -D /tmp", "sudo --chdir /tmp"),
+    *("sudo -R /tmp", "sudo --chroot /tmp", "sudo -r role", "sudo --role role", "sudo -t type", "sudo --type type", "sudo -T 60", "sudo --command-timeout 60"),
+    *("sudo -U someone", "sudo --other-user someone", "sudo -a type", "sudo --auth-type type", "sudo -c class", "sudo --login-class class"),
+    *("sudo -Eu someone", "sudo -nHu someone", "sudo --preserve-env=HOME -u someone", "sudo --preserve-env -u someone", "sudo -- "),
+    *("env -u NAME", "env -uNAME", "env --unset NAME", "env --unset=NAME", "env -C /tmp", "env --chdir /tmp", "env -P /bin", "env -L someone"),
+    *("env -U someone", "env -a name", "env --argv0 name", "env -iu NAME", "env -0v", "env -", "env --ignore-environment", "env --ignore-signal"),
+    *("env --default-signal=INT", "env --block-signal", "env --list-signal-handling", "env -u OTHER NAME=value"),
+    *("exec -a name", "exec -cl", "command -p", "nohup", "setsid -f", "setsid --wait", "setsid -cw"),
+    *("nice -n 5", "nice -n5", "nice --adjustment 5", "nice --adjustment=5", "nice --adj 5", "nice -5"),
+    *("timeout -s TERM 5", "timeout -sTERM 5", "timeout --signal TERM 5", "timeout --signal=TERM 5", "timeout -k 1 5", "timeout --kill-after 1 5"),
+    *("timeout --kill-after=1 5", "timeout -k1 -s KILL --foreground --preserve-status -v 5", "timeout -fp 5"),
+    *("stdbuf -o L", "stdbuf -oL", "stdbuf --output L", "stdbuf --output=L", "stdbuf -i 0", "stdbuf --input 0", "stdbuf -e 0", "stdbuf --error=0"),
+    *("xargs -I {}", "xargs -I{}", "xargs --replace", "xargs --replace={}", "xargs -i", "xargs -a list", "xargs --arg-file list", "xargs -d x"),
+    *("xargs --delimiter=x", "xargs -E END", "xargs -e", "xargs -eEND", "xargs --eof=END", "xargs -L 1", "xargs --max-lines=1", "xargs -l"),
+    *("xargs -n 1", "xargs --max-args 1", "xargs -P 2", "xargs --max-procs=2", "xargs -s 100", "xargs --max-chars 100", "xargs --process-slot-var NAME"),
+    *("xargs -J %", "xargs -R 1", "xargs -S 255", "xargs -0rtpxo", "xargs --null --no-run-if-empty --verbose --exit --open-tty --interactive"),
+    *("/usr/bin/time -o out.txt", "/usr/bin/time --output out.txt", "/usr/bin/time -f %e", "/usr/bin/time --format=%e", "time -p"),
+    "/usr/bin/time -a -o out.txt",
+    *("runuser -u someone --", "runuser --user=someone --", "runuser -g staff -u someone --", "runuser -G wheel -u someone --"),
+    "runuser -u someone -- env",
+)
+# env -S and --split-string: the value is split into words and read in place of the option, so it can hold the command and its options.
+SPLIT_STRING_COMMANDS = (
+    ("a shell in an env -S text passes it", f"env -S 'bash -c \"run --task-id {SHORT_TASK}\"'", True),
+    ("a shell named by an env -S text passes it", f"env -S 'bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell named by an attached env -S text passes it", f"env -S'bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell named by an env -S text after a flag passes it", f"env -iS 'bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell named by an env --split-string text passes it", f"env --split-string 'bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell named by an env --split-string= text passes it", f"env --split-string='bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell named by an abbreviated env --split text passes it", f"env --split 'bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("an env -S text with options of env before the shell passes it", f"env -S '-i -u NAME bash' -c 'run --task-id {SHORT_TASK}'", True),
+    ("a shell behind sudo and env -S passes it", f"sudo -u someone env -S 'bash -c \"run --task-id {SHORT_TASK}\"'", True),
+    ("an env -S text that names printf runs no shell", f"env -S 'printf %s' 'run --task-id {SHORT_TASK}'", False),
+)
+# An option that a wrapper does not have, or a long option prefix that names more than one: the command it runs is not known, so the text blocks.
+UNKNOWN_WRAPPER_OPTIONS = (
+    ("an unknown env option", "env -Z"),
+    ("an unknown sudo long option", "sudo --bogus"),
+    ("an ambiguous sudo long option prefix", "sudo --pr"),
+    ("an unknown timeout option", "timeout -q 5"),
+    ("an unknown xargs option", "xargs -Q"),
+    ("an unknown nice option", "nice -z"),
+    ("an unknown stdbuf option", "stdbuf -x"),
+    ("an unknown time option", "/usr/bin/time --bogus"),
+    ("an unknown setsid option", "setsid -q"),
+    ("an unknown command option", "command -x"),
+    ("an unknown exec option", "exec -z"),
+    ("an unknown nohup option", "nohup -x"),
+    ("an unknown runuser option", "runuser -Z -u someone --"),
+    ("a flag of a wrapper given a value", "setsid --wait=1"),
+)
+# A task ID that only the words of an env -S text pass: env reads those words in place of the option, so they are the arguments of the command that runs.
+SPLIT_TASK = f"run --task-id {SHORT_TASK}"
+SPLIT_FORMS = (
+    *(f"env -S '{SPLIT_TASK}'", f"env -S'{SPLIT_TASK}'", f"env -iS '{SPLIT_TASK}'", f"env -ivS'{SPLIT_TASK}'", f"env --split-string '{SPLIT_TASK}'"),
+    *(f"env --split-string='{SPLIT_TASK}'", f"env --split '{SPLIT_TASK}'", f"env -S 'run --task-id' {SHORT_TASK}", f"env -S '-i -v -u NAME {SPLIT_TASK}'"),
+    *(f"env -S '-i' -v -S '{SPLIT_TASK}'", f"env -S '-S \"{SPLIT_TASK}\"'", f"env -vS '-u NAME' -S '{SPLIT_TASK}'"),
+)
+# Each listed wrapper and each command runner that names a command (runuser -u, flock, watch -x), in front of an env -S text and inside one.
+SPLIT_WRAPPERS = (
+    *("sudo -u someone", "env -u NAME", "exec -a name", "command", "nohup", "/usr/bin/time -p", "nice -n 5", "timeout 5", "setsid -f", "stdbuf -oL"),
+    *("xargs -0", "runuser -u someone --", "flock /tmp/lock", "watch -x"),
+)
+# Each command runner whose text holds an env -S text.
+SPLIT_RUNNER_TEXTS = (
+    *(
+        f"bash -c \"env -S '{SPLIT_TASK}'\"",
+        f"su someone -c \"env -S '{SPLIT_TASK}'\"",
+        f"ssh host \"env -S '{SPLIT_TASK}'\"",
+        f"eval \"env -S '{SPLIT_TASK}'\"",
+    ),
+    *(f"flock /tmp/lock -c \"env -S '{SPLIT_TASK}'\"", f"watch \"env -S '{SPLIT_TASK}'\"", f"script -c \"env -S '{SPLIT_TASK}'\""),
+)
+# The separators of an env -S text, as GNU env splits it (coreutils manual, env invocation, -S): space, tab, newline, carriage return, form feed and vertical
+# tab, each written as an ANSI-C escape so the file keeps the character. A file separator and a next-line character are white space to Python, not to env.
+SPLIT_SEPARATORS = (" ", "\\t", "\\n", "\\r", "\\f", "\\v")
+NO_SPLIT_SEPARATORS = ("\\x1c", "\\x85")
+# Every option of each listed wrapper that requires a value, short and long, from each command's manual (sudo -h is left out: alone it is --help): given as
+# the last word, the value is missing, which the command refuses.
+MISSING_VALUES = (
+    (
+        "sudo",
+        "-a -C -c -D -g -p -R -r -T -t -U -u -nu --auth-type --close-from --chdir --chroot --login-class --group --host --prompt --role --type"
+        " --command-timeout --other-user --user --us",
+    ),
+    ("env", "-a -C -L -P -S -U -u -iu -iS --unset --chdir --split-string --argv0 --split"),
+    ("exec", "-a -ca"),
+    ("/usr/bin/time", "-f -o -ao --format --output"),
+    ("nice", "-n --adjustment"),
+    ("timeout", "-k -s -fk --kill-after --signal"),
+    ("stdbuf", "-e -i -o --error --input --output"),
+    ("xargs", "-a -d -E -I -J -L -n -P -R -S -s -0n --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var"),
+    ("su", "-c -g -G -s -w -lc --command --session-command --group --supp-group --shell --whitelist-environment"),
+    ("runuser", "-c -g -G -s -w -u -lu --command --session-command --group --supp-group --shell --whitelist-environment --user"),
+)
+# An explicitly empty value is a value: the command after it runs.
+EMPTY_VALUES = (f"env -u '' {SPLIT_TASK}", f"env --unset= {SPLIT_TASK}", f"env -S '' {SPLIT_TASK}", f"sudo -u '' {SPLIT_TASK}")
+# The characters that str.splitlines breaks a line at and that end no line of a shell file (bash and the POSIX shell end a line only at a newline), written
+# raw into the file: each stays inside its env -S word, as native env keeps it.
+NO_LINE_ENDS = ("\x1c", "\x1d", "\x1e", "\x85", " ", " ")
+# The separators of an env -S text that str.splitlines also breaks a line at, written raw into the file: env splits the text there, and the line stays one.
+RAW_SPLIT_SEPARATORS = ("\r", "\f", "\v")
+# Bash's metacharacters (bash manual, Definitions), which end a word of shell text, and the white space that is no metacharacter and stays inside its word,
+# each written raw into the file.
+METACHARACTERS = {"space": " ", "tab": "\t", "newline": "\n", "|": "|", "&": "&", ";": ";", "(": "(", ")": ")", "<": "<", ">": ">"}
+WORD_SPACES = {"carriage return": "\r", "vertical tab": "\v", "form feed": "\f"}
+# What follows an unquoted here-document delimiter ended by a metacharacter, so the command line stays valid in bash.
+DELIMITER_TAILS = {"&": " wait", "|": " cat", "<": "/dev/null", ">": "/dev/null"}
+# What native bash does with the file of a lexer boundary sample, and so what the sample may claim: "words" (it runs, exit 0, and the lines that pass the ID to
+# the task option are the lines the hook names), "refused" (a syntax error, exit 2; the hook refuses to read it too) or "unterminated" (exit 0, the here
+# document runs to the end of the file; the hook still refuses, as it does for every document that never ends).
+NATIVE_MODES = ("words", "refused", "unterminated")
+# Every function a sample calls: ``run`` logs its line and its words to file descriptor 3, ``filler`` and a function named like the short ID do nothing.
+NATIVE_PRELUDE = f'run() {{ printf "%s\\t" "${{BASH_LINENO[0]}}" >&3; printf "<%s>" "$@" >&3; echo >&3; }}; filler() {{ :; }}; {SHORT_TASK}() {{ :; }}\n'
+# No file that bash accepts holds an opening or closing parenthesis straight after the word of a task option, a word before a hash, or an unquoted
+# here-document delimiter: each is a syntax error (bash exit 2). These files stay out of the checked cases, which claim an argument result, and bash's refusal
+# is pinned here.
+NATIVE_REFUSALS = {
+    "an opening parenthesis straight after the task option": f"run --task-id({SHORT_TASK}\n",
+    "a closing parenthesis straight after the task option": f"run --task-id){SHORT_TASK}\n",
+    "an opening parenthesis straight after an unquoted here document delimiter": f"cat <<END(\nEND\nrun --task-id {SHORT_TASK}\n",
+    "an opening parenthesis straight after a word, then a hash": f"run data(# --task-id {SHORT_TASK}\n",
+    "a closing parenthesis straight after a word, then a hash": f"run data)# --task-id {SHORT_TASK}\n",
+    "a pipe, then a hash, then the end of the file": f"run data|# --task-id {SHORT_TASK}\n",
+}
+# Every option of each listed wrapper whose value its manual marks optional, given as the last word: it takes no value, and the command reads.
+OPTIONAL_VALUES = (
+    *("sudo -h", "sudo --preserve-env", "env --default-signal", "env --ignore-signal", "env --block-signal"),
+    *("xargs -e", "xargs -i", "xargs -l", "xargs --eof", "xargs --replace", "xargs --max-lines"),
+)
+
+
+def value_lines() -> tuple[str, ...]:
+    """For each option of ``MISSING_VALUES`` (a split option and a command option of su and runuser aside: the value of one is read as words, of the other
+    as shell commands), a value that looks like a task option, attached by ``=`` and as two words: the value belongs to the wrapper, so no line passes a
+    task ID. A wrapper with an operand before its command gets one."""
+    lines: list[str] = []
+    for wrapper, options in MISSING_VALUES:
+        operand = "5 " if wrapper == "timeout" else "someone " if wrapper in ("su", "runuser") else ""
+        for option in options.split():
+            if option in ("-S", "-iS", "--split-string", "--split", "-c", "-lc", "--command", "--session-command") and wrapper in ("env", "su", "runuser"):
+                continue
+            lines += [f"{wrapper} {option} --task-id={SHORT_TASK} {operand}true", f"{wrapper} {option} --task-id {SHORT_TASK} {operand}true"]
+    return tuple(lines)
+
+
+NUMERIC_TASK = "12" + "3"
+GLUED_REDIRECTIONS = (
+    (">", "/dev/null"),
+    (">>", "/dev/null"),
+    ("<", "/dev/null"),
+    ("&>", "/dev/null"),
+    ("&>>", "/dev/null"),
+    (">|", "/dev/null"),
+    ("<>", "/dev/null"),
+    ("<<<", "text"),
+    (">&", "2"),
+    ("<&", "0"),
+)
+NOT_JSON_MEMBERS = {"NaN": '"retries": NaN', "Infinity": '"retries": Infinity', "-Infinity": '"retries": -Infinity', "a repeated key": '"task_id": "other"'}
+ACTION_STEP = "name: Prepare\nruns:\n  using: composite\n  steps:\n    - run: {}\n      shell: bash\n"
+
+
+def inventory_text(*ids: str, other: dict[str, list[str]] | None = None) -> str:
+    """The task ID inventory of a sample: the DAG ``daily`` holds ``ids`` and every DAG of ``other`` holds its own."""
+    return json.dumps({"dags": {"daily": sorted(ids), **(other or {})}}, indent=2) + "\n"
+
+
+def removed_id(name: str, references: dict[str, str | bytes], where: str = "", *, old: str = OLD_TASK, unreadable: tuple[str, ...] = ()) -> Case:
+    """A removed-names case: the inventory loses ``old`` (the DAG's task is renamed) while the committed ``references`` stay as they are.
+
+    ``where`` is the ``path:line`` of the finding the case must print, or empty when the case passes. ``unreadable`` lists committed files made unreadable.
+    """
+    reason = "" if not where else where if ": " in where else f"{where}: {old} {LEFTOVER}"
+    return Case(
+        f"Airflow task ID {name}",
+        "removed-names",
+        not where,
+        committed={TASK_INVENTORY: inventory_text(old), **references},
+        files={TASK_INVENTORY: inventory_text(NEW_TASK)},
+        reason=reason,
+        unreadable=list(unreadable),
+    )
+
+
+def removed_lines(name: str, lines: tuple[str, ...]) -> Case:
+    """A removed-names case on one file whose every line passes the short ID: the hook must name each line."""
+    path = "tools/run.sh"
+    case = removed_id(name, {path: "".join(f"{line}\n" for line in lines)}, f"{path}:1", old=SHORT_TASK)
+    return replace(case, reasons=tuple(f"{path}:{number}: {SHORT_TASK} {LEFTOVER}" for number in range(1, len(lines) + 1)))
+
+
+def boundary_case(name: str, texts: dict[str, str], found: dict[str, int], unterminated: tuple[str, ...] = ()) -> Case:
+    """A removed-names case with one shell file for each sample of ``texts`` (a character's name to the file's text). ``found`` names each sample whose
+    file the hook must report, with the line that passes the short ID, or 0 when the hook must refuse to read it; with no ``found`` the case passes.
+
+    Every file is valid bash, as ``run_native_samples_case`` checks: the lines it passes the short ID to the task option on are the lines ``found`` names,
+    or the file is one bash refuses too (``found`` 0), or the file is one whose here document bash reads to its end (``unterminated``, ``found`` 0).
+    """
+    paths = {key: f"tools/sample_{number}.sh" for number, key in enumerate(texts, 1)}
+    reasons = tuple(f"{paths[key]}:{line}: {SHORT_TASK} {LEFTOVER}" if line else f"{paths[key]}: {CANNOT_READ}" for key, line in found.items())
+    case = removed_id(name, {paths[key]: text.encode() for key, text in texts.items()}, reasons[0] if reasons else "", old=SHORT_TASK)
+    native = {paths[key]: "unterminated" if key in unterminated else "refused" if found.get(key) == 0 else "words" for key in texts}
+    return replace(case, reasons=reasons, native=native)
+
+
+# Each metacharacter that ends the ID word of ``run --task-id go``, in a line valid in bash.
+ID_END_TEXTS = {
+    "newline": f"run --task-id {SHORT_TASK}\n",
+    ";": f"run --task-id {SHORT_TASK};\n",
+    "|": f"run --task-id {SHORT_TASK}|filler\n",
+    "&": f"run --task-id {SHORT_TASK}&\n",
+    ")": f"(run --task-id {SHORT_TASK})\n",
+    "<": f"run --task-id {SHORT_TASK}</dev/null\n",
+    ">": f"run --task-id {SHORT_TASK}>/dev/null\n",
+}
+# Each metacharacter before a hash, in a line valid in bash: the hash then starts a comment that holds the task option.
+COMMENT_TEXTS = {
+    "space": f"run data # --task-id {SHORT_TASK}\n",
+    "tab": f"run data\t# --task-id {SHORT_TASK}\n",
+    "newline": f"run data\n# --task-id {SHORT_TASK}\n",
+    "|": f"run data|# --task-id {SHORT_TASK}\nfiller\n",
+    "&": f"run data&# --task-id {SHORT_TASK}\n",
+    ";": f"run data;# --task-id {SHORT_TASK}\n",
+    "(": f"(# --task-id {SHORT_TASK}\nfiller)\n",
+    ")": f"(run data)# --task-id {SHORT_TASK}\n",
+}
+
+
+def delimiter_text(char: str) -> str:
+    """A here document whose unquoted delimiter is followed by ``char`` and whose body passes the short ID as data, then a line that passes it: a
+    metacharacter ends the delimiter, any other character is part of it and of the line that ends the body."""
+    if char not in METACHARACTERS.values():
+        return f"cat <<END{char}TAG\nfiller --task-id {SHORT_TASK}\nEND{char}TAG\nrun --task-id {SHORT_TASK}\n"
+    head = f"(cat <<END{char}" if char == ")" else f"cat <<END{char}{DELIMITER_TAILS.get(char, '')}"
+    return f"{head}\nfiller --task-id {SHORT_TASK}\nEND\nrun --task-id {SHORT_TASK}\n"
+
+
+def missing_value_case(wrapper: str, options: str) -> Case:
+    """A removed-names case with one file for each option of ``wrapper`` given with no value: the hook must refuse to read each file."""
+    paths: dict[str, str | bytes] = {f"tools/missing_{number}.sh": f"{wrapper} {option}\n" for number, option in enumerate(options.split(), 1)}
+    case = removed_id(f"renamed, every {Path(wrapper).name} option without its required value blocks", paths, f"tools/missing_1.sh: {CANNOT_READ}")
+    return replace(case, reasons=tuple(f"{path}: {CANNOT_READ}" for path in paths))
+
+
+def inventory_case(name: str, before: str | None, after: str | None, reason: str = "", references: dict[str, str] | None = None) -> Case:
+    """A removed-names case on the inventory file itself: ``before`` is its committed text and ``after`` its staged text (None: absent, or deleted)."""
+    return Case(
+        f"Airflow task inventory {name}",
+        "removed-names",
+        not reason,
+        committed={**({TASK_INVENTORY: before} if before is not None else {}), **(references or {})},
+        files={TASK_INVENTORY: after} if after is not None else {},
+        delete=[TASK_INVENTORY] if after is None and before is not None else [],
+        reason=reason,
+    )
+
+
+def code_span(task: str) -> str:
+    return f"The daily DAG ends with the task `{task}`.\n"
+
+
+def airflow_cases() -> list[Case]:
+    """The Airflow task ID cases of the removed-names check: the declared IDs are the ones of ``TASK_INVENTORY`` and a reference is read in a closed place."""
+    yaml_bomb = "".join(f"x{i}: &x{i} [{', '.join([f'*x{i - 1}'] * 9) if i else ', '.join(['lol'] * 9)}]\n" for i in range(9)) + "tasks: *x8\n"
+    spelled = (
+        ("a hex escape", '"' + OLD_TASK.replace("_", chr(92) + "x5f") + '"'),
+        ("a long Unicode escape", '"' + OLD_TASK.replace("_", chr(92) + "U0000005f") + '"'),
+        ("a line continuation", '"' + OLD_TASK.replace("_", "_" + chr(92) + "\n  ") + '"'),
+    )
+    workflow = (
+        "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Run\n        run: |\n          echo start\n          {}\n"
+    )
+    return [
+        # The declared IDs are the inventory file: its diff is what the check reads, whatever the DAG source spells.
+        removed_id("renamed, a Markdown code span still names the old ID", {"README.md": code_span(OLD_TASK)}, "README.md:1"),
+        removed_id("renamed, nothing names the old ID", {"README.md": "The run ends with the last task of the daily DAG.\n"}),
+        Case(
+            "Airflow task ID gone from one DAG, another DAG of the inventory still lists it",
+            "removed-names",
+            True,
+            committed={TASK_INVENTORY: inventory_text(OLD_TASK, other={"weekly": [OLD_TASK]}), "README.md": code_span(OLD_TASK)},
+            files={TASK_INVENTORY: inventory_text(NEW_TASK, other={"weekly": [OLD_TASK]})},
+        ),
+        Case(
+            "Airflow task ID moved from one DAG to another",
+            "removed-names",
+            True,
+            committed={TASK_INVENTORY: inventory_text(OLD_TASK, other={"weekly": ["last"]}), "README.md": code_span(OLD_TASK)},
+            files={TASK_INVENTORY: json.dumps({"dags": {"daily": [], "weekly": ["last", OLD_TASK]}}, indent=2) + "\n"},
+        ),
+        Case(
+            "Airflow task ID removed with its whole DAG",
+            "removed-names",
+            False,
+            committed={TASK_INVENTORY: inventory_text(OLD_TASK, other={"weekly": ["last"]}), "README.md": code_span(OLD_TASK)},
+            files={TASK_INVENTORY: json.dumps({"dags": {"weekly": ["last"]}}, indent=2) + "\n"},
+            reason=f"README.md:1: {OLD_TASK} {LEFTOVER}",
+        ),
+        Case(
+            "Airflow task ID added, nothing is removed",
+            "removed-names",
+            True,
+            committed={TASK_INVENTORY: inventory_text("first"), "README.md": code_span("first")},
+            files={TASK_INVENTORY: inventory_text("first", NEW_TASK)},
+        ),
+        Case(
+            "Airflow task IDs listed in another order with a note, nothing is removed",
+            "removed-names",
+            True,
+            committed={TASK_INVENTORY: inventory_text("first", "second"), "README.md": code_span("first")},
+            files={TASK_INVENTORY: json.dumps({"note": "generated", "dags": {"daily": ["second", "first"]}}) + "\n"},
+        ),
+        inventory_case("first added, nothing was declared before", None, inventory_text(NEW_TASK), references={"README.md": code_span(OLD_TASK)}),
+        inventory_case("deleted, so no removed ID can be found", inventory_text(OLD_TASK), None, INVENTORY_DELETED, {"README.md": "Nothing.\n"}),
+        inventory_case("staged as text that is no JSON", inventory_text(OLD_TASK), '{"dags": ', INVENTORY_UNREADABLE),
+        inventory_case("committed as text that is no JSON", "{", inventory_text(NEW_TASK), INVENTORY_UNREADABLE),
+        inventory_case("staged with a list in place of its DAG mapping", inventory_text(OLD_TASK), '{"dags": ["a"]}\n', INVENTORY_UNREADABLE),
+        inventory_case("staged with a task ID that is no string", inventory_text(OLD_TASK), '{"dags": {"daily": [1]}}\n', INVENTORY_UNREADABLE),
+        inventory_case(
+            "staged with a DAG listed twice",
+            inventory_text(OLD_TASK),
+            f'{{"dags": {{"daily": ["{OLD_TASK}"], "daily": ["{NEW_TASK}"]}}}}\n',
+            INVENTORY_UNREADABLE,
+        ),
+        inventory_case("staged too deep to parse", inventory_text(OLD_TASK), "[" * 100000 + "]" * 100000 + "\n", INVENTORY_UNREADABLE),
+        # References are read in closed places only, each with its own parser. Markdown: code spans and code blocks.
+        removed_id("of one word renamed, a Markdown code span still names it", {"README.md": code_span(LONE_TASK)}, "README.md:1", old=LONE_TASK),
+        removed_id("of two characters renamed, a Markdown code span still names it", {"README.md": code_span(SHORT_TASK)}, "README.md:1", old=SHORT_TASK),
+        removed_id("renamed, the README quotes the old ID in plain prose", {"README.md": f'The DAG starts with the task "{OLD_TASK}".\n'}),
+        removed_id("of one word renamed, the README names it in plain prose", {"README.md": f"The task {LONE_TASK} runs first.\n"}, old=LONE_TASK),
+        removed_id(
+            "of two characters renamed, the README quotes the word as an implementation label",
+            {"README.md": f'The "{SHORT_TASK}" client is fast.\n'},
+            old=SHORT_TASK,
+        ),
+        removed_id("renamed, a code span names a longer ID that starts with it", {"README.md": code_span(f"{OLD_TASK}.build")}),
+        removed_id("renamed, a code span names the ID of a task in a group that ends with it", {"README.md": code_span(f"group.{OLD_TASK}")}),
+        removed_id(
+            "renamed, a code block of a shell command passes it with the task-id flag",
+            {"README.md": README_FENCE.format(f"tools/run --task-id {OLD_TASK}")},
+            "README.md:4",
+        ),
+        removed_id(
+            "renamed, an indented code block passes it with the task-id flag", {"README.md": f"Run it:\n\n    tools/run --task-id {OLD_TASK}\n"}, "README.md:3"
+        ),
+        removed_id(
+            "renamed, a code block without a language passes it with the task-id flag",
+            {"README.md": f"Run it:\n\n```\ntools/run --task_id={OLD_TASK}\n```\n"},
+            "README.md:4",
+        ),
+        removed_id("renamed, a Python code block is no closed place", {"README.md": f'Run it:\n\n```python\nlaunch(task_id="{OLD_TASK}")\n```\n'}),
+        removed_id(
+            "renamed, a JSON code block holds it under a task key", {"README.md": f'Send:\n\n```json\n{{"task_id": "{OLD_TASK}"}}\n```\n'}, "README.md:4"
+        ),
+        removed_id("renamed, a YAML code block holds it under a task key", {"README.md": f"Send:\n\n```yaml\ntask_id: {OLD_TASK}\n```\n"}, "README.md:4"),
+        removed_id("renamed, an HTML element of a Markdown file is no closed place", {"README.md": f"The task <code>{OLD_TASK}</code> runs first.\n"}),
+        removed_id(
+            "of two characters renamed, a command in Markdown backticks passes it with the task-id flag",
+            {"README.md": f"Run `run --task-id {SHORT_TASK}` first.\n"},
+            "README.md:1",
+            old=SHORT_TASK,
+        ),
+        # YAML and JSON: values under a task key.
+        removed_id(
+            "renamed, a JSON consumer still holds the old ID",
+            {"config/request.json": f'{{"dag_id": "daily", "task_id": "{OLD_TASK}"}}\n'},
+            "config/request.json:1",
+        ),
+        removed_id(
+            "renamed, a YAML consumer still holds the old ID", {"config/request.yaml": f'dag_id: daily\ntask_id: "{OLD_TASK}"\n'}, "config/request.yaml:2"
+        ),
+        removed_id(
+            "of one word renamed, a YAML consumer still holds it unquoted",
+            {"config/request.yaml": f"dag_id: daily\ntask_id: {LONE_TASK}\n"},
+            "config/request.yaml:2",
+            old=LONE_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, a nested JSON task field still holds it",
+            {"config/rows.json": f'{{\n  "rows": [\n    {{"dag_id": "daily", "task_id": "{SHORT_TASK}"}}\n  ]\n}}\n'},
+            "config/rows.json:3",
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, a YAML list of tasks still holds it",
+            {"config/order.yaml": f"tasks:\n  - {SHORT_TASK}\n  - finish\n"},
+            "config/order.yaml:2",
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, a YAML mapping of tasks still names it as a key",
+            {"config/order.yaml": f"tasks:\n  {SHORT_TASK}:\n    operator: empty\n"},
+            "config/order.yaml:2",
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "renamed, a JSON list of task IDs still holds it", {"config/order.json": f'{{"task_ids": ["first", "{OLD_TASK}"]}}\n'}, "config/order.json:1"
+        ),
+        removed_id(
+            "renamed, a second YAML document still holds it", {"config/request.yaml": f"dag_id: daily\n---\ntask_id: {OLD_TASK}\n"}, "config/request.yaml:3"
+        ),
+        removed_id("renamed, a YAML request names a longer ID that starts with it", {"config/request.yaml": f"task_id: {OLD_TASK}.build\n"}),
+        removed_id("renamed, a JSON request names a longer ID that starts with it", {"config/request.json": f'{{"task_id": "{OLD_TASK}.build"}}\n'}),
+        removed_id("renamed, a YAML request names the ID of a task in a group that ends with it", {"config/request.yaml": f"task_id: group.{OLD_TASK}\n"}),
+        removed_id(
+            "of two characters renamed, a JSON field holds the word as an implementation label",
+            {"config/client.json": f'{{"language": "{SHORT_TASK}"}}\n'},
+            old=SHORT_TASK,
+        ),
+        removed_id("renamed, a JSON value outside every task key holds the old ID", {"config/client.json": f'{{"label": "{OLD_TASK}"}}\n'}),
+        removed_id(
+            "renamed, a JSON request still holds the old ID spelled with an escape",
+            {"config/request.json": f'{{"dag_id": "daily", "task_id": "{OLD_TASK.replace("_", chr(92) + "u005f")}"}}\n'},
+            "config/request.json:1",
+        ),
+        *(
+            removed_id(
+                f"renamed, a YAML request still holds the old ID spelled with {kind}",
+                {"config/request.yaml": f"dag_id: daily\ntask_id: {text}\n"},
+                "config/request.yaml:2",
+            )
+            for kind, text in spelled
+        ),
+        removed_id("renamed, a YAML alias bomb under a task key is read in linear time", {"config/bomb.yaml": yaml_bomb}),
+        # Shell scripts and workflows: command arguments, each command parsed on its own.
+        *(
+            removed_id(f"of two characters renamed, {kind}", {"tools/run.sh": command + "\n"}, "tools/run.sh:1" if blocked else "", old=SHORT_TASK)
+            for kind, command, blocked in (
+                ("a shell command passes it with the task-id flag", f"run --task-id {SHORT_TASK}", True),
+                ("a shell command passes it with the task_id flag", f"run --task_id={SHORT_TASK}", True),
+                ("a quoted flag argument is the ID", f'run --task-id "{SHORT_TASK}"', True),
+                ("a flag with an equals sign and a quoted argument is the ID", f'run --task_id="{SHORT_TASK}"', True),
+                ("an argument split by quotes is the ID", f'run --task-id "{SHORT_TASK[0]}""{SHORT_TASK[1]}"', True),
+                ("a flag split by quotes is the flag", f'run --task-"id" {SHORT_TASK}', True),
+                ("a command after a semicolon is read", f"echo start; run --task-id {SHORT_TASK}", True),
+                ("a command after a pipe is read", f"echo start | run --task-id {SHORT_TASK}", True),
+                ("a command in a substitution inside double quotes is read", f'out="$(run --task-id {SHORT_TASK} "$extra")"', True),
+                ("a command in backticks is read", f"out=`run --task-id {SHORT_TASK}`", True),
+                ("a quoted nested command passes it with the task-id flag", f'sh -c "run --task-id {SHORT_TASK}"', True),
+                ("a command nested twice passes it with the task-id flag", f"sh -c \"sh -c 'run --task-id {SHORT_TASK}'\"", True),
+                ("a quoted flag argument with a dot after the ID is another ID", f'run --task-id "{SHORT_TASK}."', False),
+                ("another option that holds the flag text is no flag", f"run --label=--task-id {SHORT_TASK}", False),
+                ("a flag that ends in the task-id flag name is another flag", f"run --other--task-id {SHORT_TASK}", False),
+                ("a flag argument with a double dot after the ID is another ID", f"run --task-id {SHORT_TASK}..build", False),
+                ("a shell command names a longer ID that starts with it", f"run --task_id={SHORT_TASK}.build", False),
+                ("two arguments never join into a flag", f"run --task -id {SHORT_TASK}", False),
+                ("a flag argument that is a variable is no ID", 'run --task-id "$TASK"', False),
+                ("the ID after another flag is no argument of the task-id flag", f"run --task-id first --other {SHORT_TASK}", False),
+                ("the word after a command separator is no argument", f"run --task-id; {SHORT_TASK}", False),
+                ("a comment names the flag and the ID", f"# run --task-id {SHORT_TASK}", False),
+                ("a here document is data, not a command argument", f"cat <<EOF\nrun --task-id {SHORT_TASK}\nEOF", False),
+                ("an ANSI-C quoted argument is the ID", f"run --task-id $'{SHORT_TASK[0]}\\x{ord(SHORT_TASK[1]):02x}'", True),
+                ("the argument after a redirection is the ID", f"run --task-id >out.log {SHORT_TASK}", True),
+                ("the argument after a descriptor redirection is the ID", f"run --task-id 2>&1 {SHORT_TASK}", True),
+                ("the target of a redirection is no argument", f"run --task-id >{SHORT_TASK}", False),
+                ("a printf data operand is no command", f"printf '%s\\n' 'run --task-id {SHORT_TASK}'", False),
+                ("an echo operand is no command", f'echo "run --task-id {SHORT_TASK}"', False),
+                ("an eval string passes it with the task-id flag", f'eval "run --task-id {SHORT_TASK}"', True),
+                ("a shell with options before -c passes it with the task-id flag", f'bash -eu -c "run --task-id {SHORT_TASK}"', True),
+                ("an ssh command text passes it with the task-id flag", f"ssh -p 22 host 'run --task-id {SHORT_TASK}'", True),
+                ("an ssh command of several words passes it with the task-id flag", f"ssh host run --task-id {SHORT_TASK}", True),
+                ("an su command text passes it with the task-id flag", f"su -c 'run --task-id {SHORT_TASK}' someone", True),
+                ("a shell after variable assignments passes it with the task-id flag", f"MODE=1 bash -c 'run --task-id {SHORT_TASK}'", True),
+                ("a shell behind sudo passes it with the task-id flag", f"sudo -u someone bash -c 'run --task-id {SHORT_TASK}'", True),
+                ("a shell behind xargs passes it with the task-id flag", f"xargs -I{{}} bash -c 'run --task-id {SHORT_TASK}'", True),
+                ("a shell in an if condition passes it with the task-id flag", f"if bash -c 'run --task-id {SHORT_TASK}'; then :; fi", True),
+                ("an argument after the command text of a shell is data", f"bash -c 'echo start' name 'run --task-id {SHORT_TASK}'", False),
+                ("the operand of a shell without -c is a script path, not a text", f"bash 'run --task-id {SHORT_TASK}'", False),
+                ("a redirection glued after a redirection target is read", "sort <notes.txt>sorted.txt", False),
+                ("a printf operand that names a shell is data", f"printf '%s\\n' bash -c 'run --task-id {SHORT_TASK}' \"echo 'unfinished\"", False),
+                ("an echo operand that names eval is data", f"echo eval 'run --task-id {SHORT_TASK}' \"echo 'unfinished\"", False),
+                ("a cat operand that names ssh is data", f"cat ssh host 'run --task-id {SHORT_TASK}' \"echo 'unfinished\"", False),
+                ("a NUL escape ends an ANSI-C quoted argument", f"run --task-id $'{SHORT_TASK}\\0tail'", True),
+                ("a process substitution is no redirection", "diff <(sort notes.txt) >(cat)", False),
+            )
+        ),
+        # A redirection operator glued to the word before it: bash reads an unquoted number before a redirection that does not start with & as its
+        # descriptor, and any other word as an argument.
+        *(
+            removed_id(
+                f"of digits renamed, the quoted ID before a glued {operator} redirection is the ID",
+                {"tools/run.sh": f"run --task-id '{NUMERIC_TASK}'{operator}{target}\n"},
+                "tools/run.sh:1",
+                old=NUMERIC_TASK,
+            )
+            for operator, target in GLUED_REDIRECTIONS
+        ),
+        *(
+            removed_id(
+                f"of digits renamed, the unquoted ID before a glued {operator} redirection is the ID",
+                {"tools/run.sh": f"run --task-id {NUMERIC_TASK}{operator}{target}\n"},
+                "tools/run.sh:1",
+                old=NUMERIC_TASK,
+            )
+            for operator, target in GLUED_REDIRECTIONS
+            if operator.startswith("&")
+        ),
+        removed_id(
+            "of digits renamed, an unquoted number glued to a descriptor redirection is no argument",
+            {"tools/run.sh": "".join(f"run --task-id {NUMERIC_TASK}{operator}{target}\n" for operator, target in GLUED_REDIRECTIONS if operator[0] != "&")},
+            old=NUMERIC_TASK,
+        ),
+        # Every option of a listed wrapper, each in front of a shell that passes the ID: an option value is never the command word, the shell is.
+        *(
+            removed_id(
+                f"of two characters renamed, a shell behind {prefix!r} passes it",
+                {"tools/run.sh": f"{prefix} {WRAPPED_SHELL}\n"},
+                "tools/run.sh:1",
+                old=SHORT_TASK,
+            )
+            for prefix in WRAPPER_PREFIXES
+        ),
+        *(
+            removed_id(f"of two characters renamed, {kind}", {"tools/run.sh": command + "\n"}, "tools/run.sh:1" if blocked else "", old=SHORT_TASK)
+            for kind, command, blocked in SPLIT_STRING_COMMANDS
+        ),
+        *(
+            removed_id(f"renamed, {kind} blocks", {"tools/run.sh": f"{command} {WRAPPED_SHELL}\n"}, f"tools/run.sh: {CANNOT_READ}")
+            for kind, command in UNKNOWN_WRAPPER_OPTIONS
+        ),
+        removed_id("renamed, env -S with an unclosed quote in its text blocks", {"tools/run.sh": "env -S 'bash -c \"run' x\n"}, f"tools/run.sh: {CANNOT_READ}"),
+        removed_id("renamed, env -S with a variable in its text blocks", {"tools/run.sh": "env -S 'bash -c ${COMMAND}'\n"}, f"tools/run.sh: {CANNOT_READ}"),
+        removed_id(
+            "of two characters renamed, a workflow step runs a shell through env -S",
+            {".github/workflows/ci.yml": f"{STEPS_HEAD}      - run: env -S 'bash' -c 'run --task-id {SHORT_TASK}'\n"},
+            f".github/workflows/ci.yml:{STEPS_HEAD.count(chr(10)) + 1}",
+            old=SHORT_TASK,
+        ),
+        removed_lines("of two characters renamed, every form of an env -S text passes it", SPLIT_FORMS),
+        removed_lines(
+            "of two characters renamed, each wrapper in front of an env -S text passes it", tuple(f"{p} env -S '{SPLIT_TASK}'" for p in SPLIT_WRAPPERS)
+        ),
+        removed_lines("of two characters renamed, each wrapper inside an env -S text passes it", tuple(f"env -S '{p} {SPLIT_TASK}'" for p in SPLIT_WRAPPERS)),
+        removed_lines("of two characters renamed, each command runner text with an env -S text passes it", SPLIT_RUNNER_TEXTS),
+        removed_lines(
+            "of two characters renamed, each env -S separator splits the text",
+            (
+                *(f"env -S $'run{separator}--task-id{separator}{SHORT_TASK}'" for separator in SPLIT_SEPARATORS),
+                *(f"env -S $'bash{separator}-c{separator}\"run --task-id {SHORT_TASK}\"'" for separator in SPLIT_SEPARATORS),
+            ),
+        ),
+        removed_id(
+            "of two characters renamed, a character that is no env -S separator joins the words",
+            {"tools/run.sh": "".join(f"env -S $'run{other}--task-id{other}{SHORT_TASK}'\n" for other in NO_SPLIT_SEPARATORS)},
+            old=SHORT_TASK,
+        ),
+        *(
+            removed_id(
+                f"of two characters renamed, an env -S text split at a {kind} passes it",
+                {"tools/run.sh": f"env -S $'run{escape}--task-id {SHORT_TASK}'\n"},
+                "tools/run.sh:1",
+                old=SHORT_TASK,
+            )
+            for kind, escape in (("form feed", "\\f"), ("vertical tab", "\\v"))
+        ),
+        removed_lines("of two characters renamed, an explicitly empty wrapper value is a value", EMPTY_VALUES),
+        *(missing_value_case(wrapper, options) for wrapper, options in MISSING_VALUES),
+        removed_id(
+            "of two characters renamed, each Unicode line break that ends no shell line stays inside its env -S word",
+            {"tools/run.sh": "".join(f"env -S 'run --task-id{char}{SHORT_TASK}'\nrun --task-id{char}{SHORT_TASK}\n" for char in NO_LINE_ENDS).encode()},
+            old=SHORT_TASK,
+        ),
+        removed_lines(
+            "of two characters renamed, each raw env -S separator that str.splitlines breaks at splits the text on its own line",
+            tuple(f"env -S 'run{char}--task-id{char}{SHORT_TASK}'" for char in RAW_SPLIT_SEPARATORS),
+        ),
+        boundary_case(
+            "of two characters renamed, a blank between the task option and the ID passes it as the next word",
+            {key: f"run --task-id{METACHARACTERS[key]}{SHORT_TASK}\n" for key in ("space", "tab")},
+            {"space": 1, "tab": 1},
+        ),
+        boundary_case(
+            "of two characters renamed, each other metacharacter and each white space that is no metacharacter keep the ID from the task option",
+            {key: f"run --task-id{char}{SHORT_TASK}\n" for key, char in {**METACHARACTERS, **WORD_SPACES}.items() if key not in ("space", "tab", "(", ")")},
+            {},
+        ),
+        boundary_case(
+            "of two characters renamed, each metacharacter ends the ID that follows the task option",
+            ID_END_TEXTS,
+            dict.fromkeys(ID_END_TEXTS, 1),
+        ),
+        boundary_case(
+            "of two characters renamed, an unquoted here document delimiter ends at each metacharacter and holds each other white space",
+            {key: delimiter_text(char) for key, char in {**METACHARACTERS, **WORD_SPACES}.items() if key != "("},
+            {key: 5 if key == "newline" else 4 for key in {**METACHARACTERS, **WORD_SPACES} if key != "("},
+        ),
+        boundary_case(
+            "of two characters renamed, a hash after a metacharacter starts a comment",
+            COMMENT_TEXTS,
+            {},
+        ),
+        boundary_case(
+            "of two characters renamed, a hash inside a word is no comment, and one after a redirection operator leaves it no target",
+            {key: f"run data{char}# --task-id {SHORT_TASK}\n" for key, char in {"<": "<", ">": ">", **WORD_SPACES}.items()},
+            {"<": 0, ">": 0, **dict.fromkeys(WORD_SPACES, 1)},
+        ),
+        boundary_case(
+            "of two characters renamed, a hash after a blank inside a command substitution starts a comment",
+            {key: f"run $(run a{METACHARACTERS[key]}#) --task-id {SHORT_TASK}\n)\n" for key in ("space", "tab", "newline")},
+            {},
+        ),
+        boundary_case(
+            "of two characters renamed, a hash inside a word of a command substitution is no comment",
+            {key: f"run $(run a{char}#) --task-id {SHORT_TASK}\n" for key, char in WORD_SPACES.items()},
+            dict.fromkeys(WORD_SPACES, 1),
+        ),
+        boundary_case(
+            "of two characters renamed, a carriage return is part of an unquoted here document delimiter and of the line that ends the document",
+            {
+                "carriage return before the semicolon": f"cat <<END\r;\nfiller --task-id {SHORT_TASK}\nEND\r\nrun --task-id {SHORT_TASK}\n",
+                "indented, <<-": f"cat <<-END\r;\n\tfiller --task-id {SHORT_TASK}\n\tEND\r\nrun --task-id {SHORT_TASK}\n",
+            },
+            {"carriage return before the semicolon": 4, "indented, <<-": 4},
+        ),
+        boundary_case(
+            "of two characters renamed, a here document that ends in a carriage return ends at the end of the file or after every line of a CRLF file",
+            {
+                "the end of the file ends the line": f"cat <<END\r;\nfiller --task-id {SHORT_TASK}\nEND\r",
+                "every line ends in a carriage return and a line feed": f"cat <<END\r\nfiller --task-id {SHORT_TASK}\r\nEND\r\nrun --task-id {SHORT_TASK}\r\n",
+            },
+            {},
+        ),
+        boundary_case(
+            "of two characters renamed, a line that ends in more carriage returns than the delimiter does not end the here document",
+            {"a second carriage return": f"cat <<END\r;\nEND\r\r\nrun --task-id {SHORT_TASK}\nEND\r\n"},
+            {},
+        ),
+        boundary_case(
+            "of two characters renamed, a here document whose delimiter has no carriage return is not ended by a line that has one",
+            {"CRLF terminator": "cat <<END\nfiller\r\nEND\r\n"},
+            {"CRLF terminator": 0},
+            unterminated=("CRLF terminator",),
+        ),
+        boundary_case(
+            "of two characters renamed, a carriage return before the line feed stays in the last word of the line",
+            {"CRLF": f"run --task-id {SHORT_TASK}\r\n", "CR at the end of the file": f"run --task-id {SHORT_TASK}\r"},
+            {},
+        ),
+        replace(
+            removed_id(
+                "renamed, a Markdown code span and a shell line that start with the task option name it",
+                {"README.md": f"Rerun with `--task-id {OLD_TASK}`.\n", "tools/run.sh": f"--task-id {OLD_TASK}\n"},
+                "README.md:1",
+            ),
+            reasons=(f"README.md:1: {OLD_TASK} {LEFTOVER}", f"tools/run.sh:1: {OLD_TASK} {LEFTOVER}"),
+        ),
+        removed_id(
+            "renamed, a lone carriage return ends a Markdown line",
+            {"README.md": f"Run it:\r\r```sh\rrun --task-id {OLD_TASK}\r```\r"},
+            "README.md:4",
+        ),
+        removed_id(
+            "of two characters renamed, a wrapper option value that looks like a task option is no argument",
+            {"tools/run.sh": "".join(f"{line}\n" for line in value_lines())},
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, an env option value inside an env -S text that looks like a task option is no argument",
+            {
+                "tools/run.sh": "".join(
+                    f"env -S '{option} --task-id={SHORT_TASK} true'\n" for option in ("-a", "-C", "-L", "-P", "-U", "-u", "--unset", "--chdir", "--argv0")
+                )
+            },
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, every optional wrapper value may be left out",
+            {f"tools/optional_{number}.sh": f"{line}\n" for number, line in enumerate(OPTIONAL_VALUES, 1)},
+            old=SHORT_TASK,
+        ),
+        removed_id("renamed, a redirection with no target blocks", {"tools/run.sh": f"run --task-id {NEW_TASK} >\n"}, f"tools/run.sh: {CANNOT_READ}"),
+        removed_id("renamed, a here document with no delimiter blocks", {"tools/run.sh": "cat <<\n\necho done\n"}, f"tools/run.sh: {CANNOT_READ}"),
+        removed_id("renamed, a redirection followed by a pipe blocks", {"tools/run.sh": "echo start > | cat\n"}, f"tools/run.sh: {CANNOT_READ}"),
+        removed_id(
+            "renamed, a shell code block with a redirection with no target blocks",
+            {"README.md": README_FENCE.format("cp notes.txt <folder>")},
+            f"README.md: {CANNOT_READ}",
+        ),
+        # A Markdown code span is prose code: a <value> placeholder in it reads as a redirection with no target and is no error there.
+        removed_id(
+            "renamed, a Markdown code span with a placeholder still names it", {"README.md": f"Run `run --task-id {OLD_TASK} <file>` first.\n"}, "README.md:1"
+        ),
+        removed_id("renamed, Markdown code spans with placeholders are read", {"README.md": "Keep `.tools/<tool>` and `terraform force-unlock <lock ID>`.\n"}),
+        # The text that a command runs: an unclosed quote in it blocks, as it would fail where it runs.
+        *(
+            removed_id(f"renamed, {kind} with an unclosed quote in its command text blocks", {"tools/run.sh": command + "\n"}, f"tools/run.sh: {CANNOT_READ}")
+            for kind, command in (
+                ("bash -c", f'bash -c "run --task-id {NEW_TASK}; echo \'unfinished"'),
+                ("sh -c", f'sh -c "run --task-id {NEW_TASK}; echo \'unfinished"'),
+                ("eval", f'eval "run --task-id {NEW_TASK}; echo \'unfinished"'),
+                ("ssh", f'ssh host "run --task-id {NEW_TASK}; echo \'unfinished"'),
+                ("su -c", f'su -c "run --task-id {NEW_TASK}; echo \'unfinished" someone'),
+            )
+        ),
+        # Every JSON text the check reads is strict JSON: NaN, Infinity, -Infinity and a repeated key are no JSON, so the file blocks.
+        *(
+            removed_id(
+                f"renamed, a JSON file under config with {kind} blocks",
+                {"config/request.json": f'{{"task_id": "{NEW_TASK}", {member}}}\n'},
+                f"config/request.json: {CANNOT_READ}",
+            )
+            for kind, member in NOT_JSON_MEMBERS.items()
+        ),
+        *(
+            removed_id(
+                f"renamed, a JSON code block with {kind} blocks",
+                {"README.md": f'Send:\n\n```json\n{{"task_id": "{NEW_TASK}", {member}}}\n```\n'},
+                f"README.md: {CANNOT_READ}",
+            )
+            for kind, member in NOT_JSON_MEMBERS.items()
+        ),
+        *(
+            inventory_case(f"staged with {kind}", inventory_text(OLD_TASK), f'{{"dags": {{"daily": ["{NEW_TASK}"]}}, {member}}}\n', INVENTORY_UNREADABLE)
+            for kind, member in {**NOT_JSON_MEMBERS, "a repeated key": '"dags": {}'}.items()
+        ),
+        inventory_case("committed with NaN", f'{{"dags": {{"daily": ["{OLD_TASK}"]}}, "retries": NaN}}\n', inventory_text(NEW_TASK), INVENTORY_UNREADABLE),
+        removed_id(
+            "of one word renamed, a shell command passes it with the task-id flag",
+            {"tools/run.sh": f"run --task-id {LONE_TASK}\n"},
+            "tools/run.sh:1",
+            old=LONE_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, a script without a suffix but with a shell line reads the flag",
+            {"tools/run": f"#!/bin/sh\nrun --task-id {SHORT_TASK}\n"},
+            "tools/run:2",
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "of two characters renamed, a command on the third line of a script is named at that line",
+            {"tools/run.sh": f"set -e\necho start\nrun --task-id {SHORT_TASK}\n"},
+            "tools/run.sh:3",
+            old=SHORT_TASK,
+        ),
+        removed_id(
+            "renamed, a workflow run block passes it with the task-id flag",
+            {".github/workflows/ci.yml": workflow.format(f"tools/run --task-id {OLD_TASK}")},
+            ".github/workflows/ci.yml:10",
+        ),
+        removed_id(
+            "renamed, a workflow run block holds the old ID unquoted in a plain command", {".github/workflows/ci.yml": workflow.format(f"tools/run {OLD_TASK}")}
+        ),
+        removed_id(
+            "renamed, a composite action step passes it with the task-id flag",
+            {".github/actions/prepare/action.yml": ACTION_STEP.format(f"tools/run --task-id {OLD_TASK}")},
+            ".github/actions/prepare/action.yml:5",
+        ),
+        removed_id("renamed, a run key of another YAML file is no command", {"config/jobs.yml": f"steps:\n  - run: tools/run --task-id {OLD_TASK}\n"}),
+        removed_id(
+            "renamed, a workflow run key outside a step is no command",
+            {".github/workflows/ci.yml": f"name: CI\non: push\nenv:\n  run: tools/run --task-id {OLD_TASK}\njobs: {{}}\n"},
+        ),
+        # The closed places by path: JSON and YAML under config/, dags/ and airflow_plugins/ and the workflows and actions of .github/, Markdown in docs/ and
+        # READMEs, and every shell script. A file elsewhere is never read, and a file inside one that does not parse still blocks.
+        removed_id(
+            "renamed, an IAM policy template with placeholders is not read",
+            {"infra/iam/owner_policies/reader.json": '{"Statement": [{"Resource": [${READER_ARN}], "tasks": ["' + OLD_TASK + '"]}]}\n'},
+        ),
+        removed_id("renamed, a JSON file outside the closed places is not read", {"data_contracts/request.json": f'{{"task_id": "{OLD_TASK}"}}\n'}),
+        removed_id("renamed, a Markdown file outside docs and READMEs is not read", {"notes/guide.md": code_span(OLD_TASK)}),
+        removed_id("renamed, a Markdown guide in docs still names the old ID", {"docs/guide.md": code_span(OLD_TASK)}, "docs/guide.md:1"),
+        removed_id(
+            "renamed, a plugin JSON file still holds the old ID",
+            {"airflow_plugins/tasks.json": f'{{"tasks": ["{OLD_TASK}"]}}\n'},
+            "airflow_plugins/tasks.json:1",
+        ),
+        removed_id(
+            "renamed, an unparsable JSON file under config still blocks",
+            {"config/jobs/broken.json": '{"task_id": ${TASK}}\n'},
+            f"config/jobs/broken.json: {CANNOT_READ}",
+        ),
+        # Outside the closed places: source code is never searched for a reference.
+        removed_id("renamed, a Python launch call still names the old ID", {"app/launch.py": f'launch(dag_id="daily", task_id="{OLD_TASK}")\n'}),
+        removed_id("renamed, a Python file too deep to parse is never parsed", {"app/deep.py": f"# task_id\n{DEEP_EXPRESSION}"}),
+        Case(
+            "Airflow task IDs unchanged, no file of the tree is parsed",
+            "removed-names",
+            True,
+            committed={
+                TASK_INVENTORY: inventory_text(OLD_TASK),
+                "config/deep.json": "[" * 100000 + "]" * 100000 + "\n",
+                "tools/broken.sh": 'run "unfinished\n',
+            },
+            files={TASK_INVENTORY: inventory_text(OLD_TASK) + "\n"},
+        ),
+        Case(
+            "Airflow task IDs removed, each of three is checked against the one reading of every file",
+            "removed-names",
+            False,
+            committed={
+                TASK_INVENTORY: inventory_text("first", "second", "third"),
+                "README.md": "The tasks are `first` and `second`.\n",
+                "config/request.yaml": "task_id: third\n",
+                "tools/run.sh": "run --task-id second\n",
+            },
+            files={TASK_INVENTORY: inventory_text("fourth")},
+            reason="tools/run.sh:1: second " + LEFTOVER,
+        ),
+        # A parse error, a resource limit or a file that cannot be read blocks the commit and names the file; it is never read as clean.
+        removed_id("renamed, a JSON file that does not parse blocks", {"config/broken.json": '{"task_id": '}, f"config/broken.json: {CANNOT_READ}"),
+        removed_id("renamed, a YAML file that does not parse blocks", {"config/broken.yaml": "task_id: [\n"}, f"config/broken.yaml: {CANNOT_READ}"),
+        removed_id(
+            "renamed, a JSON file too deep to parse blocks", {"config/deep.json": "[" * 100000 + "]" * 100000 + "\n"}, f"config/deep.json: {CANNOT_READ}"
+        ),
+        removed_id("renamed, a YAML file too deep to parse blocks", {"config/deep.yaml": "[" * 3000 + "]" * 3000 + "\n"}, f"config/deep.yaml: {CANNOT_READ}"),
+        removed_id("renamed, a shell script with an unclosed quote blocks", {"tools/broken.sh": 'run "unfinished\n'}, f"tools/broken.sh: {CANNOT_READ}"),
+        removed_id(
+            "renamed, a here document that never ends at the end of a script blocks",
+            {"tools/broken.sh": "cat <<SYNTHETIC_END"},
+            f"tools/broken.sh: {CANNOT_READ}",
+        ),
+        removed_id(
+            "renamed, a JSON code block that is no JSON blocks",
+            {"README.md": f"Send:\n\n```json\ntask_id: {NEW_TASK}\n```\n"},
+            f"README.md: {CANNOT_READ}",
+        ),
+        removed_id(
+            "renamed, a JSON file with a NUL byte under config blocks",
+            {"config/stale.json": f'{{"task_id": "{OLD_TASK}"}}\0'.encode()},
+            f"config/stale.json: {CANNOT_READ}",
+        ),
+        removed_id(
+            "renamed, a shell script without a suffix with a NUL byte blocks",
+            {"tools/run": f"#!/bin/sh\nrun --task-id {OLD_TASK}\0\n".encode()},
+            f"tools/run: {CANNOT_READ}",
+        ),
+        removed_id("renamed, a file with a NUL byte outside the closed places is not read", {"notes/data.bin": f"{OLD_TASK}\0".encode()}),
+        removed_id(
+            "renamed, a workflow run block with an unclosed quote blocks",
+            {".github/workflows/ci.yml": workflow.format("echo 'unfinished")},
+            f".github/workflows/ci.yml: {CANNOT_READ}",
+        ),
+        removed_id(
+            "renamed, a shell code block of a Markdown file with an unclosed quote blocks",
+            {"README.md": README_FENCE.format('run "unfinished')},
+            f"README.md: {CANNOT_READ}",
+        ),
+        removed_id("renamed, a Markdown code span with an unclosed quote blocks", {"README.md": "Run `run 'unfinished` first.\n"}, f"README.md: {CANNOT_READ}"),
+        removed_id(
+            "renamed, a file that cannot be read blocks",
+            {"config/locked.json": "{}\n"},
+            f"config/locked.json: {UNREADABLE_FILE}",
+            unreadable=("config/locked.json",),
+        ),
+        Case(
+            "Airflow task ID renamed, a file that the cleanup allowlist exempts for task IDs is not read",
+            "removed-names",
+            True,
+            committed={
+                TASK_INVENTORY: inventory_text(OLD_TASK),
+                "tools/broken.sh": 'run "unfinished\n',
+                ".cleanup_allowlist": "airflow tools/broken.sh -- the script is a template, not a command -- permanent\n",
+            },
+            files={TASK_INVENTORY: inventory_text(NEW_TASK)},
+        ),
+    ]
+
+
+AIRFLOW_CASES = airflow_cases()
+
+
+def literal_case(name: str, source: str | bytes, reason: str = "", path: str = "dags/daily.py") -> Case:
+    """A task-ids case on the literal rule: ``source`` is the file at ``path``; it passes when ``reason`` is empty and is blocked for that finding otherwise."""
+    return Case(f"task_id literal, {name}", "task-ids", not reason, {path: source}, reason=f"{path}:{reason}" if reason else "")
+
+
+def literal_cases() -> list[Case]:
+    """The task ID literal rule: each ``task_id`` argument of a DAG or plugin file is one plain ASCII string literal."""
+    return [
+        literal_case("a double-quoted literal", 'Empty(task_id="load_rows")\n'),
+        literal_case("a single-quoted literal with a dot and a dash", "Empty(task_id='group.load-rows')\n"),
+        literal_case("a decorator argument", '@task(task_id="load")\ndef load() -> None:\n    return None\n'),
+        literal_case("a partial call", 'Empty.partial(task_id="load").expand(x=[1])\n'),
+        literal_case("a literal inside parentheses", 'Empty(task_id=("load"))\n'),
+        literal_case("a dictionary key with a literal value", 'ARGS = {"task_id": "load"}\n'),
+        literal_case("an f-string", 'Empty(task_id=f"run_{layer}")\n', "1: " + TASK_LITERAL),
+        literal_case("a name", "Empty(task_id=BIND_TASK)\n", "1: " + TASK_LITERAL),
+        literal_case("a call", "Empty(task_id=trigger_task(model))\n", "1: " + TASK_LITERAL),
+        literal_case("a concatenation", 'Empty(task_id="run_" + layer)\n', "1: " + TASK_LITERAL),
+        literal_case("adjacent literals", 'Empty(task_id="retired_" "stage")\n', "1: " + TASK_LITERAL),
+        literal_case("adjacent literals on two lines", 'Empty(\n    task_id=(\n        "retired_"\n        "stage"\n    )\n)\n', "3: " + TASK_LITERAL),
+        literal_case("an escape", 'Empty(task_id="retired\\x5fstage")\n', "1: " + TASK_LITERAL),
+        literal_case("a line continuation inside the literal", 'Empty(task_id="retired\\\n_stage")\n', "1: " + TASK_LITERAL),
+        literal_case("a non-ASCII character", 'Empty(task_id="café")\n', "1: " + TASK_LITERAL),
+        literal_case("full-width letters", 'Empty(task_id="ｒｕｎ")\n', "1: " + TASK_LITERAL),
+        literal_case("a triple-quoted literal", 'Empty(task_id="""load""")\n', "1: " + TASK_LITERAL),
+        literal_case("a bytes literal", 'Empty(task_id=b"load")\n', "1: " + TASK_LITERAL),
+        literal_case("a raw literal", 'Empty(task_id=r"load")\n', "1: " + TASK_LITERAL),
+        literal_case("an empty literal", 'Empty(task_id="")\n', "1: " + TASK_LITERAL),
+        literal_case("a literal with a space", 'Empty(task_id="load rows")\n', "1: " + TASK_LITERAL),
+        literal_case("a conditional expression", 'Empty(task_id="a" if flag else "b")\n', "1: " + TASK_LITERAL),
+        literal_case("a keyword spelled with full-width letters", 'Empty(ｔask_id=f"run_{layer}")\n', "1: " + TASK_LITERAL),
+        literal_case("a dictionary key with a computed value", 'ARGS = {"task_id": name}\nEmpty(**ARGS)\n', "1: " + TASK_LITERAL),
+        literal_case("a dict call", "ARGS = dict(task_id=name)\n", "1: " + TASK_LITERAL),
+        literal_case("a violation on the third line", "\n\nEmpty(task_id=name)\n", "3: " + TASK_LITERAL),
+        literal_case("a plugin file", "Empty(task_id=name)\n", "1: " + TASK_LITERAL, "airflow_plugins/timetables.py"),
+        literal_case("a file outside the DAG and plugin folders is not judged", "Empty(task_id=name)\n", path="app/dag.py"),
+        literal_case("a DAG file that does not parse blocks", "Empty(task_id=\n", f" {CANNOT_READ_LITERAL}"),
+        literal_case("a DAG file too deep to parse blocks", DEEP_EXPRESSION, f" {CANNOT_READ_LITERAL}"),
+        literal_case("a DAG file that is not UTF-8 blocks", b'Empty(task_id="\xff")\n', f" {CANNOT_READ_LITERAL}"),
+    ]
+
+
+LITERAL_CASES = literal_cases()
+
+
 CASES = [
     Case("clean file", "gitleaks", True, {"notes.md": "Nothing secret here.\n"}),
     Case("GitHub token", "gitleaks", False, {"config.py": f'GITHUB = "{FAKE_PAT}"\n'}),
@@ -4010,6 +4940,7 @@ CASES = [
         committed={"infra/variables.tf": f'variable "{OLD_VARIABLE}" {{}}\n', "infra/main.tf": f"locals {{\n  name = var.{OLD_VARIABLE}\n}}\n"},
         delete=["infra/variables.tf"],
     ),
+    *AIRFLOW_CASES,
     Case(
         "dbt model deleted, ref remains",
         "removed-names",
@@ -4204,6 +5135,7 @@ CASES = [
         },
     ),
     *TASK_ID_CASES,
+    *LITERAL_CASES,
     *MODULE_CASES,
     Case("permanent file with no temporary code", "temporary-code", True, {**TEMPORARY_BASE, "scripts/lakehouse/perm.py": "VALUE = 2\n"}),
     Case(
@@ -4944,6 +5876,13 @@ def scratch_repo(root: Path, case: Case) -> Path:
     return repo
 
 
+def make_unreadable(repo: Path, case: Case) -> None:
+    """Remove the permissions of the files the case lists, after staging. Git is told to leave them alone, so pre-commit can still diff."""
+    for relative in case.unreadable:
+        git(repo, "update-index", "--assume-unchanged", relative)
+        (repo / relative).chmod(0)
+
+
 def run_case(case: Case) -> tuple[bool, str]:
     """Run one case and return whether the hook behaved as expected, with its output."""
     with tempfile.TemporaryDirectory(prefix="hai_check_test_") as scratch:
@@ -4956,6 +5895,7 @@ def run_case(case: Case) -> tuple[bool, str]:
             git(repo, "rm", "-q", relative)
         git(repo, "add", "-A")
         write(repo, case.untracked)
+        make_unreadable(repo, case)
         verbose = case.name in PASS_MARKERS or case.name in WARNING_HEADERS
         args = [
             "run",
@@ -5005,6 +5945,7 @@ def run_case(case: Case) -> tuple[bool, str]:
             *CLEANUP_HOOKS,
         ):
             correct = correct and (case.reason or BLOCK_REASONS.get(case.name, "")) in output
+        correct = correct and all(reason in output for reason in case.reasons)
         if case.hook == "lint-settings" and not case.expect_pass and case.name.startswith("MyPy"):
             reason = "configuration must name a committed profile" if case.name == "MyPy generated profile" else "MyPy"
             correct = correct and reason in output
@@ -5014,6 +5955,7 @@ def run_case(case: Case) -> tuple[bool, str]:
 # The removed-names check and the importer check run as plain commands: planted regressions need the check's own source, not the hook wrapper.
 REMOVED_NAMES_COMMAND = ["-m", "scripts.quality.repo_checks", "removed-names"]
 TASK_IDS_COMMAND = ["-m", "scripts.quality.repo_checks", "task-ids"]
+LITERALS_COMMAND = ["-m", "scripts.quality.repo_checks", "task-id-literals"]
 LOCATION_MOVES = -1  # The planted exit code of a plant that keeps the finding and changes only the location it names.
 MODULES_COMMAND = ["-m", "scripts.quality.repo_checks", "command-modules"]
 IMPORTERS_COMMAND = ["-m", "scripts.quality.typecheck_importers"]
@@ -5334,8 +6276,8 @@ PLANTED_REGRESSIONS = [
         [case for case in TASK_ID_CASES if case.name in ("task ID, stale pair in a Python dict",)],
         TASK_IDS_COMMAND,
         "scripts/quality/repo_checks.py",
-        "if isinstance(node, ast.Dict):",
-        "if False:",
+        "        if isinstance(node, ast.Dict):\n            named = {text(key): text(value)",
+        "        if False:\n            named = {text(key): text(value)",
         0,
     ),
     (
@@ -5423,8 +6365,8 @@ PLANTED_REGRESSIONS = [
         ],
         TASK_IDS_COMMAND,
         "scripts/quality/repo_checks.py",
-        "except (OSError, SyntaxError, ValueError):",
-        "except OSError:",
+        "except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):",
+        "except (OSError, RecursionError, MemoryError):",
         1,
     ),
     (
@@ -5824,6 +6766,1080 @@ PLANTED_REGRESSIONS = [
 ]
 
 
+def named_cases(cases: list[Case], texts: tuple[str, ...], limit: int) -> list[Case]:
+    """The first ``limit`` cases whose names hold the texts, once each. A text that names no case is an error: a planted regression keeps its samples."""
+    found: list[Case] = []
+    for text in texts:
+        matches = [case for case in cases if text in case.name]
+        if not matches:
+            raise ValueError(f"a planted regression names a case that does not exist: {text}")
+        found += [case for case in matches if not any(case is other for other in found)]
+    return found[:limit]
+
+
+def airflow_named(*texts: str, limit: int = 2) -> list[Case]:
+    """The first ``limit`` Airflow task ID cases whose names hold the texts."""
+    return named_cases(AIRFLOW_CASES, texts, limit)
+
+
+def literal_named(*texts: str, limit: int = 2) -> list[Case]:
+    """The first ``limit`` task ID literal cases whose names hold the texts."""
+    return named_cases(LITERAL_CASES, texts, limit)
+
+
+REPO_CHECKS = "scripts/quality/repo_checks.py"
+# Each planted regression of the task ID checks: a rule reverted in the scratch copy must flip the samples that show it. Exit 0: a blocked sample passes.
+# Exit 1: a sample that passes is blocked.
+TASK_ID_PLANTS = [
+    (
+        "the inventory diff is the declaration",
+        airflow_named("renamed, a Markdown code span still names the old ID", "renamed, a YAML consumer still holds the old ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    return set(ids["committed"] - ids["staged"])',
+        "    return set()",
+        0,
+    ),
+    (
+        "a task that another DAG still lists stays declared",
+        airflow_named("another DAG of the inventory still lists it", "moved from one DAG to another"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    return frozenset(task for ids in dags.values() for task in ids)",
+        '    return frozenset(dags.get("daily", []))',
+        1,
+    ),
+    (
+        "a deleted inventory blocks",
+        airflow_named("inventory deleted, so no removed ID can be found"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        raise Unreadable("the task ID inventory was deleted, so no removed ID can be found")',
+        "        return set()",
+        0,
+    ),
+    (
+        "an inventory of another shape blocks",
+        airflow_named("staged with a list in place of its DAG mapping", "staged with a task ID that is no string"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        raise Unreadable('not {\"dags\": {<DAG ID>: [<task ID>, ...]}}')",
+        "        return frozenset()",
+        0,
+    ),
+    (
+        "an inventory that is no JSON blocks",
+        airflow_named("staged as text that is no JSON", "committed as text that is no JSON", "staged too deep to parse"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        raise Unreadable(f"not JSON: {type(error).__name__}") from error',
+        "        return frozenset()",
+        0,
+    ),
+    (
+        "an inventory added by the change removes nothing",
+        airflow_named("first added, nothing was declared before"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        " or tree.returncode or not tree.stdout.strip():",
+        ":",
+        1,
+    ),
+    (
+        "a code span that holds the ID names it",
+        airflow_named(
+            "renamed, a Markdown code span still names the old ID",
+            "of one word renamed, a Markdown code span",
+            "of two characters renamed, a Markdown code span",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "found.setdefault(span[1:-1] if quoted else span, []).append(line)",
+        "pass",
+        0,
+    ),
+    (
+        "a command in a code span is read",
+        airflow_named("a command in Markdown backticks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, command_references(span, placeholders=True), line - 1)",
+        "pass",
+        0,
+    ),
+    (
+        "a shell code block is read",
+        airflow_named("a code block of a shell command", "an indented code block", "a code block without a language"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, command_references(token.content), shift)",
+        "pass",
+        0,
+    ),
+    (
+        "a JSON code block is read",
+        airflow_named("a JSON code block holds it"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, json_references(token.content), shift)",
+        "pass",
+        0,
+    ),
+    (
+        "a YAML code block is read",
+        airflow_named("a YAML code block holds it"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, yaml_references(token.content), shift)",
+        "pass",
+        0,
+    ),
+    (
+        "a YAML value under a task key is read",
+        airflow_named(
+            "renamed, a YAML consumer still holds the old ID",
+            "a YAML consumer still holds it unquoted",
+            "a YAML list of tasks",
+            "a second YAML document",
+            "spelled with a hex escape",
+            "spelled with a long Unicode escape",
+            "spelled with a line continuation",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                stack.append((value, named or label in TASK_KEYS, "steps" if label == "steps" else ""))',
+        '                stack.append((value, named, "steps" if label == "steps" else ""))',
+        0,
+    ),
+    (
+        "a YAML mapping key under a task key is read",
+        airflow_named("a YAML mapping of tasks still names it as a key"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                stack.append((key, named, ""))',
+        "                pass",
+        0,
+    ),
+    (
+        "a JSON value under a task key is read",
+        airflow_named(
+            "renamed, a JSON consumer still holds the old ID",
+            "a nested JSON task field",
+            "a JSON list of task IDs",
+            "old ID spelled with an escape",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "                expected, index = stack[-1][1] or key in TASK_KEYS, index + 1",
+        "                expected, index = stack[-1][1], index + 1",
+        0,
+    ),
+    (
+        "an argument of a task option is read",
+        airflow_named(
+            "of one word renamed, a shell command passes it",
+            "a shell command passes it with the task-id flag",
+            "a quoted flag argument is the ID",
+            "a command after a pipe is read",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if option in TASK_FLAGS:",
+        "        if False:",
+        0,
+    ),
+    (
+        "the argument after an equals sign is read",
+        airflow_named("a shell command passes it with the task_id flag", "a flag with an equals sign and a quoted argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            arguments += [value] if equals else words[position + 1 : position + 2]",
+        "            arguments += words[position + 1 : position + 2]",
+        0,
+    ),
+    (
+        "an argument is the whole ID",
+        airflow_named(
+            "a quoted flag argument with a dot after the ID",
+            "a code span names a longer ID that starts with it",
+            "a YAML request names a longer ID that starts with it",
+            "a JSON request names a longer ID that starts with it",
+            limit=4,
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        for task in sorted(tasks & references.keys()):",
+        "        for task in sorted(name for name in tasks if any(name in key for key in references)):",
+        1,
+    ),
+    (
+        "another option is no task option",
+        airflow_named("a flag that ends in the task-id flag name is another flag"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if option in TASK_FLAGS:",
+        "        if any(flag in word for flag in TASK_FLAGS):",
+        1,
+    ),
+    (
+        "a command string is read as commands",
+        airflow_named("a quoted nested command", "a command nested twice"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    for executed in texts:",
+        "    for executed in []:",
+        0,
+    ),
+    (
+        "quotes are removed from a word",
+        airflow_named("an argument split by quotes", "a flag split by quotes", "a quoted flag argument is the ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            add(double(text[index + 1 : end - 1]), False)",
+        '            add(double(text[index + 1 : end - 1]) + "\'", False)',
+        0,
+    ),
+    (
+        "a substitution inside double quotes is read",
+        airflow_named("a command in a substitution inside double quotes"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                inner(body[index + 2 : stop - 1], state["line"] + body.count("\\n", 0, index))',
+        "                pass",
+        0,
+    ),
+    (
+        "a command in backticks is read",
+        airflow_named("a command in backticks is read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            inner(text[index + 1 : end - 1].replace("\\\\`", "`"), state["line"])',
+        "            pass",
+        0,
+    ),
+    (
+        "a command ends at a separator",
+        airflow_named("the word after a command separator is no argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        elif char in ";&|()":\n            end_command()',
+        '        elif char in ";&|()":\n            end_word()',
+        1,
+    ),
+    (
+        "a comment is data",
+        airflow_named("a comment names the flag and the ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        elif char == "#" and not state["open"]:',
+        "        elif False:",
+        1,
+    ),
+    (
+        "a here document is data",
+        airflow_named("a here document is data"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "                pending.append((delimiter, strip))",
+        "                pass",
+        1,
+    ),
+    (
+        "a workflow run block is read",
+        airflow_named("a workflow run block passes it", "a composite action step"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'if commands and role == "step" and label == "run" and isinstance(value, yaml.ScalarNode):',
+        "if False:",
+        0,
+    ),
+    (
+        "only a workflow or an action has run commands",
+        airflow_named("a run key of another YAML file is no command"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "commands=is_workflow_file(path)",
+        "commands=True",
+        1,
+    ),
+    (
+        "a script without a suffix is read by its shell line",
+        airflow_named("a script without a suffix"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "(not suffix and SHELL_SHEBANG.match(first_line))",
+        "False",
+        0,
+    ),
+    (
+        "a shell script is read",
+        airflow_named("of one word renamed, a shell command passes it", "a command on the third line of a script"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "if suffix in SHELL_SUFFIXES or",
+        "if suffix in () or",
+        0,
+    ),
+    (
+        "a JSON file that does not decode blocks",
+        airflow_named("a JSON file that does not parse blocks", "a JSON file too deep to parse blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        raise Unreadable(f"JSON does not decode: {type(error).__name__}") from error',
+        "        return found",
+        0,
+    ),
+    (
+        "a YAML file that does not parse blocks, and the pure Python loader bounds its depth",
+        airflow_named("a YAML file that does not parse blocks", "a YAML file too deep to parse blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        raise Unreadable(f"YAML does not parse: {type(error).__name__}") from error',
+        "        return found",
+        0,
+    ),
+    (
+        "the pure Python YAML loader bounds the depth",
+        airflow_named("a YAML file too deep to parse blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "yaml.compose_all(text, Loader=yaml.SafeLoader)",
+        "yaml.compose_all(text, Loader=yaml.CSafeLoader)",
+        0,
+    ),
+    (
+        "shell text that does not lex blocks",
+        airflow_named(
+            "a shell script with an unclosed quote blocks",
+            "a workflow run block with an unclosed quote blocks",
+            "a shell code block of a Markdown file with an unclosed quote blocks",
+            "a Markdown code span with an unclosed quote blocks",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        raise Unreadable(f"shell text does not lex: {error}") from error',
+        "        return found",
+        0,
+    ),
+    (
+        "a file that cannot be read is named in the finding",
+        airflow_named(
+            "a JSON file that does not parse blocks",
+            "a YAML file that does not parse blocks",
+            "a shell script with an unclosed quote blocks",
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            findings.append(Finding(path, f"cannot be read for removed task IDs: {error}", CLEANUP_RULE, fix))',
+        "            pass",
+        0,
+    ),
+    (
+        "a file that cannot be opened is named",
+        airflow_named("a file that cannot be read blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            UNREADABLE[path] = type(error).__name__",
+        "            pass",
+        0,
+    ),
+    (
+        "the cleanup allowlist exempts a file for task IDs",
+        airflow_named("a file that the cleanup allowlist exempts for task IDs is not read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if path == TASK_INVENTORY or any(fnmatch.fnmatch(path, glob) for glob in exempt):",
+        "        if path == TASK_INVENTORY:",
+        1,
+    ),
+    (
+        "a JSON finding names the line of its value",
+        airflow_named("a nested JSON task field"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "[]).append(bisect.bisect_left(breaks, at) + 1)",
+        "[]).append(1)",
+        LOCATION_MOVES,
+    ),
+    (
+        "a code block finding names the line of its command",
+        airflow_named("a code block of a shell command"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            shift = start + (1 if token.type == "fence" else 0)',
+        "            shift = start",
+        LOCATION_MOVES,
+    ),
+    (
+        "a workflow finding names the line of its command",
+        airflow_named("a workflow run block passes it"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'value.start_mark.line + (1 if value.style in ("|", ">") else 0)',
+        "value.start_mark.line",
+        LOCATION_MOVES,
+    ),
+    (
+        "a shell finding names the line of its command",
+        airflow_named("a command on the third line of a script"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            end_command()\n            state["line"] += 1\n            index += 1',
+        "            end_command()\n            index += 1",
+        LOCATION_MOVES,
+    ),
+    (
+        "JSON and YAML are read only in their closed places",
+        airflow_named("an IAM policy template with placeholders is not read", "a JSON file outside the closed places is not read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    structured = path.startswith(STRUCTURED_PLACES) or (path.startswith(".github/") and is_workflow_file(path))',
+        "    structured = True",
+        1,
+    ),
+    (
+        "Markdown is read only in docs and READMEs",
+        airflow_named("a Markdown file outside docs and READMEs is not read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    if suffix == ".md" and (path.startswith("docs/") or Path(path).name == "README.md"):',
+        '    if suffix == ".md":',
+        1,
+    ),
+    (
+        "Markdown in docs is read",
+        airflow_named("a Markdown guide in docs still names the old ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    if suffix == ".md" and (path.startswith("docs/") or Path(path).name == "README.md"):',
+        '    if suffix == ".md" and Path(path).name == "README.md":',
+        0,
+    ),
+    (
+        "JSON of the plugin folder is read",
+        airflow_named("a plugin JSON file still holds the old ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'STRUCTURED_PLACES = ("config/", "dags/", "airflow_plugins/")',
+        'STRUCTURED_PLACES = ("config/", "dags/")',
+        0,
+    ),
+    (
+        "a task_id argument that is not a literal is refused",
+        literal_named("an f-string", "a name", "a call", "a concatenation", "a conditional expression", "a dict call"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        "    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):\n        return False",
+        "    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):\n        return True",
+        0,
+    ),
+    (
+        "only a plain ASCII literal passes",
+        literal_named(
+            "an escape",
+            "a line continuation inside the literal",
+            "a non-ASCII character",
+            "literal, full-width letters",
+            "a triple-quoted literal",
+            "a raw literal",
+            "an empty literal",
+            "a literal with a space",
+            "adjacent literals",
+        ),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        "    return segment is not None and PLAIN_TASK_ID.fullmatch(segment) is not None",
+        "    return segment is not None",
+        0,
+    ),
+    (
+        "a task_id keyword is judged",
+        literal_named("an f-string", "a name", "a keyword spelled with full-width letters", "a violation on the third line"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        '            if isinstance(node, ast.keyword) and node.arg == "task_id":',
+        "            if False:",
+        0,
+    ),
+    (
+        "a task_id key of a dict literal is judged",
+        literal_named("a dictionary key with a computed value"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        "            elif isinstance(node, ast.Dict):",
+        "            elif False:",
+        0,
+    ),
+    (
+        "only the DAG and plugin folders are judged",
+        literal_named("a file outside the DAG and plugin folders"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        "if name.startswith(TASK_LITERAL_FOLDERS)",
+        'if name.endswith(".py")',
+        1,
+    ),
+    (
+        "the plugin folder is judged",
+        literal_named("a plugin file"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        'TASK_LITERAL_FOLDERS = ("dags/", "airflow_plugins/")',
+        'TASK_LITERAL_FOLDERS = ("dags/",)',
+        0,
+    ),
+    (
+        "a DAG file that cannot be read blocks",
+        literal_named("that does not parse blocks", "too deep to parse blocks", "that is not UTF-8 blocks"),
+        LITERALS_COMMAND,
+        REPO_CHECKS,
+        '            findings.append(Finding(path, f"cannot be read for the task_id rule: {type(error).__name__}", '
+        'TASK_LITERAL_RULE, "repair or replace the file"))',
+        "            pass",
+        0,
+    ),
+    (
+        "an ANSI-C quote is read as the characters its escapes stand for",
+        airflow_named("an ANSI-C quoted argument is the ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "add(ansi_c(text[index + 2 : end]), False)",
+        "add(text[index + 2 : end], False)",
+        0,
+    ),
+    (
+        "the word after a redirection operator is its target, not an argument",
+        airflow_named("the argument after a redirection is the ID", "the argument after a descriptor redirection is the ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                state["target"] = 1',
+        "                pass",
+        0,
+    ),
+    (
+        "a redirection target is never read as an argument",
+        airflow_named("the target of a redirection is no argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                state["target"] = 1',
+        "                pass",
+        1,
+    ),
+    (
+        "the descriptor before a redirection is no argument",
+        airflow_named("the argument after a descriptor redirection is the ID"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if state["open"] and state["plain"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):',
+        "            if False:",
+        0,
+    ),
+    (
+        "a word glued before a redirection is dropped only as bash's descriptor",
+        airflow_named("the quoted ID before a glued", "the unquoted ID before a glued", limit=12),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if state["open"] and state["plain"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):',
+        '            if state["open"]:',
+        0,
+    ),
+    (
+        "a quoted word before a redirection is no descriptor",
+        airflow_named(*(f"the quoted ID before a glued {operator} redirection" for operator, _ in GLUED_REDIRECTIONS if operator[0] != "&"), limit=8),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if state["open"] and state["plain"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):',
+        '            if state["open"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):',
+        0,
+    ),
+    (
+        "a number before &> is no descriptor",
+        airflow_named("the unquoted ID before a glued", limit=2),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if state["open"] and state["plain"] and char != "&" and DESCRIPTOR.fullmatch("".join(word)):',
+        '            if state["open"] and state["plain"] and DESCRIPTOR.fullmatch("".join(word)):',
+        0,
+    ),
+    (
+        "only a command runner reads an argument as commands",
+        airflow_named(
+            "a printf operand that names a shell is data", "an echo operand that names eval is data", "a cat operand that names ssh is data", limit=3
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            reader = COMMAND_RUNNERS.get(name)\n            return reader(words[index + 1 :]) if reader else []",
+        "            found = [at for at, word in enumerate(words) if Path(word).name in COMMAND_RUNNERS]\n"
+        "            return COMMAND_RUNNERS[Path(words[found[0]]).name](words[found[0] + 1 :]) if found else []",
+        1,
+    ),
+    (
+        "a command behind a wrapper is judged by its own command word",
+        airflow_named("a shell behind sudo", "a shell behind xargs"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        words = read_options(name, words[index + 1 :])[1][WRAPPER_OPTIONS[name].operands :]",
+        "        return []",
+        0,
+    ),
+    (
+        "an option value of a wrapper is never its command word",
+        airflow_named("a shell behind 'sudo -u someone'", "a shell behind 'env -P /bin'", "a shell behind 'xargs -J %'", limit=3),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if kind in (OPTION_VALUE, OPTION_SPLIT) and not equals:",
+        "        if kind == OPTION_SPLIT and not equals:",
+        0,
+    ),
+    (
+        "the env -S value is split into words read in its place",
+        airflow_named("a shell in an env -S text passes it", "a shell behind sudo and env -S passes it"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                "0a:C:iL:P:S!U:u:v",',
+        '                "0a:C:iL:P:S:U:u:v",',
+        0,
+    ),
+    (
+        "the words of an env -S value are read in its place",
+        airflow_named("a shell in an env -S text passes it", "a shell behind sudo and env -S passes it"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            rest[index:index] = split_words(value)",
+        "            rest[index:index] = []",
+        0,
+    ),
+    (
+        "an option that a wrapper does not have blocks",
+        airflow_named("an unknown env option", "an unknown xargs option", "an unknown runuser option", limit=3),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                    raise ShellError("a wrapper is given an option it does not have")',
+        "                    kind = OPTION_FLAG",
+        0,
+    ),
+    (
+        "a long option prefix that names more than one option blocks",
+        airflow_named("an ambiguous sudo long option prefix"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    if len(matches) != 1:",
+        "    if not matches:",
+        0,
+    ),
+    (
+        "a flag of a wrapper given a value blocks",
+        airflow_named("a flag of a wrapper given a value"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            if kind == OPTION_FLAG and equals:",
+        "            if False:",
+        0,
+    ),
+    (
+        "an env -S text that cannot be split blocks",
+        airflow_named("env -S with a variable"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    if any(char in text for char in "\\\\$#"):',
+        "    if False:",
+        0,
+    ),
+    (
+        "the task options are read from the rewritten words of a command",
+        airflow_named("every form of an env -S text", "each wrapper in front of an env -S text", "each wrapper inside an env -S text", limit=3),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    for argument in task_arguments(program_words(vector)):",
+        "    for argument in task_arguments(words):",
+        0,
+    ),
+    (
+        "a file is split into lines only at a newline",
+        airflow_named("each Unicode line break that ends no shell line"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    lines = text.split("\\n")\n    if lines[-1] == "":\n        lines.pop()\n    return lines\n',
+        "    return text.splitlines()\n",
+        1,
+    ),
+    (
+        "only the arguments of the command that runs are read for a task option",
+        airflow_named("a wrapper option value that looks like a task option", "an env option value inside an env -S text"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    return [word for role, word in vector if role in (ROLE_COMMAND, ROLE_ARGUMENT)]",
+        "    return [word for role, word in vector if role in (ROLE_COMMAND, ROLE_ARGUMENT, ROLE_VALUE)]",
+        1,
+    ),
+    (
+        "su and runuser keep their options and values apart from their operands",
+        airflow_named("a wrapper option value that looks like a task option is no argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if name in WRAPPER_OPTIONS:\n            _, operands, read = read_options(name, words[index + 1 :])\n",
+        "        if False:\n            _, operands, read = read_options(name, words[index + 1 :])\n",
+        1,
+    ),
+    (
+        "the words of a runner before the command it names are no arguments",
+        airflow_named("a wrapper option value that looks like a task option is no argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            vector += [(ROLE_OPERAND, word) for word in named[0]]",
+        "            vector += [(ROLE_ARGUMENT, word) for word in named[0]]",
+        1,
+    ),
+    (
+        "the command word of the command that runs is read for a task option",
+        airflow_named("a Markdown code span and a shell line that start with the task option"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    return [word for role, word in vector if role in (ROLE_COMMAND, ROLE_ARGUMENT)]",
+        "    return [word for role, word in vector if role == ROLE_ARGUMENT]",
+        0,
+    ),
+    (
+        "sudo -h takes no value when no word follows",
+        airflow_named("every optional wrapper value may be left out"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '"Aa:BbC:c:D:Eeg:Hh?iKklNnPp:R:r:SsT:t:U:u:Vv"',
+        '"Aa:BbC:c:D:Eeg:Hh:iKklNnPp:R:r:SsT:t:U:u:Vv"',
+        1,
+    ),
+    (
+        "an optional value is the next word when one follows",
+        airflow_named("a shell behind 'sudo -h host'", limit=1),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        if kind == OPTION_OPTIONAL and not equals and index < len(rest):",
+        "        if False:",
+        0,
+    ),
+    (
+        "a carriage return is part of a shell word",
+        airflow_named("each other metacharacter and each white space that is no metacharacter"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SHELL_METACHARACTERS = " \\t\\n|&;()<>"',
+        'SHELL_METACHARACTERS = " \\t\\n\\r|&;()<>"',
+        1,
+    ),
+    (
+        "a space ends a shell word",
+        airflow_named("a hash after a metacharacter starts a comment", "a hash after a blank inside a command substitution"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SHELL_METACHARACTERS = " \\t\\n|&;()<>"',
+        'SHELL_METACHARACTERS = "\\t\\n|&;()<>"',
+        1,
+    ),
+    (
+        "an env -S text is split at the env separators, not at the shell metacharacters",
+        airflow_named("an env -S text split at a form feed", "an env -S text split at a vertical tab"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SPLIT_TOKEN = re.compile(f"[{re.escape(SPLIT_SEPARATORS)}]+|((?:[^\'\\"{re.escape(SPLIT_SEPARATORS)}]|\'[^\']*\'|\\"[^\\"]*\\")+)")',
+        'SPLIT_TOKEN = re.compile(f"[{re.escape(SHELL_METACHARACTERS)}]+|((?:[^\'\\"{re.escape(SHELL_METACHARACTERS)}]|\'[^\']*\'|\\"[^\\"]*\\")+)")',
+        0,
+    ),
+    (
+        "a shell script is read with every carriage return it holds",
+        airflow_named(
+            "a here document that ends in a carriage return ends at the end of the file",
+            "a line that ends in more carriage returns than the delimiter",
+            "a carriage return before the line feed stays in the last word",
+            limit=3,
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        return reader("\\n".join(exact))',
+        '        return reader("\\n".join(lines))',
+        1,
+    ),
+    (
+        "a here document whose delimiter has no carriage return is read to the end of a script with CRLF lines",
+        airflow_named("a here document whose delimiter has no carriage return"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        return reader("\\n".join(exact))',
+        '        return reader("\\n".join(lines))',
+        0,
+    ),
+    (
+        "a here document ends at the line that equals its delimiter, carriage returns kept",
+        airflow_named(
+            "a here document that ends in a carriage return ends at the end of the file", "a line that ends in more carriage returns than the delimiter"
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'if (row.lstrip("\\t") if strip else row) == delimiter:',
+        'if (row.lstrip("\\t") if strip else row).removesuffix("\\r") == delimiter:',
+        1,
+    ),
+    (
+        "a line with a carriage return does not end a here document whose delimiter has none",
+        airflow_named("a here document whose delimiter has no carriage return"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'if (row.lstrip("\\t") if strip else row) == delimiter:',
+        'if (row.lstrip("\\t") if strip else row).removesuffix("\\r") == delimiter:',
+        0,
+    ),
+    (
+        "an unquoted here document delimiter keeps the carriage return that ends it",
+        airflow_named("a here document that ends in a carriage return ends at the end of the file"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'delimiter, index = text[begin:end].replace("\\\\", ""), end',
+        'delimiter, index = text[begin:end].replace("\\\\", "").removesuffix("\\r"), end',
+        1,
+    ),
+    (
+        "a form feed separates the words of an env -S text",
+        airflow_named("an env -S text split at a form feed"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\f\\v"',
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\v"',
+        0,
+    ),
+    (
+        "a vertical tab separates the words of an env -S text",
+        airflow_named("an env -S text split at a vertical tab"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\f\\v"',
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\f"',
+        0,
+    ),
+    (
+        "only the separators of env split an env -S text",
+        airflow_named("a character that is no env -S separator joins the words"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\f\\v"',
+        'SPLIT_SEPARATORS = " \\t\\n\\r\\f\\v\\x1c\\x85"',
+        1,
+    ),
+    (
+        "a wrapper option given no value blocks",
+        airflow_named("every env option without", "every sudo option without", "every runuser option without", limit=3),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "            if index == len(rest):\n"
+        '                raise ShellError("an option of a wrapper that takes a value is given none")\n'
+        "            value = rest[index]\n",
+        '            value = rest[index] if index < len(rest) else ""\n',
+        0,
+    ),
+    (
+        "runuser -u runs the command its operands name",
+        airflow_named("a shell behind 'runuser -u someone -- env'"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        return ([*(word for _, word in read), "--"], operands) if any(option in ("-u", "--user") for option, _ in options) else None',
+        "        return None",
+        0,
+    ),
+    (
+        "assignments and reserved words stand before the command word",
+        airflow_named("a shell after variable assignments", "a shell in an if condition"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    while index < len(words) and (words[index] in SHELL_KEYWORDS or ASSIGNMENT.match(words[index])):",
+        "    while False:",
+        0,
+    ),
+    (
+        "a shell runs only its first operand after -c",
+        airflow_named("an argument after the command text of a shell is data"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    return arguments[index : index + 1] if runs else []",
+        "    return arguments[index:] if runs else []",
+        1,
+    ),
+    (
+        "a shell without -c runs a script, not a text",
+        airflow_named("the operand of a shell without -c is a script path"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    index, runs = 0, False",
+        "    index, runs = 0, True",
+        1,
+    ),
+    (
+        "the remote command of ssh is read",
+        airflow_named("an ssh command text passes"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    return [" ".join(arguments[start:])] if start < len(arguments) else []',
+        "    return []",
+        0,
+    ),
+    (
+        "the -c value of su is read",
+        airflow_named("an su command text passes"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    "su": lambda arguments: login_texts("su", arguments),',
+        '    "su": lambda arguments: [],',
+        0,
+    ),
+    (
+        "an executed text that does not lex blocks",
+        airflow_named("with an unclosed quote in its command text", limit=5),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "        for _, inner_words in shell_commands(executed):\n            operand_references(inner_words, line, found, depth + 1)",
+        "        try:\n            nested = shell_commands(executed)\n        except ShellError:\n            continue\n"
+        "        for _, inner_words in nested:\n            operand_references(inner_words, line, found, depth + 1)",
+        0,
+    ),
+    (
+        "a NUL escape ends an ANSI-C quote",
+        airflow_named("a NUL escape ends an ANSI-C quoted argument"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if character == "\\0":\n                break',
+        "            if False:\n                break",
+        0,
+    ),
+    (
+        "a redirection with no target blocks",
+        airflow_named(
+            "a redirection with no target blocks", "a shell code block with a redirection with no target", "a redirection followed by a pipe", limit=3
+        ),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        if state["target"] and not placeholders:\n            raise ShellError("a redirection has no target")\n        state["target"] = 0',
+        '        state["target"] = 0',
+        0,
+    ),
+    (
+        "a redirection target may be glued to the next redirection",
+        airflow_named("a redirection glued after a redirection target is read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '            if state["target"] and not state["open"] and not placeholders:',
+        '            if state["target"] and not placeholders:',
+        1,
+    ),
+    (
+        "a placeholder in a Markdown code span is no error",
+        airflow_named("Markdown code spans with placeholders are read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, command_references(span, placeholders=True), line - 1)",
+        "merge_references(found, command_references(span), line - 1)",
+        1,
+    ),
+    (
+        "a process substitution is read as commands",
+        airflow_named("a process substitution is no redirection"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        elif text.startswith(("$(", "<(", ">("), index):',
+        '        elif text.startswith("$(", index):',
+        1,
+    ),
+    (
+        "a here document needs a delimiter",
+        airflow_named("a here document with no delimiter blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '                    if end == begin:\n                        raise ShellError("a here document has no delimiter")',
+        '                    if False:\n                        raise ShellError("a here document has no delimiter")',
+        0,
+    ),
+    (
+        "NaN, Infinity and -Infinity are no JSON",
+        airflow_named("with NaN", "with Infinity", "with -Infinity", limit=10),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "STRICT_JSON = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=refuse_constant)",
+        "STRICT_JSON = json.JSONDecoder(object_pairs_hook=unique_object)",
+        0,
+    ),
+    (
+        "a JSON text with a repeated key is no JSON",
+        airflow_named("staged with a repeated key"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "STRICT_JSON = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=refuse_constant)",
+        "STRICT_JSON = json.JSONDecoder(parse_constant=refuse_constant)",
+        0,
+    ),
+    (
+        "an object of a JSON text that repeats a key blocks",
+        airflow_named("a JSON file under config with a repeated key", "a JSON code block with a repeated key"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "                if key in stack[-1][3]:",
+        "                if False:",
+        0,
+    ),
+    (
+        "a here document that is still open at the end of the text blocks",
+        airflow_named("a here document that never ends at the end of a script blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '    if pending:\n        raise ShellError("a here document never ends")',
+        '    if False:\n        raise ShellError("a here document never ends")',
+        0,
+    ),
+    (
+        "a JSON code block is parsed as JSON",
+        airflow_named("a JSON code block that is no JSON blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "merge_references(found, json_references(token.content), shift)",
+        "merge_references(found, yaml_references(token.content), shift)",
+        0,
+    ),
+    (
+        "a file with a NUL byte in a closed place blocks",
+        airflow_named("a JSON file with a NUL byte under config blocks", "a shell script without a suffix with a NUL byte blocks"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        if reference_reader(path, head.split(b"\\n", 1)[0].decode("latin-1")):',
+        "        if False:",
+        0,
+    ),
+    (
+        "a file with a NUL byte outside the closed places is not read",
+        airflow_named("a file with a NUL byte outside the closed places is not read"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        '        if reference_reader(path, head.split(b"\\n", 1)[0].decode("latin-1")):',
+        "        if True:",
+        1,
+    ),
+    (
+        "only the run key of a workflow step is a command",
+        airflow_named("a workflow run key outside a step is no command"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        'if commands and role == "step" and label == "run"',
+        'if commands and label == "run"',
+        1,
+    ),
+    (
+        "an inventory with a repeated key is no inventory",
+        airflow_named("staged with a DAG listed twice"),
+        REMOVED_NAMES_COMMAND,
+        REPO_CHECKS,
+        "    if len({key for key, _ in pairs}) != len(pairs):",
+        "    if False:",
+        0,
+    ),
+]
+
+PLANTED_REGRESSIONS.extend(TASK_ID_PLANTS)
+
+
 PLANTED_UNIT_CASES = 10  # A unit of the sharded run: at most this many samples of one rule (about 9 s each), so no unit is a large part of a shard.
 
 
@@ -5857,6 +7873,7 @@ def run_planted_regression_case(rule_index: int, first: int, stop: int) -> tuple
                 for relative in case.delete:
                     git(repo, "rm", "-q", relative)
                 git(repo, "add", "-A")
+                make_unreadable(repo, case)
                 real = run_command(python, command, cwd=repo, timeout=180)
                 path = repo / source
                 text = path.read_text()
@@ -6360,6 +8377,125 @@ WRITING_SAMPLES = [
 ]
 
 
+class CountingDecoder(json.JSONDecoder):
+    """The strict decoder of the removed task ID check, counting the characters it decodes; the standard ``decode`` goes through ``raw_decode`` too."""
+
+    def __init__(self) -> None:
+        super().__init__(object_pairs_hook=repo_checks.unique_object, parse_constant=repo_checks.refuse_constant)
+        self.decoded = 0
+
+    def raw_decode(self, s: str, idx: int = 0) -> tuple[Any, int]:
+        value, end = super().raw_decode(s, idx)
+        self.decoded += end - idx
+        return value, end
+
+
+class Choices:
+    """A fixed sequence of choices from a seed (SHA-256 of the seed and a counter), so a generated sample is the same on every run."""
+
+    def __init__(self, seed: str) -> None:
+        self.seed, self.count = seed, 0
+
+    def below(self, limit: int) -> int:
+        self.count += 1
+        return int.from_bytes(hashlib.sha256(f"{self.seed}:{self.count}".encode()).digest()[:4], "big") % limit
+
+    def pick(self, items: tuple[Any, ...]) -> Any:
+        return items[self.below(len(items))]
+
+
+JSON_KEYS = ("task_id", "task_ids", "tasks", "name", "retries", "steps", "café")
+JSON_SCALARS = ("stage_é", "go", 12, -3.5e2, True, False, None, "line\nbreak", 'a "quote"')
+
+
+def json_sample(choices: Choices, depth: int) -> Any:
+    """One generated JSON value: objects with task keys and other keys, arrays, strings with escapes, numbers and literals."""
+    kind = choices.pick(("object", "array", "scalar") if depth < 5 else ("scalar",))
+    if kind == "object":
+        return {choices.pick(JSON_KEYS): json_sample(choices, depth + 1) for _ in range(choices.below(5))}
+    if kind == "array":
+        return [json_sample(choices, depth + 1) for _ in range(choices.below(5))]
+    return choices.pick(JSON_SCALARS)
+
+
+def run_json_read_once_case() -> tuple[bool, str]:
+    """The removed task ID check reads each JSON text in one pass: the strict decoder decodes each character at most once, over generated texts of every
+    shape, and the references stay complete (a direct check: the number of passes is not visible at the hook's command line)."""
+    choices = Choices("removed-names JSON read once")
+    texts = [json.dumps(json_sample(choices, 0), indent=choices.pick((None, 2))) for _ in range(300)]
+    texts.append('{"tasks": ["first", "second"], "other": {"task_ids": ["th\\u0069rd"]}, "task_id": "fourth"}')
+    counting, original = CountingDecoder(), repo_checks.STRICT_JSON
+    over, lines = [], []
+    repo_checks.STRICT_JSON = counting
+    try:
+        for text in texts:
+            counting.decoded = 0
+            found = repo_checks.json_references(text)
+            if counting.decoded > len(text):
+                over.append(f"{counting.decoded} decoded characters for a text of {len(text)}")
+    finally:
+        repo_checks.STRICT_JSON = original
+    complete = sorted(found) == ["first", "fourth", "second", "third"]
+    lines.append(f"{len(texts)} texts; {len(over)} decoded more characters than the text holds; references of the last text {sorted(found)}")
+    return not over and complete, "\n".join(lines + over[:5]) + "\n"
+
+
+def native_bash(data: bytes) -> tuple[int, int, list[tuple[int, list[str]]]]:
+    """Run one sample under native bash: the exit code of ``bash -n`` (the syntax check), the exit code of the run and each call of ``run`` as (line, words).
+
+    The calls go to a log, so a word that holds a carriage return or the output of a substitution stays what bash passed. The sample reads only the empty
+    file named like the short ID, in a folder of its own.
+    """
+    with tempfile.TemporaryDirectory(prefix="hai_native_bash_") as scratch:
+        folder = Path(scratch)
+        (folder / SHORT_TASK).write_bytes(b"")
+        (folder / "sample.sh").write_bytes(data)
+        (folder / "driver.sh").write_text(NATIVE_PRELUDE + ". ./sample.sh 3>>calls.log; status=$?; wait; exit $status\n")
+        syntax = run_command("/bin/bash", ["-n", "sample.sh"], cwd=folder, timeout=30, keep_newlines=True, errors="replace")
+        result = run_command("/bin/bash", ["driver.sh"], cwd=folder, timeout=30, keep_newlines=True, errors="replace")
+        log = folder / "calls.log"
+        rows = log.read_bytes().decode("latin-1").split("\n") if log.exists() else []
+    calls = []
+    for row in rows:
+        number, _, words = row.partition("\t")
+        if number.isdigit():
+            calls.append((int(number), re.findall(r"<([^<>]*)>", words)))
+    return syntax.returncode, result.returncode, calls
+
+
+def native_task_lines(calls: list[tuple[int, list[str]]]) -> list[int]:
+    """The lines of the calls that pass the short ID as the word right after the task option."""
+    return sorted({line for line, words in calls if any(a == "--task-id" and b == SHORT_TASK for a, b in zip(words, words[1:], strict=False))})
+
+
+def run_native_samples_case() -> tuple[bool, str]:
+    """Every file of the lexer boundary cases is what native bash says it is (``NATIVE_MODES``), so the hook's expected result comes from bash and not from
+    the hook: a file the case claims an argument result for runs in bash, and the lines that pass the short ID to the task option are the lines the hook must
+    name. Each file bash refuses stays out of those claims, and bash's refusal of the files in ``NATIVE_REFUSALS`` is pinned too."""
+    lines, ok = [], True
+    for case in (case for case in CASES if case.native):
+        for path, mode in case.native.items():
+            data = case.committed[path]
+            syntax, code, calls = native_bash(data if isinstance(data, bytes) else data.encode())
+            named = [int(match.group(1)) for reason in case.reasons if (match := re.fullmatch(re.escape(path) + r":(\d+): .*", reason))]
+            expected = (
+                (syntax, code, native_task_lines(calls)) == (0, 0, sorted(named))
+                if mode == "words"
+                else syntax == 2 and code != 0
+                if mode == "refused"
+                else (syntax, code, calls) == (0, 0, [])
+            )
+            ok = ok and expected and mode in NATIVE_MODES
+            seen = f"syntax {syntax}, exit {code}, lines {native_task_lines(calls)}, hook {named}"
+            lines.append(f"{'ok   ' if expected else 'WRONG'} {case.name}, {path}: {mode}; {seen}\n")
+    for label, text in NATIVE_REFUSALS.items():
+        syntax, code, _ = native_bash(text.encode())
+        expected = syntax == 2 and code != 0
+        ok = ok and expected
+        lines.append(f"{'ok   ' if expected else 'WRONG'} bash refuses {label}: syntax {syntax}, exit {code}\n")
+    return ok, "".join(lines)
+
+
 def run_writing_case() -> tuple[bool, str]:
     """Each writing sample exits as expected for its intended cause; --warn reports the same finding but exits 0."""
     results = []
@@ -6703,7 +8839,7 @@ NO_LONGER_PROSE = (
 NO_LONGER_HEADERS = [f"WARN notes.md:{line}: {NO_LONGER_FINDING}" for line in (1, 3, 5)]
 WRAPPED_PROSE = "This sentence is wrapped\nonto a second line.\n\n1. A list item that\n   continues on the next line.\n"
 WRAP_HEADERS = [f"WARN notes.md:{line}: {WRAP_FINDING}" for line in (2, 5)]
-# A line is wrapped only when the line before it ends mid-sentence and both lines are plain paragraph prose.
+# A line is wrapped when the parser reads a soft line break before it (a line end inside a paragraph, no hard break) and the line before it ends mid-sentence.
 SENTENCE_PER_LINE_PROSE = (
     "Read the file.\nCheck the result.\n\n"
     "Is it done?\nYes!\nGood.\n\n"
@@ -6724,10 +8860,10 @@ INDENTED_CODE_PROSE = (
 )
 LIST_CONTINUATION_PROSE = "- Item.\n\n    The hook no longer runs.\n"
 
-# Structure that starts a line of its own is never a continuation: headings, lists, tables, quotes, HTML, link definitions, code and front matter.
+# A line that starts a block of its own is no continuation: heading, list item, table row, quote paragraph, HTML block, link definition, code or front matter.
 UNWRAPPED_PROSE = (
     "---\ntitle: Notes\ndescription: front matter lines\n---\n\n# Title\n\nOne paragraph line.\n\n- item one\n- item two\n1. first\n2. second\n\n"
-    "| a | b |\n| - | - |\n\n> quoted\n> quoted again\n\n<!-- note -->\n[ref]: https://example.invalid/a\n\n```text\nfenced\nfenced two\n```\n\nLast line.\n"
+    "| a | b |\n| - | - |\n\n> quoted\n>\n> quoted again\n\n<!-- note -->\n[ref]: https://example.invalid/a\n\n```text\nfenced\nfenced two\n```\n\nLast line.\n"
 )
 CODE_AND_FENCE_PROSE = (
     "Run `no longer` in code and keep `This replaced the earlier rule.` as an example.\n\n"
@@ -6905,6 +9041,244 @@ WRITING_KIND_SAMPLES = [
     ("a paragraph indented inside a list item is prose", {"notes.md": LIST_CONTINUATION_PROSE}, (), 0, [f"WARN notes.md:3: {NO_LONGER_FINDING}"]),
     ("current rules and requirements are not history notes", {"notes.md": CURRENT_RULE_PROSE}, ("--block", "history"), 0, []),
     ("code spans and fences hold no history note or no longer", {"notes.md": CODE_AND_FENCE_PROSE}, ("--block", "history"), 0, []),
+    # The masking follows the CommonMark parser (markdown-it-py), so these boundaries hold where a line-by-line reading of backticks and fences did not.
+    (
+        "a code span that runs over two lines is code on both lines, and its line end is no soft break",
+        {"notes.md": "Run `a;\nb;c` today.\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    ("a double-backtick span can hold a single backtick", {"notes.md": "Write ``a`;`` here.\n"}, ("--block", "semicolon"), 0, []),
+    (
+        "a code span in a list item that runs over two lines, and its line end is no soft break",
+        {"notes.md": "- Item `a;\n  b;c` end.\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    ("a code span with an escaped pipe in a table cell", {"notes.md": "| a | b |\n| - | - |\n| `x\\|y;` | z |\n"}, ("--block", "semicolon"), 0, []),
+    (
+        "a four-backtick fence holds a three-backtick line",
+        {"notes.md": "````markdown\n```text\nRules help; checks enforce them.\n```\nSecond; line.\n````\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    ("a tilde fence holds backtick fence lines", {"notes.md": "~~~text\n```\nRules help; checks enforce them.\n~~~\n"}, ("--block", "semicolon"), 0, []),
+    (
+        "text between HTML tags is prose",
+        {"notes.md": "<div>\nRules help; checks enforce them.\n</div>\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:2: {SEMICOLON_FINDING}"],
+    ),
+    ("a time-bound word in an HTML block is found", {"notes.md": "<div>\nWe will fix this soon.\n</div>\n"}, (), 1, ["notes.md:2: time-bound word in prose"]),
+    (
+        "HTML tags and attributes are not prose",
+        {"notes.md": '<a href="https://example.invalid/a;b" title="a/b; c">Read the log</a>\n\n<div class="a/b; c">\nRead the log.\n</div>\n'},
+        ("--block", "semicolon", "--block", "slash"),
+        0,
+        [],
+    ),
+    (
+        "code inside pre and code tags of an HTML block is not prose",
+        {"notes.md": "<pre>\nRules help; checks enforce them.\n</pre>\n\n<div>\nUse <code>a; b;</code> here.\n\nAnd <code>c;</code> in a paragraph.\n</div>\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    ("an HTML comment is not visible prose", {"notes.md": "<!--\nRules help; checks enforce them.\n-->\n"}, ("--block", "semicolon"), 0, []),
+    ("a code span in an image label is code", {"notes.md": "![`cmd; arg`](x.png)\n"}, ("--block", "semicolon"), 0, []),
+    (
+        "a code span in an image label keeps the rest of the line prose",
+        {"notes.md": "Rules help; ![`cmd; arg`](x.png)\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:1: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a comment in a code element of an HTML block does not end the code",
+        {"notes.md": "<div><code><!-- </code> -->cmd; next</code></div>\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    *(
+        (
+            f"a comment opener in a {name} element of an HTML block does not hide its closing tag",
+            {"notes.md": f'<div><{name}>const marker = "<!--";</{name}><p>Rules help; checks enforce them.</p></div>\n'},
+            ("--block", "semicolon"),
+            1,
+            [f"notes.md:1: {SEMICOLON_FINDING}"],
+        )
+        for name in ("script", "style")
+    ),
+    (
+        "an attribute value in a code element of an HTML block does not end the code",
+        {"notes.md": '<div><code><span title="</code>">cmd; next</span></code></div>\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "code nested in a pre element of a paragraph is code up to the end of the pre",
+        {"notes.md": "Intro <pre><code>x</code> 2026-10-14</pre> continues.\n"},
+        (),
+        0,
+        [],
+    ),
+    (
+        "the text after a pre element of a paragraph is prose",
+        {"notes.md": "Intro <pre><code>x</code> y</pre> on 2026-10-14.\n"},
+        (),
+        1,
+        ["notes.md:1: ISO date in prose"],
+    ),
+    ("a code element of a paragraph that is never closed is code to the end", {"notes.md": "Intro <code>2026-10-14\n"}, (), 0, []),
+    (
+        "a code element nested in one of its own name is code to the outer end",
+        {"notes.md": "<div>\n<code><code>x</code> 2026-10-14</code>\n</div>\n"},
+        (),
+        0,
+        [],
+    ),
+    (
+        "an attribute value that opens a comment does not hide the text after the tag",
+        {"notes.md": '<div title="<!--">\nRules help; checks enforce them.\n</div>\n'},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:2: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a multiline attribute in a quoted HTML block is not prose",
+        {"notes.md": '> <div\n> title="a; b">\n> Read the log.\n> </div>\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "a multiline attribute in a list item HTML block is not prose",
+        {"notes.md": '- <div\n  title="a; b">\n  Read the log.\n  </div>\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "text between the tags of a quoted HTML block is prose",
+        {"notes.md": "> <div>\n> Rules help; checks enforce them.\n> </div>\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:2: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a custom element named like code holds prose in an HTML block",
+        {"notes.md": "<code-label>\nRules help; checks enforce them.\n</code-label>\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:2: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a custom element named like code holds prose inside a paragraph",
+        {"notes.md": "Use <code-label>rules help; checks enforce them</code-label> here.\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:1: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a code span in a nested image label is code",
+        {"notes.md": "![a ![`cmd; arg`](in.png) b](out.png)\n"},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "prose in a nested image label is prose",
+        {"notes.md": "![Rules help; ![x](in.png)](out.png)\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:1: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "an HTML tag with an attribute in an image label is not prose",
+        {"notes.md": '![<span title="a; b">Read</span> the log](x.png)\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "a wrapped line that starts with a hash mark is a wrapped line",
+        {"notes.md": "Wrapped\n#line here.\n"},
+        ("--block", "wrap"),
+        1,
+        [f"notes.md:2: {WRAP_FINDING}"],
+    ),
+    ("a wrapped line with a pipe is a wrapped line", {"notes.md": "Wrapped\nline a | b here.\n"}, ("--block", "wrap"), 1, [f"notes.md:2: {WRAP_FINDING}"]),
+    ("a wrapped line in a quote is a wrapped line", {"notes.md": "> Wrapped\n> line here.\n"}, ("--block", "wrap"), 1, [f"notes.md:2: {WRAP_FINDING}"]),
+    ("a line after a hard break is no wrapped line", {"notes.md": "Wrapped  \nline here.\n"}, ("--block", "wrap"), 0, []),
+    (
+        "a line break inside a link destination and title is no wrapped line",
+        {"notes.md": 'Read [the log](https://example.invalid/log\n"Log title") here.\n'},
+        ("--block", "wrap"),
+        0,
+        [],
+    ),
+    (
+        "a line break inside an HTML tag is no wrapped line",
+        {"notes.md": 'Read <span\ntitle="a">the log</span> here.\n'},
+        ("--block", "wrap"),
+        0,
+        [],
+    ),
+    (
+        "a line break inside a link label is a wrapped line",
+        {"notes.md": "Read [the\nlog](log.md) here.\n"},
+        ("--block", "wrap"),
+        1,
+        [f"notes.md:2: {WRAP_FINDING}"],
+    ),
+    (
+        "a line break inside an image label is a wrapped line",
+        {"notes.md": "Read ![the\nlog](log.png) here.\n"},
+        ("--block", "wrap"),
+        1,
+        [f"notes.md:2: {WRAP_FINDING}"],
+    ),
+    (
+        "a namespaced tag with an attribute is not prose",
+        {"notes.md": 'Read <svg:a href="x; y">the log</svg:a> here.\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "a namespaced element named like code holds prose",
+        {"notes.md": "Use <code:label>rules help; checks enforce them</code:label> here.\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:1: {SEMICOLON_FINDING}"],
+    ),
+    (
+        "a namespaced tag with an attribute inside an HTML block is not prose",
+        {"notes.md": '<div>\n<svg:a href="x; y">the log</svg:a>\n</div>\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "a self-closing namespaced tag is not prose",
+        {"notes.md": 'Read <svg:use xlink:href="a; b"/> the log.\n'},
+        ("--block", "semicolon"),
+        0,
+        [],
+    ),
+    (
+        "a first line of three dashes with no closing line is a break, so the text after it is prose",
+        {"notes.md": "---\nRules help; checks enforce them.\n"},
+        ("--block", "semicolon"),
+        1,
+        [f"notes.md:2: {SEMICOLON_FINDING}"],
+    ),
     *[
         (name, {"notes.txt": sample + "\n"}, (), 0, [f"WARN notes.txt:1: internal reference ({pattern})"])
         for name, sample, pattern in INTERNAL_REFERENCE_SAMPLES
@@ -7251,6 +9625,8 @@ RUNNERS: tuple[tuple[str, Callable[[], tuple[bool, str]]], ...] = (
     ("privacy scope", run_privacy_scope_case),
     PRIVACY_WORK_RUNNER,
     ("account exemption plant", run_account_plant_case),
+    ("removed-names JSON read once", run_json_read_once_case),
+    ("removed-names samples under native bash", run_native_samples_case),
     ("writing samples", run_writing_case),
     ("writing kinds", run_writing_kinds_case),
     ("allowlist expiry", run_allowlist_expiry_case),

@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from scripts.process import run_command
+from scripts.quality import dockerfile_reader
 from scripts.quality.container_imports import Bind, Container, Entry, ImportGraph, dotted, locations, modules_at
 from scripts.quality.repo_checks import load_yaml
 
@@ -127,14 +128,16 @@ class Declarations:
         dockerfile = str(folder / "Dockerfile")
         if dockerfile not in self.files:
             raise ValueError(f"{dockerfile}:1: declared build context has no inspected Dockerfile")
-        text = (self.root / dockerfile).read_text(encoding="utf-8").replace("\\\n", " ")
-        lines = text.splitlines()
-        final = max(index for index, line in enumerate(lines) if line.upper().startswith("FROM "))
+        try:
+            instructions = dockerfile_reader.instructions((self.root / dockerfile).read_text(encoding="utf-8"))
+        except dockerfile_reader.DockerfileError as error:
+            raise ValueError(f"{dockerfile}:{error.line}: the Dockerfile {error.reason}") from error
+        final = max(index for index, instruction in enumerate(instructions) if instruction.keyword == "FROM")
         result = []
-        for line in lines[final + 1 :]:
-            if not line.upper().startswith("COPY ") or "--from=" in line:
+        for instruction in instructions[final + 1 :]:
+            if instruction.keyword != "COPY" or "--from=" in instruction.body:
                 continue
-            words = shlex.split(line)[1:]
+            words = shlex.split(instruction.body)
             words = [word for word in words if not word.startswith("--")]
             if not words or not words[-1].startswith("/"):
                 raise ValueError(f"{dockerfile}:1: COPY needs a supported absolute destination")

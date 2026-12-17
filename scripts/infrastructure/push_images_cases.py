@@ -31,7 +31,7 @@ from unittest import mock
 from scripts.infrastructure import push_images
 from scripts.infrastructure import push_images_fake_cloud as fake_cloud
 from scripts.process import run_command
-from scripts.quality import lock_env
+from scripts.quality import dockerfile_layouts, lock_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = {
@@ -1213,6 +1213,36 @@ def stand_in_switch_scope() -> dict[str, bool]:
     }
 
 
+def dockerfile_bases() -> dict[str, bool]:
+    """Every base image of a built Dockerfile is read as Docker reads it: a pinned base passes and an unpinned one is named, in every layout."""
+    pinned = "python:3.13@sha256:" + "a" * 64
+    good = f"FROM {pinned} AS build\nFROM {pinned}\nCOPY --from=build /one /two"
+    bad = f"FROM {pinned} AS build\nFROM evil:latest\nCOPY --from=build /one /two"
+    named = ["image/Dockerfile base image evil:latest is not pinned by digest"]
+    checks = {}
+    with tempfile.TemporaryDirectory(prefix="push_images_bases.") as folder:
+        root = Path(folder)
+        (root / "image").mkdir()
+
+        def problems(text: str) -> list[str]:
+            (root / "image/Dockerfile").write_text(text + "\n", encoding="utf-8")
+            return push_images.dockerfile_problems(root / "image", root)
+
+        for layout in dockerfile_layouts.LAYOUTS:
+            checks[f"pinned bases written with {layout} pass"] = problems(dockerfile_layouts.written(good, layout)) == []
+            checks[f"an unpinned base written with {layout} is named"] = problems(dockerfile_layouts.written(bad, layout)) == named
+        escaped = f"FROM {pinned}\n{dockerfile_layouts.ESCAPED_BACKSLASH}FROM evil:latest"
+        checks["an unpinned base after a line that ends in an escaped backslash is named"] = problems(escaped) == named
+        checks["a FROM that the check cannot read is refused"] = problems(f"FROM {pinned} AS") != []
+        checks["a heredoc is refused"] = problems(f"FROM {pinned}\nRUN <<EOF\ntrue\nEOF") != []
+        for how, start in dockerfile_layouts.REFUSED_STARTS.items():
+            found = problems(start + good)
+            checks[f"{how} is refused"] = len(found) == 1 and found[0].endswith(
+                "the Dockerfile has a syntax parser directive, which hands the file to another parser"
+            )
+    return checks
+
+
 AUDITED: list[object] = []
 
 
@@ -1222,6 +1252,7 @@ CASES: dict[str, Case] = {
     "repository_groups": repository_groups,
     "plan_lines": plan_lines,
     "drift_image": drift_image,
+    "dockerfile_bases": dockerfile_bases,
     "dhi_sign_in": dhi_sign_in,
     "step_program_images": step_program_images,
     "subreaper_helper_images": subreaper_helper_images,

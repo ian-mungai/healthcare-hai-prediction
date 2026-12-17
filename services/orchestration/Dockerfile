@@ -5,7 +5,7 @@
 # pinned golang stage (the hardened dhi.io/golang -dev image), as services/lakehouse/polaris_admin/Dockerfile does for the Polaris admin tool.
 #
 # Build once from the repository root, with the base and builder images present (the digests below). The golang builder comes from dhi.io, which refuses an
-# anonymous pull: first run the dhi.io sign-in line of `.venv/bin/python -m scripts.infrastructure.push_images plan`, which reads the read-only login from Parameter Store.
+# anonymous pull: first run the dhi.io sign-in line of `.venv/bin/python -m scripts.infrastructure.push_images plan`, which reads the read-only token from Secrets Manager.
 #   docker build --tag hai-airflow:3.4.0-python3.12 --build-context hai=services/hai services/orchestration
 # hai names the services/hai folder, which every build of this image passes as a named build context (infra/services/images.json build_contexts).
 # A named build context replaces the stage of the same name, so this stage only declares the name that COPY --from=hai reads; its base is the pinned

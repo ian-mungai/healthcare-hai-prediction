@@ -96,7 +96,13 @@ def run_dag_file(
 def as_airflow_dag(namespace: dict[str, Any]) -> SimpleNamespace:
     """Read a stand-in DAG the way the graph rules read an Airflow DAG: its ``dag_id``, names, docs, tags and ``params``."""
     settings = namespace["dag"].settings
-    params = {key: SimpleNamespace(schema=param.settings) for key, param in settings["params"].items()}
+    # Airflow's Param keeps its help text apart from its JSON schema (``Param(description=...)`` sets ``param.description``), as the real image shows.
+    params = {
+        key: SimpleNamespace(
+            schema={name: value for name, value in param.settings.items() if name != "description"}, description=param.settings.get("description")
+        )
+        for key, param in settings["params"].items()
+    }
     tasks = {
         task_id: SimpleNamespace(
             task_id=task_id,
@@ -424,6 +430,20 @@ def test_the_in_image_check_fails_on_a_live_drift_dag_with_a_missing_display_val
     planted.params = SimpleNamespace(get_param=lambda key: SimpleNamespace(schema=values))
     names = {row["detail"] for row in load_in_image({**shipped_dags(loaded), LIVE_DAG: planted}).display_names()[LIVE_DAG]["violations"]}
     check(names == {"the model parameter does not show the display name of each model"}, f"one missing display value was not refused alone: {names}")
+
+
+@pytest.mark.parametrize("dag_id", graph.MODEL_PARAM_DAGS)
+def test_a_model_parameter_whose_help_lacks_a_label_is_refused(loaded: dict[str, dict[str, Any]], dag_id: str) -> None:
+    """The help text sits in ``Param.description``, apart from the schema, as in Airflow: a help without one model's label is refused there too."""
+    shipped = shipped_dags(loaded)
+    check(load_in_image(shipped).display_names()[dag_id]["violations"] == [], f"the shipped {dag_id} breaks a display rule")
+    settings = dict(loaded[dag_id]["dag"].settings["params"]["model"].settings)
+    schema = {name: value for name, value in settings.items() if name != "description"}
+    planted = shipped[dag_id]
+    help_text = str(settings["description"]).replace(training_contract.model_label("m4"), "m4")
+    planted.params = SimpleNamespace(get_param=lambda key: SimpleNamespace(schema=schema, description=help_text))
+    names = {row["detail"] for row in load_in_image({**shipped, dag_id: planted}).display_names()[dag_id]["violations"]}
+    check(names == {"the model parameter help lacks a model label"}, f"a help without the label of m4 was not refused alone: {names}")
 
 
 def model_param_dag_files() -> set[str]:

@@ -1,0 +1,156 @@
+{
+  "note": "Every task ID that Airflow loads from the DAG files, by DAG. Generated from the pinned Airflow image by .venv/bin/python -m scripts.orchestration.offline_checks --write-task-ids and never edited by hand: the image checks fail when this file differs from the DAGs. The removed-names check reads it as the declaration of task IDs.",
+  "dags": {
+    "bronze_dag": [
+      "bronze_load",
+      "bronze_stage"
+    ],
+    "drift_live_check_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "drift_monitoring_dag": [
+      "decide",
+      "drift_run",
+      "trigger_training"
+    ],
+    "features_base_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_m1",
+      "trigger_m2",
+      "trigger_m3",
+      "trigger_m4",
+      "trigger_m5",
+      "trigger_m6"
+    ],
+    "features_m1_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "features_m2_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "features_m3_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "features_m4_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "features_m5_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "features_m6_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "trigger_drift"
+    ],
+    "gold_transform_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "ingestion_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "ingestion_retry_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight",
+      "start_pipeline"
+    ],
+    "metadata_ingest_dag": [
+      "metadata_run"
+    ],
+    "model_promotion_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "pipeline_dag": [
+      "await_downstream",
+      "bind_code",
+      "check_dags",
+      "gate",
+      "run_bronze",
+      "run_features",
+      "run_gold",
+      "run_ingestion",
+      "run_silver"
+    ],
+    "research_dag": [
+      "chain",
+      "gate",
+      "ready",
+      "research"
+    ],
+    "serving_deploy_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "silver_transform_dag": [
+      "evidence",
+      "gate",
+      "job",
+      "preflight"
+    ],
+    "training_dag": [
+      "acquire_run",
+      "await_alone",
+      "catalog_release",
+      "catalog_up",
+      "choose_slot",
+      "extract",
+      "final_gate",
+      "fit",
+      "guard",
+      "hac_validate",
+      "launch_alone",
+      "launch_long",
+      "launch_queue",
+      "log_run",
+      "mediation",
+      "promotion_check",
+      "release_run",
+      "research_request",
+      "run_record",
+      "snapshot_training",
+      "start_metadata",
+      "trigger_research",
+      "version_extract"
+    ]
+  }
+}

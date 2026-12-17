@@ -46,6 +46,7 @@ from dotenv import dotenv_values
 
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.render_project_config import ConfigurationError, load_docker_id, secret_name_inputs
+from scripts.quality import dockerfile_reader
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILE = "infra/services/images.json"
@@ -75,7 +76,8 @@ ENTRY_DEADLINE_SECONDS = 60
 ENTRY_PROGRAM = (
     'import importlib.util as u, sys; [open(u.find_spec(a[7:]).origin if a.startswith("module:") else a[5:], "rb").read(1) for a in sys.argv[1:]]; print("ok")'
 )
-FROM_LINE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
+# The words after the keyword of a FROM that the check reads: an optional platform, the base image and an optional stage name.
+FROM_WORDS = re.compile(r"(?:--platform=\S+ )?(\S+)(?: AS (\S+))?", re.IGNORECASE)
 
 
 class ImagesError(ValueError):
@@ -95,11 +97,18 @@ def dockerfile_problems(context: Path, root: Path, name: str = "Dockerfile") -> 
     dockerfile = context / name
     if not dockerfile.is_file():
         return [f"{dockerfile.relative_to(root)} does not exist"]
+    try:
+        instructions = dockerfile_reader.instructions(dockerfile.read_text(encoding="utf-8"))
+    except dockerfile_reader.DockerfileError as error:
+        return [f"{dockerfile.relative_to(root)}:{error.line}: the Dockerfile {error.reason}"]
     problems: list[str] = []
     stages: set[str] = set()
-    for line in dockerfile.read_text(encoding="utf-8").splitlines():
-        match = FROM_LINE.match(line.strip())
+    for instruction in instructions:
+        if instruction.keyword != "FROM":
+            continue
+        match = FROM_WORDS.fullmatch(" ".join(instruction.words))
         if match is None:
+            problems.append(f"{dockerfile.relative_to(root)}:{instruction.line}: the FROM line cannot be read: {instruction.body}")
             continue
         base, stage = match.groups()
         if base not in stages and not PINNED.search(base):

@@ -306,7 +306,7 @@ def plan_read_statements(documents: dict[str, dict[str, Any]]) -> list[dict[str,
 
 
 def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The policies of the four GitHub delivery roles, keyed ``delivery/<role>/<policy>``, with the values the IAM stack passes.
+    """The policies of the five GitHub delivery roles, keyed ``delivery/<role>/<policy>``, with the values the IAM stack passes.
 
     The statements follow ``github_statements`` in infra/iam/github_oidc.tf. The deploy role's service and task role names are the test inputs
     ``policy_cases.DEPLOY_SERVICE`` and ``policy_cases.DEPLOY_STREAMLIT``. No delivery role applies Terraform or holds an attached policy. The plan role
@@ -343,6 +343,9 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
              "Condition": {"StringEquals": {"iam:PassedToService": policy_cases.ECS_TASKS}}},
             {"Sid": "UpdateNamedServices", "Effect": "Allow", "Action": ["ecs:UpdateService"],
              "Resource": [policy_cases.DEPLOY_SERVICE, policy_cases.DEPLOY_STREAMLIT]},
+        ],
+        "ci_image": [
+            {"Sid": "ReadDhiToken", "Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"], "Resource": [secret_arn(policy_cases.DOCKER_READ_NAME)]},
         ],
         "code_staging": [
             {"Sid": "StageCodeFilesOnce", "Effect": "Allow", "Action": ["s3:PutObject"],
@@ -410,13 +413,13 @@ def evaluate_cases(documents: dict[str, dict[str, Any]], cases: list[policy_case
     return failures
 
 
-# Owner decision D18: GitHub plans and the owner applies, so the roles are these three. A role that applies, or a policy attached beside the inline
-# policy, would hold permissions the coverage cases never see, and the boundary could cap them without anyone noticing.
-DELIVERY_ROLES = frozenset({"image_push", "deploy", "terraform_plan", "code_staging"})
+# Owner decision D18: GitHub plans and the owner applies, so no role applies. Project rule 45 added the CI image role. A role that applies, or a policy
+# attached beside the inline policy, would hold permissions the coverage cases never see, and the boundary could cap them without anyone noticing.
+DELIVERY_ROLES = frozenset({"image_push", "deploy", "terraform_plan", "code_staging", "ci_image"})
 
 
 def check_delivery_roles(stack: Path | None = None) -> list[str]:
-    """The delivery roles are exactly the plan, push and deploy roles, as Terraform evaluates ``local.github_roles``.
+    """The delivery roles are exactly the roles of ``DELIVERY_ROLES``, as Terraform evaluates ``local.github_roles``.
 
     A policy attached to a delivery role is refused by ``role_boundary_checks``: the plan holds the attachment and project_role_policies lists none for it.
     """

@@ -8,6 +8,8 @@ read-only and runs ``python in_image_checks.py``. It prints one JSON object:
   ``transform_dag`` validator and each mutation must fail with its rule.
 - ``display_names``: the display name rules (``orchestration.graph.display_name_violations``) on the real DAG objects of every DAG that shows model keys.
 - ``transform_graph``: the validator on the real ``transform_dag`` object that Airflow imported from the DAG folder.
+- ``task_ids``: every DAG that Airflow loaded with the ID of every task in it. ``config/quality/airflow_task_ids.json`` is this section, written by
+  ``scripts/orchestration/offline_checks.py --write-task-ids`` and compared with it by every image run. ``--task-ids`` prints only this section.
 - ``constraints``: every installed distribution is either in the Airflow 3.4.0 constraints file at the pinned version, or one of the pip and uv build
   tools at the version the image records, or in the exact release set of ``config/orchestration/platform.json`` at its own pinned version. Nothing is
   exempt by name prefix: any other distribution, an extra provider or the task SDK included, is reported as unpinned.
@@ -46,11 +48,16 @@ REPO = Path("/opt/hai/repo")  # the read-only checkout folders that the real-ima
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)")
 
 
-def dags() -> dict[str, Any]:
+def dags(bag: DagBag) -> dict[str, Any]:
     """Import every DAG file; any import error or cycle fails."""
-    bag = DagBag(dag_folder=str(DAG_FOLDER))
     files = sorted(path.name for path in DAG_FOLDER.glob("*.py"))
     return {"files": files, "dag_ids": sorted(bag.dag_ids), "import_errors": {Path(path).name: text[-400:] for path, text in bag.import_errors.items()}}
+
+
+def task_ids(bag: DagBag) -> dict[str, Any]:
+    """Every DAG of ``bag`` with the sorted IDs of its tasks (a task of a group has the group's name in front of its own). ``bag`` is the load that
+    ``dags`` reports, so the offline checks can require exactly its DAG IDs here."""
+    return {"dags": {dag_id: sorted(dag.task_dict) for dag_id, dag in sorted(bag.dags.items())}}
 
 
 def transform_graph() -> dict[str, Any]:
@@ -257,12 +264,19 @@ def lineage_http_transport() -> dict[str, Any]:
 
 def main() -> int:
     """Print every result as JSON."""
-    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()
+    cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    cli.add_argument("--task-ids", action="store_true", help="print only the task_ids section, as one TASK_IDS line, and stop")
+    only_task_ids = cli.parse_args().task_ids
+    bag = DagBag(dag_folder=str(DAG_FOLDER))
+    if only_task_ids:
+        sys.stdout.write("TASK_IDS " + json.dumps(task_ids(bag)) + "\n")
+        return 0
     tools = {name: os.environ.get(variable, "") for name, variable in (("pip", "AIRFLOW_PIP_VERSION"), ("uv", "AIRFLOW_UV_VERSION"))}
     report = {
-        "dags": dags(),
+        "dags": dags(bag),
         "graph_cases": graph_cases(),
         "transform_graph": transform_graph(),
+        "task_ids": task_ids(bag),
         "pipeline_graphs": pipeline_graphs(),
         "display_names": display_names(),
         "constraints": constraints(tools),

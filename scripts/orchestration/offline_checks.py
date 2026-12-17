@@ -1,18 +1,21 @@
 """Offline checks of the orchestration code and configuration.
 
-Run ``.venv/bin/python -m scripts.orchestration.offline_checks [--test-registry <folder>/registry] [--no-image]`` from the repository root.
+Run ``.venv/bin/python -m scripts.orchestration.offline_checks [--test-registry <folder>/registry] [--no-image | --write-task-ids]`` from the repository root.
 ``--no-image`` skips the checks that need the launcher and the built Airflow image. Nothing reaches the network, AWS or the catalog, and the
 checks make no Docker call: the image checks are launcher requests (``image``, ``allocate``, an ``orchestration_check`` attempt). Checks:
 
 1. The Compose file pins PostgreSQL by digest and the Airflow image by the ``hai-`` tag of ``services/orchestration/Dockerfile``, publishes only
-   loopback ports and mounts no socket, AWS folder or lakehouse secret; the Dockerfile builds on the recorded digests, installs nothing and adds only
-   the entrypoint and the two labels; the constraints file has its recorded SHA-256. Each check also refuses a mutated input.
+   loopback ports and mounts no socket, AWS folder or lakehouse secret; the Dockerfile, read instruction by instruction as Docker reads it, builds its three
+   stages on the recorded digests (the hardened dhi.io Go builder twice, then the official Airflow image), installs nothing and adds only the two binary copies
+   and the two labels; the constraints file has its recorded SHA-256. Each check also refuses a mutated input.
 2. The interface-only import check: DAG files import only Airflow, the standard library (never ``subprocess``) and the mounted ``orchestration`` modules;
    the interface only the standard library.
 3. The ``transform_dag`` graph validator on plain graphs: the required graph passes and each mutation fails.
 4. The Docker-call check over every orchestration source file.
-5. With the built image, through the launcher: the image's labels, user and last layers; every DAG file imports in the image with no error or
-   cycle; the graph validator on real Airflow DAG objects; every installed distribution equals the constraints file.
+5. With the built image, through the launcher: the image's labels, user and added layers (every history entry newer than the pinned base image's own is one of
+   the two binary copies or a label); every DAG file imports in
+   the image with no error or cycle; the graph validator on real Airflow DAG objects; the task ID inventory ``config/quality/airflow_task_ids.json`` equals
+   the tasks of those DAG objects (``--write-task-ids`` writes it from them); every installed distribution equals the constraints file.
    The same image run executes every DAG that launches a host job with Airflow's own test runner and the real Amazon provider operator against the
    offline rig's fake cloud (``real_image_dags.py``): one check per scenario, one that the run declares a pass and one that every DAG file of the image has a
    finished DAG run. The pass row is judged only from this execution: every recorded step ended in success or failed as expected, the image's run time lies
@@ -48,12 +51,18 @@ from orchestration import launcher
 from orchestration.graph import ALL_SUCCESS, DOC_MODELS, GRAPH_DAGS, TaskNode, reference_graph, validate_transform_graph
 from scripts.orchestration import real_image_dags, xcom_dump_cases
 from scripts.process import run_command
-from scripts.quality import lock_env
+from scripts.quality import dockerfile_layouts, dockerfile_reader, lock_env
 
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM_FILE = ROOT / "config" / "orchestration" / "platform.json"
 CODE = ("dags", "orchestration", "scripts/orchestration")
 IN_IMAGE = "scripts/orchestration/in_image_checks.py"
+TASK_INVENTORY = "config/quality/airflow_task_ids.json"
+TASK_INVENTORY_NOTE = (
+    "Every task ID that Airflow loads from the DAG files, by DAG. Generated from the pinned Airflow image by "
+    ".venv/bin/python -m scripts.orchestration.offline_checks --write-task-ids and never edited by hand: the image checks fail when this file differs from the "
+    "DAGs. The removed-names check reads it as the declaration of task IDs."
+)
 FORBIDDEN_MOUNT_MARKERS = (".aws", "lakehouse/secrets", "${HOME}")
 DAG_MODULES = {
     "orchestration.interface",
@@ -64,6 +73,8 @@ DAG_MODULES = {
 }
 NEVER_IN_DAGS = {"subprocess", "docker", "scripts"}
 PACKAGE_MANAGERS = re.compile(r"\b(pip|pip3|uv|apt|apt-get|apk|npm|conda|poetry|curl|wget)\b")
+# The programs the Dockerfile copies into the image: the deadline entrypoint and the helper every task starts its step program through.
+IMAGE_COPIES = ("/opt/hai/deadline_run", "/opt/hai/subreaper_exec")
 A1_FILES = (
     "scripts/orchestration/ledger.py",
     "scripts/orchestration/offline_checks.py",
@@ -124,32 +135,63 @@ def constraints_problems(data: bytes, platform: dict[str, Any]) -> list[str]:
     return [] if found == wanted else [f"constraints SHA-256 {found} is not the recorded {wanted}"]
 
 
+def copied_to(words: list[str], flags: set[str]) -> str:
+    """The destination of a COPY of one reviewed program, or an empty string: exactly ``flags``, then the program at the root where its build wrote it
+    (``/<name>``), then its place in the image (``/opt/hai/<name>``)."""
+    for path in IMAGE_COPIES:
+        if words[:1] == ["COPY"] and set(words[1:-2]) == flags and len(words) == len(flags) + 3 and words[-2:] == [f"/{Path(path).name}", path]:
+            return path
+    return ""
+
+
 def dockerfile_problems(text: str, platform: dict[str, Any]) -> list[str]:
-    """The thin image is the pinned base plus the entrypoint and the two labels; no package is installed."""
+    """The thin image is the pinned base plus the two programs and the two labels, each once and nothing else; no package is installed. Every stage builds on a
+    reviewed base by digest: two stages on the hardened dhi.io Go image and the final stage on the official Airflow image. A syntax directive would replace
+    Docker's parser and an escape directive is not needed, so this file may have neither, as the shared reader finds them; that reader refuses a heredoc."""
     airflow = platform["airflow"]
-    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-    froms = [line for line in lines if line.upper().startswith("FROM ")]
+    try:
+        if dockerfile_reader.parser_directives(text).keys() & {"syntax", "escape"}:
+            return ["the Dockerfile has a syntax or escape parser directive"]
+        instructions = [[item.keyword, *item.words] for item in dockerfile_reader.instructions(text)]
+    except dockerfile_reader.DockerfileError as error:
+        return [f"the Dockerfile {error.reason}"]
+    froms = [index for index, words in enumerate(instructions) if words[0] == "FROM"]
+    stages = {"hai": f"{airflow['builder_image']} AS hai", "deadline": f"{airflow['builder_image']} AS deadline", "final": airflow["base_image"]}
     problems = []
-    if len(froms) != 2:
-        problems.append(f"the Dockerfile has {len(froms)} FROM lines, not 2")
+    if len(froms) != len(stages):
+        problems.append(f"the Dockerfile has {len(froms)} FROM lines, not {len(stages)}")
     else:
-        if froms[0].split()[1] != airflow["builder_image"]:
-            problems.append(f"the builder stage is {froms[0].split()[1]}, not the pinned {airflow['builder_image']}")
-        if froms[1].split()[1] != airflow["base_image"]:
-            problems.append(f"the final stage is {froms[1].split()[1]}, not the pinned {airflow['base_image']}")
-    final = lines[lines.index(froms[-1]) + 1 :] if froms else []
-    for line in final:
-        keyword = line.split()[0].upper()
-        if keyword == "RUN" or PACKAGE_MANAGERS.search(line):
+        for index, (stage, wanted) in zip(froms, stages.items(), strict=True):
+            found = " ".join(instructions[index][1:])
+            if found != wanted:
+                problems.append(f"the {stage} stage is {found}, not the pinned {wanted}")
+    final = instructions[froms[-1] + 1 :] if froms else []
+    reviewed_labels = {f'{name}="{value}"' for name, value in airflow["labels"].items()}
+    copied, labels = [], set()
+    for words in final:
+        line = " ".join(words)
+        if words[0] == "RUN" or PACKAGE_MANAGERS.search(line):
             problems.append(f"the final stage runs or names an installer: {line[:80]}")
-        elif keyword not in ("COPY", "LABEL"):
-            problems.append(f"the final stage has a {keyword} line; only COPY and LABEL are allowed")
-    labels = " ".join(line for line in final if line.upper().startswith("LABEL"))
+        elif words[0] == "COPY":
+            path = copied_to(words, {"--from=deadline", "--chmod=0755"})
+            if path and path not in copied:
+                copied.append(path)
+            else:
+                problems.append(f"the final stage has a copy that is not reviewed: {line[:80]}")
+        elif words[0] == "LABEL":
+            if len(words) == 1:
+                problems.append("the final stage has a LABEL line that sets no label")
+            for word in words[1:]:
+                if word in reviewed_labels and word not in labels:
+                    labels.add(word)
+                else:
+                    problems.append(f"the final stage has a label that is not reviewed or is set twice: {word[:80]}")
+        else:
+            problems.append(f"the final stage has a {words[0]} line; only COPY and LABEL are allowed")
     for name, value in airflow["labels"].items():
         if f'{name}="{value}"' not in labels:
             problems.append(f"the final stage lacks the label {name}={value}")
-    if not any("/opt/hai/deadline_run" in line and line.upper().startswith("COPY") for line in final):
-        problems.append("the final stage does not copy the entrypoint to /opt/hai/deadline_run")
+    problems += [f"the final stage does not copy /{Path(path).name} from the deadline stage to {path}" for path in IMAGE_COPIES if path not in copied]
     return problems
 
 
@@ -240,6 +282,161 @@ def graph_cases() -> dict[str, dict[str, Any]]:
     return results
 
 
+def dockerfile_cases(dockerfile: str, platform: dict[str, Any]) -> dict[str, bool]:
+    """The Dockerfile check accepts the reviewed bases by digest and names the stage whose base is unpinned or not the reviewed one. An instruction is read as
+    Docker reads it, so a tab, lower case or a line continuation hides no stage."""
+    builder, base = platform["airflow"]["builder_image"], platform["airflow"]["base_image"]
+    unreviewed = f"{builder.split('@')[0]}@sha256:{'f' * 64}"
+    stages = {
+        "hai": (f"FROM {builder} AS hai", f"{builder} AS hai"),
+        "deadline": (f"FROM {builder} AS deadline", f"{builder} AS deadline"),
+        "final": (f"FROM {base}", base),
+    }
+    cases = {"Dockerfile on the reviewed hardened bases accepted": dockerfile_problems(dockerfile, platform) == []}
+    for stage, (line, wanted) in stages.items():
+        image = wanted.split(" ")[0]
+        for label, other in (("an unpinned", image.split("@")[0]), ("an unreviewed", unreviewed)):
+            found = wanted.replace(image, other)
+            cases[f"Dockerfile with {label} {stage} base refused"] = dockerfile_problems(dockerfile.replace(line, f"FROM {found}"), platform) == [
+                f"the {stage} stage is {found}, not the pinned {wanted}"
+            ]
+    final = stages["final"][0]
+
+    def before_final(added: str) -> list[str]:
+        return dockerfile_problems(dockerfile.replace(final, f"{added}\n{final}"), platform)
+
+    four = ["the Dockerfile has 4 FROM lines, not 3"]
+    for how, stage_line in {
+        "a space": f"FROM {unreviewed} AS extra",
+        "a tab": "FROM\tevil:latest AS extra",
+        "lower case and a tab": "from\tevil:latest AS extra",
+        "leading spaces": "   FROM evil:latest AS extra",
+        "a form feed": "FROM\fevil:latest AS extra",
+        "its keyword split by a line continuation": "FR\\\nOM evil:latest AS extra",
+        "a line continuation with trailing spaces": "FR\\  \nOM evil:latest AS extra",
+        "a comment inside its line continuation": "FR\\\n# a comment\nOM evil:latest AS extra",
+        "an empty line inside its line continuation": "FR\\\n\nOM evil:latest AS extra",
+    }.items():
+        cases[f"Dockerfile with an extra stage written with {how} refused"] = before_final(stage_line) == four
+    respelled = dockerfile.replace(final, f"from\t\\\n  {base}")
+    cases["Dockerfile with a reviewed stage written with lower case, a tab and a line continuation accepted"] = dockerfile_problems(respelled, platform) == []
+    commented = before_final("# FROM evil:latest AS extra")
+    cases["Dockerfile with FROM in a comment accepted"] = commented == []
+    cases["Dockerfile with an escape directive refused"] = dockerfile_problems(f"# escape=`\n{dockerfile}", platform) == [
+        "the Dockerfile has a syntax or escape parser directive"
+    ]
+    cases["Dockerfile with a syntax directive refused"] = dockerfile_problems(f"#syntax=evil/frontend:latest\n{dockerfile}", platform) == [
+        "the Dockerfile has a syntax or escape parser directive"
+    ]
+    for how, start in {**dockerfile_layouts.REFUSED_STARTS, "an escape directive after a byte order mark": "\ufeff# escape=`\n"}.items():
+        cases[f"Dockerfile with {how} refused"] = dockerfile_problems(start + dockerfile, platform) == [
+            "the Dockerfile has a syntax or escape parser directive"
+        ]
+    cases["Dockerfile with a heredoc refused"] = before_final("RUN <<EOF\ntrue\nEOF") == ["the Dockerfile has a heredoc, which this check does not read"]
+    copy = "COPY --from=deadline --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec"
+    missing = "the final stage does not copy /subreaper_exec from the deadline stage to /opt/hai/subreaper_exec"
+
+    def with_copy(replacement: str) -> list[str]:
+        return dockerfile_problems(dockerfile.replace(copy, replacement), platform)
+
+    for how, line in {
+        "from the destination path to elsewhere": "COPY --from=deadline --chmod=0755 /opt/hai/subreaper_exec /tmp/subreaper_exec",
+        "from another image": "COPY --from=evil:latest --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec",
+        "of another file": "COPY --from=deadline --chmod=0755 /deadline_run /opt/hai/subreaper_exec",
+    }.items():
+        cases[f"Dockerfile with a final copy {how} refused"] = with_copy(line) == [
+            f"the final stage has a copy that is not reviewed: {line[:80]}",
+            missing,
+        ]
+    cases["Dockerfile without the subreaper_exec copy refused"] = with_copy("") == [missing]
+    cases["Dockerfile with a final copy written with tabs accepted"] = with_copy(copy.replace(" ", "\t")) == []
+    for layout in dockerfile_layouts.LAYOUTS:
+        written = dockerfile_layouts.written(dockerfile, layout)
+        cases[f"Dockerfile with its FROM and COPY lines written with {layout} accepted"] = (
+            written != dockerfile and dockerfile_problems(written, platform) == []
+        )
+        extra = before_final(dockerfile_layouts.written("FROM evil:latest AS extra", layout))
+        cases[f"Dockerfile with an extra unpinned stage written with {layout} refused"] = extra == four
+    escaped = before_final(f"{dockerfile_layouts.ESCAPED_BACKSLASH}FROM evil:latest AS extra")
+    cases["Dockerfile with an extra stage after a line that ends in an escaped backslash refused"] = escaped == four
+    cases["Dockerfile with a final copy made twice refused"] = with_copy(f"{copy}\n{copy}") == [f"the final stage has a copy that is not reviewed: {copy[:80]}"]
+    labels = 'LABEL hai.deadline_entrypoint="1" hai.deadline_implementation="go"'
+    entrypoint, implementation = labels.split(" ")[1:]
+
+    def with_labels(replacement: str) -> list[str]:
+        return dockerfile_problems(dockerfile.replace(labels, replacement), platform)
+
+    def unreviewed_label(word: str) -> str:
+        return f"the final stage has a label that is not reviewed or is set twice: {word}"
+
+    for how, lines, expected in (
+        ("an extra LABEL line", f'{labels}\nLABEL other="1"', [unreviewed_label('other="1"')]),
+        ("an extra assignment in the LABEL line", f'{labels} other="1"', [unreviewed_label('other="1"')]),
+        ("a label set twice in one line", f"{labels} {entrypoint}", [unreviewed_label(entrypoint)]),
+        ("a label set twice in two lines", f"{labels}\nLABEL {implementation}", [unreviewed_label(implementation)]),
+        (
+            "a reviewed label at another value",
+            f'LABEL {entrypoint} hai.deadline_implementation="sh"',
+            [unreviewed_label('hai.deadline_implementation="sh"'), "the final stage lacks the label hai.deadline_implementation=go"],
+        ),
+    ):
+        cases[f"Dockerfile with {how} refused"] = with_labels(lines) == expected
+    for how, empty in (("no assignment", "LABEL"), ("only spaces", "label   "), ("only a tab", "LABEL\t")):
+        cases[f"Dockerfile with a LABEL line with {how} refused"] = with_labels(f"{labels}\n{empty}") == ["the final stage has a LABEL line that sets no label"]
+    cases["Dockerfile with the two labels on two LABEL lines the other way round accepted"] = with_labels(f"LABEL {implementation}\nLABEL {entrypoint}") == []
+    split = dockerfile + "RU\\\nN p\\\nip install requests\n"
+    cases["Dockerfile with a pip install split by line continuations refused"] = dockerfile_problems(split, platform) == [
+        "the final stage runs or names an installer: RUN pip install requests"
+    ]
+    return cases
+
+
+def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
+    """The image check takes every history entry newer than the pinned base's own as added, finds both binary copies by their destination and the labels among
+    them in any order, and refuses any other added entry wherever it stands."""
+    labels = "LABEL hai.deadline_entrypoint=1 hai.deadline_implementation=go"
+    deadline = "COPY --chmod=0755 /deadline_run /opt/hai/deadline_run # buildkit"
+    subreaper = "COPY --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec # buildkit"
+    own = ["CMD []", 'ENTRYPOINT ["/entrypoint"]', "LABEL org.example.base=1", "ENV BUILD_ID="]
+    base = [*own, "RUN /bin/sh -c apt-get install -y libpq5 # buildkit", "add root layout"]
+    platform = {**platform, "airflow": {**platform["airflow"], "base_history_sha256": [hashlib.sha256(entry.encode()).hexdigest() for entry in own]}}
+
+    def problems(*added: str, below: list[str] = base) -> list[str]:
+        inspect = {"Config": {"Labels": dict(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}}
+        return image_problems({"inspect": inspect, "history": [{"CreatedBy": entry} for entry in (*added, *below)]}, platform)
+
+    def unreviewed(entry: str) -> str:
+        return f"an added layer is not a reviewed copy or label: {entry[:80]}"
+
+    installer = "RUN /bin/sh -c pip install requests # buildkit"
+    installs = f"an added layer runs an installer: {installer[:80]}"
+    quiet = "RUN /bin/sh -c echo changed > /etc/profile # buildkit"
+    away = "COPY --chmod=0755 /opt/hai/subreaper_exec /tmp/subreaper_exec # buildkit"
+    other = "COPY --chmod=0755 /deadline_run /opt/hai/subreaper_exec # buildkit"
+    no_subreaper = "the image history has no copy to /opt/hai/subreaper_exec"
+    foreign = "LABEL hai.deadline_entrypoint=1 hai.deadline_implementation=go other=1"
+    return {
+        "image history of the hardened layout accepted": problems(labels, subreaper, deadline) == [],
+        "image history with the labels below both copies accepted": problems(subreaper, deadline, labels) == [],
+        "image history with the copies the other way round accepted": problems(labels, deadline, subreaper) == [],
+        "image history without the deadline_run copy refused": problems(labels, subreaper) == ["the image history has no copy to /opt/hai/deadline_run"],
+        "image history without the subreaper_exec copy refused": problems(labels, deadline) == [no_subreaper],
+        "image history without the labels refused": problems(subreaper, deadline)
+        == [f"the image history has no label layer with {name}={value}" for name, value in platform["airflow"]["labels"].items()],
+        "image history with a copy from the destination path to elsewhere refused": problems(labels, away, deadline) == [unreviewed(away), no_subreaper],
+        "image history with a copy of another file to the destination refused": problems(labels, other, deadline) == [unreviewed(other), no_subreaper],
+        "image history with a copy made twice refused": problems(labels, subreaper, subreaper, deadline) == [unreviewed(subreaper)],
+        "image history with an unreviewed label refused": problems(foreign, subreaper, deadline)[:1] == [unreviewed(foreign)],
+        "image history with an installer between the added layers refused": problems(labels, subreaper, installer, deadline) == [installs],
+        "image history with an installer on top refused": problems(installer, labels, subreaper, deadline) == [installs],
+        "image history with an installer below the oldest expected copy refused": problems(labels, subreaper, deadline, installer) == [installs],
+        "image history with another added layer below the oldest expected copy refused": problems(labels, subreaper, deadline, quiet) == [unreviewed(quiet)],
+        "image history with an installer below an imitation of the base's entries refused": installs in problems(labels, subreaper, deadline, *own, installer),
+        "image history that does not hold the pinned base's entries refused": problems(labels, subreaper, deadline, below=base[1:])
+        == ["the image history does not hold the pinned base image's own history entries"],
+    }
+
+
 def mutation_cases(platform: dict[str, Any]) -> dict[str, bool]:
     """Each input check refuses its mutated input."""
     compose = (ROOT / platform["compose"]["file"]).read_text()
@@ -250,6 +447,8 @@ def mutation_cases(platform: dict[str, Any]) -> dict[str, bool]:
     dag = (ROOT / "dags" / "metadata_ingest_dag.py").read_text()
     volume = "    - ${HAI_ORCH_REPO}/dags:/opt/airflow/dags:ro\n"
     return {
+        **dockerfile_cases(dockerfile, platform),
+        **image_history_cases(platform),
         "compose with another PostgreSQL digest refused": bool(compose_problems(compose.replace(postgres_digest, "f" * 64), platform)),
         "compose with an unpinned PostgreSQL tag refused": bool(compose_problems(compose.replace(f"@sha256:{postgres_digest}", ""), platform)),
         "compose with another Airflow image refused": bool(
@@ -407,6 +606,8 @@ def real_dags_problem(section: object) -> str:
     scenarios, dags = section.get("scenarios"), section.get("dags")
     if not isinstance(scenarios, list) or not scenarios or not isinstance(dags, list):
         return "real_dags report needs its scenarios and the DAGs they ran"
+    if not all(isinstance(dag, str) for dag in dags):
+        return "IN_IMAGE real_dags DAGs must be text"
     if any(not isinstance(row, dict) or type(row.get("ok")) is not bool or not isinstance(row.get("name"), str) for row in scenarios):
         return "real_dags scenarios require a name and a Boolean verdict"
     return ""
@@ -431,16 +632,85 @@ def real_dags_results(image: dict[str, Any]) -> dict[str, Any]:
     return results
 
 
+def task_inventory_text(dags: dict[str, list[str]]) -> str:
+    """The text of the task ID inventory for ``dags`` (each DAG ID with the IDs of its tasks): sorted, so equal DAGs give equal text."""
+    return json.dumps({"note": TASK_INVENTORY_NOTE, "dags": {dag: sorted(tasks) for dag, tasks in sorted(dags.items())}}, indent=2) + "\n"
+
+
+def task_inventory_result(dags: dict[str, list[str]]) -> dict[str, Any]:
+    """Whether the committed inventory file is exactly the text of the DAGs that the image loaded, with what differs when it is not."""
+    expected = task_inventory_text(dags)
+    try:
+        found = (ROOT / TASK_INVENTORY).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return {"ok": False, "file": TASK_INVENTORY, "problem": f"cannot be read: {type(error).__name__}", "fix": "run offline_checks --write-task-ids"}
+    if found == expected:
+        return {"ok": True, "file": TASK_INVENTORY, "dags": len(dags), "tasks": sum(len(tasks) for tasks in dags.values())}
+    try:
+        listed = json.loads(found)["dags"]
+        differing = sorted({name for name in {*listed, *dags} if listed.get(name) != dags.get(name)})
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        differing = ["the file is not an inventory"]
+    return {
+        "ok": False,
+        "file": TASK_INVENTORY,
+        "problem": "differs from the DAGs of the image",
+        "differing_dags": differing,
+        "fix": "run offline_checks --write-task-ids",
+    }
+
+
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object of ``REPORT_JSON``: one that holds a key twice is refused, since a reader would see only one of the values."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+def refuse_constant(name: str) -> Any:
+    """A constant of ``REPORT_JSON``: NaN, Infinity and -Infinity are no JSON numbers (RFC 8259), so a report that holds one is refused."""
+    raise ValueError(f"{name} is no JSON number")
+
+
+# The decoder of the IN_IMAGE report: strict JSON. It is not shared with the quality checks: importing them would widen the reviewed module set of the
+# launcher suite (config/quality/launcher_inputs.json).
+REPORT_JSON = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=refuse_constant)
+# The deepest nesting of objects and arrays that an IN_IMAGE report may have (the report itself nests 5 levels): the writer and the report write the decoded
+# report again, so a report near the decoder's own limit would fail there instead.
+REPORT_DEPTH = 64
+
+
+def nesting_depth(value: object) -> int:
+    """How many levels of objects and arrays ``value`` nests (a scalar: 0), walked without recursion."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        children = item.values() if isinstance(item, dict) else item if isinstance(item, list) else None
+        if children is not None:
+            deepest = max(deepest, depth)
+            stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
 def image_report_problem(report: dict[str, Any]) -> str:
     for name in ("dags", "graph_cases", "transform_graph", "constraints"):
         if not isinstance(report.get(name), dict):
             return f"IN_IMAGE report is missing the {name} mapping"
+    load = report["dags"]
+    if not isinstance(load.get("import_errors"), dict) or not isinstance(load.get("dag_ids"), list) or not all(isinstance(dag, str) for dag in load["dag_ids"]):
+        return "IN_IMAGE DAG report is incomplete: import_errors must be an object and dag_ids a list of strings"
     expected = image_graph_names()
     if set(report["graph_cases"]) != expected:
         missing = ", ".join(sorted(expected - set(report["graph_cases"]))) or "none"
         return f"graph_cases inventory differs; missing {missing}"
     if any(not isinstance(row, dict) or type(row.get("ok")) is not bool for row in report["graph_cases"].values()):
         return "graph_cases report requires Boolean verdicts"
+    tasks = report.get("task_ids")
+    listed = tasks.get("dags") if isinstance(tasks, dict) else None
+    if not isinstance(listed, dict) or not all(isinstance(ids, list) and ids and all(isinstance(task, str) for task in ids) for ids in listed.values()):
+        return "IN_IMAGE task ID inventory is missing or incomplete"
+    if sorted(listed) != sorted(load["dag_ids"]):
+        return "IN_IMAGE task ID inventory does not list exactly the DAGs of the image's DAG load"
     transform = report["transform_graph"]
     if type(transform.get("present")) is not bool or not isinstance(transform.get("violations"), list):
         return "transform graph report is incomplete"
@@ -457,9 +727,7 @@ def image_report_problem(report: dict[str, Any]) -> str:
         return f"display_names inventory differs; missing {missing or 'none'}"
     if any(not isinstance(row, dict) or type(row.get("present")) is not bool or not isinstance(row.get("violations"), list) for row in names.values()):
         return "display_names report is incomplete"
-    dags, pins = report["dags"], report["constraints"]
-    if not isinstance(dags.get("import_errors"), dict) or not isinstance(dags.get("dag_ids"), list):
-        return "IN_IMAGE DAG report is incomplete"
+    pins = report["constraints"]
     if not isinstance(pins.get("differing"), dict) or not isinstance(pins.get("unpinned"), list) or not isinstance(pins.get("build_tools"), dict):
         return "IN_IMAGE constraints report is incomplete"
     if not isinstance(pins.get("release", {}), dict) or not isinstance(pins.get("release_problems", []), list):
@@ -497,9 +765,12 @@ def in_image(platform: dict[str, Any], test_registry: str | None) -> dict[str, A
     if len(lines) != 1:
         return {"error": "expected exactly one IN_IMAGE report", "image": description}
     try:
-        loaded = json.loads(lines[0].removeprefix("IN_IMAGE "))
-        problem = image_report_problem(loaded) if isinstance(loaded, dict) else "IN_IMAGE report must be an object"
-    except (OSError, SyntaxError, ValueError) as error:
+        loaded = REPORT_JSON.decode(lines[0].removeprefix("IN_IMAGE "))
+        if nesting_depth(loaded) > REPORT_DEPTH:
+            problem = f"IN_IMAGE report nests deeper than {REPORT_DEPTH} levels"
+        else:
+            problem = image_report_problem(loaded) if isinstance(loaded, dict) else "IN_IMAGE report must be an object"
+    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as error:
         return {"error": f"IN_IMAGE report refused: {type(error).__name__}", "image": description}
     if problem:
         return {"error": problem, "image": description}
@@ -515,21 +786,40 @@ def in_image(platform: dict[str, Any], test_registry: str | None) -> dict[str, A
 
 
 def image_problems(description: dict[str, Any], platform: dict[str, Any]) -> list[str]:
-    """The built image carries the labels, runs as the official image's user and adds only the entrypoint copy and the labels on top of the base."""
+    """The built image carries the labels and runs as the official image's user, and only reviewed history entries stand on top of the pinned base image's own:
+    the copy of each program to its place and the layers that set the labels, in any order. History is newest first and an added entry is always newer than
+    every entry of the base, so the added entries are those above the oldest place where the base's newest entries stand."""
+    airflow = platform["airflow"]
     config = description["inspect"].get("Config") or {}
     problems = []
-    for name, value in platform["airflow"]["labels"].items():
+    for name, value in airflow["labels"].items():
         if (config.get("Labels") or {}).get(name) != value:
             problems.append(f"label {name} is {(config.get('Labels') or {}).get(name)!r}, not {value!r}")
-    if config.get("User") != platform["airflow"]["user"]:
-        problems.append(f"the image user is {config.get('User')!r}, not the official image's {platform['airflow']['user']!r}")
-    history = description.get("history") or []
-    added = [str(layer.get("CreatedBy", "")) for layer in history[:2]]
-    if len(history) < 3 or not any("deadline_run" in entry for entry in added):
-        problems.append(f"the top layers are not the entrypoint copy and the labels: {added}")
-    for entry in added:
-        if PACKAGE_MANAGERS.search(entry):
-            problems.append(f"a top layer runs an installer: {entry[:80]}")
+    if config.get("User") != airflow["user"]:
+        problems.append(f"the image user is {config.get('User')!r}, not the official image's {airflow['user']!r}")
+    history = [str(layer.get("CreatedBy", "")) for layer in description.get("history") or []]
+    base = airflow["base_history_sha256"]
+    digests = [hashlib.sha256(entry.encode()).hexdigest() for entry in history]
+    starts = [index for index in range(len(history) - len(base) + 1) if digests[index : index + len(base)] == base]
+    if not base or not starts:
+        return [*problems, "the image history does not hold the pinned base image's own history entries"]
+    reviewed_labels = {f"{name}={value}" for name, value in airflow["labels"].items()}
+    copied: set[str] = set()
+    labelled: set[str] = set()
+    for entry in history[: starts[-1]]:
+        words = dockerfile_reader.split_words(entry.removesuffix("# buildkit")) or [""]
+        path = copied_to([word for word in words if word != "--chmod=0755"], set())
+        labels = set(words[1:]) if words[0] == "LABEL" else set()
+        if path and path not in copied:
+            copied.add(path)
+        elif labels and labels <= reviewed_labels:
+            labelled |= labels
+        elif PACKAGE_MANAGERS.search(entry):
+            problems.append(f"an added layer runs an installer: {entry[:80]}")
+        else:
+            problems.append(f"an added layer is not a reviewed copy or label: {entry[:80]}")
+    problems += [f"the image history has no copy to {path}" for path in IMAGE_COPIES if path not in copied]
+    problems += [f"the image history has no label layer with {label}" for label in sorted(reviewed_labels - labelled)]
     return problems
 
 
@@ -568,6 +858,7 @@ def collect(platform: dict[str, Any], sections: set[str], test_registry: str | N
             results["image labels, user and top layers"] = {"ok": not found, "problems": found}
             dags = image["dags"]
             results["every DAG file imports in the image with no error or cycle"] = {**dags, "ok": not dags["import_errors"] and bool(dags["dag_ids"])}
+            results["Airflow task ID inventory equals the DAGs of the image"] = task_inventory_result(image["task_ids"]["dags"])
             results.update({f"graph (Airflow objects): {name}": case for name, case in image["graph_cases"].items()})
             transform = image["transform_graph"]
             if transform["present"]:
@@ -590,18 +881,57 @@ def collect(platform: dict[str, Any], sections: set[str], test_registry: str | N
     return results
 
 
+def write_task_inventory(test_registry: str | None) -> int:
+    """Write the task ID inventory from the DAGs that the image loads. A load that failed, or had an import error, writes nothing: 1."""
+    image = in_image(json.loads(PLATFORM_FILE.read_text()), test_registry)
+    if "error" in image:
+        sys.stderr.write(f"task ID inventory not written: {image['error']}\n")
+        return 1
+    if image["dags"]["import_errors"]:
+        sys.stderr.write(f"task ID inventory not written: DAG files with import errors {sorted(image['dags']['import_errors'])}\n")
+        return 1
+    if not image["dags"]["dag_ids"]:
+        sys.stderr.write("task ID inventory not written: the image loaded no DAG\n")
+        return 1
+    (ROOT / TASK_INVENTORY).write_text(task_inventory_text(image["task_ids"]["dags"]), encoding="utf-8")
+    sys.stdout.write(f"wrote {TASK_INVENTORY}\n")
+    return 0
+
+
 def main() -> int:
     """Run every check and write the report; 1 when any fails."""
     cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_argument("--test-registry", help="a test registry folder named registry, for the checks that use the launcher")
     cli.add_argument("--no-image", action="store_true", help="skip the checks that need the launcher and the built image")
+    cli.add_argument("--write-task-ids", action="store_true", help="write the task ID inventory from the DAGs that the image loads, and stop")
+    cli.add_argument(
+        "--test-launcher", action="store_true", help="start a disposable test launcher on the local Docker for the image checks and stop it after (hosted CI)"
+    )
     cli.add_argument("--only", action="append", choices=SECTIONS, default=[], help="run only these sections (the failing-first logs use it)")
     args = cli.parse_args()
+    if args.test_launcher and args.test_registry:
+        cli.error("--test-launcher starts its own test registry: it cannot combine with --test-registry")
+    if not args.test_launcher:
+        return run(args, args.test_registry)
+    # Imported here: the test launcher's module imports this one.
+    from scripts.orchestration.run_lineage_provider_e2e import test_launcher
+
+    launchers: list[dict[str, Any]] = []
+    with test_launcher({}, launchers):
+        code = run(args, str(launchers[0]["registry"]))
+    sys.stdout.write(f"test launcher cleanup: {launchers[0].get('cleanup')}\n")
+    return code if launchers[0].get("cleanup") == "done" else 1
+
+
+def run(args: argparse.Namespace, test_registry: str | None) -> int:
+    """Write the task ID inventory, or run the chosen sections and write the report, with the launcher of ``test_registry`` (None: the real one)."""
+    if args.write_task_ids:
+        return write_task_inventory(test_registry)
     lock_env.write_pins()
     started = datetime.now(UTC)
     platform = json.loads(PLATFORM_FILE.read_text())
     sections = set(args.only or SECTIONS) - ({"image"} if args.no_image else set())
-    results = collect(platform, sections, args.test_registry)
+    results = collect(platform, sections, test_registry)
     passed = bool(results) and all(result["ok"] for result in results.values())
     for name, result in results.items():
         sys.stdout.write(f"{'ok' if result['ok'] else 'FAIL':<5} {name}\n")
@@ -616,6 +946,7 @@ def main() -> int:
         "commit": run_command("git", ["rev-parse", "HEAD"], cwd=ROOT).stdout.strip(),
         "command": ".venv/bin/python -m scripts.orchestration.offline_checks"
         + (" --no-image" if args.no_image else "")
+        + (" --test-launcher" if args.test_launcher else "")
         + "".join(f" --only {s}" for s in args.only),
         "platform_sha256": hashlib.sha256(PLATFORM_FILE.read_bytes()).hexdigest(),
         "sections": sorted(sections),

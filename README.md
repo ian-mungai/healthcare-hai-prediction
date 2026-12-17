@@ -40,10 +40,10 @@ Prerequisites: macOS on Apple silicon, Python 3.12, Git 2.54 or later, Terraform
 
    1. Record the names: `.venv/bin/python -m scripts.infrastructure.external_secrets`. It asks only for the Docker ID and the five secret names (never a value) and writes them to this checkout's own `.env`. Each name is at most 60 characters. It refuses a `.env` or a checkout folder that is a symbolic link and takes no other file.
    2. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`.
-   3. Apply the IAM stack and the policies (an owner step), so that the project user may read all five secrets and the image push role may read only the Docker read token (`dhi_token`).
+   3. Apply the IAM stack and the policies (an owner step), so that the project user may read all five secrets and the image push role and the CI image role may each read only the Docker read token (`dhi_token`).
    4. Run the step from item 1 again. It checks that each secret exists and can be read. If one cannot, it stops with the missing names and the steps to create them by hand. Before the render exists or when the render holds other names than `.env`, it records the names, makes no call and repeats this order.
 
-   The image push workflow also reads two GitHub Actions repository variables that you set: `DHI_USERNAME` (your Docker ID) and `DHI_TOKEN_SECRET_NAME` (the token's secret name). Neither is a secret.
+   The image push workflow and the `Orchestration Image Checks` job of the CI workflow also read two GitHub Actions repository variables that you set: `DHI_USERNAME` (your Docker ID) and `DHI_TOKEN_SECRET_NAME` (the token's secret name). Each assumes its own IAM role from a repository variable that holds the role's ARN: `AWS_ROLE_IMAGE_PUSH` for the push workflow and `AWS_ROLE_CI_IMAGE` for the CI job, with the region in `AWS_REGION`. None of them is a secret. The CI job runs in the GitHub environment `ci-image-checks`, which needs no approval and must allow every branch.
 
 ## Usage
 

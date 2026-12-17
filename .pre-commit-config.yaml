@@ -83,7 +83,7 @@ repos:
         pass_filenames: false
         always_run: true
       - id: task-ids
-        name: A task ID beside a shipped DAG names a task the DAG has
+        name: A task ID beside a shipped DAG names a task the DAG has, and a DAG task_id is one plain literal
         entry: .venv/bin/python -m scripts.quality.repo_checks task-ids
         language: system
         pass_filenames: false

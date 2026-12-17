@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import copy
 import functools
 import hashlib
@@ -30,7 +31,7 @@ from typing import Any
 from scripts import model_code
 from scripts import model_data_matrix as data_rule_matrix
 from scripts.process import run_command
-from scripts.quality import ci_groups, model_code_behavior
+from scripts.quality import ci_groups, dockerfile_layouts, dockerfile_reader, model_code_behavior
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = "data_contracts/training/model_contract.json"
@@ -136,26 +137,53 @@ def case_closure_roots_come_from_the_contract() -> list[str]:
     return problems
 
 
+def copy_words(text: str | None = None) -> list[list[str]]:
+    """The words after the keyword of each COPY instruction of ``text`` (default: the model API Dockerfile)."""
+    source = (ROOT / DOCKERFILE).read_text() if text is None else text
+    return [instruction.words for instruction in dockerfile_reader.instructions(source) if instruction.keyword == "COPY"]
+
+
 def case_image_provided_files_are_in_the_dockerfile() -> list[str]:
     """Every file the record leaves to the image is copied by the model API Dockerfile today; otherwise the closure would be incomplete in the image."""
-    text = (ROOT / DOCKERFILE).read_text()
-    copied = {token for line in text.splitlines() if line.startswith("COPY") for token in line.split() if token.endswith(".py")}
+    copied = {token for words in copy_words() for token in words if token.endswith(".py")}
     return [f"{name} is not copied by {DOCKERFILE}" for name in read_record()["image_provided"] if name not in copied]
 
 
-def dockerfile_copies() -> set[str]:
-    """The repository paths that the model API Dockerfile copies into /app, from its COPY lines (the destination folder plus each source's file name)."""
+def dockerfile_copies(text: str | None = None) -> set[str]:
+    """The repository paths that the model API Dockerfile copies into /app, from its COPY instructions (the destination folder plus each source's file name)."""
     copied: set[str] = set()
-    for line in (ROOT / DOCKERFILE).read_text().splitlines():
-        if not line.startswith("COPY"):
-            continue
-        tokens = [token for token in line.split()[1:] if not token.startswith("--")]
+    for words in copy_words(text):
+        tokens = [token for token in words if not token.startswith("--")]
         *sources, destination = tokens
         if not destination.startswith("/app/"):
             continue
         folder = destination.removeprefix("/app/")
         copied |= {folder + Path(source).name if folder.endswith("/") else folder for source in sources}
     return copied
+
+
+def case_dockerfile_copies_are_read_as_docker_reads_them() -> list[str]:
+    """A copy counts however Docker lets it be written: in every layout of ``dockerfile_layouts``, after a line that ends in an escaped backslash and with
+    another escape character. A comment is no copy."""
+    plain = "FROM base\nCOPY scripts/training/kept.py /app/scripts/training/"
+    texts = {layout: dockerfile_layouts.written(plain, layout) for layout in dockerfile_layouts.LAYOUTS}
+    texts["a comment line that names a copy"] = plain + "\n# COPY scripts/training/comment.py /app/scripts/training/"
+    texts["a copy after a line that ends in an escaped backslash"] = plain.replace("\n", "\n" + dockerfile_layouts.ESCAPED_BACKSLASH)
+    texts["an escape directive"] = "# escape=`\n" + plain.replace("COPY ", "COPY `\n  ")
+    expected = {"scripts/training/kept.py"}
+    problems = []
+    for name, text in texts.items():
+        try:
+            found = dockerfile_copies(text)
+        except ValueError as error:
+            problems.append(f"{name}: raised {type(error).__name__}: {error}")
+            continue
+        if found != expected:
+            problems.append(f"{name}: read {sorted(found)}, not {sorted(expected)}")
+    for name, start in dockerfile_layouts.REFUSED_STARTS.items():
+        with contextlib.suppress(dockerfile_reader.DockerfileError):
+            problems.append(f"{name}: read {sorted(dockerfile_copies(start + plain))}, not refused")
+    return problems
 
 
 def case_dockerfile_copies_exactly_the_files_of_the_record() -> list[str]:
@@ -1219,6 +1247,7 @@ ORDER = [
     case_launcher_inventory_lists_every_file_of_the_folders_it_reads,
     case_image_check_passes_on_the_matching_files_without_a_lock,
     case_image_check_fails_by_name,
+    case_dockerfile_copies_are_read_as_docker_reads_them,
     case_closure_digest_of_the_repository_root_is_the_record_value,
     case_closure_digest_changes_with_one_byte_of_any_closure_file,
     case_closure_digest_refuses_a_missing_file_by_name,

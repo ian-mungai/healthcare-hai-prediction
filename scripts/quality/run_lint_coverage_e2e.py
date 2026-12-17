@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.process import clear_git_environment, run_command
+from scripts.quality import dockerfile_layouts
 from scripts.quality.hook_stage import hook_stage
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,8 @@ COPIED = (
     "scripts/process.py",
     "scripts/quality/repo_checks.py",
     "scripts/quality/document_paths.py",
+    "scripts/quality/docker_calls.py",
+    "scripts/quality/dockerfile_reader.py",
     "scripts/quality/markdown_links.py",
     "scripts/quality/scan_secrets.py",
     "scripts/quality/lint_sources.py",
@@ -290,6 +293,44 @@ SAMPLES = (
         "FROM debian:12 AS earlier\nFROM debian:12\nCOPY --from=earlier /one /two\n",
         "unknown COPY --from=typo",
         support=(("docker-compose.yaml", "services:\n  probe:\n    build: ./services/probe\n"), NO_IMAGES),
+    ),
+    *(
+        Sample(
+            f"build_stage_reference_{label.replace(' ', '_')}",
+            "build-contexts",
+            "services/probe/Dockerfile",
+            write("typo"),
+            write("earlier"),
+            "unknown COPY --from=typo",
+            support=(("docker-compose.yaml", "services:\n  probe:\n    build: ./services/probe\n"), NO_IMAGES),
+        )
+        for label, write in (
+            *(
+                (
+                    layout,
+                    lambda name, layout=layout: (
+                        dockerfile_layouts.written(f"FROM debian:12 AS earlier\nFROM debian:12\nCOPY --from={name} /one /two", layout) + "\n"
+                    ),
+                )
+                for layout in dockerfile_layouts.LAYOUTS
+            ),
+            (
+                "after an escaped backslash",
+                lambda name: f"FROM debian:12 AS earlier\nFROM debian:12\n{dockerfile_layouts.ESCAPED_BACKSLASH}COPY --from={name} /one /two\n",
+            ),
+        )
+    ),
+    *(
+        Sample(
+            f"build_refused_start_{label.replace(' ', '_')}",
+            "build-contexts",
+            "services/probe/Dockerfile",
+            f"{start}FROM debian:12\n",
+            "FROM debian:12\n",
+            "has a syntax parser directive",
+            support=(("docker-compose.yaml", "services:\n  probe:\n    build: ./services/probe\n"), NO_IMAGES),
+        )
+        for label, start in dockerfile_layouts.REFUSED_STARTS.items()
     ),
     Sample(
         "build_context_reference",

@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from scripts.process import LaunchesNotStopped, TimeoutExpired, find_program, run_command
+from scripts.quality import dockerfile_reader
 from scripts.quality.repo_checks import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -407,27 +408,17 @@ def header_contexts(name: str) -> set[str]:
 
 def docker_bodies(name: str) -> list[tuple[int, str, str]]:
     """Every instruction of one Dockerfile as its first line number, upper-case operation and joined body."""
-    selected = []
-    pending, start = "", 0
-    for number, line in enumerate(safe_source(name).read_text().splitlines(), 1):
-        text = line.strip()
-        if text.startswith("# escape=") and text != "# escape=\\":
-            raise ValueError(f"{name}:{number}: build-context checking does not support this escape directive")
-        if not text or text.startswith("#"):
-            continue
-        start = start or number
-        if text.endswith("\\"):
-            pending += text[:-1] + " "
-            continue
-        instruction = pending + text
-        if "<<" in instruction:
-            raise ValueError(f"{name}:{start}: build-context checking does not support Dockerfile heredocs")
-        operation, *remainder = instruction.split(maxsplit=1)
-        selected.append((start, operation.upper(), remainder[0] if remainder else ""))
-        pending, start = "", 0
-    if pending:
-        raise ValueError(f"{name}:{start}: unterminated Dockerfile continuation")
-    return selected
+    text = safe_source(name).read_text()
+    try:
+        if dockerfile_reader.escape_character(text) != dockerfile_reader.DEFAULT_ESCAPE:
+            raise ValueError(f"{name}:1: build-context checking does not support this escape directive")
+        found = dockerfile_reader.instructions(text)
+    except dockerfile_reader.DockerfileError as error:
+        raise ValueError(f"{name}:{error.line}: the Dockerfile {error.reason}") from error
+    for instruction in found:
+        if not instruction.terminated:
+            raise ValueError(f"{name}:{instruction.line}: unterminated Dockerfile continuation")
+    return [(instruction.line, instruction.keyword, instruction.body) for instruction in found]
 
 
 def docker_instructions(name: str) -> list[tuple[int, str, list[str]]]:

@@ -107,6 +107,7 @@
     ],
     "orchestration_checks": [
       "^scripts/orchestration/",
+      "^scripts/quality/dockerfile_(reader|layouts)\\.py$",
       "^scripts/serving/",
       "^data_contracts/serving/",
       "^scripts/streamlit_app/",
@@ -436,7 +437,7 @@
     ]
   },
   "hook_shards": {
-    "samples": 5
+    "samples": 7
   },
   "hooks_run_by_groups": {
     "model-metadata": "lakehouse_gold"
@@ -448,22 +449,22 @@
   "worker_limits": {
     "python_lint": {
       "job": "Core Static Checks",
-      "minutes": 12,
+      "minutes": 15,
       "cores": 1
     },
     "orchestration_checks": {
       "job": "Core Orchestration Offline Checks",
-      "minutes": 30,
+      "minutes": 36,
       "cores": 2
     },
     "repository_code_checks": {
       "job": "Core Code Rules",
-      "minutes": 10,
+      "minutes": 11,
       "cores": 1
     },
     "configuration_checks": {
       "job": "Core Configuration Checks",
-      "minutes": 30,
+      "minutes": 34,
       "cores": 2
     },
     "configuration_policy_checks": {
@@ -478,12 +479,12 @@
     },
     "configuration_host_checks": {
       "job": "Core Configuration Host Checks",
-      "minutes": 30,
+      "minutes": 32,
       "cores": 2
     },
     "configuration_owner_checks": {
       "job": "Core Configuration Owner and Catalog Checks",
-      "minutes": 45,
+      "minutes": 54,
       "cores": 2
     },
     "registry_checks": {
@@ -493,17 +494,17 @@
     },
     "sql_style": {
       "job": "Core SQL and Terraform Checks",
-      "minutes": 30,
+      "minutes": 34,
       "cores": 2
     },
     "terraform_checks": {
       "job": "Core SQL and Terraform Checks",
-      "minutes": 30,
+      "minutes": 34,
       "cores": 2
     },
     "terraform_services_checks": {
       "job": "Core Terraform Services and Jobs Checks",
-      "minutes": 30,
+      "minutes": 34,
       "cores": 2
     },
     "terraform_replace_proofs": {
@@ -513,7 +514,7 @@
     },
     "gate_stage_checks": {
       "job": "CI Gate Stage E2E",
-      "minutes": 12,
+      "minutes": 14,
       "cores": 1
     },
     "lakehouse_bronze": {
@@ -523,7 +524,7 @@
     },
     "lakehouse_silver": {
       "job": "Lakehouse Silver Checks",
-      "minutes": 10,
+      "minutes": 11,
       "cores": 2
     },
     "lakehouse_gold_checks": {
@@ -543,12 +544,12 @@
     },
     "lakehouse_features_store": {
       "job": "Lakehouse Features Checks",
-      "minutes": 15,
+      "minutes": 16,
       "cores": 1
     },
     "lakehouse_features_sources": {
       "job": "Feature Sources (Shard 1 of 16)",
-      "minutes": 20,
+      "minutes": 22,
       "cores": 2
     },
     "lakehouse_features_columns": {
@@ -558,7 +559,7 @@
     },
     "lakehouse_features_sources_check": {
       "job": "Feature Sources (Shard 1 of 16)",
-      "minutes": 20,
+      "minutes": 22,
       "cores": 1
     },
     "lakehouse_features_columns_check": {
@@ -602,8 +603,8 @@
       "cores": 1
     },
     "hook_samples": {
-      "job": "Repository Hooks (samples, shard 1 of 5)",
-      "minutes": 35,
+      "job": "Repository Hooks (samples, shard 1 of 7)",
+      "minutes": 34,
       "cores": 2
     },
     "hook_samples_combine": {
@@ -613,7 +614,7 @@
     },
     "acquisition_shard": {
       "job": "Acquisition Checks (Shard 1 of 6)",
-      "minutes": 40,
+      "minutes": 52,
       "cores": 2
     },
     "acquisition_combine": {
@@ -633,7 +634,7 @@
     },
     "orchestration_engine_e2e": {
       "job": "Core Orchestration Engine Tests",
-      "minutes": 30,
+      "minutes": 36,
       "cores": 2
     }
   },

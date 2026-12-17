@@ -70,6 +70,8 @@ REAL_RAN = "real-image DAG runs ran"
 REAL_COVERAGE = "real-image DAG runs cover every DAG file in the image"
 REAL_SCENARIO = "real-image DAG run: synthetic scenario"
 REAL_VERDICT = "real-image DAG runs report a pass"
+TASK_CHECK = "Airflow task ID inventory equals the DAGs of the image"
+TASK_FILE = "config/quality/airflow_task_ids.json"
 VIOLATION = {"rule": "upstream", "task": "final_gate", "detail": "synthetic missing upstream edge"}
 ALLOCATION = "synthetic-offline-report-allocation"
 TRANSPORT_ERROR = "synthetic image job transport failure"
@@ -88,6 +90,7 @@ def _platform() -> dict[str, Any]:
         "airflow": {
             "labels": {"org.example.image": "synthetic-offline-image", "org.example.constraints": "synthetic-constraints"},
             "user": "50000:0",
+            "base_history_sha256": [hashlib.sha256(b"base layer").hexdigest()],
             "release_packages": {"synthetic-release-package": "1.0"},
         }
     }
@@ -105,6 +108,7 @@ def _document(transform_present: bool = False) -> dict[str, Any]:
     dag_ids = ["transform_dag"] if transform_present else list(PIPELINE_DAGS)
     return {
         "dags": {"files": ["synthetic_dag.py"], "dag_ids": dag_ids, "import_errors": {}},
+        "task_ids": {"dags": {name: ["gate", "job"] for name in dag_ids}},
         "real_dags": {
             "ok": True,
             "at": RUN_TIME,
@@ -140,7 +144,12 @@ class ImageJobTransport:
         self.root = root
         self.description: dict[str, Any] = {
             "inspect": {"Config": {"Labels": copy.deepcopy(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}},
-            "history": [{"CreatedBy": "COPY deadline_run /opt/hai/deadline_run"}, {"CreatedBy": "LABEL synthetic-image"}, {"CreatedBy": "base layer"}],
+            "history": [
+                {"CreatedBy": "LABEL " + " ".join(f"{name}={value}" for name, value in platform["airflow"]["labels"].items())},
+                {"CreatedBy": "COPY /subreaper_exec /opt/hai/subreaper_exec"},
+                {"CreatedBy": "COPY /deadline_run /opt/hai/deadline_run"},
+                {"CreatedBy": "base layer"},
+            ],
         }
         self.attempt = offline.launcher.AttemptResult("synthetic-image-attempt", "exited", 0, _stdout(_document()), "", {})
         self.events: list[str] = []
@@ -225,7 +234,14 @@ def boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ImageBoundary:
     monkeypatch.setattr(offline, "PLATFORM_FILE", platform_path)
     monkeypatch.setattr(offline.launcher, "load_client", lambda registry: transport)
     monkeypatch.setattr(sys, "argv", [str(offline.__file__), "--only", "image"])
+    _write_inventory(tmp_path, _document())
     return ImageBoundary(tmp_path, platform, transport)
+
+
+def _write_inventory(root: Path, document: dict[str, Any]) -> None:
+    """The committed task ID inventory of the disposable checkout: the file that the image report's own section would write."""
+    (root / TASK_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (root / TASK_FILE).write_text(offline.task_inventory_text(document["task_ids"]["dags"]), encoding="utf-8")
 
 
 def _released(boundary: ImageBoundary, calls: int = 1) -> None:
@@ -253,7 +269,16 @@ def _failures(code: int, report: dict[str, Any]) -> dict[str, Any]:
 
 
 def _complete(code: int, report: dict[str, Any], transform_present: bool = False) -> None:
-    required = {IMAGE_CHECK, DAG_CHECK, PINS_CHECK, REAL_COVERAGE, REAL_VERDICT, REAL_SCENARIO, *(f"graph (Airflow objects): {name}" for name in GRAPH_CASES)}
+    required = {
+        IMAGE_CHECK,
+        DAG_CHECK,
+        PINS_CHECK,
+        TASK_CHECK,
+        REAL_COVERAGE,
+        REAL_VERDICT,
+        REAL_SCENARIO,
+        *(f"graph (Airflow objects): {name}" for name in GRAPH_CASES),
+    }
     required |= {_display_check(name) for name in DISPLAY_DAGS}
     required |= {TRANSFORM_CHECK} if transform_present else {f"{name} passes the graph validator (Airflow object)" for name in PIPELINE_DAGS}
     check(code == 0 and report["status"] == "pass", "complete consistent image evidence passes the real outer CLI")
@@ -318,6 +343,7 @@ def test_complete_branches_allow_ordinary_stdout(boundary: ImageBoundary, transf
     document["pipeline_graphs"] = dict(reversed(list(document["pipeline_graphs"].items())))
     if transform_present:
         document.pop("pipeline_graphs")
+    _write_inventory(boundary.root, document)
     boundary.transport.attempt.stdout = _stdout(document)
     _complete(*_run_cli(boundary), transform_present)
     _released(boundary)
@@ -327,6 +353,7 @@ def test_complete_branches_allow_ordinary_stdout(boundary: ImageBoundary, transf
 @pytest.mark.parametrize("damage", ["missing", "empty", "partial", "replacement", "unexpected"])
 def test_exact_graph_case_inventory_is_required(boundary: ImageBoundary, transform_present: bool, damage: str) -> None:
     document = _document(transform_present)
+    _write_inventory(boundary.root, document)
     if damage == "missing":
         document.pop("graph_cases")
     elif damage == "empty":
@@ -363,6 +390,202 @@ def test_exact_split_pipeline_inventory_is_required(boundary: ImageBoundary, dam
     check("pipeline" in detail or "dag" in detail, "the refusal identifies the split pipeline inventory")
     if damage in {"partial", "replacement"}:
         check("features_base_dag" in detail, "the refusal identifies the omitted declared split DAG")
+    _released(boundary)
+
+
+@pytest.mark.parametrize("damage", ["task added to the DAGs", "task removed from the DAGs", "DAG added", "file missing", "file not JSON", "file not sorted"])
+def test_the_task_inventory_file_must_equal_the_dags_of_the_image(boundary: ImageBoundary, damage: str) -> None:
+    document = _document()
+    committed = copy.deepcopy(document)
+    if damage == "task added to the DAGs":
+        document["task_ids"]["dags"]["pipeline_dag"].append("new_task")
+    elif damage == "task removed from the DAGs":
+        document["task_ids"]["dags"]["pipeline_dag"].remove("gate")
+    elif damage == "DAG added":
+        document["dags"]["dag_ids"].append("new_dag")
+        document["real_dags"]["dags"].append("new_dag")
+        document["task_ids"]["dags"]["new_dag"] = ["gate"]
+    _write_inventory(boundary.root, committed)
+    if damage == "file missing":
+        (boundary.root / TASK_FILE).unlink()
+    elif damage == "file not JSON":
+        (boundary.root / TASK_FILE).write_text("{", encoding="utf-8")
+    elif damage == "file not sorted":
+        (boundary.root / TASK_FILE).write_text(json.dumps({"dags": committed["task_ids"]["dags"]}), encoding="utf-8")
+    boundary.transport.attempt.stdout = _stdout(document)
+    failures = _failures(*_run_cli(boundary))
+    check(TASK_CHECK in failures, "the task ID inventory check names the refusal")
+    check(set(failures) == {TASK_CHECK}, "only the inventory comparison fails")
+    check(TASK_FILE in json.dumps(failures[TASK_CHECK]), "the refusal names the inventory file")
+    _released(boundary)
+
+
+TASK_MAP_SHAPES = (
+    "missing",
+    "not a mapping",
+    "a DAG with no list",
+    "a task that is no string",
+    "empty",
+    "a subset of the loaded DAGs",
+    "a foreign DAG in place of the loaded ones",
+    "a foreign DAG beside the loaded ones",
+    "a DAG with no task",
+    "no DAG loaded",
+)
+
+
+def _damaged_task_map(shape: str) -> dict[str, Any]:
+    document = _document()
+    listed = document["task_ids"]["dags"]
+    if shape == "missing":
+        document.pop("task_ids")
+    elif shape == "not a mapping":
+        document["task_ids"] = []
+    elif shape == "a DAG with no list":
+        listed["pipeline_dag"] = "gate"
+    elif shape == "a task that is no string":
+        listed["pipeline_dag"] = [1]
+    elif shape == "empty":
+        listed.clear()
+    elif shape == "a subset of the loaded DAGs":
+        document["task_ids"]["dags"] = {"pipeline_dag": listed["pipeline_dag"]}
+    elif shape == "a foreign DAG in place of the loaded ones":
+        document["task_ids"]["dags"] = {"synthetic_foreign_dag": ["synthetic_task"]}
+    elif shape == "a foreign DAG beside the loaded ones":
+        listed["synthetic_foreign_dag"] = ["synthetic_task"]
+    elif shape == "a DAG with no task":
+        listed["pipeline_dag"] = []
+    else:
+        document["dags"]["dag_ids"] = []
+        listed.clear()
+    return document
+
+
+@pytest.mark.parametrize("shape", TASK_MAP_SHAPES[:-1])
+def test_a_report_without_a_usable_task_inventory_is_refused(boundary: ImageBoundary, shape: str) -> None:
+    document = _damaged_task_map(shape)
+    boundary.transport.attempt.stdout = _stdout(document)
+    failures = _failures(*_run_cli(boundary))
+    check(failures.get("in-image checks ran", {}).get("ok") is False, "an unusable task inventory fails at the report boundary")
+    _released(boundary)
+
+
+def test_the_writer_writes_the_inventory_from_the_image_report(boundary: ImageBoundary, monkeypatch: pytest.MonkeyPatch) -> None:
+    document = _document()
+    document["task_ids"]["dags"]["pipeline_dag"] = ["b_task", "a_task"]
+    (boundary.root / TASK_FILE).unlink()
+    boundary.transport.attempt.stdout = _stdout(document)
+    monkeypatch.setattr(sys, "argv", [str(offline.__file__), "--write-task-ids"])
+    check(offline.main() == 0, "the writer succeeds on a complete image report")
+    written = json.loads((boundary.root / TASK_FILE).read_text(encoding="utf-8"))
+    check(written["dags"]["pipeline_dag"] == ["a_task", "b_task"], "the writer sorts the task IDs of each DAG")
+    check(list(written["dags"]) == sorted(written["dags"]), "the writer sorts the DAGs")
+    check(
+        (boundary.root / TASK_FILE).read_text(encoding="utf-8") == offline.task_inventory_text(document["task_ids"]["dags"]), "the file is the canonical text"
+    )
+    _released(boundary)
+
+
+@pytest.mark.parametrize("shape", TASK_MAP_SHAPES[4:])
+def test_the_writer_refuses_a_task_map_that_is_not_the_loaded_dags(boundary: ImageBoundary, monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    before = (boundary.root / TASK_FILE).read_text(encoding="utf-8")
+    boundary.transport.attempt.stdout = _stdout(_damaged_task_map(shape))
+    monkeypatch.setattr(sys, "argv", [str(offline.__file__), "--write-task-ids"])
+    check(offline.main() == 1, "the writer refuses a task map that is not exactly the DAGs of the same load")
+    check((boundary.root / TASK_FILE).read_text(encoding="utf-8") == before, "a refused writer leaves the file as it was")
+    _released(boundary)
+
+
+def test_the_writer_refuses_a_report_with_import_errors(boundary: ImageBoundary, monkeypatch: pytest.MonkeyPatch) -> None:
+    document = _document()
+    document["dags"]["import_errors"] = {"broken_dag.py": "SyntaxError"}
+    before = (boundary.root / TASK_FILE).read_text(encoding="utf-8")
+    boundary.transport.attempt.stdout = _stdout(document)
+    monkeypatch.setattr(sys, "argv", [str(offline.__file__), "--write-task-ids"])
+    check(offline.main() == 1, "the writer refuses a load that had an import error: its DAGs are not all there")
+    check((boundary.root / TASK_FILE).read_text(encoding="utf-8") == before, "a refused writer leaves the file as it was")
+    _released(boundary)
+
+
+DAG_LOAD_SHAPES = (
+    "a DAG ID that is a number",
+    "a DAG ID that is null",
+    "a DAG ID that is a list",
+    "DAG IDs that are no list",
+    "import errors that are no mapping",
+)
+# The repeated key holds the same valid value twice: a decoder that keeps the last one would read a complete report.
+NOT_JSON_MEMBERS = {
+    "NaN": '"retries": NaN',
+    "Infinity": '"retries": Infinity',
+    "-Infinity": '"retries": -Infinity',
+    "a repeated key": '"dags": ' + json.dumps(_document()["dags"]),
+}
+
+
+def _damaged_dag_load(shape: str) -> str:
+    document = _document()
+    load = document["dags"]
+    if shape == "a DAG ID that is a number":
+        load["dag_ids"].append(1)
+    elif shape == "a DAG ID that is null":
+        load["dag_ids"].append(None)
+    elif shape == "a DAG ID that is a list":
+        load["dag_ids"].append(["pipeline_dag"])
+    elif shape == "DAG IDs that are no list":
+        load["dag_ids"] = "pipeline_dag"
+    else:
+        load["import_errors"] = []
+    return _stdout(document)
+
+
+def _not_json_report(member: str) -> str:
+    return "ordinary image startup output\nIN_IMAGE " + json.dumps(_document())[:-1] + ", " + member + "}\nordinary image shutdown output\n"
+
+
+# A real-image DAG of the wrong type, and a report nested past the depth the report boundary reads (64 levels) or past the decoder's own limit: each is a
+# named refusal, never a TypeError or RecursionError out of the writer or the report.
+REPORT_SHAPES = {
+    "a real-run DAG that is a list": lambda document: document["real_dags"]["dags"].append(["pipeline_dag"]),
+    "a real-run DAG that is a number": lambda document: document["real_dags"]["dags"].append(1),
+    "a report nested 100 levels deep": lambda document: document.update(extra=json.loads("[" * 100 + "]" * 100)),
+}
+DEEP_REPORT = "ordinary image startup output\nIN_IMAGE " + json.dumps(_document())[:-1] + ', "extra": ' + "[" * 10000 + "0" + "]" * 10000 + "}\n"
+
+
+def _shaped_report(shape: str) -> str:
+    document = _document()
+    REPORT_SHAPES[shape](document)
+    return _stdout(document)
+
+
+MALFORMED_REPORTS = [
+    *map(_damaged_dag_load, DAG_LOAD_SHAPES),
+    *map(_not_json_report, NOT_JSON_MEMBERS.values()),
+    *map(_shaped_report, REPORT_SHAPES),
+    DEEP_REPORT,
+]
+MALFORMED_NAMES = [*DAG_LOAD_SHAPES, *(f"a report with {kind}" for kind in NOT_JSON_MEMBERS), *REPORT_SHAPES, "a report nested 10,000 levels deep"]
+
+
+@pytest.mark.parametrize("stdout", MALFORMED_REPORTS, ids=MALFORMED_NAMES)
+def test_a_report_with_a_field_of_the_wrong_type_or_no_json_is_a_named_refusal(boundary: ImageBoundary, stdout: str) -> None:
+    boundary.transport.attempt.stdout = stdout
+    failures = _failures(*_run_cli(boundary))
+    check(failures.get("in-image checks ran", {}).get("ok") is False, "a malformed report fails at the report boundary, not with a traceback")
+    _released(boundary)
+
+
+@pytest.mark.parametrize("stdout", MALFORMED_REPORTS, ids=MALFORMED_NAMES)
+def test_the_writer_refuses_a_report_with_a_field_of_the_wrong_type_or_no_json(
+    boundary: ImageBoundary, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stdout: str
+) -> None:
+    before = (boundary.root / TASK_FILE).read_text(encoding="utf-8")
+    boundary.transport.attempt.stdout = stdout
+    monkeypatch.setattr(sys, "argv", [str(offline.__file__), "--write-task-ids"])
+    check(offline.main() == 1, "the writer refuses a malformed report with its exit code, not with a traceback")
+    check("task ID inventory not written: IN_IMAGE" in capsys.readouterr().err, "the refusal names the report")
+    check((boundary.root / TASK_FILE).read_text(encoding="utf-8") == before, "a refused writer leaves the file as it was")
     _released(boundary)
 
 
@@ -422,6 +645,7 @@ def test_incomplete_build_tool_inventory_cannot_pass(boundary: ImageBoundary, to
 @pytest.mark.parametrize("graph_kind", ["transform", "pipeline_violations", "pipeline_absent"])
 def test_graph_failures_cannot_be_overwritten_by_incoming_ok(boundary: ImageBoundary, graph_kind: str) -> None:
     document = _document(graph_kind == "transform")
+    _write_inventory(boundary.root, document)
     if graph_kind == "transform":
         graph = document["transform_graph"]
         name = TRANSFORM_CHECK
@@ -470,9 +694,10 @@ def test_existing_image_checks_still_refuse_their_intended_failure(boundary: Ima
     elif broken == "user":
         boundary.transport.description["inspect"]["Config"]["User"] = "0:0"
     elif broken == "layers":
-        boundary.transport.description["history"][0]["CreatedBy"] = "RUN pip install synthetic-package"
+        boundary.transport.description["history"].insert(0, {"CreatedBy": "RUN pip install synthetic-package"})
     elif broken == "dag_ids":
         document["dags"]["dag_ids"] = []
+        document["task_ids"]["dags"] = {}
         expected = DAG_CHECK
     elif broken == "graph_case":
         document["graph_cases"]["cycle"]["ok"] = False
@@ -480,8 +705,12 @@ def test_existing_image_checks_still_refuse_their_intended_failure(boundary: Ima
     else:
         document["constraints"]["unpinned"] = ["synthetic-unpinned-package"]
         expected = PINS_CHECK
+    also = {TASK_CHECK} if broken == "dag_ids" else set()
     boundary.transport.attempt.stdout = _stdout(document)
-    check(set(_failures(*_run_cli(boundary))) == {expected}, "only the intended preexisting control fails")
+    check(
+        set(_failures(*_run_cli(boundary))) == {expected, *also},
+        "only the intended preexisting control fails (a load with no DAG also differs from the inventory)",
+    )
     _released(boundary)
 
 
@@ -712,6 +941,7 @@ def test_exact_display_name_inventory_is_required(boundary: ImageBoundary, trans
 @pytest.mark.parametrize("defect", ["violation", "absent"])
 def test_a_drift_dag_without_its_model_names_fails_the_in_image_check(boundary: ImageBoundary, transform_present: bool, defect: str) -> None:
     document = _document(transform_present)
+    _write_inventory(boundary.root, document)
     row = document["display_names"]["drift_monitoring_dag"]
     row.update(ok=True, violations=[DISPLAY_VIOLATION] if defect == "violation" else [], present=defect != "absent")
     boundary.transport.attempt.stdout = _stdout(document)

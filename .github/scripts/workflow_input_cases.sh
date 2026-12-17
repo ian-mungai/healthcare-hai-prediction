@@ -167,7 +167,7 @@ rm -rf "$planted_dir"
 # --- the job listing check of the CI Checks job ---------------------------------------------------------------------------------------------------
 # Every run is a full run: the listing must hold exactly the names of the registry, each once, and every job must have succeeded.
 gate_dir="$(mktemp -d)"
-printf '["CI Checks", "Job A", "Job B (shard 1 of 2)", "Job B (shard 2 of 2)"]\n' > "$gate_dir/registry.json"
+printf '["CI Checks", "CI Headroom Report", "Job A", "Job B (shard 1 of 2)", "Job B (shard 2 of 2)"]\n' > "$gate_dir/registry.json"
 gate_listing() { printf '%s\n' "$@" | tr '|' '\t' > "$gate_dir/jobs.tsv"; JOBS_REGISTRY="$gate_dir/registry.json" GATE_JOBS_FILE="$gate_dir/jobs.tsv" bash .github/scripts/ci_gate_jobs.sh; }
 gate_passes() { gate_listing "$@" > /dev/null 2>&1; }
 gate_fails_naming() { local name="$1"; shift; local output; output="$(gate_listing "$@" 2>&1)" && return 1; grep -qF -- "$name" <<< "$output"; }
@@ -180,6 +180,9 @@ check "the job listing check fails and names a skipped job" gate_fails_naming "J
 check "the job listing check fails and names a failed job" gate_fails_naming "Job A: conclusion 'failure'" "CI Checks|completed|success" "Job A|completed|failure" "${all_green[@]:2}"
 check "the job listing check fails and names a job that has not completed" gate_fails_naming "Job A: status 'in_progress'" "CI Checks|completed|success" "Job A|in_progress|" "${all_green[@]:2}"
 check "the job listing check fails for an empty listing and names every expected job" gate_fails_naming "Job A: expected" "CI Checks|completed|success"
+# The headroom report runs after this job and is not gating: the listing may omit it or hold it unfinished.
+check "the job listing check leaves out the headroom report job when it is not listed" gate_passes "${all_green[@]}"
+check "the job listing check leaves out the headroom report job when it has not finished" gate_passes "${all_green[@]}" "CI Headroom Report|in_progress|"
 rm -rf "$gate_dir"
 
 # --- the push workflow's own settings --------------------------------------------------------------------------------------------------------------
@@ -198,5 +201,81 @@ push_reads_the_token_from_secrets_manager() {
 check "the push workflow's scripts hold no expression: every input and variable comes through env" push_scripts_hold_no_expression
 check "the push workflow's sign-in step takes the Docker ID and the token's secret name from the two repository variables" push_sign_in_names_both_variables
 check "the push workflow reads the token from Secrets Manager by the variable's name and reads no parameter" push_reads_the_token_from_secrets_manager
+
+# --- the hardened image sign-in of the Orchestration Image Checks job -------------------------------------------------------------------------------
+# The job builds on a hardened base from dhi.io, which refuses an anonymous pull (project rule 45). It assumes the CI image role and signs in with the push workflow's own
+# step before the build; .github/scripts/delivery_cases.sh runs that step's script against stand-ins, so an identical script here carries those cases.
+image_job() { awk '/^  orchestration_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on' "$workflow"; }
+image_line() { image_job | grep -nxF -- "      - name: $1" | cut -d: -f1; }
+image_step() { image_job | awk -v name="      - name: $1" '$0 == name {on = 1; print; next} on && /^      - / {exit} on {print}'; }
+step_script() { awk '/^        run: \|$/ {run = 1; next} run && /^      - / {exit} run && /^          / {print}'; }
+sign_in='Sign in to the hardened image registry'
+push_sign_in() { awk -v name="      - name: $sign_in" '$0 == name {on = 1; print; next} on && /^      - / {exit} on {print}' "$push_workflow"; }
+image_sign_in_precedes_the_build() {
+  local variable role login build
+  variable="$(image_line 'Check the CI image role variable')" role="$(image_line 'Assume the CI image role')" login="$(image_line "$sign_in")" build="$(image_line 'Build the thin Airflow image')"
+  [[ -n "$variable" && -n "$role" && -n "$login" && -n "$build" ]] && ((variable < role && role < login && login < build))
+}
+image_scripts_hold_no_expression() {
+  local name script
+  for name in 'Check the CI image role variable' "$sign_in"; do
+    script="$(image_step "$name" | step_script)"
+    [[ -n "$script" ]] || return 1
+    if grep -qF "${dollar}{{" <<< "$script"; then return 1; fi
+  done
+}
+image_sign_in_takes_every_input_through_env() {
+  local name
+  for name in AWS_REGION DHI_USERNAME DHI_TOKEN_SECRET_NAME; do
+    image_step "$sign_in" | grep -qxF "          $name: ${dollar}{{ vars.$name }}" || return 1
+  done
+  ! image_step "$sign_in" | step_script | grep -qF "${dollar}{{"
+}
+image_reads_the_token_by_the_variables_name() {
+  image_step "$sign_in" | grep -qF "aws secretsmanager get-secret-value --secret-id=\"${dollar}DHI_TOKEN_SECRET_NAME\" --output json" && ! image_job | grep -qE 'ssm get-parameter|secrets\.|dhi_token'
+}
+image_sign_in_is_the_push_workflows() { [[ -n "$(push_sign_in | step_script)" && "$(image_step "$sign_in" | step_script)" == "$(push_sign_in | step_script)" ]]; }
+image_role_is_the_repository_variable() {
+  image_step 'Assume the CI image role' | grep -qxF "          role-to-assume: ${dollar}{{ vars.AWS_ROLE_CI_IMAGE }}" &&
+    image_step 'Check the CI image role variable' | grep -qxF "          AWS_ROLE_CI_IMAGE: ${dollar}{{ vars.AWS_ROLE_CI_IMAGE }}" &&
+    image_step 'Check the CI image role variable' | grep -qF 'Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE'
+}
+image_action_is_the_push_workflows_pin() {
+  local pin
+  pin="$(grep -E '^        uses: aws-actions/configure-aws-credentials@[0-9a-f]{40} ' "$push_workflow")"
+  [[ -n "$pin" && "$(image_step 'Assume the CI image role' | grep -E '^        uses:')" == "$pin" ]] && image_step 'Assume the CI image role' | grep -qxF '          mask-aws-account-id: true'
+}
+image_job_runs_in_its_environment() { [[ "$(image_job | grep -E '^    environment:')" == '    environment: ci-image-checks' ]]; }
+image_job_permissions_are_the_two() { [[ "$(image_job | awk '/^    permissions:$/ {on = 1; next} on && /^      / {print; next} on {exit}')" == $'      contents: read\n      id-token: write' ]]; }
+no_other_ci_job_gets_a_token() { [[ "$(grep -c 'id-token:' "$workflow")" -eq 1 && "$(grep -c 'configure-aws-credentials@' "$workflow")" -eq 1 ]] && [[ "$(awk '/^permissions:$/ {on = 1; next} on && /^  / {print; next} on {exit}' "$workflow")" == '  contents: read' ]]; }
+check "the image job checks the role variable, assumes the role and signs in before it builds the image" image_sign_in_precedes_the_build
+check "the image job's sign-in scripts hold no expression" image_scripts_hold_no_expression
+check "the image job's sign-in step takes the region, the Docker ID and the token's secret name through env" image_sign_in_takes_every_input_through_env
+check "the image job reads the token from Secrets Manager by the variable's name and names no secret itself" image_reads_the_token_by_the_variables_name
+check "the image job signs in with exactly the push workflow's script" image_sign_in_is_the_push_workflows
+check "the image job's role is the repository variable AWS_ROLE_CI_IMAGE, and an unset variable names the owner task" image_role_is_the_repository_variable
+check "the image job assumes the role with the push workflow's pinned action and masks the account" image_action_is_the_push_workflows_pin
+check "the image job runs in the ci-image-checks environment that the role trusts" image_job_runs_in_its_environment
+check "the image job's permissions are contents: read and id-token: write" image_job_permissions_are_the_two
+check "no other job of the workflow gets an OIDC token or assumes a role" no_other_ci_job_gets_a_token
+
+# --- the headroom report of the CI Headroom Report job ---------------------------------------------------------------------------------------------
+# It is not a gating job: it fails and names each leg that used over 80% of its timeout (whole job time from the jobs API), is missing from the run or has no limit.
+headroom_dir="$(mktemp -d)"
+printf '{"jobs": [{"job": "Job A", "timeout_minutes": 10}, {"job": "Job B (shard 1 of 2)", "timeout_minutes": 20}, {"job": "Job B (shard 2 of 2)", "timeout_minutes": 20}, {"job": "CI Headroom Report", "timeout_minutes": 5}]}\n' > "$headroom_dir/limits.json"
+headroom_listing() { printf '%s\n' "$@" | tr '|' '\t' > "$headroom_dir/jobs.tsv"; HEADROOM_LIMITS="$headroom_dir/limits.json" HEADROOM_JOBS_FILE="$headroom_dir/jobs.tsv" bash .github/scripts/ci_headroom.sh; }
+headroom_passes() { headroom_listing "$@" > /dev/null 2>&1; }
+headroom_fails_naming() { local name="$1"; shift; local output; output="$(headroom_listing "$@" 2>&1)" && return 1; grep -qF -- "$name" <<< "$output"; }
+within=("Job A|2026-12-08T10:00:00Z|2026-12-08T10:08:00Z" "Job B (shard 1 of 2)|2026-12-08T10:00:00Z|2026-12-08T10:10:00Z" "Job B (shard 2 of 2)|2026-12-08T10:00:00Z|2026-12-08T10:16:00Z")
+check "the headroom report passes when every leg used at most 80% of its timeout (exactly 80% passes)" headroom_passes "${within[@]}"
+check "the headroom report ignores its own job" headroom_passes "${within[@]}" "CI Headroom Report|2026-12-08T10:00:00Z|"
+check "the headroom report fails and names a leg over 80% of its timeout" headroom_fails_naming "Job A: used 90% of its 10 minute timeout" "Job A|2026-12-08T10:00:00Z|2026-12-08T10:09:00Z" "${within[@]:1}"
+check "the headroom report fails and names a completed job that has no entry in the limits" headroom_fails_naming "Job C: in the jobs of this run, but not in" "${within[@]}" "Job C|2026-12-08T10:00:00Z|2026-12-08T10:01:00Z"
+check "the headroom report fails and names a leg that is missing from the run" headroom_fails_naming "Job B (shard 2 of 2): not in the jobs of this run" "${within[@]:0:2}"
+check "the headroom report fails and names a leg without a finish time" headroom_fails_naming "Job A: no start or finish time" "Job A|2026-12-08T10:00:00Z|" "${within[@]:1}"
+printf '{"jobs": [{"job": "Job A"}, {"job": "Job B (shard 1 of 2)", "timeout_minutes": 0}]}\n' > "$headroom_dir/limits.json"
+check "the headroom report fails and names a leg without a limit" headroom_fails_naming "Job A: has no timeout limit" "${within[@]}"
+check "the headroom report fails and names a leg with a zero limit" headroom_fails_naming "Job B (shard 1 of 2): has no timeout limit" "${within[@]}"
+rm -rf "$headroom_dir"
 
 [[ $failures -eq 0 ]]

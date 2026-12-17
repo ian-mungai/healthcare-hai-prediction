@@ -100,7 +100,7 @@ run "repository_without_a_slash_is_refused" {
   expect_failures = [var.github_repository]
 }
 
-run "enabled_provider_and_four_separate_roles" {
+run "enabled_provider_and_five_separate_roles" {
   command = plan
 
   variables {
@@ -118,7 +118,8 @@ run "enabled_provider_and_four_separate_roles" {
 
   assert {
     condition = (
-      join(",", sort(keys(aws_iam_role.github))) == "code_staging,deploy,image_push,terraform_plan" &&
+      join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
+      aws_iam_role.github["ci_image"].name == "example_project_gh_ci_image_dev" &&
       aws_iam_role.github["code_staging"].name == "example_project_gh_code_staging_dev" &&
       aws_iam_role.github["image_push"].name == "example_project_gh_image_push_dev" &&
       aws_iam_role.github["deploy"].name == "example_project_gh_deploy_dev" &&
@@ -142,10 +143,10 @@ run "trust_binds_this_repository_and_named_environments" {
       jsondecode(role.assume_role_policy).Statement[0].Principal.Federated == "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" &&
       jsondecode(role.assume_role_policy).Statement[0].Action == "sts:AssumeRoleWithWebIdentity" &&
       jsondecode(role.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com" &&
-      !contains(keys(jsondecode(role.assume_role_policy).Statement[0].Condition), "StringLike") &&
+      (key == "ci_image" || !contains(keys(jsondecode(role.assume_role_policy).Statement[0].Condition), "StringLike")) &&
       length(jsondecode(role.assume_role_policy).Statement) == 1
     ])
-    error_message = "Every trust policy must be one exact web identity statement for the audience, with no pattern match."
+    error_message = "Every trust policy must be one web identity statement for the audience. Only the CI image role holds a pattern match, on the branch of its workflow file (the_ci_image_role_trusts_only_ci_yml_in_its_environment)."
   }
 
   assert {
@@ -173,8 +174,135 @@ run "trust_binds_this_repository_and_named_environments" {
     condition = alltrue([
       for key, role in aws_iam_role.github :
       !strcontains(role.assume_role_policy, "*") && !strcontains(role.assume_role_policy, "pull_request_target") && !strcontains(role.assume_role_policy, "refs/heads")
+      if key != "ci_image"
     ])
     error_message = "No trust policy may hold a wildcard, a target-event subject or a branch subject that a fork could not be told apart from."
+  }
+}
+
+# Project rule 45 (owner, Dec 16 2026): the required image job of ci.yml signs in to dhi.io before its build. Its role is trusted only for that workflow file
+# of this repository, on any branch (CI runs on every pushed branch, at night and by hand), and only from the ci-image-checks environment: the subject stays
+# exact and the one pattern is the branch in job_workflow_ref. Another workflow file, another repository or a job without the environment matches neither.
+run "the_ci_image_role_trusts_only_ci_yml_in_its_environment" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.github["ci_image"].assume_role_policy) == {
+      Version = "2012-10-17"
+      Statement = [{
+        Effect    = "Allow"
+        Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+        Action    = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+            "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:ci-image-checks"]
+          }
+          StringLike = {
+            "token.actions.githubusercontent.com:job_workflow_ref" = ["ian-mungai/healthcare-hai-prediction/.github/workflows/ci.yml@refs/heads/*"]
+          }
+        }
+      }]
+    }
+    error_message = "The CI image role trusts one statement: the sts.amazonaws.com audience, the exact ci-image-checks environment subject of this repository and the ci.yml workflow file of this repository on a branch."
+  }
+}
+
+run "the_ci_image_role_trust_follows_the_repository" {
+  command = plan
+
+  variables {
+    github_repository          = "example-owner/example-repository"
+    github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == ["repo:example-owner@111/example-repository@222:environment:ci-image-checks"] &&
+      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringLike["token.actions.githubusercontent.com:job_workflow_ref"] == ["example-owner/example-repository/.github/workflows/ci.yml@refs/heads/*"] &&
+      !strcontains(aws_iam_role.github["ci_image"].assume_role_policy, "ian-mungai")
+    )
+    error_message = "The workflow file condition and the subject of the CI image role both name the configured repository."
+  }
+}
+
+run "the_ci_image_role_holds_one_permission_the_docker_token_read" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.github["ci_image"].policy) == {
+      Version = "2012-10-17"
+      Statement = [{
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"]
+      }]
+    }
+    error_message = "The CI image role's whole policy is one statement: secretsmanager:GetSecretValue on the Docker read token by its exact name."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy.github["ci_image"].role == "example_project_gh_ci_image_dev" &&
+      aws_iam_role.github["ci_image"].permissions_boundary == "arn:aws:iam::111111111111:policy/example_project_delivery_boundary" &&
+      [for statement in local.github_boundary_documents[local.github_role_boundary["ci_image"]].Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
+        "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
+      ]
+    )
+    error_message = "The policy is attached to the CI image role, and the project boundary that the role carries allows that one read."
+  }
+
+  assert {
+    condition     = length(output.github_oidc_actions_outside_boundary) == 0 && length(output.github_oidc_grants_outside_boundary) == 0 && length(output.github_oidc_actions_outside_approved_list) == 0
+    error_message = "The CI image role's read stays inside its boundary and the approved project policy actions."
+  }
+}
+
+run "the_ci_image_role_reads_the_token_by_the_variables_name" {
+  command = plan
+
+  variables {
+    dhi_token_secret_name = "team/docker_read_token"
+  }
+
+  assert {
+    condition = flatten([for statement in jsondecode(aws_iam_role_policy.github["ci_image"].policy).Statement : statement.Resource]) == [
+      "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"
+    ]
+    error_message = "The CI image role takes the Docker read token's name from var.dhi_token_secret_name and names no other secret."
+  }
+}
+
+run "the_push_and_plan_roles_are_unchanged_by_the_ci_image_role" {
+  command = plan
+
+  variables {
+    github_oidc_plan_role_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for key, environment in { image_push = "image-push", terraform_plan = "terraform-plan" } :
+      jsondecode(aws_iam_role.github[key].assume_role_policy).Statement[0].Condition == {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:${environment}"]
+        }
+      }
+    ])
+    error_message = "The push and plan roles keep their trust: the audience and one exact environment subject, with no workflow condition."
+  }
+
+  assert {
+    condition = (
+      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Sid] == ["GetRegistryToken", "PushProjectImages", "ReadDhiToken"] &&
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "secretsmanager:GetSecretValue") &&
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken") &&
+      !strcontains(aws_iam_role.github["terraform_plan"].assume_role_policy, "ci.yml") &&
+      !strcontains(aws_iam_role.github["image_push"].assume_role_policy, "ci.yml")
+    )
+    error_message = "The push role keeps its three statements and the plan role still reads no secret value."
   }
 }
 
@@ -184,18 +312,18 @@ run "delivery_roles_are_on_by_default_without_the_plan_role" {
   assert {
     condition = (
       length(aws_iam_openid_connect_provider.github) == 1 &&
-      join(",", sort(keys(aws_iam_role.github))) == "code_staging,deploy,image_push" &&
-      join(",", sort(keys(aws_iam_role_policy.github))) == "code_staging,deploy,image_push" &&
+      join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push" &&
+      join(",", sort(keys(aws_iam_role_policy.github))) == "ci_image,code_staging,deploy,image_push" &&
       output.github_oidc_contract.enabled == true
     )
-    error_message = "With no variable set the committed defaults must plan the provider, the three roles that push, deploy and stage, and their three policies."
+    error_message = "With no variable set the committed defaults must plan the provider, the four roles that push, deploy, stage and read the token for CI, and their four policies."
   }
 
   assert {
     condition = alltrue([
       for key, role in aws_iam_role.github :
       !strcontains(role.assume_role_policy, "terraform-plan")
-    ]) && join(",", sort(keys(output.github_oidc_contract.roles))) == "code_staging,deploy,image_push" && join(",", sort(keys(output.github_oidc_contract.subjects))) == "code_staging,deploy,image_push"
+    ]) && join(",", sort(keys(output.github_oidc_contract.roles))) == "ci_image,code_staging,deploy,image_push" && join(",", sort(keys(output.github_oidc_contract.subjects))) == "ci_image,code_staging,deploy,image_push"
     error_message = "Until the plan role is switched on, nothing trusts the terraform-plan environment."
   }
 
@@ -227,8 +355,8 @@ run "the_plan_role_appears_when_its_variable_and_the_flag_are_on" {
 
   assert {
     condition = (
-      join(",", sort(keys(aws_iam_role.github))) == "code_staging,deploy,image_push,terraform_plan" &&
-      join(",", sort(keys(aws_iam_role_policy.github))) == "code_staging,deploy,image_push,terraform_plan" &&
+      join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
+      join(",", sort(keys(aws_iam_role_policy.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
       jsondecode(aws_iam_role.github["terraform_plan"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == [
         "repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:terraform-plan"
       ] &&
@@ -301,8 +429,8 @@ run "a_custom_subject_prefix_replaces_the_default_in_every_role" {
   }
 
   assert {
-    condition     = join(",", sort(keys(aws_iam_role.github))) == "code_staging,deploy,image_push,terraform_plan"
-    error_message = "All four roles must exist, so that the prefix is checked on the plan role too."
+    condition     = join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan"
+    error_message = "All five roles must exist, so that the prefix is checked on the plan role too."
   }
 
   assert {
@@ -1127,7 +1255,8 @@ run "every_delivery_role_carries_its_own_boundary" {
   # characters of one managed policy, so the deploy role has a boundary of its own (owner decision D18).
   assert {
     condition = (
-      length(aws_iam_role.github) == 4 &&
+      length(aws_iam_role.github) == 5 &&
+      aws_iam_role.github["ci_image"].permissions_boundary == "arn:aws:iam::111111111111:policy/example_project_delivery_boundary" &&
       aws_iam_role.github["code_staging"].permissions_boundary == "arn:aws:iam::111111111111:policy/example_project_code_staging_boundary" &&
       aws_iam_role.github["image_push"].permissions_boundary == "arn:aws:iam::111111111111:policy/example_project_delivery_boundary" &&
       aws_iam_role.github["terraform_plan"].permissions_boundary == "arn:aws:iam::111111111111:policy/example_project_delivery_boundary" &&

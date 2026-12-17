@@ -1,5 +1,5 @@
 {
-  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name. A job whose basis says estimate has no hosted measurement yet: resize it from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 1.5 and 2.6 times measured_minutes (at least 5 minutes). Update the entry with each CI change.",
+  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name. A job whose basis says estimate has no hosted measurement yet: resize it from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 2 and 2.6 times measured_minutes (at least 5 minutes). The job CI Headroom Report (.github/scripts/ci_headroom.sh) reads this table: it fails a leg that used over 80% of its timeout. Update the entry with each CI change.",
   "schema_version": 1,
   "jobs": [
     {
@@ -33,34 +33,46 @@
       "basis": "estimate, the lock export and its planted defects; measure it on the first complete hosted run"
     },
     {
-      "job": "Repository Hooks (samples, shard 1 of 5)",
-      "measured_minutes": 16,
-      "timeout_minutes": 35,
-      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+      "job": "Repository Hooks (samples, shard 1 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
     },
     {
-      "job": "Repository Hooks (samples, shard 2 of 5)",
-      "measured_minutes": 16,
-      "timeout_minutes": 35,
-      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+      "job": "Repository Hooks (samples, shard 2 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
     },
     {
-      "job": "Repository Hooks (samples, shard 3 of 5)",
-      "measured_minutes": 16,
-      "timeout_minutes": 35,
-      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+      "job": "Repository Hooks (samples, shard 3 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
     },
     {
-      "job": "Repository Hooks (samples, shard 4 of 5)",
-      "measured_minutes": 16,
-      "timeout_minutes": 35,
-      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+      "job": "Repository Hooks (samples, shard 4 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
     },
     {
-      "job": "Repository Hooks (samples, shard 5 of 5)",
-      "measured_minutes": 16,
-      "timeout_minutes": 35,
-      "basis": "estimate: five shards since Dec 10 2026 (the 18 privacy cases measured on hosted run 48651851039 put four shards at 1,020 s each); repacked by the saved case seconds each shard holds about 816 s of test-checks plus about 100 s of setup; resize from the first complete hosted run"
+      "job": "Repository Hooks (samples, shard 5 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+    },
+    {
+      "job": "Repository Hooks (samples, shard 6 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+    },
+    {
+      "job": "Repository Hooks (samples, shard 7 of 7)",
+      "measured_minutes": 17,
+      "timeout_minutes": 34,
+      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
     },
     {
       "job": "Repository Hooks (samples)",
@@ -71,19 +83,19 @@
     {
       "job": "Core Static Checks",
       "measured_minutes": 7.5,
-      "timeout_minutes": 12,
+      "timeout_minutes": 15,
       "basis": "estimate, typecheck 203 s from the hosted run 41521618599 plus about 4 minutes of setup and gates"
     },
     {
       "job": "Core SQL and Terraform Checks",
       "measured_minutes": 17,
-      "timeout_minutes": 30,
+      "timeout_minutes": 34,
       "basis": "estimate, hosted run 44930295246 (Nov 21 2026): SQL style 851 s beside the storage, iam, platform and alerts stacks and the services proofs (684 s) plus about 3 minutes of setup and gates; the services and jobs stacks are Core Terraform Services and Jobs Checks"
     },
     {
       "job": "Core Terraform Services and Jobs Checks",
       "measured_minutes": 17,
-      "timeout_minutes": 30,
+      "timeout_minutes": 34,
       "basis": "estimate, hosted run 44930295246 (Nov 21 2026): services stack 352 s, jobs stack 435 s and their static checks 10 s (797 s) plus about 3 minutes of setup and gates"
     },
     {
@@ -95,7 +107,7 @@
     {
       "job": "Core Configuration Checks",
       "measured_minutes": 17,
-      "timeout_minutes": 30,
+      "timeout_minutes": 34,
       "basis": "estimate, hosted run 44930295246 (Nov 21 2026): 10 commands, 760 s (infrastructure E2E 406 s, activation inputs E2E 123 s, Airflow launch policy cases 80 s) plus about 4 minutes of setup and gates; the other commands are Core Configuration Policy Checks"
     },
     {
@@ -293,13 +305,13 @@
     {
       "job": "Core Configuration Host Checks",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 32,
       "basis": "estimate, hosted run 44930295246 (Nov 21 2026): 10 commands, 757 s (IAM preflight E2E 698 s) plus about 3 minutes of setup and gates; the other commands are Core Configuration Owner and Catalog Checks"
     },
     {
       "job": "Core Configuration Owner and Catalog Checks",
       "measured_minutes": 27,
-      "timeout_minutes": 45,
+      "timeout_minutes": 54,
       "basis": "hosted runs 45744875006, 45762150940 and 45788952319 (Nov 26 2026) took 24 to 27 minutes and run 45788757320 passed its 30 minute timeout"
     },
     {
@@ -317,19 +329,19 @@
     {
       "job": "Core Code Rules",
       "measured_minutes": 5.5,
-      "timeout_minutes": 10,
+      "timeout_minutes": 11,
       "basis": "estimate, 106 s on the Mac (47 s of commands, 57 s of gates), about twice that hosted, plus about 1.5 minutes of setup"
     },
     {
       "job": "Core Orchestration Engine Tests",
       "measured_minutes": 18,
-      "timeout_minutes": 30,
+      "timeout_minutes": 36,
       "basis": "estimate, broker 502 s, stack 159 s and job catalog 58 s from the hosted run 41521618599 plus about 120 s for the supervisor and transform broker and about 4 minutes of setup and gates; local Mac run Nov 3 2026: 532 s for the whole part"
     },
     {
       "job": "Core Orchestration Offline Checks",
       "measured_minutes": 18,
-      "timeout_minutes": 30,
+      "timeout_minutes": 36,
       "basis": "estimate, 483 s measured in the hosted run 41521618599 (the SDK runtime cases alone 197 s) plus about 350 s for the offline checks that run was cut short before, and about 4 minutes of setup and gates; local Mac run Nov 3 2026 stopped at 340 s in the layer driver E2E (see the pending process fix), so its later commands have no local time yet"
     },
     {
@@ -341,7 +353,7 @@
     {
       "job": "CI Gate Stage E2E",
       "measured_minutes": 7,
-      "timeout_minutes": 12,
+      "timeout_minutes": 14,
       "basis": "estimate, 98 seconds on the Mac (88 and 10) plus the setup and the gates"
     },
     {
@@ -353,7 +365,7 @@
     {
       "job": "Lakehouse Silver Checks",
       "measured_minutes": 5.5,
-      "timeout_minutes": 10,
+      "timeout_minutes": 11,
       "basis": "hosted, 331 s on PR 72 run 41521618599 with the build marker cases, cancelled at the 5 minute limit"
     },
     {
@@ -365,103 +377,103 @@
     {
       "job": "Lakehouse Features Checks",
       "measured_minutes": 8,
-      "timeout_minutes": 15,
+      "timeout_minutes": 16,
       "basis": "estimate, offline feature store gates"
     },
     {
       "job": "Feature Sources (Shard 1 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 2 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 3 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 4 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 5 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 6 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 7 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 8 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 9 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 10 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 11 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 12 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 13 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 14 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 15 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
       "job": "Feature Sources (Shard 16 of 16)",
       "measured_minutes": 11,
-      "timeout_minutes": 20,
+      "timeout_minutes": 22,
       "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
     },
     {
@@ -491,49 +503,55 @@
     {
       "job": "Launcher E2E (Shard 1 of 2)",
       "measured_minutes": 16,
-      "timeout_minutes": 30,
+      "timeout_minutes": 34,
       "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
     },
     {
       "job": "Launcher E2E (Shard 2 of 2)",
       "measured_minutes": 17,
-      "timeout_minutes": 30,
+      "timeout_minutes": 34,
       "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
+    },
+    {
+      "job": "Orchestration Image Checks",
+      "measured_minutes": 12,
+      "timeout_minutes": 30,
+      "basis": "estimate: the image section of offline_checks took 7.8 minutes on the Mac (Dec 9 2026, launcher and the local image) plus about 4 minutes for the setup and the image build; resize it from the first hosted run"
     },
     {
       "job": "Acquisition Checks (Shard 1 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks (Shard 2 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks (Shard 3 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks (Shard 4 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks (Shard 5 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
       "job": "Acquisition Checks (Shard 6 of 6)",
       "measured_minutes": 26,
-      "timeout_minutes": 40,
+      "timeout_minutes": 52,
       "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
     },
     {
@@ -541,6 +559,12 @@
       "measured_minutes": 4,
       "timeout_minutes": 10,
       "basis": "estimate"
+    },
+    {
+      "job": "CI Headroom Report",
+      "measured_minutes": 1,
+      "timeout_minutes": 5,
+      "basis": "estimate: a sparse checkout, one jobs API call and one jq run, about 0.5 min; no hosted run of this job yet"
     }
   ]
 }

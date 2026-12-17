@@ -2,7 +2,8 @@
 # below has no instance, so the stack plans their removal. The owner applies it with the administrator profile like every other
 # role of this stack, because the project profile may not create roles.
 #
-# Four roles, one per purpose. Each trusts exact web identity subjects of the one repository in the ID form of its immutable subject (var.github_oidc_subject_prefix), with no pattern:
+# Five roles, one per purpose. Each trusts exact web identity subjects of the one repository in the ID form of its immutable subject (var.github_oidc_subject_prefix), with no pattern in the subject:
+#   ci_image         environment ci-image-checks      reads the Docker read token for the image build of ci.yml, and only from that workflow file (job_workflow_ref, any branch)
 #   image_push       environment image-push           pushes images to the project repositories
 #   deploy           environment model-api-deploy     registers the next serving task definition revision and updates the named serving services
 #   terraform_plan   environment terraform-plan   read-only, plans without a lock
@@ -10,7 +11,7 @@
 # No role applies Terraform (owner decision D18): GitHub plans with the read-only plan role and the owner applies the saved plan. Each role
 # holds one inline policy and no attached policy, so the coverage checks (scripts/infrastructure/run_policy_e2e.py) see all it can do.
 # Every role trusts environment subjects only, never a branch or a pull request subject. The environments carry the owner's approval and the main-only branch rule
-# on the GitHub side.
+# on the GitHub side, except ci-image-checks: CI runs on every pushed branch without an approval, so its role is limited by the workflow file instead and holds one read.
 #
 # The permissions stay inside the project profile's approved list (policies/*.json): every action of the roles is checked against the
 # actions of the same files.
@@ -27,7 +28,7 @@ locals {
     # The code staging role has a boundary of its own: it writes to the data bucket and the parameter store, which the push and plan boundary does not allow.
     code_staging = { file = "healthcare_hai_prediction_code_staging_boundary_policy.json", name = "code_staging_boundary" }
   }
-  github_role_boundary = { image_push = "delivery", terraform_plan = "delivery", deploy = "deploy", code_staging = "code_staging" }
+  github_role_boundary = { image_push = "delivery", terraform_plan = "delivery", ci_image = "delivery", deploy = "deploy", code_staging = "code_staging" }
   github_boundary_arn  = { for key, boundary in local.github_boundaries : key => "arn:aws:iam::${var.expected_account_id}:policy/${var.project_name}_${boundary.name}" }
 
   # IAM counts at most 6,144 characters, white space left out, in a managed policy, and the boundary holds the names many times. The size is measured for
@@ -96,22 +97,32 @@ locals {
   # D18 saved plans: CI saves each plan and its digest here. The plan role may put objects under this prefix and do nothing else with it.
   github_plans_objects = "${local.github_state_bucket}/terraform_plans/*"
 
+  # job_workflow_refs limits a role to jobs of the named workflow files (the token's job_workflow_ref claim); an empty list adds no condition.
   github_roles = var.github_oidc_enabled ? {
+    ci_image = {
+      subjects          = ["${local.github_subject_base}:environment:ci-image-checks"]
+      job_workflow_refs = ["${var.github_repository}/.github/workflows/ci.yml@refs/heads/*"]
+      description       = "GitHub Actions CI image checks: reads the Docker read token for the Airflow image build of ci.yml, from the ci-image-checks environment."
+    }
     image_push = {
-      subjects    = ["${local.github_subject_base}:environment:image-push"]
-      description = "GitHub Actions image push: pushes images to the project repositories from the image-push environment."
+      subjects          = ["${local.github_subject_base}:environment:image-push"]
+      job_workflow_refs = []
+      description       = "GitHub Actions image push: pushes images to the project repositories from the image-push environment."
     }
     deploy = {
-      subjects    = ["${local.github_subject_base}:environment:model-api-deploy"]
-      description = "GitHub Actions deploy: updates the named model API service from the model-api-deploy environment."
+      subjects          = ["${local.github_subject_base}:environment:model-api-deploy"]
+      job_workflow_refs = []
+      description       = "GitHub Actions deploy: updates the named model API service from the model-api-deploy environment."
     }
     code_staging = {
-      subjects    = ["${local.github_subject_base}:environment:code-staging"]
-      description = "GitHub Actions code staging: stages the code archive of each commit on main as a code run and names it in one parameter. The code-staging environment has no approval step and runs from main only."
+      subjects          = ["${local.github_subject_base}:environment:code-staging"]
+      job_workflow_refs = []
+      description       = "GitHub Actions code staging: stages the code archive of each commit on main as a code run and names it in one parameter. The code-staging environment has no approval step and runs from main only."
     }
     terraform_plan = {
-      subjects    = ["${local.github_subject_base}:environment:terraform-plan"]
-      description = "GitHub Actions Terraform plan: read-only, from the terraform-plan environment of this repository. The owner applies the saved plan."
+      subjects          = ["${local.github_subject_base}:environment:terraform-plan"]
+      job_workflow_refs = []
+      description       = "GitHub Actions Terraform plan: read-only, from the terraform-plan environment of this repository. The owner applies the saved plan."
     }
   } : {}
 
@@ -125,12 +136,15 @@ locals {
         Effect    = "Allow"
         Principal = { Federated = local.github_provider_arn }
         Action    = "sts:AssumeRoleWithWebIdentity"
-        Condition = {
-          StringEquals = {
-            "${local.github_issuer}:aud" = "sts.amazonaws.com"
-            "${local.github_issuer}:sub" = role.subjects
-          }
-        }
+        Condition = merge(
+          {
+            StringEquals = {
+              "${local.github_issuer}:aud" = "sts.amazonaws.com"
+              "${local.github_issuer}:sub" = role.subjects
+            }
+          },
+          { for operator in(length(role.job_workflow_refs) > 0 ? ["StringLike"] : []) : operator => { "${local.github_issuer}:job_workflow_ref" = role.job_workflow_refs } },
+        )
       }]
     })
   }
@@ -224,6 +238,16 @@ locals {
   ]
 
   github_statements = {
+    # The required image job of ci.yml builds on a hardened base from dhi.io, so it signs in like the push workflow (project rule 45). This read is the role's whole policy.
+    ci_image = [
+      {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [local.dhi_token_arn]
+      }
+    ]
+
     image_push = [
       {
         Sid      = "GetRegistryToken"

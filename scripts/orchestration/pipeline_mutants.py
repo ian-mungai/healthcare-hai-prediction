@@ -286,14 +286,14 @@ MUTANTS = (
     Mutant(
         "a stage before the start does not run",
         PIPELINE,
-        "        if START_NAMES.index(layer) < START_NAMES.index(start):",
-        "        if False:",
+        "    if START_NAMES.index(layer) < START_NAMES.index(start):",
+        "    if False:",
     ),
     Mutant(
         "the binding runs before ingestion's child, not after",
         PIPELINE,
-        "        stage_task(0),\n        bind_code().operator,",
-        "        bind_code().operator,\n        stage_task(0),",
+        "        run_ingestion().operator,\n        bind_code().operator,",
+        "        bind_code().operator,\n        run_ingestion().operator,",
     ),
     Mutant(
         "the check of the pipeline's DAGs runs",

@@ -275,11 +275,14 @@ def display_name_violations(dag: Any) -> list[Violation]:
         if model_title(model) not in set(getattr(dag, "tags", None) or ()):
             problems.append(f"the tags lack {model_title(model)}")
     if dag_id in MODEL_PARAM_DAGS:
-        schema = dict(getattr(dag.params.get_param("model"), "schema", None) or {})
+        param = dag.params.get_param("model")
+        schema = dict(getattr(param, "schema", None) or {})
+        # Airflow's Param keeps its help text in ``description``, apart from its JSON schema; a schema description counts too.
+        help_text = f"{getattr(param, 'description', None) or ''} {schema.get('description') or ''}"
         expected = model_param_schema()
         if schema.get("enum") != expected["enum"] or schema.get("values_display") != expected["values_display"]:
             problems.append("the model parameter does not show the display name of each model")
-        if any(model_label(model) not in str(schema.get("description") or "") for model in MODELS):
+        if any(model_label(model) not in help_text for model in MODELS):
             problems.append("the model parameter help lacks a model label")
     if dag_id == "features_base_dag":
         for model in MODELS:

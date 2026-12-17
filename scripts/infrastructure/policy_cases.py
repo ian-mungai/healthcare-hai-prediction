@@ -1670,10 +1670,14 @@ def dhi_shared_secret_cases() -> Iterator[Case]:
 def dhi_delivery_cases() -> Iterator[Case]:
     """The image push role reads the Docker read token on a hosted runner (infra/iam/github_oidc.tf ReadDhiToken) and nothing else of Secrets Manager. Each case
     evaluates the role's policy and the delivery boundary together on the exact ARN, so a deny in either one fails the read case. The plan, deploy and code
-    staging roles read neither the token nor any other secret, and no delivery role creates or writes a secret."""
-    push, others = f"delivery_{DELIVERY_ROLES[0]}", [f"delivery_{name}" for name in DELIVERY_ROLES[1:]]
+    staging roles read neither the token nor any other secret, and no delivery role creates or writes a secret. The CI image role reads the same one secret."""
+    push, ci = f"delivery_{DELIVERY_ROLES[0]}", f"delivery_{DELIVERY_ROLES[4]}"
+    others = [f"delivery_{name}" for name in DELIVERY_ROLES[1:4]]
     token = arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEf")
     yield Case("delivery allowed: image push reads the hardened image token", request("secretsmanager:GetSecretValue", token, region=None), True, None, push)
+    yield Case("delivery allowed: CI image role reads the hardened image token", request("secretsmanager:GetSecretValue", token, region=None), True, None, ci)
+    for action in ("secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue", "ecr:GetAuthorizationToken", "s3:ListBucket"):
+        yield Case(f"delivery refused: CI image role {action}", request(action, token if action.startswith("secretsmanager:") else "*"), False, None, ci)
     yield Case(
         "delivery allowed: boundary lets a delivery role read the hardened image token",
         request("secretsmanager:GetSecretValue", token),
@@ -1716,7 +1720,7 @@ def dhi_delivery_cases() -> Iterator[Case]:
             principal,
         )
     for name in (*DHI_TOKEN_NEIGHBORS, "bls_api_key", "census_api_key", "hud_api_key", "jev_api_key"):
-        for principal in (push, DELIVERY_WIDE):
+        for principal in (push, ci, DELIVERY_WIDE):
             yield Case(
                 f"delivery refused: {principal} reads the neighbor secret {name}",
                 request("secretsmanager:GetSecretValue", arn("secretsmanager", f"secret:{name}-AbCdEf"), region=None),
@@ -2239,10 +2243,10 @@ def family_boundary_scope_cases() -> Iterator[Case]:
     yield family_case("ingest", "reads a project parameter", "ssm:GetParameter", arn("ssm", f"parameter/{P}/redis_password"), False)
 
 
-# The three GitHub delivery roles (infra/iam/github_oidc.tf) hold the delivery boundary, a second managed policy beside the role boundary:
-# the role boundary has no room for them (it has no room for the delivery grants in the 6,144 characters IAM allows).
+# The GitHub delivery roles (infra/iam/github_oidc.tf). The image push, plan and CI image roles hold the delivery boundary, a second managed policy beside the
+# role boundary, which has no room for their grants in the 6,144 characters IAM allows. The deploy and code staging roles hold a boundary of their own.
 DELIVERY_BOUNDARY = "delivery_boundary"
-DELIVERY_ROLES = ("image_push", "deploy", "terraform_plan", "code_staging")
+DELIVERY_ROLES = ("image_push", "deploy", "terraform_plan", "code_staging", "ci_image")
 DELIVERY_WIDE = "delivery_wide"
 # The deploy role has a boundary of its own (D18): the serving registration and PassRole grants do not fit beside the push and plan grants in 6,144 characters.
 DEPLOY_BOUNDARY = "deploy_boundary"

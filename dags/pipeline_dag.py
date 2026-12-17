@@ -92,19 +92,14 @@ def stage_conf(index: int, params: dict[str, Any]) -> dict[str, str]:
     return conf
 
 
-def stage_task(index: int) -> Any:
-    """The task of one stage: nothing for a stage before ``start_from``, otherwise the join of the stage's own DAG run."""
+def run_stage(index: int) -> str:
+    """The result of one stage: nothing for a stage before ``start_from``, otherwise the join of the stage's own DAG run."""
     layer, dag_id, _ = STAGES[index]
-
-    @task(task_id=f"run_{layer}", retries=0, execution_timeout=STAGE_LIMITS[layer])
-    def run_stage() -> str:
-        start = start_from()
-        if START_NAMES.index(layer) < START_NAMES.index(start):
-            return f"the {layer} stage was not run: the run starts from {start}"
-        conf = stage_conf(index, get_current_context()["params"])
-        return dag_runtime.join_child(dag_id, conf["run_id"], conf, STAGE_LIMITS[layer])
-
-    return run_stage().operator
+    start = start_from()
+    if START_NAMES.index(layer) < START_NAMES.index(start):
+        return f"the {layer} stage was not run: the run starts from {start}"
+    conf = stage_conf(index, get_current_context()["params"])
+    return dag_runtime.join_child(dag_id, conf["run_id"], conf, STAGE_LIMITS[layer])
 
 
 with DAG(
@@ -130,7 +125,7 @@ with DAG(
         start_from()
         return dag_runtime.require_active(REQUIRED_DAGS)
 
-    @task(task_id=BIND_TASK, retries=0, execution_timeout=BIND_LIMIT)
+    @task(task_id="bind_code", retries=0, execution_timeout=BIND_LIMIT)
     def bind_code() -> str:
         return dag_runtime.run_step(BIND_TASK)
 
@@ -146,11 +141,34 @@ with DAG(
             raise RuntimeError(f"the pipeline gate rejected the run: {', '.join(failures)}")
         return "accepted"
 
+    @task(task_id="run_ingestion", retries=0, execution_timeout=STAGE_LIMITS["ingestion"])
+    def run_ingestion() -> str:
+        return run_stage(0)
+
+    @task(task_id="run_bronze", retries=0, execution_timeout=STAGE_LIMITS["bronze"])
+    def run_bronze() -> str:
+        return run_stage(1)
+
+    @task(task_id="run_silver", retries=0, execution_timeout=STAGE_LIMITS["silver"])
+    def run_silver() -> str:
+        return run_stage(2)
+
+    @task(task_id="run_gold", retries=0, execution_timeout=STAGE_LIMITS["gold"])
+    def run_gold() -> str:
+        return run_stage(3)
+
+    @task(task_id="run_features", retries=0, execution_timeout=STAGE_LIMITS["features"])
+    def run_features() -> str:
+        return run_stage(4)
+
     previous = check_dags().operator
     for operator in (
-        stage_task(0),
+        run_ingestion().operator,
         bind_code().operator,
-        *(stage_task(position) for position in range(1, len(STAGES))),
+        run_bronze().operator,
+        run_silver().operator,
+        run_gold().operator,
+        run_features().operator,
         await_downstream().operator,
         gate().operator,
     ):
