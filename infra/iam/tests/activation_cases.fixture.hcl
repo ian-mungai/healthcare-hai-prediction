@@ -85,6 +85,14 @@ mock_provider "aws" {
 }
 
 override_resource {
+  target          = aws_iam_policy.airflow_launch_lineage_read[0]
+  override_during = plan
+  values = {
+    arn = "arn:aws:iam::111111111111:policy/mock_airflow_launch_lineage"
+  }
+}
+
+override_resource {
   target          = aws_iam_policy.bronze_writer["owner_notice"]
   override_during = plan
   values = {

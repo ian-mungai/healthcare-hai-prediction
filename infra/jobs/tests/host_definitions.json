@@ -216,6 +216,16 @@
       "init"
     ]
   },
+  "source_objects": {
+    "containers": [
+      "init",
+      "fetch",
+      "inventory"
+    ],
+    "start_with_scratch_wipe": [
+      "init"
+    ]
+  },
   "train": {
     "containers": [
       "init",

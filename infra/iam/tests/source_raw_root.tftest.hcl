@@ -104,14 +104,17 @@ run "source_roots_add_raw_for_the_bronze_writer_and_qualification_roles" {
           ]), [
           "arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*", "arn:aws:s3:::example-data-bucket/raw/bronze_objects/sha256/*",
           "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
-      ])) &&
+          ], flatten([
+            for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] :
+            ["arn:aws:s3:::example-data-bucket/${collection}/manifests/*", "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*"]
+      ]))) &&
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat(flatten([
-        for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) :
         ["${collection}/*", "raw/${collection}/*"]
-      ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*"])) &&
+      ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
     )
-    error_message = "The bronze writer must read each mapped collection at the root and under raw, and the two ingestion record folders under raw, with version reads only."
+    error_message = "The bronze writer must read each mapped collection at the root and under raw, the two ingestion record folders under raw and only the manifests of the collections that left the table map, with version reads only, and list what the source_objects inventory lists."
   }
 
   assert {

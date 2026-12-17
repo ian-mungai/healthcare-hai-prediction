@@ -1009,6 +1009,26 @@ def the_stage_job_runs_before_the_request_exists_and_the_bronze_job_after() -> N
     require(rig.preflight.code_runs.stored(bronze) == ingestion, "the run is not bound to the code of its ingestion run")
 
 
+def the_inventory_job_runs_between_the_stage_job_and_the_bronze_job() -> None:
+    """The ``source_objects`` step launches its own job under the bronze run ID, with the code of the ingestion run and the catalog address. It reads no staged
+    request, so it launches as soon as the stage job ended, and it has its own launch record."""
+    ingestion, bronze = "ingestion_0a5e0a5e", "bronze_0a5e0a5e"
+    rig = Rig()
+    rig.stage_runs(ingestion)
+    with world(rig, "bronze_dag", {"run_id": bronze, "mode": "real"}) as current:
+        require(current.step("bronze_stage") == "succeeded", "the stage job did not launch")
+        require(current.step("source_objects") == "succeeded" and rig.tasks_started() == 2, "the inventory job did not launch with no staged request")
+    sent = [arguments for name, arguments in rig.ecs.calls if name == "run_task"][1]
+    require("_job_source_objects_host" in sent["taskDefinition"], f"{sent['taskDefinition']}")
+    values = rig.environment(1)
+    require(set(values) == {"fetch", "inventory"}, f"the inventory task overrides other containers: {sorted(values)}")
+    require(values["fetch"]["CODE_RUN_ID"] == ingestion, "the inventory job does not fetch the code of the ingestion run")
+    require(values["inventory"]["RUN_ID"] == bronze and values["inventory"]["POLARIS_URI"].startswith("http"), f"{values['inventory']}")
+    require(not any(name.startswith("BRONZE_") for name in values["inventory"]), f"{values['inventory']}")
+    require((rig.end(bronze, "source_objects") or {}).get("outcome") == "succeeded", "the inventory job has no success record under the bronze run ID")
+    require(rig.preflight.code_runs.stored(bronze) == ingestion, "the run is not bound to the code of its ingestion run")
+
+
 SERVE_BASE = "features_b45e0001"
 SERVE_RESEARCH = research_run_id(SERVE_BASE)
 SERVE_FORM = {"run_id": SERVE_RUN, "mode": "real", "hai_type": "HAI_1", "deploy_mode": "stable", "research_run": "latest"}
@@ -2384,8 +2404,8 @@ TRAINING_SIZES = {
 }
 TRAINING_FAMILIES = {model: "train" if model == "m3" else f"train_{model}" for model in TRAINING_SIZES}
 # The smaller jobs keep their own sizes (owner A, Nov 3 2026), so they share the host with the model sets: the Nov 28 peaks / 0.80 for drift, serve and
-# metadata; promote keeps 4096 MiB (its phases derive their limits, and the engine floor needs 3072 MiB); the publisher and the bronze stage job have no
-# measured host peak, so they keep their sizes.
+# metadata; promote keeps 4096 MiB (its phases derive their limits, and the engine floor needs 3072 MiB); the publisher, the bronze stage job and the
+# source_objects job have no measured host peak, so they keep their sizes.
 OWN_SIZES = {
     "drift": {"cpu_units": 2048, "memory_mib": 3072, "scratch_gib": 30},
     "promote": {"cpu_units": 1024, "memory_mib": 4096, "scratch_gib": 21},
@@ -2393,6 +2413,7 @@ OWN_SIZES = {
     "metadata": {"cpu_units": 1024, "memory_mib": 1472, "scratch_gib": 1},
     "publisher": {"cpu_units": 2048, "memory_mib": 8192, "scratch_gib": 30},
     "bronze_stage": {"cpu_units": 512, "memory_mib": 2048, "scratch_gib": 4},
+    "source_objects": {"cpu_units": 1024, "memory_mib": 4096, "scratch_gib": 4},
 }
 # The largest measured memory peak of each family, MiB: the features sets (Nov 13 and Nov 28), each training's largest step (Nov 28) and the Nov 28 peaks of
 # drift (check), metadata, promote and serve.
@@ -2490,7 +2511,7 @@ def host_table_refuses_a_row_below_the_engine_floor() -> None:
         host_file = root / preflight.HOST_FILE
         original = json.loads(host_file.read_text())
         guarded_mib = floor_mib + capacity.SIBLING_RESERVE // capacity.MIB
-        refused = (("drift", 1152), ("promote", floor_mib - 64), ("train_m1", floor_mib - 64), ("features_m1", guarded_mib - 64))
+        refused = (("drift", 1152), ("promote", floor_mib - 64), ("source_objects", 2048), ("train_m1", floor_mib - 64), ("features_m1", guarded_mib - 64))
         for family, mib in refused:
             changed = json.loads(json.dumps(original))
             changed["jobs"][family]["memory_mib"] = mib
@@ -2504,7 +2525,7 @@ def host_table_refuses_a_row_below_the_engine_floor() -> None:
                 )
             else:
                 raise AssertionError(f"the loader accepted {mib} MiB for {family}, which leaves its engines less than the floor")
-        for family, mib in (("drift", floor_mib), ("promote", floor_mib), ("features_m1", guarded_mib)):
+        for family, mib in (("drift", floor_mib), ("promote", floor_mib), ("source_objects", floor_mib), ("features_m1", guarded_mib)):
             changed = json.loads(json.dumps(original))
             changed["jobs"][family]["memory_mib"] = mib
             host_file.write_text(json.dumps(changed))
@@ -3974,9 +3995,9 @@ def host_definitions_hold_the_init_step_and_the_layer_guards() -> None:
     folders, then the containers of the table row (the host table's where it names them), then the guard for the three layer jobs only."""
     table, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
     planned = host_planned_containers()
-    # Ten host twins (nine jobs and the bronze stage job), the six model sets and the five training families beside train planned by infra/jobs/host.tf, and
-    # the publisher's own host definition (pinned from feat/run3-route-direct's plan).
-    require(set(planned) == set(table["jobs"]) and len(planned) == 22, f"twenty-two host families were expected: {sorted(planned)}")
+    # Eleven host twins (nine jobs, the bronze stage job and the source_objects job), the six model sets and the five training families beside train planned
+    # by infra/jobs/host.tf, and the publisher's own host definition (pinned from feat/run3-route-direct's plan).
+    require(set(planned) == set(table["jobs"]) and len(planned) == 23, f"twenty-three host families were expected: {sorted(planned)}")
     for job, row in table["jobs"].items():
         expected = [
             "init",
@@ -4391,6 +4412,7 @@ CASES: dict[str, Callable[[], None]] = {
     "a_full_bronze_run_fits_the_runtask_overrides": a_full_bronze_run_fits_the_runtask_overrides,
     "a_bronze_run_runs_the_code_of_its_ingestion_run": a_bronze_run_runs_the_code_of_its_ingestion_run,
     "the_stage_job_runs_before_the_request_exists_and_the_bronze_job_after": the_stage_job_runs_before_the_request_exists_and_the_bronze_job_after,
+    "the_inventory_job_runs_between_the_stage_job_and_the_bronze_job": the_inventory_job_runs_between_the_stage_job_and_the_bronze_job,
     "ingestion_dag_runs_the_publisher_on_the_host": ingestion_dag_runs_the_publisher_on_the_host,
     "ingestion_dag_form_refuses_a_capture_root_it_does_not_list": ingestion_dag_form_refuses_a_capture_root_it_does_not_list,
     "publisher_request_is_checked_and_bound": publisher_request_is_checked_and_bound,

@@ -12,8 +12,8 @@ variable "airflow_launch_families" {
   nullable    = false
 
   validation {
-    condition     = alltrue([for family in var.airflow_launch_families : contains(["train", "bronze", "bronze_stage", "silver", "gold", "features", "drift", "promote", "serve", "metadata", "publisher"], family)]) && length(var.airflow_launch_families) == length(distinct(var.airflow_launch_families))
-    error_message = "Name distinct job families from train, bronze, bronze_stage, silver, gold, features, drift, promote, serve, metadata and publisher."
+    condition     = alltrue([for family in var.airflow_launch_families : contains(["train", "bronze", "bronze_stage", "source_objects", "silver", "gold", "features", "drift", "promote", "serve", "metadata", "publisher"], family)]) && length(var.airflow_launch_families) == length(distinct(var.airflow_launch_families))
+    error_message = "Name distinct job families from train, bronze, bronze_stage, source_objects, silver, gold, features, drift, promote, serve, metadata and publisher."
   }
 
   validation {
@@ -70,20 +70,22 @@ locals {
     bronze   = "job_write_bronze_task"
     # The bronze stage job (infra/jobs/bronze.tf) runs the bronze task role: it writes the run's request and source inventory (infra/iam/bronze_writer.tf).
     bronze_stage = "job_write_bronze_task"
-    silver       = "job_write_silver_task"
-    gold         = "job_write_gold_task"
-    features     = "job_write_features_task"
-    features_m1  = "job_write_features_task"
-    features_m2  = "job_write_features_task"
-    features_m3  = "job_write_features_task"
-    features_m4  = "job_write_features_task"
-    features_m5  = "job_write_features_task"
-    features_m6  = "job_write_features_task"
-    drift        = "job_drift_task"
-    promote      = "job_train_task"
-    serve        = "job_serve_task"
-    metadata     = "job_openmetadata_task"
-    publisher    = "job_publisher_task"
+    # The source_objects job runs the bronze task role too: it lists the captured versions and commits the inventory table bronze.source_objects.
+    source_objects = "job_write_bronze_task"
+    silver         = "job_write_silver_task"
+    gold           = "job_write_gold_task"
+    features       = "job_write_features_task"
+    features_m1    = "job_write_features_task"
+    features_m2    = "job_write_features_task"
+    features_m3    = "job_write_features_task"
+    features_m4    = "job_write_features_task"
+    features_m5    = "job_write_features_task"
+    features_m6    = "job_write_features_task"
+    drift          = "job_drift_task"
+    promote        = "job_train_task"
+    serve          = "job_serve_task"
+    metadata       = "job_openmetadata_task"
+    publisher      = "job_publisher_task"
   }
   # The staged request a family's run reads before it starts. Only the bronze and publisher families stage one: a serving deployment is a closed launch request. The launch
   # reads the publisher's (orchestration/publisher_launch.py) and binds every attempt to its digest.
@@ -130,7 +132,6 @@ locals {
     {
       jobs      = templatefile("${path.module}/owner_policies/airflow_launch_jobs.json", local.airflow_launch_policy_values)
       records   = templatefile("${path.module}/owner_policies/airflow_launch_records.json", local.airflow_launch_policy_values)
-      lineage   = templatefile("${path.module}/owner_policies/airflow_launch_lineage.json", local.airflow_launch_policy_values)
       code_runs = templatefile("${path.module}/owner_policies/airflow_launch_code_runs.json", local.airflow_launch_policy_values)
     },
     { for name in ["requests"] : name => templatefile("${path.module}/owner_policies/airflow_launch_requests.json", local.airflow_launch_policy_values) if length(local.airflow_launch_request_arns) > 0 },
@@ -138,6 +139,8 @@ locals {
     { for name in ["research_records"] : name => templatefile("${path.module}/owner_policies/airflow_launch_research_records.json", local.airflow_launch_policy_values) if contains(var.airflow_launch_families, "promote") },
     { for name in ["drift_records"] : name => local.drift_policy_documents.drift_records_read if contains(var.airflow_launch_families, "drift") }
   )
+  # The lineage policy is a customer managed policy (below), so it is not in the map and does not count against the inline quota.
+  airflow_launch_lineage_document    = templatefile("${path.module}/owner_policies/airflow_launch_lineage.json", local.airflow_launch_policy_values)
   airflow_launch_inline_policy_chars = sum([for document in values(local.airflow_launch_inline_documents) : length(jsonencode(jsondecode(document)))])
 }
 
@@ -164,6 +167,9 @@ resource "aws_iam_role_policy" "airflow_launch_jobs" {
   role   = aws_iam_role.airflow_launch_task[0].name
   policy = local.airflow_launch_inline_documents.jobs
 
+  # This policy grows with each family, and an applied role holds the old inline lineage policy (below) until this apply deletes it. Both do not fit the quota.
+  depends_on = [aws_iam_role_policy.airflow_launch_lineage]
+
   lifecycle {
     precondition {
       condition     = local.airflow_launch_inline_policy_chars <= 10240
@@ -182,13 +188,44 @@ resource "aws_iam_role_policy" "airflow_launch_records" {
 
 # The lineage of a layer job rebuilds its dataset versions from the run's pin file, its pin claim and its output record
 # (orchestration/ecs_lineage.py). The launch jobs policy already reads those under lakehouse/layer_runs/ (ReadLayerRunRecords), so this policy adds only the
-# per-table inputs record of the dbt copy under metadata/dbt/. No write and no listing.
+# per-table inputs record of the dbt copy under metadata/dbt/. No write and no listing. It is a customer managed policy: the inline policies of the role share
+# one 10240 character quota, which the job families fill.
+# Owner apply order for the move, once, on a stack where the lineage statements are still inline:
+#   1. Apply with -target=aws_iam_role_policy_attachment.airflow_launch_lineage_read. It creates the managed policy and attaches it; the inline policies stay.
+#   2. Read the attachment back: aws iam list-attached-role-policies --role-name <project>_airflow_launch_task_<environment> must list <project>_airflow_launch_lineage_<environment>. Stop if it does not.
+#   3. Apply without a target and without -refresh=false (a plan that does not refresh orders nothing). It deletes the inline policy airflow_launch_lineage
+#      and only then widens airflow_launch_jobs (its depends_on). scripts/infrastructure/run_iam_upgrade_plan_e2e.py reads this order from the real plan.
+# Terraform deletes a resource that left the configuration in no order relative to the others, so the block below keeps the old address at count 0: that is
+# what gives the jobs policy something to wait for. It creates nothing and can go once step 3 has been applied.
 resource "aws_iam_role_policy" "airflow_launch_lineage" {
-  count = var.airflow_launch_prepared ? 1 : 0
+  count = 0
 
   name   = "airflow_launch_lineage"
-  role   = aws_iam_role.airflow_launch_task[0].name
-  policy = local.airflow_launch_inline_documents.lineage
+  role   = one(aws_iam_role.airflow_launch_task[*].name)
+  policy = local.airflow_launch_lineage_document
+}
+
+resource "aws_iam_policy" "airflow_launch_lineage_read" {
+  count = var.airflow_launch_prepared ? 1 : 0
+
+  name        = format(local.platform_name, "airflow_launch_lineage")
+  description = "Read the per-table inputs record of each silver, gold and features dbt copy, which the lineage of a layer run rebuilds its events from."
+  policy      = local.airflow_launch_lineage_document
+  tags        = local.project_tags
+
+  lifecycle {
+    precondition {
+      condition     = length(jsonencode(jsondecode(local.airflow_launch_lineage_document))) <= 6144
+      error_message = "The managed lineage policy of the Airflow launch role is over the 6144 character quota of one managed policy. Split it."
+    }
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "airflow_launch_lineage_read" {
+  count = var.airflow_launch_prepared ? 1 : 0
+
+  role       = aws_iam_role.airflow_launch_task[0].name
+  policy_arn = aws_iam_policy.airflow_launch_lineage_read[0].arn
 }
 
 # The staged request of a bronze run holds its tables, target and dry run flag, and that of a Run 3 publisher run names its inputs, queue, resumed sources and prior state. Only a launch role that may start the bronze or publisher family can read them.

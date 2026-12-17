@@ -854,7 +854,7 @@ def bronze_cases() -> dict[str, bool]:
     plain_code, plain = started()
     named_code, named = started("--run-id", BRONZE_RUN)
     made = plain.confs[0]["run_id"] if plain.confs else ""
-    clearable = Clearable({BRONZE_RUN: "failed"}, {"bronze_stage": "success", "bronze_load": "failed"})
+    clearable = Clearable({BRONZE_RUN: "failed"}, {"bronze_stage": "success", "source_objects": "success", "bronze_load": "failed"})
     cleared = invoke(clearable, ["--dag", BRONZE, "--clear-failed", "--run-id", BRONZE_RUN, "--wait-seconds", "5"])
     settling = StandIn({BRONZE_RUN: "running"})
     settled = invoke(settling, ["--dag", BRONZE, "--settle", "--run-id", BRONZE_RUN, "--wait-seconds", "5"])

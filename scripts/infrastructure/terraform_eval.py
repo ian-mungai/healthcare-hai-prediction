@@ -35,6 +35,7 @@ FILES_READ_ABOVE_STACKS = (
     "config/aws/iam_preparation.json",
     "config/iam/activation_cases.json",
     "config/lakehouse/bronze_tables.json",
+    "config/lakehouse/bronze_leaving_scope.json",
     "config/lakehouse/aws_bronze_grants.json",
     "config/lakehouse/athena_mirror.json",
     "config/lakehouse/person_policies.json",

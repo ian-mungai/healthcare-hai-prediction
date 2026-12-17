@@ -1,13 +1,13 @@
 mock_provider "aws" {}
 
-# Every family has its source switched on, so each run plans the ten host definitions from the same inputs.
+# Every family has its source switched on, so each run plans the eleven host definitions from the same inputs.
 variables {
   # The committed defaults of the jobs stack are the live ones (every job family on, host_repo_path and serve_manifest_prefix set). Every case here that does
   # not set a switch tests it off, so the fixture sets each one explicitly.
   host_jobs_enabled      = false
   publisher_job_enabled  = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "source_objects", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   aws_profile            = "example_project_dev"
   aws_region             = "us-west-2"
   expected_account_id    = "111111111111"

@@ -8,6 +8,10 @@ locals {
   bronze_table_map    = jsondecode(file("${path.module}/../../config/lakehouse/bronze_tables.json"))
   bronze_collections  = sort(distinct([for table in local.bronze_table_map.tables : table.collection]))
   bronze_source_roots = var.source_raw_root_enabled ? ["", "raw/"] : [""]
+  # The source_objects inventory (scripts/lakehouse/source_objects.py) lists every captured version: the mapped collections, the collections whose tables all left
+  # the table map and the content-addressed payloads. Of a collection that left the map it reads the manifests only, to link the versions it lists.
+  bronze_leaving_map           = jsondecode(file("${path.module}/../../config/lakehouse/bronze_leaving_scope.json"))
+  bronze_inventory_collections = sort(setsubtract(distinct([for table in local.bronze_leaving_map.tables : table.collection]), local.bronze_collections))
   # Bronze lists the completion and stale records of the ingestion units under raw only while the raw root switch is on. Never ingestion_test/.
   bronze_record_folders  = var.source_raw_root_enabled ? ["raw/ingestion_units/", "raw/ingestion_stale/"] : []
   bronze_parameter_names = [var.aws_polaris_bronze_client_id_name, var.aws_polaris_bronze_client_secret_name]
@@ -79,7 +83,7 @@ locals {
         description = "List source versions of each mapped collection at every enabled source root."
         document = templatefile("${path.module}/owner_policies/bronze_writer_source_lists.json", {
           BUCKET_ARN           = local.bronze_bucket_arn
-          SOURCE_LIST_PREFIXES = jsonencode(concat(flatten([for root in local.bronze_source_roots : [for collection in local.bronze_collections : "${root}${collection}/*"]]), [for folder in local.bronze_record_folders : "${folder}*"]))
+          SOURCE_LIST_PREFIXES = jsonencode(concat(flatten([for root in local.bronze_source_roots : concat([for collection in concat(local.bronze_collections, local.bronze_inventory_collections) : "${root}${collection}/*"], ["${root}bronze_objects/sha256/*"])]), [for folder in local.bronze_record_folders : "${folder}*"]))
         })
       }
     },
@@ -88,7 +92,7 @@ locals {
       for root in local.bronze_source_roots : "source_objects_${root == "" ? "root" : "raw"}" => {
         description = "Read source object versions of each mapped collection and the content-addressed payloads, ${root == "" ? "at the bucket root" : "under raw"}."
         document = templatefile("${path.module}/owner_policies/bronze_writer_source_objects.json", {
-          SOURCE_OBJECT_ARNS = jsonencode(concat([for collection in local.bronze_collections : "${local.bronze_bucket_arn}/${root}${collection}/*"], ["${local.bronze_bucket_arn}/${root}bronze_objects/sha256/*"], [for folder in local.bronze_record_folders : "${local.bronze_bucket_arn}/${folder}*" if root == "raw/"]))
+          SOURCE_OBJECT_ARNS = jsonencode(concat([for collection in local.bronze_collections : "${local.bronze_bucket_arn}/${root}${collection}/*"], ["${local.bronze_bucket_arn}/${root}bronze_objects/sha256/*"], [for collection in local.bronze_inventory_collections : "${local.bronze_bucket_arn}/${root}${collection}/manifests/*"], [for folder in local.bronze_record_folders : "${local.bronze_bucket_arn}/${folder}*" if root == "raw/"]))
         })
       }
     }

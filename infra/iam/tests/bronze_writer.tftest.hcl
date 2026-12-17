@@ -183,21 +183,23 @@ run "bronze_rendered_storage_scope" {
       toset(jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Resource) == toset(concat([
         for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
         "arn:aws:s3:::example-data-bucket/${collection}/*"
-      ], ["arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*"])) &&
+        ], ["arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*"], [
+        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::example-data-bucket/${collection}/manifests/*"
+      ])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
     )
-    error_message = "The rendered source objects must match every mapped collection and the content-addressed payload prefix of the single-copy collector, and permit only version reads."
+    error_message = "The rendered source objects must match every mapped collection, the content-addressed payload prefix of the single-copy collector and the manifests alone of the four collections that left the table map, and permit only version reads."
   }
 
   assert {
     condition = (
-      toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset([
-        for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) : "${collection}/*"
-      ]) &&
+      toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat([
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) : "${collection}/*"
+      ], ["bronze_objects/sha256/*"])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Action == ["s3:ListBucketVersions"] &&
       jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Resource == "arn:aws:s3:::example-data-bucket"
     )
-    error_message = "The rendered source list must match every mapped collection with its trailing wildcard."
+    error_message = "The rendered source list must match every mapped collection, each collection that left the table map and the content-addressed payloads, which the source_objects inventory lists, with its trailing wildcard."
   }
 
   # The load's Glue hook lists only the roots its task holds (HAI_READ_RAW_ROOT is set with the raw switch), so with the switch off no raw/ prefix may be listed.
@@ -280,12 +282,14 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
         ], [
         "arn:aws:s3:::${var.data_bucket_name}/raw/bronze_objects/sha256/*",
         "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*", "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_stale/*"
+        ], [
+        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/manifests/*"
       ])) &&
       alltrue([for arn in jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Resource : !strcontains(arn, "/raw/")]) &&
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat(flatten([
-        for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) :
         ["${collection}/*", "raw/${collection}/*"]
-      ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*"]))
+      ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"]))
     )
     error_message = "The raw policy must hold every mapped collection under raw, the root policy none of them, and the list policy both roots."
   }

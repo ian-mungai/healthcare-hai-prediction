@@ -109,12 +109,11 @@ locals {
       )
     }
   }
-  # Every inline policy of a project role, as role name and policy JSON, and the managed policies attached to the bronze role. The policies of the delivery
+  # Every inline policy of a project role, as role name and policy JSON, and the managed policies attached to the bronze role and to the Airflow launch role. The policies of the delivery
   # roles (github_oidc.tf) are not here: they carry their own boundaries and have their own test.
   project_role_policies = [for policy in concat(
     aws_iam_role_policy.airflow_launch_jobs,
     aws_iam_role_policy.airflow_launch_records,
-    aws_iam_role_policy.airflow_launch_lineage,
     aws_iam_role_policy.airflow_launch_requests,
     aws_iam_role_policy.airflow_launch_bronze_record,
     aws_iam_role_policy.airflow_launch_code_runs,
@@ -184,7 +183,10 @@ locals {
     ) : { role = policy.role, policy = policy.policy }
   ]
   # Each managed policy is decided against the boundary of the role it is attached to, read from the attachment, like an inline one.
-  project_role_managed_policies = [for key, attachment in aws_iam_role_policy_attachment.bronze_writer : { role = attachment.role, policy = aws_iam_policy.bronze_writer[key].policy }]
+  project_role_managed_policies = concat(
+    [for key, attachment in aws_iam_role_policy_attachment.bronze_writer : { role = attachment.role, policy = aws_iam_policy.bronze_writer[key].policy }],
+    [for index, attachment in aws_iam_role_policy_attachment.airflow_launch_lineage_read : { role = attachment.role, policy = aws_iam_policy.airflow_launch_lineage_read[index].policy }],
+  )
   # The boundary each project role carries, read from the role itself, keyed by role name.
   project_role_boundaries = { for role in concat(
     [aws_iam_role.lakehouse_reader, aws_iam_role.lakehouse_writer, aws_iam_role.ecs_host, aws_iam_role.task_execution, aws_iam_role.polaris_task],

@@ -89,6 +89,12 @@ override_resource {
   values          = { unique_id = "AROEXAMPLEAIRFLOWLAUNCH" }
 }
 
+override_resource {
+  target          = aws_iam_policy.airflow_launch_lineage_read
+  override_during = plan
+  values          = { arn = "arn:aws:iam::111111111111:policy/example_project_airflow_launch_lineage_dev" }
+}
+
 variables {
   aws_profile             = "example_project_dev"
   environment             = "dev"
@@ -112,7 +118,8 @@ run "airflow_launch_is_off_by_default" {
   assert {
     condition = (
       length(aws_iam_role.airflow_launch_task) == 0 && length(aws_iam_role_policy.airflow_launch_jobs) == 0 &&
-      length(aws_iam_role_policy.airflow_launch_records) == 0 && length(aws_iam_role_policy.airflow_launch_requests) == 0 && length(aws_iam_role_policy.airflow_launch_lineage) == 0 &&
+      length(aws_iam_role_policy.airflow_launch_records) == 0 && length(aws_iam_role_policy.airflow_launch_requests) == 0 && length(aws_iam_policy.airflow_launch_lineage_read) == 0 &&
+      length(aws_iam_role_policy_attachment.airflow_launch_lineage_read) == 0 &&
       length(aws_iam_role_policy.airflow_launch_bronze_record) == 0 && length(aws_iam_role_policy.airflow_launch_code_runs) == 0 &&
       length(aws_iam_role_policy.airflow_launch_drift_records) == 0 && output.airflow_launch_roles == {}
     )
@@ -622,10 +629,36 @@ run "the_bronze_stage_family_starts_its_host_task_and_adds_no_object_grant" {
   assert {
     condition = (
       length(aws_iam_role_policy.airflow_launch_requests) == 0 && length(aws_iam_role_policy.airflow_launch_bronze_record) == 0 &&
-      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_role_policy.airflow_launch_lineage[0]] : jsondecode(policy.policy)]), "bronze_inventory.json") &&
-      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_role_policy.airflow_launch_lineage[0]] : jsondecode(policy.policy)]), "bronze_request.json")
+      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_policy.airflow_launch_lineage_read[0]] : jsondecode(policy.policy)]), "bronze_inventory.json") &&
+      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_policy.airflow_launch_lineage_read[0]] : jsondecode(policy.policy)]), "bronze_request.json")
     )
     error_message = "The bronze stage family adds no read or write of the staged request or the inventory to the launch role: the stage job writes them under the bronze writer role, and only the bronze family reads the request."
+  }
+}
+
+run "the_source_objects_family_starts_its_host_task_under_the_bronze_writer_role_and_adds_no_object_grant" {
+  command = plan
+
+  variables {
+    airflow_launch_families = ["source_objects"]
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_source_objects_host:*",
+      ] &&
+      [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
+        "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+        "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+      ]
+    )
+    error_message = "The source_objects family runs only its own host definition and passes the bronze writer role, which its task runs under."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.airflow_launch_requests) == 0 && length(aws_iam_role_policy.airflow_launch_bronze_record) == 0
+    error_message = "The source_objects family reads no staged request and no bronze run record, so it adds neither grant to the launch role."
   }
 }
 
@@ -971,8 +1004,7 @@ run "launch_role_reads_only_the_lineage_records_of_layer_runs" {
 
   assert {
     condition = (
-      aws_iam_role_policy.airflow_launch_lineage[0].role == aws_iam_role.airflow_launch_task[0].name &&
-      jsondecode(aws_iam_role_policy.airflow_launch_lineage[0].policy).Statement == [
+      jsondecode(aws_iam_policy.airflow_launch_lineage_read[0].policy).Statement == [
         {
           Sid    = "ReadLayerRunLineageRecords"
           Effect = "Allow"
@@ -987,26 +1019,39 @@ run "launch_role_reads_only_the_lineage_records_of_layer_runs" {
     )
     error_message = "The lineage policy of the launch role reads only the per-table inputs record that the lineage of a layer run rebuilds its events from, and writes or lists nothing. The pin, pin claim and output records come from ReadLayerRunRecords."
   }
+
+  assert {
+    condition = (
+      aws_iam_policy.airflow_launch_lineage_read[0].name == "example_project_airflow_launch_lineage_dev" &&
+      aws_iam_policy.airflow_launch_lineage_read[0].tags == tomap({ Project = "example_project", Environment = "dev", ManagedBy = "Terraform" }) &&
+      length(aws_iam_role_policy_attachment.airflow_launch_lineage_read) == 1 &&
+      aws_iam_role_policy_attachment.airflow_launch_lineage_read[0].role == aws_iam_role.airflow_launch_task[0].name &&
+      aws_iam_role_policy_attachment.airflow_launch_lineage_read[0].policy_arn == aws_iam_policy.airflow_launch_lineage_read[0].arn
+    )
+    error_message = "The lineage policy is a customer managed policy with the project name and tags, attached once, to the launch role only."
+  }
 }
 
-# The IAM quota of the inline policies of one role (10,240 characters, white space not counted) with the committed family selection, the real project name and a
-# 54-character data bucket name. The renderer accepts bucket names of up to 63 characters.
-run "a_launch_role_over_the_inline_quota_is_refused_at_a_54_character_bucket" {
+# The IAM quota of the inline policies of one role (10,240 characters, white space not counted) with the committed family selection and the real project name. With
+# the lineage statements in a managed policy every valid bucket name fits, so the refusal is reached with a long launch record prefix, which the records policy
+# repeats.
+run "a_launch_role_over_the_inline_quota_is_refused" {
   command = plan
 
   variables {
-    project_name            = "healthcare_hai_prediction"
-    aws_profile             = "healthcare_hai_prediction_dev"
-    data_bucket_name        = "healthcare-hai-prediction-data-xxxxxxxxxxxxxxxxxxxxxxx"
-    airflow_launch_prepared = true
-    airflow_launch_families = jsondecode(file("../../config/aws/iam_preparation.json")).airflow_launch_families
+    project_name                 = "healthcare_hai_prediction"
+    aws_profile                  = "healthcare_hai_prediction_dev"
+    data_bucket_name             = "healthcare-hai-prediction-data-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    airflow_launch_prepared      = true
+    airflow_launch_families      = jsondecode(file("../../config/aws/iam_preparation.json")).airflow_launch_families
+    airflow_launch_record_prefix = "lakehouse/launch_records_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/"
   }
 
   expect_failures = [aws_iam_role_policy.airflow_launch_jobs]
 }
 
-# The IAM quota of the inline policies of one role (10,240 characters, white space not counted) with the committed family selection, the real project name and a
-# 53-character data bucket name. The renderer accepts bucket names of up to 63 characters.
+# The same quota at a 53-character data bucket name, with the committed family selection and the real project name. The lineage policy is managed, so it does not
+# count against the quota; it has its own 6,144 character limit. The renderer accepts bucket names of up to 63 characters, and the longest one fits too.
 run "the_launch_role_fits_the_inline_quota_at_a_53_character_bucket" {
   command = plan
 
@@ -1019,8 +1064,30 @@ run "the_launch_role_fits_the_inline_quota_at_a_53_character_bucket" {
   }
 
   assert {
-    condition     = output.airflow_launch_inline_policy_chars <= 10240 && output.airflow_launch_inline_policy_chars > 10000
-    error_message = "At 53 characters the committed selection is just under the quota, and the output gives the checked total."
+    condition     = output.airflow_launch_inline_policy_chars <= 10240 && output.airflow_launch_inline_policy_chars > 9500
+    error_message = "At 53 characters the committed selection fits the quota with the lineage statements outside it, and the output gives the checked total: ${output.airflow_launch_inline_policy_chars}."
+  }
+
+  assert {
+    condition     = length(jsonencode(jsondecode(aws_iam_policy.airflow_launch_lineage_read[0].policy))) <= 6144
+    error_message = "The managed lineage policy fits the 6,144 character quota of one managed policy."
+  }
+}
+
+run "the_launch_role_fits_the_inline_quota_at_the_longest_bucket" {
+  command = plan
+
+  variables {
+    project_name            = "healthcare_hai_prediction"
+    aws_profile             = "healthcare_hai_prediction_dev"
+    data_bucket_name        = "healthcare-hai-prediction-data-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    airflow_launch_prepared = true
+    airflow_launch_families = jsondecode(file("../../config/aws/iam_preparation.json")).airflow_launch_families
+  }
+
+  assert {
+    condition     = length(var.data_bucket_name) == 63 && output.airflow_launch_inline_policy_chars <= 10240
+    error_message = "The committed selection fits the inline quota at the longest valid bucket name: ${output.airflow_launch_inline_policy_chars}."
   }
 }
 
@@ -1029,17 +1096,17 @@ run "the_checked_total_counts_every_policy_attached_to_the_launch_role" {
 
   variables {
     airflow_launch_prepared = true
-    airflow_launch_families = ["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "publisher", "serve", "silver", "train"]
+    airflow_launch_families = ["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "publisher", "serve", "silver", "source_objects", "train"]
   }
 
   assert {
     condition = output.airflow_launch_inline_policy_chars == sum([
       for policy in [
-        aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_lineage[0],
+        aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0],
         aws_iam_role_policy.airflow_launch_requests[0], aws_iam_role_policy.airflow_launch_bronze_record[0], aws_iam_role_policy.airflow_launch_code_runs[0],
         aws_iam_role_policy.airflow_launch_research_records[0], aws_iam_role_policy.airflow_launch_drift_records[0]
       ] : length(jsonencode(jsondecode(policy.policy)))
     ])
-    error_message = "The quota check counts each of the eight inline policies of the launch role."
+    error_message = "The quota check counts each of the seven inline policies of the launch role and not the managed lineage policy."
   }
 }

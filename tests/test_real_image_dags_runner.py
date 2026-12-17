@@ -844,7 +844,7 @@ def test_the_first_dags_run_every_task_in_the_image_against_the_api_stand_in() -
     )
     check(all(step.starts == 0 for step in pipeline), "the first DAG launches a host job itself")
     bronze = [step for step in first if step.dag_id == "bronze_dag"]
-    check(len(bronze) == 1 and bronze[0].starts == 2 and bronze[0].check is not None, "the bronze DAG's two jobs are not run and checked")
+    check(len(bronze) == 1 and bronze[0].starts == 3 and bronze[0].check is not None, "the bronze DAG's three jobs are not run and checked")
     names = {name for name in catalog if name.startswith("the_first_dag_")}
     stages = ("ingestion", "bronze", "silver", "gold", "features")
     expected = {f"the_first_dag_starts_from_{stage}" for stage in stages[1:]} | {f"the_first_dag_stops_when_the_{stage}_run_fails" for stage in stages}

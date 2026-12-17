@@ -8,7 +8,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from scripts.infrastructure.bronze_policy_cases import INLINE_QUOTA, KEY_PARAMETER, MANAGED_QUOTA, MARGIN, other_version
+from scripts.infrastructure.bronze_policy_cases import INLINE_QUOTA, INVENTORY_COLLECTIONS, KEY_PARAMETER, MANAGED_QUOTA, MARGIN, other_version
 from scripts.infrastructure.bronze_policy_cases import LARGEST_BUCKET as LARGEST_BUCKET_NAME
 from scripts.infrastructure.job_writer_policy_cases import BUCKET, OTHER_BUCKET, PARAMETER, PRODUCTION, TEST_NAMESPACES, WRITER_ACTIONS, Case
 from scripts.infrastructure.policy_evaluator import Request, decide
@@ -107,6 +107,16 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
                 for prefix in (f"{root}{collection}/", f"{root}{collection}/manifests/"):
                     add(f"{layer} source versions {prefix}", layer, "s3:ListBucketVersions", BUCKET, source_allowed, {"s3:prefix": (prefix,)})
                     add(f"{layer} source current listing {prefix}", layer, "s3:ListBucket", BUCKET, False, {"s3:prefix": (prefix,)})
+            for collection in INVENTORY_COLLECTIONS:
+                inventoried = layer == "bronze" and root_enabled
+                listed: dict[str, tuple[str, ...]] = {"s3:prefix": (f"{root}{collection}/",)}
+                manifest = f"{BUCKET}/{root}{collection}/manifests/capture/manifest.json"
+                add(f"{layer} inventory versions {root}{collection}", layer, "s3:ListBucketVersions", BUCKET, inventoried, listed)
+                add(f"{layer} inventory manifest {root}{collection}", layer, "s3:GetObjectVersion", manifest, inventoried)
+                add(f"{layer} inventory data refusal {root}{collection}", layer, "s3:GetObjectVersion", f"{BUCKET}/{root}{collection}/data/input.csv", False)
+                add(f"{layer} inventory write refusal {root}{collection}", layer, "s3:PutObject", manifest, False)
+            listed = {"s3:prefix": (f"{root}{PAYLOADS}/",)}
+            add(f"{layer} payload versions {root}", layer, "s3:ListBucketVersions", BUCKET, layer == "bronze" and root_enabled, listed)
             payload = f"{BUCKET}/{root}{PAYLOADS}/" + "ab" * 32
             add(f"{layer} payload version {root}", layer, "s3:GetObjectVersion", payload, layer == "bronze" and root_enabled)
             for action in (*WRITER_ACTIONS, "s3:DeleteObjectVersion"):
@@ -408,10 +418,11 @@ def render_documents(root: Path, base: dict[str, dict[str, Any]], bucket: str, c
     for suffix, name in (("root", ""), ("raw", "raw/")):
         if name in roots:
             arns = [f"{bucket}/{name}{collection}/*" for collection in collections] + [f"{bucket}/{name}{PAYLOADS}/*"]
+            arns += [f"{bucket}/{name}{collection}/manifests/*" for collection in INVENTORY_COLLECTIONS]
             documents[f"{MANAGED_PREFIX}source_objects_{suffix}"] = load(
                 directory / "bronze_writer_source_objects.json", {"SOURCE_OBJECT_ARNS": json.dumps(arns)}
             )
-    prefixes = [f"{name}{collection}/*" for name in roots for collection in collections]
+    prefixes = [f"{name}{listed}/*" for name in roots for listed in (*collections, *INVENTORY_COLLECTIONS, PAYLOADS)]
     documents[f"{MANAGED_PREFIX}source_lists"] = load(
         directory / "bronze_writer_source_lists.json", {"BUCKET_ARN": bucket, "SOURCE_LIST_PREFIXES": json.dumps(prefixes)}
     )

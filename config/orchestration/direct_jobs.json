@@ -47,10 +47,33 @@
       "acceptance": [
         "stage"
       ]
+    },
+    "source_objects": {
+      "deadline_seconds": 3600,
+      "network": "lakehouse",
+      "log_container": "inventory",
+      "needs_bronze_code": true,
+      "containers": {
+        "fetch": [
+          "RUN_ID",
+          "CODE_RUN_ID",
+          "CODE_SHA256",
+          "HAI_DEADLINE_UTC"
+        ],
+        "inventory": [
+          "RUN_ID",
+          "POLARIS_URI",
+          "HAI_DEADLINE_UTC"
+        ]
+      },
+      "acceptance": [
+        "inventory"
+      ]
     }
   },
   "steps": {
     "bronze_stage": "bronze_stage",
+    "source_objects": "source_objects",
     "publisher_run": "publisher"
   }
 }

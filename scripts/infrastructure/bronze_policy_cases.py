@@ -1,4 +1,9 @@
-"""Evaluate the bronze policy templates with synthetic resources and the project's IAM evaluator."""
+"""Evaluate the bronze policy templates with synthetic resources and the project's IAM evaluator.
+
+Four collections have no table left in the bronze table map (``INVENTORY_COLLECTIONS``). The bronze role still lists their versions and reads their capture
+manifests, by version and nothing else, because Registry Q4 (owner, Nov 18 2026) requires a maintained searchable inventory of every captured object, which
+``scripts.lakehouse.source_objects`` fills as that role.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,8 @@ PRODUCTION = ("bronze", "bronze_dictionary", "smoke_check", "duckdb_view_check")
 TWINS = ("bronze_e2e", "bronze_dictionary_e2e", "smoke_check_e2e", "duckdb_view_check_e2e")
 PAYLOADS = "bronze_objects/sha256"
 RECORD_FOLDERS = ("raw/ingestion_units/", "raw/ingestion_stale/")
+# The collections whose tables all left the table map. Registry Q4: the source_objects inventory lists them and reads their manifests, and nothing else of them.
+INVENTORY_COLLECTIONS = ("ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing")
 KEY_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"
 ALERTS_TOPIC = "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
 LARGEST_BUCKET = "a" * 63  # the longest valid bucket name
@@ -65,7 +72,11 @@ def render(
             {
                 "BUCKET_ARN": bucket,
                 "SOURCE_LIST_PREFIXES": json.dumps(
-                    [*(f"{root}{collection}/*" for root in roots for collection in collections), *(f"{folder}*" for folder in RECORD_FOLDERS if raw)]
+                    [
+                        *(f"{root}{collection}/*" for root in roots for collection in (*collections, *INVENTORY_COLLECTIONS)),
+                        *(f"{root}{PAYLOADS}/*" for root in roots),
+                        *(f"{folder}*" for folder in RECORD_FOLDERS if raw),
+                    ]
                 ),
             },
             defect,
@@ -109,6 +120,7 @@ def render(
         )
     for root in roots:
         arns = [*(f"{bucket}/{root}{collection}/*" for collection in collections), f"{bucket}/{root}{PAYLOADS}/*"]
+        arns += [f"{bucket}/{root}{collection}/manifests/*" for collection in INVENTORY_COLLECTIONS]
         arns += [f"{bucket}/{folder}*" for folder in RECORD_FOLDERS if root]
         documents[f"source_objects_{'raw' if root else 'root'}"] = load("bronze_writer_source_objects", {"SOURCE_OBJECT_ARNS": json.dumps(arns)}, defect)
     return documents
@@ -170,7 +182,17 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
     check("s3:GetObjectVersion", test_record.replace(f"{BUCKET}/", f"{BUCKET}/raw/"), False)
     check("s3:ListBucketVersions", BUCKET, False, prefix="raw/ingestion_test/ingestion_aaaaaaaa/")
     check("s3:GetObjectVersion", f"{BUCKET}/bronze_objects/other/" + "ab" * 32, False)
-    check("s3:ListBucketVersions", BUCKET, False, prefix=f"{PAYLOADS}/")
+    check("s3:ListBucketVersions", BUCKET, True, prefix=f"{PAYLOADS}/")
+    check("s3:ListBucketVersions", BUCKET, raw, prefix=f"raw/{PAYLOADS}/")
+    check("s3:ListBucketVersions", BUCKET, False, prefix="bronze_objects/other/")
+    for collection in INVENTORY_COLLECTIONS:
+        for root, readable in (("", True), ("raw/", raw)):
+            check("s3:ListBucketVersions", BUCKET, readable, prefix=f"{root}{collection}/")
+            manifest = f"{BUCKET}/{root}{collection}/manifests/capture/manifest.json"
+            check("s3:GetObjectVersion", manifest, readable)
+            check("s3:GetObjectVersion", f"{BUCKET}/{root}{collection}/datasets/report.pdf", False)
+            for action in ("s3:PutObject", "s3:DeleteObject", "s3:GetObject"):
+                check(action, manifest, False)
     check("s3:GetObjectVersion", f"{BUCKET}/example/not_mapped/source.csv", False)
     check("s3:ListBucketVersions", BUCKET, False, prefix="example/not_mapped/")
     check("s3:ListBucket", BUCKET, False, prefix="")

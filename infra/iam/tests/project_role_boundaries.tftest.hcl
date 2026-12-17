@@ -488,7 +488,7 @@ run "every_grant_roles" {
   variables {
     job_endpoints_enabled       = true
     airflow_launch_prepared     = true
-    airflow_launch_families     = ["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "publisher", "serve", "silver", "train"]
+    airflow_launch_families     = ["bronze", "bronze_stage", "drift", "features", "gold", "metadata", "promote", "publisher", "serve", "silver", "source_objects", "train"]
     alerts_topic_arn            = "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
     source_raw_root_enabled     = true
     athena_mirror_prepared      = true
@@ -536,6 +536,7 @@ run "every_grant_roles" {
   assert {
     condition = (
       length(aws_iam_role_policy.job_writer_features_feast) == 1 &&
+      anytrue([for policy in output.project_role_policies : policy.role == "example_project_airflow_launch_task_dev" && strcontains(policy.policy, "ReadLayerRunLineageRecords")]) &&
       length(aws_iam_role_policy.job_writer_layer_upload) == 2 &&
       length(aws_iam_role_policy.model_api_prediction_writes) == 1 &&
       length(aws_iam_role_policy.task_execution_monitoring) == 1 &&
@@ -576,6 +577,30 @@ run "every_grant_role_grants" {
     role_policies   = run.every_grant_roles.project_role_policies
     role_boundaries = run.every_grant_roles.project_role_boundaries
     requests = [
+      {
+        label    = "the Airflow launch role reads the silver lineage record"
+        role     = "example_project_airflow_launch_task_dev"
+        action   = "s3:GetObject"
+        resource = "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/silver_abcdef01/table_inputs.json"
+        context  = {}
+        allowed  = true
+      },
+      {
+        label    = "the Airflow launch role reads the gold lineage record"
+        role     = "example_project_airflow_launch_task_dev"
+        action   = "s3:GetObject"
+        resource = "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/gold_abcdef01/table_inputs.json"
+        context  = {}
+        allowed  = true
+      },
+      {
+        label    = "the Airflow launch role reads the features lineage record"
+        role     = "example_project_airflow_launch_task_dev"
+        action   = "s3:GetObject"
+        resource = "arn:aws:s3:::example-data-bucket/metadata/dbt/features/features_abcdef01/table_inputs.json"
+        context  = {}
+        allowed  = true
+      },
       {
         label    = "the features writer reads the Redis password with GetParameters"
         role     = "example_project_job_write_features_task_dev"

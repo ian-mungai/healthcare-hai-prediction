@@ -200,7 +200,7 @@
         },
         {
           "policy": "owner_policies/airflow_launch_lineage.json",
-          "resource": "airflow_launch_lineage",
+          "resource": "airflow_launch_lineage_read",
           "flag": "airflow_launch_prepared"
         }
       ]

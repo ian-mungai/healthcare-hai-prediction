@@ -70,6 +70,7 @@ FAMILY_ROLES = {
     "serve": "job_serve_task",
     "bronze": "job_write_bronze_task",
     "bronze_stage": "job_write_bronze_task",
+    "source_objects": "job_write_bronze_task",
     "silver": "job_write_silver_task",
     "gold": "job_write_gold_task",
     "features": "job_write_features_task",
@@ -1265,7 +1266,7 @@ def verify(output: Path, directory: Path = JOBS_TEMPLATE.parent) -> int:
     checks += evaluate_role(train_only, train_only_cases())
     checks += evaluate_role(drift, drift_record_cases())
     checks += evaluate_role(stage_only, stage_only_cases())
-    checks += size_checks("six family", documents) + size_checks("ten family", role_documents(directory, ALL_FAMILIES))
+    checks += size_checks("six family", documents) + size_checks("every family", role_documents(directory, ALL_FAMILIES))
     checks += preflight_rendering_checks()
     defects = []
     drift_widenings = [item for item in widenings(drift) if item[0] == "drift_records"] + planted_drift(drift["drift_records"])

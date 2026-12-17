@@ -551,7 +551,21 @@ PENDING = MIGRATION + " by services_apply at 2026-11-11T00:00:00Z: jobs apply pe
 PREFIX = "example_project_dev_job_"
 SET_FAMILIES = [f"features_m{number}" for number in range(1, 7)]
 TRAINING_FAMILIES = [f"train_m{number}" for number in (1, 2, 4, 5, 6)]
-ALL_FAMILIES = ["bronze", "bronze_stage", "drift", "features", *SET_FAMILIES, "gold", "metadata", "promote", "serve", "silver", "train", *TRAINING_FAMILIES]
+ALL_FAMILIES = [
+    "bronze",
+    "bronze_stage",
+    "drift",
+    "features",
+    *SET_FAMILIES,
+    "gold",
+    "metadata",
+    "promote",
+    "serve",
+    "silver",
+    "source_objects",
+    "train",
+    *TRAINING_FAMILIES,
+]
 
 
 def set_revision(name: str) -> tuple[str, str] | tuple[()]:
@@ -728,7 +742,7 @@ def finish_over_ecs(
 def finish_needs_every_expected_host_family() -> None:
     """The real finish command binds to the host families of the frozen selection, the publisher too: one that ECS does not list, one whose revision
     is inactive, a missing publisher and a stale family each refuse, name the family and leave the hold and the lock. The complete set clears both. The
-    default selection is the ten families and the six model sets; a family the frozen selection does not hold does not matter; no rendered inputs refuse."""
+    default selection is the committed families and model sets; a family the frozen selection does not hold does not matter; no rendered inputs refuse."""
     names = ["gold", "publisher", "silver"]
     selected = rendered_values({"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": True})
     everything = {
@@ -748,7 +762,7 @@ def finish_needs_every_expected_host_family() -> None:
         require(is_pending(aws.value) and aws.lock == OWN_LOCK, f"finish with {label} changed the hold or the lock: {aws.value!r} {aws.lock!r}")
     code, err, aws = finish_over_ecs(selected, everything, names)
     require(code == 0 and aws.value == "clear" and aws.lock is None, f"finish with every expected family did not clear both: exit {code} {err} {aws.value!r}")
-    default_families = [name for name in ALL_FAMILIES if name not in ("bronze", "bronze_stage")] + ["publisher"]
+    default_families = [name for name in ALL_FAMILIES if name not in ("bronze", "bronze_stage", "source_objects")] + ["publisher"]
     nine = {f"{PREFIX}{name}_host": host_revision(*set_revision(name)) for name in default_families}
     default = rendered_values({})
     code, err, aws = finish_over_ecs(default, {**nine, f"{PREFIX}train_host": None}, default_families)

@@ -103,7 +103,7 @@ JOB_ROOM_CPU_UNITS = 3072
 JOB_ROOM_MEMORY_MIB = 21616
 # The jobs whose phases derive their engine limits (scripts/lakehouse/task_capacity.py), and every family like one of them: each must reserve enough memory
 # for the engine floor after the headroom. The other jobs (serve, metadata, publisher, bronze_stage) derive no limits and keep their small sizes.
-ENGINE_JOBS = frozenset({"silver", "gold", "features", "bronze", "train", "promote", "drift"})
+ENGINE_JOBS = frozenset({"silver", "gold", "features", "bronze", "source_objects", "train", "promote", "drift"})
 # The floor of task_capacity.derive in MiB, copied because Airflow mounts this module without scripts/lakehouse/task_capacity.py; a case keeps them equal.
 ENGINE_FLOOR_MIB = 2048
 HEADROOM_FLOOR_MIB = 1024

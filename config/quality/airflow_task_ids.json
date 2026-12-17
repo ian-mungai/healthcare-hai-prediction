@@ -3,7 +3,8 @@
   "dags": {
     "bronze_dag": [
       "bronze_load",
-      "bronze_stage"
+      "bronze_stage",
+      "source_objects"
     ],
     "drift_live_check_dag": [
       "evidence",

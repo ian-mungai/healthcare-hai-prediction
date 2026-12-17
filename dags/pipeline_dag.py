@@ -33,7 +33,16 @@ from airflow.sdk import DAG, Param, TriggerRule, get_current_context, task
 
 from orchestration import dag_runtime
 from orchestration.ingestion_schedule import RUN_ID_PATTERN as INGESTION_RUN_PATTERN
-from orchestration.training_contract import CATALOG_DAG, PIPELINE_ACTIVE_DAGS, PIPELINE_DAG, PIPELINE_RUN, PIPELINE_STAGES, chain_layer_run, run_id_pattern
+from orchestration.training_contract import (
+    BRONZE_RUN_LIMIT,
+    CATALOG_DAG,
+    PIPELINE_ACTIVE_DAGS,
+    PIPELINE_DAG,
+    PIPELINE_RUN,
+    PIPELINE_STAGES,
+    chain_layer_run,
+    run_id_pattern,
+)
 
 # The stage, the DAG it runs and the parameter that names the stage before it (the producer run the stage reads).
 STAGES = (
@@ -45,11 +54,11 @@ STAGES = (
 )
 START_NAMES = tuple(layer for layer, _, _ in STAGES)
 BIND_TASK = "bind_code"
-# Each stage's wait ends after its own limit. A job's deadline is six hours (the ingestion job's is a day); the bronze stage covers its own DAG's run limit (an
-# hour for the stage job, eight for the bronze job and an hour more). The model routes run side by side, so one limit covers them all.
+# Each stage's wait ends after its own limit. A job's deadline is six hours (the ingestion job's is a day); the bronze stage waits as long as the bronze DAG
+# may run. The model routes run side by side, so one limit covers them all.
 STAGE_LIMITS = {
     "ingestion": timedelta(hours=27),
-    "bronze": timedelta(hours=10),
+    "bronze": BRONZE_RUN_LIMIT,
     "silver": timedelta(hours=8),
     "gold": timedelta(hours=8),
     "features": timedelta(hours=8),

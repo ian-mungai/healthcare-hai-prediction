@@ -1,13 +1,13 @@
 mock_provider "aws" {}
 
-# Every family has its source switched on, so each run plans the ten host definitions from the same inputs.
+# Every family has its source switched on, so each run plans the eleven host definitions from the same inputs.
 variables {
   # The committed defaults of the jobs stack are the live ones (every job family on, host_repo_path and serve_manifest_prefix set). Every case here that does
   # not set a switch tests it off, so the fixture sets each one explicitly.
   host_jobs_enabled      = false
   publisher_job_enabled  = false
   publisher_keys_enabled = false
-  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+  host_jobs              = ["bronze", "bronze_stage", "drift", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "gold", "metadata", "promote", "serve", "silver", "source_objects", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
   aws_profile            = "example_project_dev"
   aws_region             = "us-west-2"
   expected_account_id    = "111111111111"
@@ -97,7 +97,7 @@ run "flag_off" {
   }
 }
 
-run "flag_on_plans_the_ten_host_definitions_the_six_model_sets_and_the_training_families" {
+run "flag_on_plans_the_eleven_host_definitions_the_six_model_sets_and_the_training_families" {
   command = plan
 
   variables {
@@ -106,10 +106,10 @@ run "flag_on_plans_the_ten_host_definitions_the_six_model_sets_and_the_training_
 
   assert {
     condition = toset(keys(aws_ecs_task_definition.host)) == toset([
-      "silver", "gold", "features", "bronze", "bronze_stage", "train", "drift", "promote", "serve", "metadata",
+      "silver", "gold", "features", "bronze", "bronze_stage", "source_objects", "train", "drift", "promote", "serve", "metadata",
       "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"
     ])
-    error_message = "The flag plans exactly one host definition for each of the ten families (the bronze stage job is the tenth), for each of the six model sets and for the five training families beside train (m3 trains in train), which are families of their own."
+    error_message = "The flag plans exactly one host definition for each of the eleven families (the bronze stage job and the source_objects job included), for each of the six model sets and for the five training families beside train (m3 trains in train), which are families of their own."
   }
 
   assert {
@@ -427,7 +427,7 @@ run "run_task_and_dispatch_contract" {
 
   assert {
     condition = (
-      toset(keys(output.host_run_tasks)) == setunion(toset(keys(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs)), toset(["bronze_stage", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"])) &&
+      toset(keys(output.host_run_tasks)) == setunion(toset(keys(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs)), toset(["bronze_stage", "source_objects", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"])) &&
       alltrue([for family in ["silver", "gold", "features", "bronze", "train", "drift", "promote", "serve", "metadata"] :
         output.host_run_tasks[family].container_environment == jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs[family].containers
       ]) &&
@@ -451,7 +451,7 @@ run "run_task_and_dispatch_contract" {
       output.host_dispatch_contract.capacity_provider == "example_project_host_dev" && output.host_dispatch_contract.network_mode == "bridge" &&
       output.host_dispatch_contract.jobs_at_a_time == 1 && output.host_dispatch_contract.cpu_units_cap == 3072 && output.host_dispatch_contract.memory_mib_cap == 23552 &&
       output.host_dispatch_contract.propagate_tags == "TASK_DEFINITION" && toset(output.host_dispatch_contract.families) == toset(keys(aws_ecs_task_definition.host)) &&
-      toset(keys(output.host_dispatch_contract.writers)) == toset(["silver", "gold", "features", "bronze", "bronze_stage", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6"]) &&
+      toset(keys(output.host_dispatch_contract.writers)) == toset(["silver", "gold", "features", "bronze", "bronze_stage", "source_objects", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6"]) &&
       output.host_dispatch_contract.writers["features_m4"].parameter_names == output.host_dispatch_contract.writers["features"].parameter_names &&
       jsonencode(output.host_dispatch_contract.writers["gold"].parameter_names) == jsonencode(["/example_project/aws_polaris_gold_client_id", "/example_project/aws_polaris_gold_client_secret"]) &&
       output.host_dispatch_contract.family_networks["silver"] == "lakehouse" && output.host_dispatch_contract.family_networks["train"] == "training"
@@ -478,7 +478,7 @@ run "host_definitions_pass_the_secret_flow_check" {
   assert {
     condition = toset(output.host_secret_flow.containers_checked) == toset(concat([
       "host_silver/pin", "host_silver/build", "host_silver/verify", "host_silver/publish", "host_gold/pin", "host_gold/publish", "host_gold/maintain", "host_features/pin",
-      "host_features/publish", "host_features/feast", "host_bronze/load", "host_train/extract", "host_train/train", "host_drift/baseline", "host_drift/current",
+      "host_features/publish", "host_features/feast", "host_bronze/load", "host_source_objects/inventory", "host_train/extract", "host_train/train", "host_drift/baseline", "host_drift/current",
       "host_promote/promote", "host_serve/serve", "host_metadata/ingest"
       ], flatten([for set in ["m1", "m2", "m3", "m4", "m5", "m6"] : ["host_features_${set}/pin", "host_features_${set}/publish", "host_features_${set}/feast"]]),
     flatten([for model in ["m1", "m2", "m4", "m5", "m6"] : ["host_train_${model}/extract", "host_train_${model}/train"]])))
@@ -1167,7 +1167,7 @@ run "every_host_container_pushes_its_metrics_to_the_pushgateway_with_its_family_
       for family, definition in aws_ecs_task_definition.host : [
         for container in jsondecode(definition.container_definitions) : (
           contains(container.environment, { name = "PUSHGATEWAY_URL", value = "http://10.0.1.20:9091" })
-          && contains(container.environment, { name = "HAI_JOB", value = startswith(family, "features_m") ? "features" : (startswith(family, "train_m") ? "train" : (family == "bronze_stage" ? "bronze" : family)) })
+          && contains(container.environment, { name = "HAI_JOB", value = startswith(family, "features_m") ? "features" : (startswith(family, "train_m") ? "train" : (contains(["bronze_stage", "source_objects"], family) ? "bronze" : family)) })
         )
       ]
     ]))

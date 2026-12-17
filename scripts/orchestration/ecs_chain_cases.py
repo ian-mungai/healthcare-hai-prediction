@@ -158,10 +158,11 @@ def bronze_dag_runs_only_the_bronze_jobs_in_order() -> None:
     loaded = load_dag("bronze_dag.py")
     operators = loaded["operators"]
     nodes = {node.task_id: node for node in operators}
-    require(list(nodes) == ["bronze_stage", "bronze_load"], f"wrong tasks: {list(nodes)}")
+    require(list(nodes) == ["bronze_stage", "source_objects", "bronze_load"], f"wrong tasks: {list(nodes)}")
     require(not any(isinstance(node, Trigger) for node in operators), "the bronze DAG starts another DAG")
     require(nodes["bronze_stage"].upstream == [], "the stage job has an upstream task")
-    require(nodes["bronze_load"].upstream == [nodes["bronze_stage"]], "the bronze job does not follow only the stage job")
+    require(nodes["source_objects"].upstream == [nodes["bronze_stage"]], "the inventory job does not follow only the stage job")
+    require(nodes["bronze_load"].upstream == [nodes["source_objects"]], "the bronze job does not follow only the inventory job")
     settings = loaded["dag"].settings
     require(settings["dag_id"] == "bronze_dag" and settings["schedule"] is None and settings["catchup"] is False, f"the bronze DAG settings: {settings}")
     require(settings["max_active_runs"] == 1, "the bronze DAG may run twice at once")
@@ -180,7 +181,7 @@ def bronze_dag_tasks_run_their_own_templates() -> None:
             raise AssertionError(f"{node.task_id} has no function")
         with mock.patch.dict(function.__globals__, {"run_step": recording(seen)}):
             require(function() == node.task_id, f"{node.task_id} ran another template")
-    require(seen == ["bronze_stage", "bronze_load"], f"the templates run were {seen}")
+    require(seen == ["bronze_stage", "source_objects", "bronze_load"], f"the templates run were {seen}")
     text = (ROOT / "dags/bronze_dag.py").read_text()
     for name in ("TriggerDagRunOperator", "create_dag_run", "silver_transform_dag", "metadata_ingest_dag", "chain_layer_run"):
         require(name not in text, f"the bronze DAG file names {name}: only the pipeline DAG runs the later layers")
@@ -190,10 +191,12 @@ def bronze_dag_waits_have_explicit_deadlines() -> None:
     loaded = load_dag("bronze_dag.py")
     nodes = {node.task_id: node.settings for node in loaded["operators"]}
     stage, load = nodes["bronze_stage"].get("execution_timeout"), nodes["bronze_load"].get("execution_timeout")
+    inventory = nodes["source_objects"].get("execution_timeout")
     require(isinstance(stage, timedelta) and timedelta(0) < stage <= timedelta(hours=2), f"the bronze stage wait has no short deadline: {stage}")
+    require(isinstance(inventory, timedelta) and timedelta(0) < inventory <= timedelta(hours=2), f"the inventory wait has no short deadline: {inventory}")
     require(isinstance(load, timedelta) and load >= timedelta(hours=1), f"the bronze job wait has no deadline: {load}")
     run_limit = loaded["dag"].settings.get("dagrun_timeout")
-    require(isinstance(run_limit, timedelta) and run_limit >= stage + load, f"the bronze run deadline does not cover the stage and bronze jobs: {run_limit}")
+    require(isinstance(run_limit, timedelta) and run_limit >= stage + inventory + load, f"the bronze run deadline does not cover its three jobs: {run_limit}")
 
 
 def the_gate_templates_launch_nothing_and_the_old_names_are_gone() -> None:

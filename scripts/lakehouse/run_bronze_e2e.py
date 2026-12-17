@@ -34,7 +34,7 @@ from typing import Any
 from unittest.mock import patch
 
 from scripts.acquisition import cms_owners_contract
-from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers
+from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers, source_objects_cases
 from scripts.lakehouse.session import spark_session
 
 REPORT_ROOT = Path("data/e2e/bronze")
@@ -2277,6 +2277,7 @@ def main() -> int:
         results = scenarios(spark, root)
         results.update(bootstrap_repair_scenarios(spark, root))
         results.update(leaving_scope_scenarios(spark, root))
+        results.update(source_objects_cases.scenarios(spark, root / "warehouse"))
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)

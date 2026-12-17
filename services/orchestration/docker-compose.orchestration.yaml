@@ -176,6 +176,7 @@ services:
       - ${HAI_ORCH_REPO}/services/lineage:/opt/hai/hai_lineage:ro
       - ${HAI_ORCH_REPO}/orchestration/graph.py:/opt/hai/orchestration/graph.py:ro
       - ${HAI_ORCH_REPO}/orchestration/dag_runtime.py:/opt/hai/orchestration/dag_runtime.py:ro
+      # The host table that the DAGs read when Airflow imports them from /opt/hai/dags (orchestration/dag_runtime.py: HOST_TABLE), where the services stack mounts it too.
       - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_schedule.py:/opt/hai/orchestration/ingestion_schedule.py:ro
       - ${HAI_ORCH_REPO}/orchestration/ingestion_timetables.py:/opt/hai/orchestration/ingestion_timetables.py:ro
@@ -195,8 +196,6 @@ services:
       - ${HAI_ORCH_REPO}/scripts/lakehouse/pins.py:/opt/hai/repo/scripts/lakehouse/pins.py:ro
       - ${HAI_ORCH_REPO}/scripts/lakehouse/version_listing.py:/opt/hai/repo/scripts/lakehouse/version_listing.py:ro
       - ${HAI_ORCH_REPO}/config/orchestration:/opt/hai/repo/config/orchestration:ro
-      # The host table that the DAGs read when Airflow imports them from /opt/hai/dags (orchestration/dag_runtime.py: HOST_TABLE), where the services stack mounts it too.
-      - ${HAI_ORCH_REPO}/config/orchestration/host_jobs.json:/opt/hai/config/orchestration/host_jobs.json:ro
       - ${HAI_ORCH_REPO}/config/lakehouse/bronze_tables.json:/opt/hai/repo/config/lakehouse/bronze_tables.json:ro
       - ${HAI_ORCH_REPO}/infra/jobs/tests:/opt/hai/repo/infra/jobs/tests:ro
       - ${HAI_ORCH_REPO}/services/orchestration/constraints-3.12.txt:/opt/hai/constraints.txt:ro

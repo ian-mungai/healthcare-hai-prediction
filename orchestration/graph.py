@@ -110,11 +110,11 @@ CHAIN_STARTS = {"training_dag": "start_metadata"}
 RESEARCH_DAGS = frozenset({"research_dag"})
 RESEARCH_UPSTREAM = {"ready": frozenset(), "research": frozenset({"ready"}), "chain": frozenset({"research"}), "gate": frozenset({"chain"})}
 # The first DAG (check, ingestion, the code binding, bronze, silver, gold, the features base, the wait for every model's route, then the gate that runs after a
-# failure too) and the bronze DAG (the stage job, then the load job): one chain each, which the last task ends. The first DAG's name is a literal here, as in
+# failure too) and the bronze DAG (stage, inventory, load): one chain each, which the last task ends. The first DAG's name is a literal here, as in
 # its file; a case keeps it equal to ``training_contract.PIPELINE_DAG``.
 FIRST_CHAINS = {
     "pipeline_dag": ("check_dags", "run_ingestion", "bind_code", "run_bronze", "run_silver", "run_gold", "run_features", "await_downstream", "gate"),
-    "bronze_dag": ("bronze_stage", "bronze_load"),
+    "bronze_dag": ("bronze_stage", "source_objects", "bronze_load"),
 }
 FIRST_RULES = {"pipeline_dag": {"gate": "all_done"}, "bronze_dag": {}}
 # Every shipped DAG that the graph rules cover: the step chains, the first and bronze DAGs, then the one-job chains, then the research DAG.

@@ -207,6 +207,20 @@ def the_pipeline_form_and_constants_match_the_contract() -> None:
     require(set(active) <= shipped, f"the inventory names DAGs that are not shipped: {sorted(set(active) - shipped)}")
 
 
+def the_bronze_stage_waits_as_long_as_the_bronze_dag_may_run() -> None:
+    """The first DAG's wait for the bronze run, its task's deadline and the bronze DAG's own run deadline are the contract's one value, and that value covers
+    every task of the bronze DAG, so the first DAG never gives up on a bronze run that is inside its own deadline."""
+    bronze = load_dag("bronze_dag.py")
+    pipeline = load_dag("pipeline_dag.py")
+    child = bronze["dag"].settings["dagrun_timeout"]
+    task = next(node for node in pipeline["operators"] if node.task_id == "run_bronze").settings["execution_timeout"]
+    wait = pipeline["STAGE_LIMITS"]["bronze"]
+    require(wait >= child and task >= child, f"the first DAG waits {wait} (its task {task}) for a bronze run that may take {child}")
+    require(child == wait == task == contract.BRONZE_RUN_LIMIT, f"the deadlines are not the contract's one value: {child}, {wait}, {task}")
+    jobs = [node.settings["execution_timeout"] for node in bronze["operators"]]
+    require(len(jobs) == 3 and sum(jobs, timedelta(0)) < child, f"the bronze run deadline {child} does not cover its jobs {jobs}")
+
+
 def graph_of(loaded: dict[str, Any]) -> dict[str, graph.TaskNode]:
     """The plain graph of a DAG file built under the stand-ins: each task's upstream set and trigger rule, as ``graph_from_dag`` reads them from Airflow."""
     return {
@@ -219,9 +233,9 @@ def graph_of(loaded: dict[str, Any]) -> dict[str, graph.TaskNode]:
 
 def the_first_dags_are_graph_checked_and_the_rules_refuse_a_broken_graph() -> None:
     """The graph rules name ``pipeline_dag`` (nine tasks in one chain, the gate the only leaf and the only task that runs after a failure) and ``bronze_dag``
-    (the stage job then the load job, which is the only leaf), accept the shipped files and refuse each way of breaking either graph."""
+    (the stage job, the inventory job, then the load job, which is the only leaf), accept the shipped files and refuse each way of breaking either graph."""
     order = ["check_dags", "run_ingestion", "bind_code", "run_bronze", "run_silver", "run_gold", "run_features", "await_downstream", "gate"]
-    for dag_id, tasks in ((contract.PIPELINE_DAG, order), ("bronze_dag", ["bronze_stage", "bronze_load"])):
+    for dag_id, tasks in ((contract.PIPELINE_DAG, order), ("bronze_dag", ["bronze_stage", "source_objects", "bronze_load"])):
         require(dag_id in graph.GRAPH_DAGS, f"{dag_id} is not graph-checked: {graph.GRAPH_DAGS}")
         reference = graph.reference_graph(dag_id)
         require(list(reference) == tasks, f"the reference graph of {dag_id} holds {list(reference)}")
@@ -1490,16 +1504,16 @@ def the_bronze_request_the_image_run_stages_passes_the_launch_check() -> None:
         except Exception as error:
             raise AssertionError(f"{name}: the launch check refused the bronze request that the image run stages: {type(error).__name__}: {error}") from None
         require(values["BRONZE_TARGET"] == "real" and not values["BRONZE_DRY_RUN"], f"{name}: the checked values are {values}")
-        # The DAG's two tasks over the same rig, through the shipped step runner: the stage job and the load job each launch once.
+        # The DAG's three tasks over the same rig, through the shipped step runner: the stage, inventory and load jobs each launch once.
         with modes.world(rig, "bronze_dag", dict(step.params)) as current:
-            states = {task: current.step(task) for task in ("bronze_stage", "bronze_load")}
+            states = {task: current.step(task) for task in ("bronze_stage", "source_objects", "bronze_load")}
         sent = len([call for call in rig.ecs.calls if call[0] == "run_task"])
         require(
-            states == {"bronze_stage": "succeeded", "bronze_load": "succeeded"} and sent == 2,
+            states == {"bronze_stage": "succeeded", "source_objects": "succeeded", "bronze_load": "succeeded"} and sent == 3,
             f"{name}: the bronze DAG tasks ended {states} with {sent} RunTask calls",
         )
         if step.check is not None:
-            step.check(rig, {"run_task_calls": sent})  # the launch records of both jobs, as the image run checks them
+            step.check(rig, {"run_task_calls": sent})  # the launch records of the three jobs, as the image run checks them
 
 
 def the_image_scenarios_of_the_first_dag_hold_against_the_stand_in_run() -> None:
@@ -1695,6 +1709,7 @@ def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() 
 
 
 CASES: dict[str, Callable[[], None]] = {
+    "the_bronze_stage_waits_as_long_as_the_bronze_dag_may_run": the_bronze_stage_waits_as_long_as_the_bronze_dag_may_run,
     "a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route": a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route,
     "one_group_gate_trains_all_four_and_their_research_is_awaited": one_group_gate_trains_all_four_and_their_research_is_awaited,
     "a_promotion_route_requires_its_own_training_run": a_promotion_route_requires_its_own_training_run,

@@ -22,6 +22,7 @@ from typing import Any
 from infra.iam.scripts.render_policy import MAX_POLICY_CHARACTERS, boundary_names, non_whitespace_length, stack_inputs, template_service
 from infra.iam.scripts.render_policy import render_template as render_with_names
 from scripts.infrastructure import policy_cases, role_boundary_checks, role_boundary_shards, secret_store
+from scripts.infrastructure.bronze_policy_cases import INVENTORY_COLLECTIONS
 from scripts.infrastructure.phase_timer import PhaseTimer
 from scripts.infrastructure.policy_cases import Case, coverage_requests
 from scripts.infrastructure.policy_evaluator import Decision, Request, allowed_actions, as_list, decide, decide_bounded, load_policies
@@ -216,11 +217,23 @@ def load_roles(stack: Path | None = None) -> dict[str, dict[str, Any]]:
     bronze_test = {**bronze, "TABLE_OBJECT_ARNS": objects(test_namespaces), "TABLE_LIST_PREFIXES": prefixes(test_namespaces)}
     # The source reads of the bronze task are managed policies (infra/iam/bronze_writer.tf), one object policy per root; the default has the bucket root only.
     key_version = json.loads(PERSON_POLICIES.read_text(encoding="utf-8"))["key_version"]
+    listed_prefixes = [f"{name}/*" for name in (*collections, *INVENTORY_COLLECTIONS, "bronze_objects/sha256")]
     bronze_sources = {
-        "source_lists": ("bronze_writer_source_lists", {"BUCKET_ARN": bucket, "SOURCE_LIST_PREFIXES": json.dumps([f"{name}/*" for name in collections])}),
+        "source_lists": (
+            "bronze_writer_source_lists",
+            {"BUCKET_ARN": bucket, "SOURCE_LIST_PREFIXES": json.dumps(listed_prefixes)},
+        ),
         "source_objects_root": (
             "bronze_writer_source_objects",
-            {"SOURCE_OBJECT_ARNS": json.dumps([*[f"{bucket}/{name}/*" for name in collections], f"{bucket}/bronze_objects/sha256/*"])},
+            {
+                "SOURCE_OBJECT_ARNS": json.dumps(
+                    [
+                        *[f"{bucket}/{name}/*" for name in collections],
+                        f"{bucket}/bronze_objects/sha256/*",
+                        *[f"{bucket}/{name}/manifests/*" for name in INVENTORY_COLLECTIONS],
+                    ]
+                )
+            },
         ),
         "pseudonym_key": (
             "bronze_writer_pseudonym_key",

@@ -1,8 +1,9 @@
 """Load the raw sources into bronze for one bronze run, with no calendar schedule and no later layer.
 
-The DAG runs two jobs under its run ID (``bronze_<hex>``, the hex and attempt of the pipeline run): the bronze stage job (``bronze_stage``) lists the raw
-sources and stages the run's bronze request and source inventory under the bronze task role, and the bronze job loads those sources under that same run ID
-(``bronze_load``). A launch is keyed by the run and the job, so each job has its own launch record, and each job's launch binds the bronze run to the code
+The DAG runs three jobs under its run ID (``bronze_<hex>``, the hex and attempt of the pipeline run), all under the bronze task role: the bronze stage job
+(``bronze_stage``) lists the raw sources and stages the run's bronze request and source inventory, the inventory job (``source_objects``) records every
+captured object version in ``bronze.source_objects`` and the bronze job loads the staged sources (``bronze_load``). A launch is keyed by the run and the
+job, so each job has its own launch record, and each job's launch binds the bronze run to the code
 of its ingestion run (``orchestration/ecs_preflight.py``), so a hand start of this DAG alone works. A source file that no run of the ingestion run's retry
 period captured keeps its earlier capture, and the run record and the owner notice name each such carried-over file.
 
@@ -17,12 +18,13 @@ from datetime import timedelta
 from airflow.sdk import DAG, Param, task
 
 from orchestration.dag_runtime import pool_settings, run_step
-from orchestration.training_contract import run_id_pattern
+from orchestration.training_contract import BRONZE_RUN_LIMIT, run_id_pattern
 
 BRONZE_LIMIT = timedelta(hours=8)
 # The stage job lists the raw sources once and writes two objects; its own deadline is one hour (config/orchestration/direct_jobs.json).
 STAGE_LIMIT = timedelta(hours=1)
-BRONZE_RUN_LIMIT = STAGE_LIMIT + BRONZE_LIMIT + timedelta(hours=1)
+# The inventory job lists every version once and commits one table; its own deadline is one hour too.
+SOURCE_OBJECTS_LIMIT = timedelta(hours=1)
 
 with DAG(
     dag_id="bronze_dag",
@@ -42,8 +44,12 @@ with DAG(
     def bronze_stage() -> str:
         return run_step("bronze_stage")
 
+    @task(task_id="source_objects", retries=0, execution_timeout=SOURCE_OBJECTS_LIMIT, **pool_settings("source_objects"))
+    def source_objects() -> str:
+        return run_step("source_objects")
+
     @task(task_id="bronze_load", retries=0, execution_timeout=BRONZE_LIMIT, **pool_settings("bronze"))
     def bronze_load() -> str:
         return run_step("bronze_load")
 
-    bronze_stage().operator >> bronze_load().operator
+    bronze_stage().operator >> source_objects().operator >> bronze_load().operator

@@ -7,7 +7,7 @@ import re
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 DAGS = ("training_dag", "model_promotion_dag")
@@ -36,6 +36,9 @@ PIPELINE_STAGE_DAGS = {
     "gold": "gold_transform_dag",
     "features": "features_base_dag",
 }
+# How long one bronze DAG run may take: an hour each for the stage job and the inventory job, eight for the bronze job and an hour more. The bronze DAG ends
+# its run at it and the first DAG waits this long for that run.
+BRONZE_RUN_LIMIT = timedelta(hours=11)
 PIPELINE_STAGES = tuple(PIPELINE_STAGE_DAGS)
 PIPELINE_LAYERS = (*PIPELINE_STAGES, "metadata")
 MODEL_QUALIFIED = ("features", "drift", "training", "research", "reload")

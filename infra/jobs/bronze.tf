@@ -44,17 +44,25 @@ locals {
     fetch = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256", "HAI_DEADLINE_UTC"]
     stage = ["RUN_ID", "HAI_DEADLINE_UTC"]
   }
-  bronze_driver = "cd /workspace/code && python -m scripts.lakehouse.bronze_run %s --run \"$RUN_ID\""
+  # The source_objects job (scripts.lakehouse.source_objects_run) runs between the stage job and the bronze job under the same run ID: it lists every captured object
+  # version and commits the inventory table bronze.source_objects, so its one phase holds the bronze writer's pair as the load phase does.
+  source_objects_run_variables = {
+    fetch     = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256", "HAI_DEADLINE_UTC"]
+    inventory = ["RUN_ID", "POLARIS_URI", "HAI_DEADLINE_UTC"]
+  }
+  bronze_driver         = "cd /workspace/code && python -m scripts.lakehouse.bronze_run %s --run \"$RUN_ID\""
+  source_objects_driver = "cd /workspace/code && python -m scripts.lakehouse.source_objects_run %s --run \"$RUN_ID\""
   bronze_phase_sets = {
-    bronze       = { phases = ["fetch", "pin", "load", "check"], variables = local.bronze_run_variables }
-    bronze_stage = { phases = ["fetch", "stage"], variables = local.bronze_stage_run_variables }
+    bronze         = { phases = ["fetch", "pin", "load", "check"], variables = local.bronze_run_variables, driver = local.bronze_driver }
+    bronze_stage   = { phases = ["fetch", "stage"], variables = local.bronze_stage_run_variables, driver = local.bronze_driver }
+    source_objects = { phases = ["fetch", "inventory"], variables = local.source_objects_run_variables, driver = local.source_objects_driver }
   }
   bronze_steps_of = {
     for family, set in local.bronze_phase_sets : family => length(local.bronze_job_enabled) == 0 ? [] : concat(
       [{ name = "init", script = "chown 10001:10001 /workspace /tmp" }],
       [for phase in set.phases : {
         name   = phase
-        script = phase == "fetch" ? "python -I ${local.stage_fetch_path}" : format(local.bronze_driver, phase)
+        script = phase == "fetch" ? "python -I ${local.stage_fetch_path}" : format(set.driver, phase)
       }]
     )
   }
@@ -92,7 +100,7 @@ locals {
         step.name == "check" && contains(keys(var.bronze_read_environment), "HAI_READ_RAW_ROOT") ? [{ name = "HAI_CAPTURE_ROOT", value = "raw/" }] : [],
         step.name == "check" && var.alerts_topic_arn != null ? [{ name = "ALERTS_TOPIC_ARN", value = var.alerts_topic_arn }] : []
       )
-      secrets = step.name == "load" ? lookup(local.writer_parameters, local.bronze_role, []) : []
+      secrets = contains(["load", "inventory"], step.name) ? lookup(local.writer_parameters, local.bronze_role, []) : []
       mountPoints = [
         { sourceVolume = "workspace", containerPath = "/workspace", readOnly = false },
         { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }

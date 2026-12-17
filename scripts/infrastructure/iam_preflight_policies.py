@@ -358,18 +358,30 @@ def depends_on_flag(block: str, text: str, flag: str, seen: frozenset[str] = fro
 
 
 def attachment_problems(key: str, role: Mapping[str, Any], infra: Path) -> list[str]:
-    """Each declared attachment must be a real ``aws_iam_role_policy`` resource that uses the policy and that exists only while its flag is on."""
+    """Each declared attachment must use the policy and exist only while its flag is on. It is a real ``aws_iam_role_policy`` resource, or an
+    ``aws_iam_policy`` with the ``aws_iam_role_policy_attachment`` of the same name that attaches it."""
     text = without_comments(" \n".join((infra / file).read_text(encoding="utf-8") for file in role["terraform"]))
     found = []
     for attachment in role.get("attachments", []):
-        block = resource_block(text, "aws_iam_role_policy", attachment["resource"])
+        name, kind = attachment["resource"], "aws_iam_role_policy"
+        block = resource_block(text, kind, name)
+        managed = None if block is not None else resource_block(text, "aws_iam_policy", name)
+        if managed is not None:
+            kind, block = "aws_iam_policy", managed
+            link = resource_block(text, "aws_iam_role_policy_attachment", name)
+            if link is None or not re.search(rf"policy_arn\s*=\s*aws_iam_policy\.{re.escape(name)}\[0\]\.arn", link):
+                found.append(f"role {key}: Terraform has no aws_iam_role_policy_attachment.{name} that attaches aws_iam_policy.{name}")
+                continue
+            if not depends_on_flag(link, text, attachment["flag"]):
+                found.append(f"role {key}: aws_iam_role_policy_attachment.{name} no longer depends on {attachment['flag']}")
+                continue
         stem = Path(attachment["policy"]).stem
         if block is None:
-            found.append(f"role {key}: Terraform has no resource aws_iam_role_policy.{attachment['resource']} for {attachment['policy']}")
+            found.append(f"role {key}: Terraform has no resource aws_iam_role_policy.{name} for {attachment['policy']}")
         elif stem not in block and stem not in text:
-            found.append(f"role {key}: aws_iam_role_policy.{attachment['resource']} no longer uses {attachment['policy']}")
+            found.append(f"role {key}: {kind}.{name} no longer uses {attachment['policy']}")
         elif not depends_on_flag(block, text, attachment["flag"]):
-            found.append(f"role {key}: aws_iam_role_policy.{attachment['resource']} no longer depends on {attachment['flag']}")
+            found.append(f"role {key}: {kind}.{name} no longer depends on {attachment['flag']}")
     return found
 
 

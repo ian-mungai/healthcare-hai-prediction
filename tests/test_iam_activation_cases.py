@@ -467,7 +467,7 @@ def test_the_grant_plans_mock_no_resource_whose_arn_a_grant_could_name(name: str
     check(set(mocked) <= {"aws_iam_role"}, f"{name} mocks a resource that is no role, so a grant that names its ARN is decided on a mock value: {mocked}")
     targets = re.findall(r"target\s*=\s*(\S+)", text)
     check(
-        all(target.startswith("aws_iam_policy.bronze_writer[") for target in targets),
+        all(target.startswith("aws_iam_policy.bronze_writer[") or target == "aws_iam_policy.airflow_launch_lineage_read[0]" for target in targets),
         f"{name} overrides a resource that is no managed policy, so a grant that names it is decided on a mock value: {targets}",
     )
 

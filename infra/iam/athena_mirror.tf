@@ -1,6 +1,7 @@
 locals {
   athena_mirror_config = jsondecode(file("${path.module}/../../config/lakehouse/athena_mirror.json"))
-  # The mirror covers the silver, gold and features layers (every table their publishes write), the bronze layer (every table of config/lakehouse/bronze_tables.json)
+  # The mirror covers the silver, gold and features layers (every table their publishes write), the bronze layer (every table of config/lakehouse/bronze_tables.json
+  # and the inventory table bronze.source_objects, which the source_objects job registers)
   # and the bronze_dictionary layer (the generated dictionary of each bronze table, owner decision of Nov 20 2026), and no qualification or other test namespace and
   # no runs table. The OpenMetadata Glue connector catalogs the registrations of every layer, the dictionaries included (owner decisions of Nov 7 and Nov 20 2026:
   # OpenMetadata 2.0.7 has no Iceberg connector), so its task role reads the databases of all five layers.

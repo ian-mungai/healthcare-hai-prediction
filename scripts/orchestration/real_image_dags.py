@@ -1090,23 +1090,25 @@ def cases_catalog() -> dict[str, Scenario]:
         rig.stage.stage(c.BRONZE_RUN, "bronze_request.json", c.bronze_request(pair))
 
     def bronze_jobs_ran(rig: Any, facts: dict[str, Any]) -> None:
-        """The stage job then the load job launched, each with the full launch record of a job that succeeded."""
-        sent = [arguments for name, arguments in rig.ecs.calls if name == "run_task"][-2:]
+        """The stage job, the inventory job and the load job launched in that order, each with the full launch record of a job that succeeded."""
+        jobs = ("bronze_stage", "source_objects", "bronze")
+        sent = [arguments for name, arguments in rig.ecs.calls if name == "run_task"][-3:]
         require(
-            facts["run_task_calls"] == 2 and len(sent) == 2,
-            f"{facts['run_task_calls']} RunTask calls for the bronze DAG, expected the stage job and the load job",
+            facts["run_task_calls"] == 3 and len(sent) == 3,
+            f"{facts['run_task_calls']} RunTask calls for the bronze DAG, expected the stage job, the inventory job and the load job",
         )
         names = [str(arguments["taskDefinition"]) for arguments in sent]
-        require("bronze_stage" in names[0] and "bronze_stage" not in names[1] and "bronze" in names[1], f"the bronze jobs launched as {names}")
-        for job in ("bronze_stage", "bronze"):
+        require(all(f"_job_{job}_host" in name for job, name in zip(jobs, names, strict=True)), f"the bronze jobs launched as {names}")
+        for job in jobs:
             records = launch_records(rig, c.BRONZE_RUN, job)
             require({"claim", "intent", "started", "end"} <= set(records), f"the launch records of the {job} job are {sorted(records)}")
             require(records["end"]["outcome"] == "succeeded", f"the {job} job ended {records['end']['outcome']}")
 
     pipeline_steps = (
         Step(training.PIPELINE_DAG, pipeline_form(), 0, api=first_api(), api_after=whole_run_checked),
-        # The bronze DAG's two jobs launch through the same launch library as every layer: the stage job lists the sources and the load job runs its request.
-        Step("bronze_dag", {"run_id": c.BRONZE_RUN, "mode": "real"}, 2, prepare=stage_bronze_request, check=bronze_jobs_ran),
+        # The bronze DAG's three jobs launch through the same launch library as every layer: the stage job lists the sources, the inventory job records every
+        # captured version and the load job runs the stage job's request.
+        Step("bronze_dag", {"run_id": c.BRONZE_RUN, "mode": "real"}, 3, prepare=stage_bronze_request, check=bronze_jobs_ran),
     )
     bind_step = pipeline_steps[0]
     stages = training.PIPELINE_STAGES

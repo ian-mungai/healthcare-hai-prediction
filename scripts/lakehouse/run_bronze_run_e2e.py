@@ -44,6 +44,9 @@ from scripts.lakehouse import (
     bronze_source_history,
     glue_mirror,
     layer_acceptance,
+    source_objects,
+    source_objects_run,
+    task_capacity,
 )
 from scripts.lakehouse import run_glue_mirror_e2e as glue_stand_in
 from scripts.quality import lock_env
@@ -1408,8 +1411,35 @@ def case_the_owner_cannot_stage_an_inventory_with_an_empty_table(case: Case) -> 
     require(not (out / "bronze_request.json").exists(), "no request is written for an empty table")
 
 
+def case_the_source_objects_task_checks_and_limits_the_task_before_the_job_and_fails_with_it(case: Case) -> None:
+    argv = ["inventory", "--run", RUN]
+    for outcome, expected in ((0, 0), (1, 1), (RuntimeError("no session"), 1)):
+        calls: list[object] = []
+
+        def job(given: Sequence[str], outcome: int | Exception = outcome, calls: list[object] = calls) -> int:
+            calls.append(list(given))
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with (
+            mock.patch.object(source_objects_run.startup_check, "check_phase", lambda name, phase, calls=calls: calls.append((name, phase))),
+            mock.patch.object(task_capacity, "apply", lambda calls=calls: calls.append("limits")),
+            mock.patch.object(source_objects, "main", job),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as printed,
+        ):
+            code = source_objects_run.main(argv)
+        require(code == expected, f"{outcome}: exited {code}")
+        require(calls == [("bronze", "load"), "limits", argv], f"{outcome}: {calls}")
+        require(("phase_failure" in printed.getvalue()) is bool(expected), f"{outcome}: {printed.getvalue()}")
+
+
 CASES: dict[str, Callable[[Case], None]] = {
     "a real run writes only bronze and its dictionary and names the chain trigger": case_real_run_writes_only_bronze,
+    "the source_objects task checks and limits the task before the job and fails with it": (
+        case_the_source_objects_task_checks_and_limits_the_task_before_the_job_and_fails_with_it
+    ),
     "a failed Glue mirror leaves the run passed and is recorded and shown": case_a_failed_glue_mirror_leaves_the_run_passed_and_is_recorded_and_shown,
     "a loader report with a malformed mirror outcome is refused": case_a_loader_report_with_a_malformed_mirror_outcome_is_refused,
     "a retry that fails the mirror after a success shows the failure and keeps the receipt": case_a_retry_failing_the_mirror_after_a_success_keeps_the_receipt,
