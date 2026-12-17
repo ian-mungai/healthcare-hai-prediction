@@ -116,6 +116,32 @@
       ]
     },
     {
+      "Sid": "CreatePseudonymKeyOnce",
+      "Effect": "Allow",
+      "Action": "ssm:PutParameter",
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${BOUNDARY_PSEUDONYM_KEY_NAME}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ssm:Overwrite": "false"
+        }
+      }
+    },
+    {
+      "Sid": "TagPseudonymKeyAtCreate",
+      "Effect": "Allow",
+      "Action": "ssm:AddTagsToResource",
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${BOUNDARY_PSEUDONYM_KEY_NAME}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}"
+        }
+      }
+    },
+    {
       "Sid": "PublishProjectNotices",
       "Effect": "Allow",
       "Action": "sns:Publish",

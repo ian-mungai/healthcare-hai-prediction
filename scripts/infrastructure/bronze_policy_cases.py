@@ -8,6 +8,7 @@ manifests, by version and nothing else, because Registry Q4 (owner, Nov 18 2026)
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from string import Template
 from types import ModuleType
@@ -25,6 +26,8 @@ RECORD_FOLDERS = ("raw/ingestion_units/", "raw/ingestion_stale/")
 # The collections whose tables all left the table map. Registry Q4: the source_objects inventory lists them and reads their manifests, and nothing else of them.
 INVENTORY_COLLECTIONS = ("ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing")
 KEY_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"
+PROJECT = "healthcare_hai_prediction"
+PROJECT_TAG = {"aws:RequestTag/Project": (PROJECT,), "aws:TagKeys": ("Project",)}
 ALERTS_TOPIC = "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
 LARGEST_BUCKET = "a" * 63  # the longest valid bucket name
 INLINE_QUOTA = 10240  # all inline policies of one role together, whitespace excluded
@@ -81,7 +84,7 @@ def render(
             },
             defect,
         ),
-        "key": load("bronze_writer_pseudonym_key", {"PSEUDONYM_KEY_ARN": KEY_PARAMETER}, defect),
+        "key": load("bronze_writer_pseudonym_key", {"PSEUDONYM_KEY_ARN": KEY_PARAMETER, "PROJECT_NAME": PROJECT}, defect),
     }
     documents["run_record_writes"] = load(
         "bronze_writer_run_record_writes",
@@ -130,10 +133,22 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
     """Check independently listed allowed and forbidden storage requests. The raw root is readable only when its switch is on."""
     failures = []
 
-    def check(action: str, resource: str, allowed: bool, *, prefix: str | None = None, once: str | None = None) -> None:
-        context = {} if prefix is None else {"s3:prefix": (prefix,)}
+    def check(
+        action: str,
+        resource: str,
+        allowed: bool,
+        *,
+        prefix: str | None = None,
+        once: str | None = None,
+        overwrite: str | None = None,
+        tags: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> None:
+        context: dict[str, tuple[str, ...]] = {} if prefix is None else {"s3:prefix": (prefix,)}
+        context.update(tags or {})
         if once is not None:
             context["s3:if-none-match"] = (once,)
+        if overwrite is not None:
+            context["ssm:Overwrite"] = (overwrite,)
         if decide(list(documents.values()), Request(action, resource, context)).allowed != allowed:
             failures.append(f"{action} {'allowed' if allowed else 'denied'} at {resource.removeprefix(BUCKET)}")
 
@@ -258,9 +273,32 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
     for action in ("sns:Subscribe", "sns:SetTopicAttributes", "sns:DeleteTopic"):
         check(action, ALERTS_TOPIC, False)
     check("ssm:GetParameters", KEY_PARAMETER, True)
-    for action in ("ssm:PutParameter", "ssm:GetParameter", "ssm:GetParametersByPath", "ssm:DeleteParameter"):
+    # The key version is created once by this role (owner A, Dec 15 2026): a create is allowed, any overwrite is denied, and nothing else reaches the key.
+    check("ssm:PutParameter", KEY_PARAMETER, False)  # the create must say Overwrite=false; the bronze job always does
+    check("ssm:PutParameter", KEY_PARAMETER, True, overwrite="false")
+    for value in ("true", "True", "TRUE", "maybe"):
+        check("ssm:PutParameter", KEY_PARAMETER, False, overwrite=value)
+    for action in (
+        "ssm:GetParameter",
+        "ssm:GetParametersByPath",
+        "ssm:GetParameterHistory",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:AddTagsToResource",
+        "ssm:LabelParameterVersion",
+    ):
         check(action, KEY_PARAMETER, False)
+    # The create carries the Project tag and nothing else; no other tag, value or version is tagged.
+    check("ssm:AddTagsToResource", KEY_PARAMETER, True, tags=PROJECT_TAG)
+    check("ssm:AddTagsToResource", KEY_PARAMETER, False, tags={"aws:RequestTag/Owner": ("x",), "aws:TagKeys": ("Owner",)})
+    check("ssm:AddTagsToResource", KEY_PARAMETER, False, tags={**PROJECT_TAG, "aws:RequestTag/Owner": ("x",), "aws:TagKeys": ("Project", "Owner")})
+    check("ssm:AddTagsToResource", KEY_PARAMETER, False, tags={"aws:RequestTag/Project": ("other",), "aws:TagKeys": ("Project",)})
+    check("ssm:AddTagsToResource", KEY_PARAMETER, False)
+    check("ssm:AddTagsToResource", other_version("v2"), False, tags=PROJECT_TAG)
+    check("ssm:RemoveTagsFromResource", KEY_PARAMETER, False, tags=PROJECT_TAG)
     check("ssm:GetParameters", other_version("v2"), False)
+    check("ssm:PutParameter", other_version("v2"), False, overwrite="false")
+    check("ssm:PutParameter", KEY_PARAMETER.replace("pseudonym_key_v1", "mlflow_admin_password"), False, overwrite="false")
     check("ssm:GetParameters", KEY_PARAMETER.replace("pseudonym_key_v1", "mlflow_admin_password"), False)
     return sorted(failures)
 
@@ -424,7 +462,18 @@ STORAGE_DEFECTS = (
     ("run_record_current_read_allowed", ("bronze_writer_run_records", '"s3:GetObjectVersion"', '"s3:GetObjectVersion", "s3:GetObject"')),
     ("notice_topic_wildcard", ("owner_notice", "${ALERTS_TOPIC_ARN}", ALERTS_TOPIC.replace("alerts_dev", "*"))),
     ("notice_subscribe_allowed", ("owner_notice", '"sns:Publish"', '["sns:Publish", "sns:Subscribe"]')),
-    ("key_write_allowed", ("bronze_writer_pseudonym_key", '"ssm:GetParameters"', '"ssm:GetParameters", "ssm:PutParameter"')),
+    ("key_delete_allowed", ("bronze_writer_pseudonym_key", '"ssm:GetParameters"', '"ssm:GetParameters", "ssm:DeleteParameter"')),
+    (
+        "key_tag_condition_removed",
+        ("bronze_writer_pseudonym_key", '"ForAllValues:StringEquals": {"aws:TagKeys": ["Project"]}', '"StringLike": {"aws:RequestTag/Owner": "*"}'),
+    ),
+    ("key_tag_value_open", ("bronze_writer_pseudonym_key", '"aws:RequestTag/Project": "${PROJECT_NAME}"', '"aws:RequestTag/Project": "*"')),
+    (
+        "key_create_condition_open",
+        ("bronze_writer_pseudonym_key", '"Condition": {"StringEquals": {"ssm:Overwrite": "false"}}', '"Condition": {"StringLike": {"ssm:Overwrite": "*"}}'),
+    ),
+    ("key_overwrite_deny_inverted", ("bronze_writer_pseudonym_key", '"ssm:Overwrite": "true"', '"ssm:Overwrite": "false"')),
+    ("key_overwrite_deny_is_allow", ("bronze_writer_pseudonym_key", '"Effect": "Deny"', '"Effect": "Allow"')),
     ("key_single_read_allowed", ("bronze_writer_pseudonym_key", '"ssm:GetParameters"', '"ssm:GetParameters", "ssm:GetParameter"')),
     ("key_version_wildcard", ("bronze_writer_pseudonym_key", "${PSEUDONYM_KEY_ARN}", KEY_PARAMETER.replace("pseudonym_key_v1", "pseudonym_key_*"))),
 )

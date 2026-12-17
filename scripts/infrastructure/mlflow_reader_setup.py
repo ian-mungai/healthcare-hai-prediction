@@ -59,7 +59,10 @@ def read_parameter(ssm: Any, name: str) -> str | None:
     """The decrypted value, or None when the parameter does not exist. Any other failure is raised by its code only."""
     try:
         with quiet_sdk_logs():
-            return str(ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
+            value = ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"].get("Value")
+        if not isinstance(value, str):
+            raise StepFailed(f"the parameter {name} is present but its record holds no text value")
+        return value
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code", ""))
         if code == "ParameterNotFound":
@@ -72,7 +75,9 @@ def read_parameter(ssm: Any, name: str) -> str | None:
 def stored_reader_login(ssm: Any, name: str) -> tuple[str, bool]:
     """The reader's stored password and whether this call created it. A concurrent create is read back, never overwritten."""
     found = read_parameter(ssm, name)
-    if found:
+    if found is not None:
+        if not found:
+            raise StepFailed(f"the parameter {name} is present but empty")
         return found, False
     value = secrets.token_urlsafe(32)
     try:
@@ -81,7 +86,7 @@ def stored_reader_login(ssm: Any, name: str) -> tuple[str, bool]:
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code", ""))
         again = read_parameter(ssm, name) if code == "ParameterAlreadyExists" else None
-        if not again:
+        if not again:  # a winner whose value cannot be read, or any other refusal, stops the step
             raise StepFailed(f"the parameter {name} cannot be created: {code or 'ClientError'}") from None
         return again, False
     except BotoCoreError as error:

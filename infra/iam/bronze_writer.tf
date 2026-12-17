@@ -16,8 +16,10 @@ locals {
   bronze_record_folders  = var.source_raw_root_enabled ? ["raw/ingestion_units/", "raw/ingestion_stale/"] : []
   bronze_parameter_names = [var.aws_polaris_bronze_client_id_name, var.aws_polaris_bronze_client_secret_name]
   bronze_parameter_arns  = [for name in local.bronze_parameter_names : "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${name}"]
-  # The loader reads the pseudonym key of the version its reviewed person-field policy names, at use, with this task role (no ECS secret injection).
-  bronze_pseudonym_key_arn = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.pseudonym_key_prefix}${jsondecode(file("${path.module}/../../config/lakehouse/person_policies.json")).key_version}"
+  # The loader reads the pseudonym key of the version its reviewed person-field policy names, at use, with this task role (no ECS secret injection). The job also
+  # creates that one version when it is missing (owner A, Dec 15 2026): a create without overwrite, and an overwrite is denied.
+  bronze_pseudonym_key_name = "${var.pseudonym_key_prefix}${jsondecode(file("${path.module}/../../config/lakehouse/person_policies.json")).key_version}"
+  bronze_pseudonym_key_arn  = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${local.bronze_pseudonym_key_name}"
   bronze_storage_inputs = {
     BUCKET_ARN          = local.bronze_bucket_arn
     TABLE_OBJECT_ARNS   = jsonencode([for name in concat(local.bronze_namespaces, local.bronze_job_twins) : "${local.bronze_bucket_arn}/lakehouse/${name}/*"])
@@ -77,7 +79,7 @@ locals {
     {
       pseudonym_key = {
         description = "Read the one pseudonym key parameter of the reviewed key version, at load. No other parameter and no write."
-        document    = templatefile("${path.module}/owner_policies/bronze_writer_pseudonym_key.json", { PSEUDONYM_KEY_ARN = local.bronze_pseudonym_key_arn })
+        document    = templatefile("${path.module}/owner_policies/bronze_writer_pseudonym_key.json", { PSEUDONYM_KEY_ARN = local.bronze_pseudonym_key_arn, PROJECT_NAME = var.project_name })
       }
       source_lists = {
         description = "List source versions of each mapped collection at every enabled source root."

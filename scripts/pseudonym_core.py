@@ -236,7 +236,8 @@ def parameter_store_reader(client: Any) -> KeyReader:
 
     The read is GetParameters for the one name, the only read call the bronze task role is granted. A name that does not exist comes back under
     InvalidParameters and reads as a missing key. Any other reply that names an invalid parameter, or does not hold exactly the requested parameter, is
-    refused with a fixed code. The value is never part of an error.
+    refused with a fixed code, and so is a present record that holds no text value: only an explicit "does not exist" answer is absence, so a caller that
+    creates a missing key never writes over a present record. The value is never part of an error.
     """
 
     def read(version: str) -> str | None:
@@ -254,7 +255,8 @@ def parameter_store_reader(client: Any) -> KeyReader:
         parameter = parameters[0]
         require(parameter.get("Type") == "SecureString" and parameter.get("Name") == name, "key_parameter_invalid")
         value = parameter.get("Value")
-        return value if isinstance(value, str) else None
+        require(isinstance(value, str), "key_parameter_invalid")
+        return str(value)
 
     return read
 

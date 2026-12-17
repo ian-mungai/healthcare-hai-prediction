@@ -85,7 +85,7 @@ OWNER_ROWS = [
 ]
 
 
-def load(tmp_path: Path, table: str, headers: list[str], rows: list[dict[str, str]], keys: Callable[[str], str | None]) -> tuple[dict, str]:
+def load(tmp_path: Path, table: str, headers: list[str], rows: list[dict[str, str]], keys: Callable[[str], str | None] | None) -> tuple[dict, str]:
     source = write_csv(tmp_path / "source.csv", headers, rows)
     rows_path = tmp_path / "rows.jsonl"
     item = {"table": table, "encodings": ["utf-8", "cp1252"], "format": "csv"}

@@ -72,6 +72,12 @@
       "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_ingestion",
       "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_lineage"
     ],
+    "CreatePseudonymKeyOnce": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"
+    ],
+    "TagPseudonymKeyAtCreate": [
+      "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"
+    ],
     "PublishProjectNotices": [
       "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
     ]

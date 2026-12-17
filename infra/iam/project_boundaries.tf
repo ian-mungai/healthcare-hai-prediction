@@ -67,6 +67,7 @@ locals {
     BOUNDARY_GLUE_DATABASE         = [for layer, spec in local.athena_layers : spec.database]
     BOUNDARY_LAUNCH_RECORD_PREFIX  = [var.airflow_launch_record_prefix]
     BOUNDARY_PARAMETER_PATH        = local.project_parameter_paths
+    BOUNDARY_PSEUDONYM_KEY_NAME    = [local.bronze_pseudonym_key_name]
     BOUNDARY_PUBLISHER_SECRET_ARN  = local.publisher_keys_active ? values(var.publisher_secret_arns) : []
     BOUNDARY_REGISTRY_KEY          = compact([var.model_api_registry_key])
   }

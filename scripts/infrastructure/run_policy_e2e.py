@@ -505,8 +505,10 @@ EXECUTION_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.E
 AWS_POLARIS_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.AWS_POLARIS_PARAMETERS)
 AWS_PAIRS = ("ssm", "SetUpAwsPolarisPairs")
 OPENMETADATA_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.OPENMETADATA_PASSWORDS)
-OPENMETADATA_PASSWORDS = ("ssm", policy_cases.OPENMETADATA_STATEMENT)
-OPENMETADATA_DENY = ("ssm", policy_cases.OPENMETADATA_DENY)
+# The create-once statement holds the two catalog passwords and the Airflow administrator password, each from its own variable.
+CREATE_ONCE_PLACEHOLDERS = (*OPENMETADATA_PLACEHOLDERS, "AIRFLOW_ADMIN_SECRET_NAME")
+CREATE_ONCE_GRANT = ("ssm", policy_cases.CREATE_ONCE_STATEMENT)
+CREATE_ONCE_DENY = ("ssm", policy_cases.CREATE_ONCE_DENY)
 MLFLOW_READER_PLACEHOLDER = "MLFLOW_METADATA_READER_PASSWORD_NAME"
 MLFLOW_READER = ("ssm", policy_cases.MLFLOW_READER_STATEMENT)
 HOST_LAUNCH_HOLD_PLACEHOLDER = "HOST_LAUNCH_HOLD_PARAMETER_NAME"
@@ -531,8 +533,8 @@ def expected_grants(names: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
         STS: {role_arn(names[key]) for key in ROLE_PLACEHOLDERS},
         INJECT: {parameter_arn(names[key]) for key in EXECUTION_PLACEHOLDERS},
         AWS_PAIRS: {parameter_arn(names[key]) for key in AWS_POLARIS_PLACEHOLDERS},
-        OPENMETADATA_PASSWORDS: {parameter_arn(names[key]) for key in OPENMETADATA_PLACEHOLDERS},
-        OPENMETADATA_DENY: {parameter_arn(names[key]) for key in OPENMETADATA_PLACEHOLDERS},
+        CREATE_ONCE_GRANT: {parameter_arn(names[key]) for key in CREATE_ONCE_PLACEHOLDERS},
+        CREATE_ONCE_DENY: {parameter_arn(names[key]) for key in CREATE_ONCE_PLACEHOLDERS},
         MLFLOW_READER: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         HOST_LAUNCH_HOLD: {parameter_arn(names[HOST_LAUNCH_HOLD_PLACEHOLDER])},
         SERVICES_APPLY_LOCK: {parameter_arn(names[SERVICES_APPLY_LOCK_PLACEHOLDER])},
@@ -617,7 +619,7 @@ def check_names(documents: dict[str, dict[str, Any]], names: dict[str, Any] | No
         approved[placeholder] = {folder + name}
     for placeholder, name in zip(AWS_POLARIS_PLACEHOLDERS, policy_cases.AWS_POLARIS_PARAMETERS, strict=True):
         approved[placeholder] = {folder + name}
-    for placeholder, name in zip(OPENMETADATA_PLACEHOLDERS, policy_cases.OPENMETADATA_PASSWORDS, strict=True):
+    for placeholder, name in zip(CREATE_ONCE_PLACEHOLDERS, (*policy_cases.OPENMETADATA_PASSWORDS, *policy_cases.CREATE_ONCE_PARAMETERS), strict=True):
         approved[placeholder] = {folder + name}
     approved[MLFLOW_READER_PLACEHOLDER] = {folder + policy_cases.MLFLOW_READER_PARAMETER}
     approved[HOST_LAUNCH_HOLD_PLACEHOLDER] = {folder + policy_cases.HOST_LAUNCH_HOLD}
@@ -662,7 +664,7 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
         | expected[("ssm", "ReadAirflowAdminParameter")]
         | expected[INJECT]
         | expected[AWS_PAIRS]
-        | expected[OPENMETADATA_PASSWORDS]
+        | expected[CREATE_ONCE_GRANT]
         | expected[MLFLOW_READER]
         | expected[HOST_LAUNCH_HOLD]
         | expected[SERVICES_APPLY_LOCK]
@@ -738,12 +740,16 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         check_names(dropped(documents, "ssm", "ReadAirflowAdminParameter", "airflow_admin")),
     )
     record(
+        "the Airflow administrator password is missing from its create-once grant",
+        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "airflow_admin")),
+    )
+    record(
         "a catalog password is missing from its grant",
-        check_names(dropped(documents, "ssm", policy_cases.OPENMETADATA_STATEMENT, "openmetadata_db_password")),
+        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "openmetadata_db_password")),
     )
     record(
         "a catalog password name in its grant drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.OPENMETADATA_STATEMENT, "openmetadata_admin_password", "openmetadata_admin_passwd")),
+        check_names(drift(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "openmetadata_admin_password", "openmetadata_admin_passwd")),
     )
     record(
         "the registry reader password is missing from its grant",

@@ -38,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SECRET_RESOURCE = re.compile(r'^\s*(resource|data|ephemeral)\s+"(aws_secretsmanager_[a-z_]*|aws_ssm_parameter[a-z_]*)"', re.MULTILINE)
 NAME = secret_store.POSTGRES_PASSWORD
 STALL_SECONDS = 30.0
+WATCHDOG_SECONDS = 4.0  # a hold that a case forgot ends by itself after this long, and the case records that it did
 # A check that loses the socket of a closing response ends about FIRST_BYTE_SECONDS after its deadline (the next read times out that long after the first byte).
 # A check that holds its deadline ends 0.0003 to 0.0021 s after it (40 runs under load). The allowance lies between the two.
 FIRST_BYTE_SECONDS = 0.35
@@ -341,6 +342,55 @@ def store_races(root: Path) -> dict[str, bool]:
         and plain in plain_winner
         and "String" in plain_winner.replace("SecureString", "")
         and sentinel not in plain_winner,
+    }
+
+
+def store_late_winner(root: Path) -> dict[str, bool]:
+    """A read of the winner's value still unanswered when the wait ends is refused, its late answer is not accepted and no read starts after the wait.
+
+    The read is held until the case releases it. The refusal must be the call helper's own "did not finish within" error, raised while the read is in flight and
+    still held: a release by the watchdog (a hold that ended on its own) fails the case, so a caller that waited for the answer cannot pass.
+    """
+    sentinel = "late-" + os.urandom(8).hex()
+    name = secret_store.POLARIS_ROOT_SECRET
+    with StandIn(shared={}) as stand_in:
+        store = secret_store.open_store(root, stand_in.endpoint)
+        real_get, real_put = store.parameters.get_parameter, store.parameters.put_parameter
+        reads: list[int] = []
+        blocked, release = threading.Event(), threading.Event()
+        watchdog_fired: list[bool] = []
+
+        def collide(**arguments: Any) -> Any:
+            raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
+
+        def held_get(**arguments: Any) -> Any:
+            reads.append(len(reads) + 1)
+            if len(reads) > 1:
+                blocked.set()
+                if not release.wait(timeout=WATCHDOG_SECONDS):
+                    watchdog_fired.append(True)
+                stand_in.values[name] = sentinel
+            return real_get(**arguments)
+
+        store.parameters.put_parameter, store.parameters.get_parameter = collide, held_get
+        try:
+            late = refusal(lambda: store.ensure(name, lambda: "must-not-be-used", wait=1.0))
+            refused_while_held = not release.is_set() and not watchdog_fired
+            arrived = blocked.is_set()
+        finally:
+            release.set()
+        for thread in threading.enumerate():
+            if thread.name == "secret-call":
+                thread.join(timeout=WATCHDOG_SECONDS + 2)
+        store.parameters.put_parameter, store.parameters.get_parameter = real_put, real_get
+    return {
+        "a read that is still unanswered at the end of the wait is refused with the deadline error, naming the secret, and its value is not returned": late
+        is not None
+        and name in late
+        and "did not finish within" in late
+        and sentinel not in late,
+        "the call refuses while that read is in flight and still held, before the case or the watchdog releases it": refused_while_held and arrived,
+        "no read starts after the wait is spent": reads == [1, 2],
     }
 
 
@@ -1003,7 +1053,7 @@ def model_api_redis_password(root: Path) -> dict[str, bool]:
     }
 
 
-def password_tool(root: Path, tool: Any, name: str) -> dict[str, bool]:
+def password_tool(root: Path, tool: Any, name: str, group: tuple[str, ...] | None = None) -> dict[str, bool]:
     """The tool for one service password writes it once into Parameter Store, prints and keeps it nowhere, and never overwrites it."""
 
     began = time.time() - 1
@@ -1036,7 +1086,9 @@ def password_tool(root: Path, tool: Any, name: str) -> dict[str, bool]:
         "a denied create exits 1 and names the secret": code_denied == 1 and name in denied_text.getvalue(),
         "no output holds the value": bool(stored) and stored not in printed and kept not in printed,
         "no file written since the run holds the value": leaked_files == [],
-        "the tool names exactly its one parameter": name == tool.NAME and name.startswith(secret_store.PREFIX) and name in secret_store.MANAGED,
+        "the tool names exactly its one parameter": name == tool.NAME
+        and name.startswith(secret_store.PREFIX)
+        and name in (secret_store.MANAGED if group is None else group),
     }
 
 
@@ -1050,6 +1102,17 @@ def postgres_exporter_password(root: Path) -> dict[str, bool]:
     from scripts.infrastructure import create_postgres_exporter_password as tool
 
     return password_tool(root, tool, secret_store.POSTGRES_EXPORTER_PASSWORD)
+
+
+def airflow_admin_password(root: Path) -> dict[str, bool]:
+    """The Airflow administrator password is created once by its tool; no service reads it and the default store still refuses to write it."""
+    from scripts.infrastructure import create_airflow_admin_password as tool
+
+    checks = password_tool(root, tool, secret_store.AIRFLOW_ADMIN, group=secret_store.READ_ONLY)
+    with StandIn(shared={}) as stand_in:
+        default_refuses = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(secret_store.AIRFLOW_ADMIN, "x" * 44))
+        refused_writes = stand_in.writes()
+    return {**checks, "a store opened without the tool's permission still refuses to write the name": default_refuses is not None and refused_writes == 0}
 
 
 class RecordedLogs(logging.Handler):
@@ -1079,7 +1142,13 @@ def captured(call: Callable[[], int]) -> tuple[int, str]:
 
 def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
     """With the root logger at DEBUG, no write path of a secret puts its value in a log record; the values are synthetic markers, never a real secret."""
-    from scripts.infrastructure import create_model_api_redis_password, mlflow_reader_setup, openmetadata_persistent_bootstrap, openmetadata_secrets
+    from scripts.infrastructure import (
+        create_airflow_admin_password,
+        create_model_api_redis_password,
+        mlflow_reader_setup,
+        openmetadata_persistent_bootstrap,
+        openmetadata_secrets,
+    )
 
     def marker(label: str) -> str:
         return f"marker-{label}-" + os.urandom(8).hex()
@@ -1112,6 +1181,9 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         redis_exporter_value = stand_in.values.get(secret_store.REDIS_EXPORTER_PASSWORD, "")
         postgres_exporter_text = captured(lambda: postgres_exporter_password_run(root, stand_in.endpoint))[1]
         postgres_exporter_value = stand_in.values.get(secret_store.POSTGRES_EXPORTER_PASSWORD, "")
+    with StandIn(shared={}) as stand_in:
+        admin_text = captured(lambda: create_airflow_admin_password.run(root, stand_in.endpoint))[1]
+        admin_value = stand_in.values.get(secret_store.AIRFLOW_ADMIN, "")
     script = root / "scripts" / "infrastructure" / "openmetadata_persistent_bootstrap.py"
     spec = importlib.util.spec_from_file_location("bootstrap_run_by_path", script)
     if spec is None or spec.loader is None:
@@ -1132,6 +1204,7 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         "the OpenMetadata passwords stay out of the log": all(len(value) >= 32 and value not in om_text for value in om_values),
         "the Redis exporter password stays out of the log": len(redis_exporter_value) >= 32 and redis_exporter_value not in redis_exporter_text,
         "the Postgres exporter password stays out of the log": len(postgres_exporter_value) >= 32 and postgres_exporter_value not in postgres_exporter_text,
+        "the Airflow administrator password stays out of the log": len(admin_value) >= 32 and admin_value not in admin_text,
         "an OpenMetadata bot token write and read stay out of the log": token not in token_text and token not in token_read_text,
         "the MLflow reader password stays out of the log": len(reader_value) >= 32 and reader_value not in reader_text,
         "the bootstrap, run as a plain script without the repository root on the import path, still loads the guard": plain_script.sdk_logs.__name__
@@ -1687,6 +1760,7 @@ def scan_coverage(root: Path) -> dict[str, bool]:
 CASES: dict[str, Case] = {
     "store_behaviour": store_behaviour,
     "store_races": store_races,
+    "store_late_winner": store_late_winner,
     "store_deadline": store_deadline,
     "terraform_names": terraform_names,
     "saved_plan": saved_plan,
@@ -1695,6 +1769,7 @@ CASES: dict[str, Case] = {
     "model_api_redis_password": model_api_redis_password,
     "redis_exporter_password": redis_exporter_password,
     "postgres_exporter_password": postgres_exporter_password,
+    "airflow_admin_password": airflow_admin_password,
     "secret_writes_stay_out_of_debug_logs": secret_writes_stay_out_of_debug_logs,
     "serving_secrets_store": serving_secrets_store,
     "serving_secrets_mlflow": serving_secrets_mlflow,

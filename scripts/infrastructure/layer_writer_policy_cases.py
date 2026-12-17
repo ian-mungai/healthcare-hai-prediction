@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -59,8 +60,8 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
     """Specify each production grant and cross-identity refusal independently of policy output. The raw root is granted only when its switch is on."""
     result: list[Case] = []
 
-    def add(label: str, actor: str, action: str, resource: str, allowed: bool, context: dict[str, tuple[str, ...]] | None = None) -> None:
-        result.append((label, actor, action, resource, allowed, context or {}))
+    def add(label: str, actor: str, action: str, resource: str, allowed: bool, context: Mapping[str, tuple[str, ...]] | None = None) -> None:
+        result.append((label, actor, action, resource, allowed, dict(context or {})))
 
     for layer in LAYERS:
         for namespace in (*PRODUCTION, *TEST_NAMESPACES, "other", "catalog_journal", "catalog_migration"):
@@ -123,8 +124,36 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
                 add(f"{layer} payload refusal {root} {action}", layer, action, payload, False)
             add(f"{layer} payload other digest path {root}", layer, "s3:GetObjectVersion", f"{BUCKET}/{root}bronze_objects/other/" + "ab" * 32, False)
         add(f"{layer} pseudonym key read", layer, "ssm:GetParameters", KEY_PARAMETER, layer == "bronze")
-        for action in ("ssm:PutParameter", "ssm:GetParameter", "ssm:GetParametersByPath", "ssm:DeleteParameter"):
+        # The bronze task role creates the key version once (owner A, Dec 15 2026): a create without overwrite is allowed, every overwrite is denied.
+        add(f"{layer} pseudonym key create that does not say Overwrite=false", layer, "ssm:PutParameter", KEY_PARAMETER, False)
+        add(f"{layer} pseudonym key create without overwrite", layer, "ssm:PutParameter", KEY_PARAMETER, layer == "bronze", {"ssm:Overwrite": ("false",)})
+        for value in ("true", "True", "TRUE", "maybe"):
+            add(f"{layer} pseudonym key overwrite {value}", layer, "ssm:PutParameter", KEY_PARAMETER, False, {"ssm:Overwrite": (value,)})
+        project_tag = {"aws:RequestTag/Project": ("healthcare_hai_prediction",), "aws:TagKeys": ("Project",)}
+        add(f"{layer} pseudonym key tag at create", layer, "ssm:AddTagsToResource", KEY_PARAMETER, layer == "bronze", project_tag)
+        add(
+            f"{layer} pseudonym key other tag",
+            layer,
+            "ssm:AddTagsToResource",
+            KEY_PARAMETER,
+            False,
+            {"aws:RequestTag/Owner": ("x",), "aws:TagKeys": ("Owner",)},
+        )
+        add(f"{layer} pseudonym key untagged request", layer, "ssm:AddTagsToResource", KEY_PARAMETER, False)
+        for action in (
+            "ssm:GetParameter",
+            "ssm:GetParametersByPath",
+            "ssm:GetParameterHistory",
+            "ssm:DeleteParameter",
+            "ssm:DeleteParameters",
+            "ssm:RemoveTagsFromResource",
+            "ssm:LabelParameterVersion",
+        ):
             add(f"{layer} pseudonym key excludes {action}", layer, action, KEY_PARAMETER, False)
+            # The create and tag grants carry conditions, so each action is also asked under the context that would satisfy them.
+            add(f"{layer} pseudonym key excludes {action} under Overwrite=false", layer, action, KEY_PARAMETER, False, {"ssm:Overwrite": ("false",)})
+            add(f"{layer} pseudonym key excludes {action} under the project tag", layer, action, KEY_PARAMETER, False, project_tag)
+        add(f"{layer} pseudonym key tag request under Overwrite=false", layer, "ssm:AddTagsToResource", KEY_PARAMETER, False, {"ssm:Overwrite": ("false",)})
         for candidate in (
             other_version("v2"),
             other_version("v10"),
@@ -135,6 +164,8 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
             KEY_PARAMETER.replace("healthcare_hai_prediction", "other_project"),
         ):
             add(f"{layer} pseudonym key boundary {candidate}", layer, "ssm:GetParameters", candidate, False)
+            add(f"{layer} pseudonym key create boundary {candidate}", layer, "ssm:PutParameter", candidate, False, {"ssm:Overwrite": ("false",)})
+            add(f"{layer} pseudonym key tag boundary {candidate}", layer, "ssm:AddTagsToResource", candidate, False, project_tag)
         for suffix in ("data/input.csv", "manifests/collection.json"):
             add(f"{layer} source other bucket {suffix}", layer, "s3:GetObjectVersion", f"{OTHER_BUCKET}/cms/hospitals/{suffix}", False)
         add(f"{layer} source list other bucket", layer, "s3:ListBucketVersions", OTHER_BUCKET, False, {"s3:prefix": ("cms/hospitals/",)})
@@ -293,7 +324,7 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
                 add(f"execution parameter boundary {candidate}", "execution_delta", "ssm:GetParameters", candidate, False)
     add("execution excludes administrator", "execution_delta", "ssm:GetParameters", PARAMETER + "polaris_root_secret", False)
     for actor in ("project", "execution_delta"):
-        for action in ("ssm:GetParameter", "ssm:GetParameters"):
+        for action in ("ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter"):
             add(f"{actor} excludes pseudonym key {action}", actor, action, KEY_PARAMETER, False)
 
     for layer in LAYERS:
@@ -426,7 +457,9 @@ def render_documents(root: Path, base: dict[str, dict[str, Any]], bucket: str, c
     documents[f"{MANAGED_PREFIX}source_lists"] = load(
         directory / "bronze_writer_source_lists.json", {"BUCKET_ARN": bucket, "SOURCE_LIST_PREFIXES": json.dumps(prefixes)}
     )
-    documents[f"{MANAGED_PREFIX}key"] = load(directory / "bronze_writer_pseudonym_key.json", {"PSEUDONYM_KEY_ARN": KEY_PARAMETER})
+    documents[f"{MANAGED_PREFIX}key"] = load(
+        directory / "bronze_writer_pseudonym_key.json", {"PSEUDONYM_KEY_ARN": KEY_PARAMETER, "PROJECT_NAME": "healthcare_hai_prediction"}
+    )
     for layer, source in INPUTS.items():
         values = {
             "BUCKET_ARN": bucket,
@@ -485,6 +518,12 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
     selected += [("project_iam", statement) for statement in documents["project_iam"]["Statement"] if statement["Sid"] == "PassLayerWriterRoles"]
     for name, statement in selected:
         variants: list[tuple[str, str, Any]] = [("widen_resource", "Resource", "*"), ("remove_grant", "Action", ["example:Unused"])]
+        if statement.get("Effect") == "Deny":
+            # A widened deny changes no decision the matrix expects; the deny's own variants below must each change one.
+            variants = variants[1:]
+            if name == f"{MANAGED_PREFIX}key":
+                # The create grant already requires Overwrite=false, so the deny is a second guard: a change of the deny alone shows in no decision.
+                variants = []
         if "Condition" in statement:
             variants.append(("drop_condition", "Condition", None))
         if statement["Sid"] in ("LayerTableObjects", "BronzeTableObjects"):
@@ -521,13 +560,24 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
                 ("source_write", "Action", [*statement["Action"], "s3:PutObject"]),
             ]
         if name == f"{MANAGED_PREFIX}key":
-            variants += [
-                ("next_key_version", "Resource", [other_version("v2")]),
-                ("key_prefix_wildcard", "Resource", [KEY_PARAMETER.replace("pseudonym_key_v1", "pseudonym_key_*")]),
-                ("key_write", "Action", [*statement["Action"], "ssm:PutParameter"]),
-                ("key_path_read", "Action", [*statement["Action"], "ssm:GetParametersByPath"]),
-                ("key_single_read", "Action", [*statement["Action"], "ssm:GetParameter"]),
-            ]
+            if statement["Effect"] == "Allow":
+                variants.append(("next_key_version", "Resource", [other_version("v2")]))
+                variants += [
+                    ("key_prefix_wildcard", "Resource", [KEY_PARAMETER.replace("pseudonym_key_v1", "pseudonym_key_*")]),
+                    ("key_delete", "Action", [*statement["Action"], "ssm:DeleteParameter"]),
+                    *([] if statement["Sid"] == "TagPseudonymKeyAtCreate" else [("key_tagging", "Action", [*statement["Action"], "ssm:AddTagsToResource"])]),
+                    ("key_untagging", "Action", [*statement["Action"], "ssm:RemoveTagsFromResource"]),
+                ]
+            if statement["Sid"] == "ReadPseudonymKeyAtLoad":
+                variants += [
+                    ("key_path_read", "Action", [*statement["Action"], "ssm:GetParametersByPath"]),
+                    ("key_single_read", "Action", [*statement["Action"], "ssm:GetParameter"]),
+                ]
+            if statement["Effect"] == "Deny":
+                variants += [
+                    ("deny_is_allow", "Effect", "Allow"),
+                    ("deny_inverted", "Condition", {"StringEqualsIgnoreCase": {"ssm:Overwrite": "false"}}),
+                ]
         for label, field, value in variants:
             changed = copy.deepcopy(documents)
             target = next(item for item in changed[name]["Statement"] if item["Sid"] == statement["Sid"])

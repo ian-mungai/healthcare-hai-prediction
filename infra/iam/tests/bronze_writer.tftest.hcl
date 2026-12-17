@@ -150,15 +150,43 @@ run "bronze_rendered_storage_scope" {
 
   assert {
     condition = (
-      jsondecode(aws_iam_policy.bronze_writer["pseudonym_key"].policy).Statement == [{
-        Sid      = "ReadPseudonymKeyAtLoad"
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameters"]
-        Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
-      }] &&
+      jsondecode(aws_iam_policy.bronze_writer["pseudonym_key"].policy).Statement == [
+        {
+          Sid      = "ReadPseudonymKeyAtLoad"
+          Effect   = "Allow"
+          Action   = ["ssm:GetParameters"]
+          Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+        },
+        {
+          Sid      = "CreatePseudonymKeyOnce"
+          Effect   = "Allow"
+          Action   = ["ssm:PutParameter"]
+          Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+          Condition = {
+            StringEquals = { "ssm:Overwrite" = "false" }
+          }
+        },
+        {
+          Sid      = "TagPseudonymKeyAtCreate"
+          Effect   = "Allow"
+          Action   = ["ssm:AddTagsToResource"]
+          Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+          Condition = {
+            StringEquals                = { "aws:RequestTag/Project" = "example_project" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project"] }
+          }
+        },
+        {
+          Sid       = "DenyPseudonymKeyOverwrite"
+          Effect    = "Deny"
+          Action    = ["ssm:PutParameter"]
+          Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+          Condition = { StringEqualsIgnoreCase = { "ssm:Overwrite" = "true" } }
+        },
+      ] &&
       aws_iam_role_policy_attachment.bronze_writer["pseudonym_key"].role == aws_iam_role.bronze_writer[0].name
     )
-    error_message = "The bronze task role must read exactly the pseudonym key parameter, by name, through its own managed policy, and nothing else in Parameter Store."
+    error_message = "The bronze task role must read exactly the pseudonym key parameter, by name, create it once without overwrite, tag it with the Project tag at creation and never overwrite it, through its own managed policy, and nothing else in Parameter Store."
   }
 
   assert {

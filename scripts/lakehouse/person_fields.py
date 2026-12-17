@@ -9,27 +9,39 @@ and the HMAC-SHA-256 are those of ``scripts/acquisition/pseudonymize.py``, so th
 A file is protected only through a layout the policy lists. A header that matches a policy is transformed. A header that matches a listed unchanged layout
 (a stored version 1 capture, already filtered at acquisition) loads as it is after a guard checks its rows. Any other header stops the load. The key is
 read from Parameter Store at use, held in memory and never written or logged; every error carries a fixed code and no value.
+
+The bronze job creates the configured key version once, when it is missing, at the first transform that needs it (``ensure_key``, owner A, Dec 15 2026):
+a create without overwrite, so a version that exists is never changed and a second creator is refused and reads the winner's key. Only the key's name
+appears in an error, never a value.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import secrets
+import threading
+import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from scripts import pseudonym_core as pseudonymize
 from scripts.pseudonym_core import KeyReader, PseudonymizationError
+from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
 POLICY_PATH = Path("config/lakehouse/person_policies.json")
+PROJECT_TAG = {"Key": "Project", "Value": pseudonymize.PARAMETER_PREFIX.split("/")[1]}  # project fact 2: every resource carries Project = the project
+KEY_WAIT_SECONDS = 10.0
+KEY_POLL_SECONDS = 0.25
 
 
 class PersonFieldError(ValueError):
@@ -82,14 +94,126 @@ def refuse_blocked(table: str, path: Path = POLICY_PATH) -> None:
         raise PersonFieldError(f"{table}: no reviewed person-field policy; {entry['blocked']}")
 
 
-def parameter_store_reader() -> KeyReader:
-    """A reader of the pseudonym key over the task's own identity."""
+def ssm_client() -> Any:
+    """A bounded Parameter Store client over the task's own identity."""
     import boto3
 
     try:
-        return pseudonymize.parameter_store_reader(boto3.client("ssm", config=Config(**pseudonymize.CLIENT_OPTIONS)))
+        return boto3.client("ssm", config=Config(**pseudonymize.CLIENT_OPTIONS))
     except BotoCoreError:
         raise PseudonymizationError("aws_settings_invalid") from None
+
+
+def within[T](end: float, call: Callable[[], T], what: str) -> T:
+    """Run ``call`` in a thread and wait for it until the monotonic time ``end``; an answer that comes later is never accepted.
+
+    A call that is still running at ``end`` is abandoned and ends by its own request limits; its late result is dropped. No call starts after ``end``.
+    The call's own errors reach the caller unchanged.
+    """
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise PersonFieldError(f"{what} did not start before its deadline")
+    outcome: list[T] = []
+    failure: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            with request_deadline(end):
+                outcome.append(call())
+        except BaseException as error:
+            failure.append(error)
+
+    thread = threading.Thread(target=work, name="key-call", daemon=True)
+    thread.start()
+    thread.join(remaining)
+    if time.monotonic() > end or not (outcome or failure):
+        raise PersonFieldError(f"{what} did not finish before its deadline")
+    if failure:
+        raise failure[0]
+    return outcome[0]
+
+
+def check_present(name: str, version: str, value: str) -> None:
+    """A value that exists must be a key the loader accepts; the refusal names the secret and a fixed code, never the value."""
+    try:
+        pseudonymize.load_key(version, lambda _version: value)
+    except PseudonymizationError as error:
+        raise PersonFieldError(f"the pseudonym key {name} is present but not a usable key: {error}") from None
+
+
+def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH, wait: float = KEY_WAIT_SECONDS) -> bool:
+    """Create the key version when it is confirmed absent and return true when this call created it.
+
+    The version is ``version``, else the ``key_version`` of the person policy file. Only an explicit "does not exist" answer is absence. A record that exists
+    must hold a key the loader accepts, or the start stops before any write; an answer that is not a clean record also stops it. The create has no overwrite,
+    so a second creator is refused and reads the key that won. One budget of ``wait`` seconds covers every read and the create: no call starts after it, none
+    is waited for past it, no request is sent after it (the client's gate refuses a retry of an abandoned call) and an answer that arrives later is not
+    accepted. A denied or failed create stops with the key's name and the error code, never a value. The SDK's DEBUG log of the create and of each read is
+    switched off, because it holds the key. The key is 32 random bytes as URL-safe base64, the text ``load_key`` decodes.
+    """
+    version = read_policies(path)["key_version"] if version is None else version
+    name = pseudonymize.PARAMETER_PREFIX + version
+    guard_client(client)
+    reader = pseudonymize.parameter_store_reader(client)
+    end = time.monotonic() + wait
+
+    def read() -> str | None:
+        try:
+            return within(end, lambda: reader(version), f"reading the pseudonym key {name}")
+        except PseudonymizationError as error:
+            raise PersonFieldError(f"the pseudonym key {name} cannot be read: {error}") from None
+
+    def create() -> None:
+        with quiet_sdk_logs():
+            client.put_parameter(
+                Name=name,
+                Value=base64.urlsafe_b64encode(secrets.token_bytes(pseudonymize.KEY_BYTES)).decode(),
+                Type="SecureString",
+                Overwrite=False,
+                Tags=[PROJECT_TAG],
+            )
+
+    found = read()
+    if found is not None:
+        check_present(name, version, found)
+        return False
+    created = True
+    try:
+        within(end, create, f"creating the pseudonym key {name}")
+    except ClientError as error:
+        code = str(error.response.get("Error", {}).get("Code") or "ClientError")
+        if code != "ParameterAlreadyExists":
+            raise PersonFieldError(f"the pseudonym key {name} could not be created: {code}") from None
+        created = False
+    except BotoCoreError as error:
+        raise PersonFieldError(f"the pseudonym key {name} could not be created: {type(error).__name__}") from None
+    while (found := read()) is None:
+        if time.monotonic() >= end:
+            raise PersonFieldError(f"the pseudonym key {name} cannot be read after its create")
+        time.sleep(min(KEY_POLL_SECONDS, max(0.0, end - time.monotonic())))
+    check_present(name, version, found)
+    return created
+
+
+ENSURED: set[str] = set()
+ENSURE_LOCK = threading.Lock()
+
+
+def parameter_store_reader(version: str | None = None) -> KeyReader:
+    """A reader of the pseudonym key over the task's own identity, after the key version that the caller's policy selects exists.
+
+    ``version`` is the ``key_version`` of the policy that a transform applies; without it the configured one is used. The first transform of a process that
+    needs a key version creates it when it is missing (owner A, Dec 15 2026), and success is remembered by the key's name, so another version is ensured
+    on its own. A run that never transforms a table that needs the key, such as one whose metadata is unchanged, reads and writes nothing.
+    """
+    client = ssm_client()
+    selected = read_policies(POLICY_PATH)["key_version"] if version is None else version
+    name = pseudonymize.PARAMETER_PREFIX + selected
+    with ENSURE_LOCK:
+        if name not in ENSURED:
+            ensure_key(client, selected)
+            ENSURED.add(name)
+    return pseudonymize.parameter_store_reader(client)
 
 
 def stored_rows(rows_path: Path, headers: list[str]) -> Iterator[tuple[int, dict[str, str]]]:
@@ -140,7 +264,9 @@ def protect(table: str, headers: list[str], labels: list[str | None], rows_path:
         if policy["headers"] == headers:
             if any(label is not None for label in labels):
                 raise PersonFieldError(f"{table}: a label row cannot be protected")
-            return transform_rows(policy, document["key_version"], keys if keys is not None else parameter_store_reader(), headers, rows_path)
+            return transform_rows(
+                policy, document["key_version"], keys if keys is not None else parameter_store_reader(document["key_version"]), headers, rows_path
+            )
     for layout in entry["unchanged"]:
         if layout["headers"] == headers:
             check_guard(layout["guard"], headers, rows_path, table)
@@ -301,7 +427,7 @@ def protect_sheets(table: str, rows_path: Path, keys: KeyReader | None = None, p
     headers = {sheet: list(layout["header"]) for sheet in rule["data_sheets"]}
     index = pseudonymize.index_names(sheet_names(rule, records, headers))
     key_version, shape = document["key_version"], rule["pseudonym"]
-    key = pseudonymize.load_key(key_version, keys if keys is not None else parameter_store_reader())
+    key = pseudonymize.load_key(key_version, keys if keys is not None else parameter_store_reader(key_version))
     owner = rule["individual_owner"]
     stats = {"person_cells_replaced": 0, "person_cells_blanked": 0, "person_name_cells_pseudonymized": 0, "person_individual_owner_rows": 0}
     for record in records:

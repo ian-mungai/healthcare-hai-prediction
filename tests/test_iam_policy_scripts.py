@@ -442,9 +442,15 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         statement_resources(documents, "ssm", "ManageProjectParameters") == [prefix + name for name in declared["MANAGED_PARAMETER_NAME"]],
         "the read and write set must be the managed variable defaults, each name once",
     )
+    created_once = [prefix + str(declared[key]) for key in ("OPENMETADATA_ADMIN_PASSWORD_NAME", "OPENMETADATA_DB_PASSWORD_NAME", "AIRFLOW_ADMIN_SECRET_NAME")]
+    check(
+        statement_resources(documents, "ssm", "SetUpCreateOnceParameters") == created_once
+        and statement_resources(documents, "ssm", "DenyCreateOnceParameterOverwrite") == created_once,
+        "the create-once grant and its overwrite deny must name the same three defaults, each once",
+    )
     check(
         statement_resources(documents, "ssm", "ReadAirflowAdminParameter") == [prefix + str(declared["AIRFLOW_ADMIN_SECRET_NAME"])],
-        "the read only set must be the Airflow administrator password default",
+        "the stand-alone read must stay the Airflow administrator password default, so that a retired policy with that read still retires",
     )
     check(
         {*statement_resources(documents, "ssm", "ManageProjectParameters"), *statement_resources(documents, "ssm", "ReadAirflowAdminParameter")}
@@ -455,7 +461,7 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
     check(
         "/healthcare_hai_prediction/airflow_admin" in declared["READ_PARAMETER_NAME"]
         and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
-        "the Airflow administrator password is read only",
+        "the Airflow administrator password is outside the managed list: it is created once, never overwritten",
     )
     check(
         declared["SHARED_SECRET_NAME"] == ["bls_api_key", "census_api_key", "dhi_token", "hud_api_key", "jev_api_key"],

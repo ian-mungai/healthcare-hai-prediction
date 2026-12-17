@@ -91,7 +91,7 @@
       ]
     },
     {
-      "Sid": "SetUpOpenMetadataPasswords",
+      "Sid": "SetUpCreateOnceParameters",
       "Effect": "Allow",
       "Action": [
         "ssm:GetParameter",
@@ -99,16 +99,18 @@
       ],
       "Resource": [
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
       ]
     },
     {
-      "Sid": "DenyOpenMetadataPasswordOverwrite",
+      "Sid": "DenyCreateOnceParameterOverwrite",
       "Effect": "Deny",
       "Action": "ssm:PutParameter",
       "Resource": [
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
       ],
       "Condition": {
         "StringEqualsIgnoreCase": {

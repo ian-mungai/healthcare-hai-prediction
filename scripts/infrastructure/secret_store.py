@@ -23,9 +23,11 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from scripts.sdk_logs import quiet_sdk_logs
+from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
 PREFIX = "/healthcare_hai_prediction/"
+# Project fact 2: every resource carries Project = the project. A creator whose grant allows ssm:AddTagsToResource passes this to ``ensure``.
+PROJECT_TAGS: list[dict[str, str]] = [{"Key": "Project", "Value": PREFIX.strip("/")}]
 POSTGRES_PASSWORD = PREFIX + "postgres_password"
 POLARIS_ROOT_SECRET = PREFIX + "polaris_root_secret"
 POLARIS_READER_CLIENT_ID = PREFIX + "polaris_reader_client_id"
@@ -276,6 +278,7 @@ class SecretStore:
 
     def __init__(self, parameters: Any, shared: Callable[[], Any] | None = None, writable: tuple[str, ...] = ()) -> None:
         self.parameters = parameters
+        guard_client(parameters)
         self.shared = shared
         self.shared_client: Any = None
         self.writable = writable
@@ -317,6 +320,8 @@ class SecretStore:
             else:
                 with quiet_sdk_logs():
                     value = self.parameters.get_parameter(Name=name, WithDecryption=True).get("Parameter", {}).get("Value")
+                if not isinstance(value, str):
+                    raise SecretStoreError(f"secret {name} is present but its record holds no text value")
         except (ClientError, BotoCoreError) as error:
             if self.code(error) not in ("ParameterNotFound", "ResourceNotFoundException"):
                 raise self.failure("reading", name, error) from None
@@ -352,20 +357,25 @@ class SecretStore:
             raise SecretStoreError(f"secret {name} exists as {kind}, not {PARAMETER_TYPE}; the owner deletes it and runs the step again")
         return True
 
-    def send(self, name: str, value: str, overwrite: bool) -> bool:
+    def send(self, name: str, value: str, overwrite: bool, tags: list[dict[str, str]] | None = None) -> bool:
         """One ``put_parameter`` call: a SecureString on the standard tier under the AWS managed key; false when ``overwrite`` is off and the name exists.
 
-        After the write ``present`` reads the parameter back and requires a SecureString; the callers of a create that finds the name taken read the winner
-        back the same way. A written value is also read back and compared.
+        ``tags`` go with a create only: the service refuses tags together with an overwrite, so that pair is refused here before any request. After the
+        write ``present`` reads the parameter back and requires a SecureString; the callers of a create that finds the name taken read the winner back the
+        same way. A written value is also read back and compared.
         """
         self.check(name, write=True)
+        if tags and overwrite:
+            raise SecretStoreError(f"secret {name} cannot be tagged by an overwrite")
         if not value:
             raise SecretStoreError(f"secret {name} cannot hold an empty value")
         if len(value.encode()) > MAX_VALUE_BYTES:
             raise SecretStoreError(f"secret {name} value is larger than {MAX_VALUE_BYTES} bytes")
         try:
             with quiet_sdk_logs():
-                self.parameters.put_parameter(Name=name, Value=value, Type=PARAMETER_TYPE, Tier=PARAMETER_TIER, Overwrite=overwrite)
+                self.parameters.put_parameter(
+                    Name=name, Value=value, Type=PARAMETER_TYPE, Tier=PARAMETER_TIER, Overwrite=overwrite, **({"Tags": tags} if tags else {})
+                )
         except (ClientError, BotoCoreError) as error:
             if not overwrite and self.code(error) == "ParameterAlreadyExists":
                 return False
@@ -381,40 +391,60 @@ class SecretStore:
         """Store a new value, creating the parameter when it does not exist, and read it back; callers that update one secret from many processes serialize."""
         self.send(name, value, overwrite=True)
 
-    def ensure(self, name: str, make: Callable[[], str], wait: float = COLLISION_WAIT_SECONDS) -> tuple[str, bool]:
-        """The stored value, generated and created first when the secret does not exist; the flag is true when this call created it.
+    def ensure(self, name: str, make: Callable[[], str], wait: float = COLLISION_WAIT_SECONDS, tags: list[dict[str, str]] | None = None) -> tuple[str, bool]:
+        """The stored value, generated and created first when the secret is confirmed absent; the flag is true when this call created it.
 
-        The create never overwrites: after a collision this call never writes and reads the winner's value, which must be a SecureString, for up to ``wait``
-        seconds.
+        Only an explicit "does not exist" answer is absence: a record that exists with an empty value, or without a value, stops the call before any value is
+        generated or written. The create never overwrites: after a collision this call never writes and reads the winner's value, which must be a
+        SecureString. One budget of ``wait`` seconds starts before the first read and covers the create, its readback and every collision read: no call starts
+        after it, none is waited for past it, no request is sent after it (the client's gate refuses a retry of an abandoned call) and an answer that arrives
+        later is not accepted. ``tags`` go with the create only.
         """
         self.check(name, write=True)
-        value = self.read(name)
-        if value:
+        end = time.monotonic() + wait
+
+        def bounded[T](call: Callable[[], T], action: str) -> T:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise SecretStoreError(f"{action} secret {name} did not start within {wait:g} s")
+            result = within(remaining, call, f"{action} secret {name}", end)
+            if time.monotonic() > end:
+                raise SecretStoreError(f"{action} secret {name} finished after its {wait:g} s budget")
+            return result
+
+        value = bounded(lambda: self.read(name), "reading")
+        if value is not None:
+            if not value:
+                raise SecretStoreError(f"secret {name} is present but empty")
             return value, False
         made = make()
-        if self.send(name, made, overwrite=False):
+        if bounded(lambda: self.send(name, made, overwrite=False, tags=tags), "creating"):
             return made, True
-        end = time.monotonic() + wait
         while True:
-            winner = self.read(name)
-            if winner and self.present(name):
+            winner = bounded(lambda: self.read(name), "reading")
+            if winner is not None and not winner:
+                raise SecretStoreError(f"secret {name} is present but empty")
+            if winner and bounded(lambda: self.present(name), "checking"):
                 return winner, False
             if time.monotonic() >= end:
                 raise SecretStoreError(f"secret {name} was created by another caller but cannot be read after {wait:g} s")
-            time.sleep(COLLISION_POLL_SECONDS)
+            time.sleep(min(COLLISION_POLL_SECONDS, max(0.0, end - time.monotonic())))
 
 
-def within[T](seconds: float, call: Callable[[], T], what: str) -> T:
+def within[T](seconds: float, call: Callable[[], T], what: str, end: float | None = None) -> T:
     """Run ``call`` in a thread and wait for it at most ``seconds``; a call still running then is abandoned and ``what`` is reported as not finished.
 
-    An abandoned call ends by its own request limits. The call's own errors reach the caller unchanged.
+    The thread is marked with the deadline ``end`` (default: ``seconds`` from now), so a guarded client sends no request for it after that time, a retry
+    included. An abandoned call ends by its own request limits. The call's own errors reach the caller unchanged.
     """
     outcome: list[T] = []
     failure: list[BaseException] = []
+    deadline = time.monotonic() + seconds if end is None else end
 
     def work() -> None:
         try:
-            outcome.append(call())
+            with request_deadline(deadline):
+                outcome.append(call())
         except BaseException as error:
             failure.append(error)
 

@@ -18,7 +18,8 @@ provider "aws" {
 # The secret and parameter names are root variables whose defaults are the real names; the policy files take them from those
 # defaults (scripts/infrastructure/secret_store.py reads variables.tf), so this file holds no second list of values, only the
 # grouping that the output below checks. The five shared secrets (the four API keys and the Docker read token) stay in Secrets Manager, are created by hand and
-# are read only; every project secret is a Parameter Store SecureString, and the Airflow administrator password is read only.
+# are read only; every project secret is a Parameter Store SecureString. The Airflow administrator password is outside the managed list: the project user reads
+# it and creates it once without overwrite (policies/healthcare_hai_prediction_ssm_policy.json).
 locals {
   shared_secret_names = [var.census_secret_name, var.bls_secret_name, var.hud_secret_name, var.jev_secret_name, var.dhi_token_secret_name]
   managed_parameter_names = concat([

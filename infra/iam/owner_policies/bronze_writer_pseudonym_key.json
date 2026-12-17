@@ -6,6 +6,30 @@
       "Effect": "Allow",
       "Action": ["ssm:GetParameters"],
       "Resource": ["${PSEUDONYM_KEY_ARN}"]
+    },
+    {
+      "Sid": "CreatePseudonymKeyOnce",
+      "Effect": "Allow",
+      "Action": ["ssm:PutParameter"],
+      "Resource": ["${PSEUDONYM_KEY_ARN}"],
+      "Condition": {"StringEquals": {"ssm:Overwrite": "false"}}
+    },
+    {
+      "Sid": "TagPseudonymKeyAtCreate",
+      "Effect": "Allow",
+      "Action": ["ssm:AddTagsToResource"],
+      "Resource": ["${PSEUDONYM_KEY_ARN}"],
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/Project": "${PROJECT_NAME}"},
+        "ForAllValues:StringEquals": {"aws:TagKeys": ["Project"]}
+      }
+    },
+    {
+      "Sid": "DenyPseudonymKeyOverwrite",
+      "Effect": "Deny",
+      "Action": ["ssm:PutParameter"],
+      "Resource": ["${PSEUDONYM_KEY_ARN}"],
+      "Condition": {"StringEqualsIgnoreCase": {"ssm:Overwrite": "true"}}
     }
   ]
 }
