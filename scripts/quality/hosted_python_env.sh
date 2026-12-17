@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the host Python environment (.venv) of a hosted CI job from the lock, using a cache of the downloaded wheel files. Run from the repository root by the "Install shared
-# dependencies" steps of .github/workflows/ci.yml, after scripts/quality/install_tools.py has installed uv:
+# dependencies" steps of .github/workflows/ci.yml and image_checks.yml, after scripts/quality/install_tools.py has installed uv:
 #   bash scripts/quality/hosted_python_env.sh <true|false: the wheel cache hit> <wheel folder>
 # The environment is always built fresh with the interpreter of the job (setup-python): nothing of an earlier or restored environment is kept, so a cache can hold no code that runs.
 # pip installs the host group of uv.lock with --require-hashes --only-binary=:all: and checks every wheel against the lock hashes itself. On a hit the wheel folder is the only

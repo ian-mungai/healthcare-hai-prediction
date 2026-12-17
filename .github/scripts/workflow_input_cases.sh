@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cases for the workflow inputs of .github/workflows/ci.yml: the Redis server of the hosted runner, the hosted cache keys and paths, which no local run can try, and
+# Cases for the workflow inputs of .github/workflows/ci.yml and of the image workflow it calls (.github/workflows/image_checks.yml): the Redis server of the hosted runner, the hosted cache keys and paths, which no local run can try, and
 # the job listing check of the CI Checks job (.github/scripts/ci_gate_jobs.sh). Run from the repository root.
 set -euo pipefail
 
@@ -26,6 +26,7 @@ dollar='$'
 # part that runs terraform_checks only, and the step fails when that version is not in the archive. Source of the version: packages.ubuntu.com, noble and noble-updates,
 # redis-server 5:7.0.15-1ubuntu0.24.04.6 (security and updates pockets, published 2026-12-06 and 2026-12-07), whose redis-tools dependency is the same version. A newer upload makes the step fail until the pin is moved.
 workflow=.github/workflows/ci.yml
+image_workflow=.github/workflows/image_checks.yml
 group=scripts/ci/groups/terraform_checks.sh
 redis_version='5:7.0.15-1ubuntu0.24.04.6'
 redis_step() { awk '/^      - name: Install the pinned Redis server$/ {on = 1; print; next} on && /^      - / {exit} on && /^  [a-z_]+:$/ {exit} on {print}' "$workflow" 2> /dev/null || true; }
@@ -145,6 +146,92 @@ check "the Terraform provider key follows every lock file" provider_key_follows_
 check "the Terraform cache path is the folder the setup step exports" terraform_cache_path_is_the_one_exported "$workflow"
 check "the dbt cache path is the folder of the package archive" dbt_cache_path_is_the_archive_folder "$workflow"
 
+# A YAML alias cannot reach into another file, so the image workflow holds its own copy of the shared setup steps. Each copy must stay the step that ci.yml anchors,
+# so the checks above hold for both files. The two files are parsed and the steps compared as YAML nodes, key for key, each value by its type and its spelling: a
+# comparison of their text was passed by a blank line, a comment, a carriage return and a second step of the same name, and a comparison of loaded values by a value
+# spelled another way (YAML 1.1 reads off as false; GitHub hands an action the word as written). The project's Python has the parser (PyYAML is a pinned
+# dependency); the CI groups pass it as python_bin.
+shared_steps=('Setup Terraform' 'Setup Python' 'Setup Node.js' 'Setup Go' 'Restore the dbt package archive' 'Restore the Terraform provider cache' 'Restore the wheel cache' 'Install shared dependencies' 'Save the wheel cache')
+# The steps that a job of ci.yml writes itself under a shared name, with fewer tools, each as job=step name. Every other step of these names is the anchored one.
+# The own steps found in the file and this list are compared as two sets that must be equal: an exception for a whole job was passed by a job that replaced a
+# shared step it still used, and a rule applied job by job by an entry for a job that is gone.
+own_setup_steps=(
+  'hook_samples_combine=Restore the wheel cache' 'hook_samples_combine=Install shared dependencies' 'hook_samples_combine=Save the wheel cache'
+  'acquisition_shard=Setup Terraform' 'acquisition_shard=Setup Python' 'acquisition_shard=Restore the wheel cache'
+  'acquisition_shard=Install shared dependencies' 'acquisition_shard=Save the wheel cache'
+  'acquisition=Setup Terraform' 'acquisition=Setup Python' 'acquisition=Restore the wheel cache' 'acquisition=Install shared dependencies'
+  'acquisition=Save the wheel cache'
+)
+image_setup_steps_are_the_shared_ones() {
+  "${python_bin:-.venv/bin/python}" - "$workflow" "$1" "$(printf '%s\n' "${own_setup_steps[@]}")" "${shared_steps[@]}" << 'PYTHON'
+import sys
+
+import yaml
+
+ci_path, image_path, own, *names = sys.argv[1:]
+
+
+def entry(mapping, name):
+    found = [value for key, value in mapping.value if key.value == name] if isinstance(mapping, yaml.MappingNode) else []
+    if len(found) > 1:
+        sys.exit(f"the key {name} stands more than once in one mapping")
+    return found[0] if found else None
+
+
+def job_steps(path):
+    with open(path, encoding="utf-8", newline="") as handle:
+        jobs = entry(yaml.compose(handle, Loader=yaml.SafeLoader), "jobs")
+    return {key.value: getattr(entry(body, "steps"), "value", []) for key, body in jobs.value}
+
+
+def named(step):
+    return getattr(entry(step, "name"), "value", None)
+
+
+def plain(node):
+    if isinstance(node, yaml.MappingNode):
+        return sorted(((plain(key), plain(value)) for key, value in node.value), key=lambda pair: pair[0])
+    if isinstance(node, yaml.SequenceNode):
+        return [plain(item) for item in node.value]
+    return (node.tag, node.value)
+
+
+ci, image = job_steps(ci_path), job_steps(image_path)
+problems = []
+written = set()
+# An alias is the same node as its anchor, so a shared step of ci.yml is a step node that more than one place uses.
+uses = {}
+for steps in ci.values():
+    for step in steps:
+        uses.setdefault(id(step), [step, 0])[1] += 1
+shared = {}
+for step, count in uses.values():
+    if count > 1:
+        shared.setdefault(str(named(step)), []).append(step)
+if sorted(shared) != sorted(names) or any(len(steps) != 1 for steps in shared.values()):
+    sys.exit(f"the shared steps of {ci_path} are {sorted(shared)}, each once, not the nine listed here")
+for job, steps in ci.items():
+    for name in names:
+        with_name = [step for step in steps if named(step) == name]
+        if len(with_name) > 1:
+            problems.append(f"job {job} of {ci_path} has more than one step named '{name}'")
+        if any(step is not shared[name][0] for step in with_name):
+            written.add(f"{job}={name}")
+if written != set(own.splitlines()) or len(own.splitlines()) != len(written):
+    problems.append(f"the own steps of {ci_path} and the list here differ: {sorted(written ^ set(own.splitlines()))}")
+if len(image) != 1:
+    problems.append(f"{image_path} has {len(image)} jobs, not one")
+for name in names:
+    copies = [step for steps in image.values() for step in steps if named(step) == name]
+    if len(copies) != 1 or plain(copies[0]) != plain(shared[name][0]):
+        problems.append(f"{image_path} does not hold the step '{name}' of {ci_path} exactly once and unchanged")
+for problem in problems:
+    print(problem, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PYTHON
+}
+check "the image workflow's setup steps are the shared steps of ci.yml, key for key" image_setup_steps_are_the_shared_ones "$image_workflow"
+
 # Each defect is planted in a copy of the workflow, and the case that should see it must fail.
 planted_dir="$(mktemp -d)"
 plant() { sed -E "$1" "$workflow" > "$planted_dir/ci.yml"; }
@@ -162,6 +249,65 @@ printf 'two\n' > "$planted_dir/b.lock.hcl"
 plant "s#hashFiles\\('infra/.terraform.lock.hcl', 'infra/iam/.terraform.lock.hcl'\\)#hashFiles('infra/.terraform.lock.hcl')#"
 different_lock_outside_the_key() { CACHE_LOCK_FILES="infra/.terraform.lock.hcl $planted_dir/b.lock.hcl" provider_key_follows_every_lock_file "$1"; }
 check "a lock file that differs from the ones the provider key names is refused" refuses different_lock_outside_the_key
+sed -E 's#go-version: "1\.27\.3"#go-version: "1.27.2"#' "$image_workflow" > "$planted_dir/ci.yml"
+check "a setup step of the image workflow that differs from the shared one is refused" refuses image_setup_steps_are_the_shared_ones
+# Each of these put a key into a step, or a second step into a job, in a way that a comparison of the text missed.
+awk '{print} /terraform_wrapper: false/ {print ""; print "        if: github.event_name == \x27schedule\x27"}' "$image_workflow" > "$planted_dir/ci.yml"
+check "a key added to a copied setup step after a blank line is refused" refuses image_setup_steps_are_the_shared_ones
+awk '{print} /terraform_wrapper: false/ {print ""; print "        if: github.event_name == \x27schedule\x27"}' "$workflow" > "$planted_dir/ci.yml"
+shared_steps_read_from() { local workflow="$1"; image_setup_steps_are_the_shared_ones "$image_workflow"; }
+check "a key added to a shared setup step of ci.yml after a blank line is refused" refuses shared_steps_read_from
+awk '{print} /terraform_wrapper: false/ {print "      # condition"; print "        if: github.event_name == \x27schedule\x27"}' "$image_workflow" > "$planted_dir/ci.yml"
+check "a key added to a copied setup step after a less-indented comment is refused" refuses image_setup_steps_are_the_shared_ones
+awk '{print} /terraform_wrapper: false/ {print "      # condition"; print "        if: github.event_name == \x27schedule\x27"}' "$workflow" > "$planted_dir/ci.yml"
+check "a key added to a shared setup step of ci.yml after a less-indented comment is refused" refuses shared_steps_read_from
+awk '/^        name: Setup Terraform$/ {print "        if: github.event_name == \x27schedule\x27"} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a key added to a shared setup step of ci.yml before its name is refused" refuses shared_steps_read_from
+awk '/^      - name: Setup Terraform$/ {print "      - if: github.event_name == \x27schedule\x27"; print "        name: Setup Terraform"; next} {print}' "$image_workflow" > "$planted_dir/ci.yml"
+check "a key added to a copied setup step before its name is refused" refuses image_setup_steps_are_the_shared_ones
+awk '{print} /terraform_wrapper: false/ {printf "\r\n"; print "        if: github.event_name == \x27schedule\x27"}' "$image_workflow" > "$planted_dir/ci.yml"
+check "a key added to a copied setup step after a blank line with a carriage return is refused" refuses image_setup_steps_are_the_shared_ones
+awk '{print} /terraform_wrapper: false/ {printf "\r\n"; print "        if: github.event_name == \x27schedule\x27"}' "$workflow" > "$planted_dir/ci.yml"
+check "a key added to a shared setup step of ci.yml after a blank line with a carriage return is refused" refuses shared_steps_read_from
+second_setup='      - name: Setup Terraform\n        uses: hashicorp/setup-terraform@v3\n        with:\n          terraform_version: "1.15.1"'
+awk -v step="$second_setup" '/^      - name: Setup Node.js$/ {print step} {print}' "$image_workflow" > "$planted_dir/ci.yml"
+check "a second step with a shared name in the image job is refused" refuses image_setup_steps_are_the_shared_ones
+awk -v step="$second_setup" '/^      - \*setup_tf$/ && !done {print; print step; done = 1; next} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a second step with a shared name in a job of ci.yml is refused" refuses shared_steps_read_from
+awk '/^      - name: Setup Go$/ {skip = 1; next} skip && /^      - / {skip = 0} !skip {print}' "$image_workflow" > "$planted_dir/ci.yml"
+check "an image job without one of the shared steps is refused" refuses image_setup_steps_are_the_shared_ones
+# A step that ci.yml newly shares between jobs must be listed here, so that the image workflow is checked for it.
+awk '{print} /^      - \*setup_tf$/ {seen += 1; if (seen == 1) {print "      - &tenth_step"; print "        name: A tenth shared step"; print "        run: \"true\""} if (seen == 2) print "      - *tenth_step"}' "$workflow" > "$planted_dir/ci.yml"
+check "a shared step of ci.yml that is not listed here is refused" refuses shared_steps_read_from
+# A job of ci.yml that writes a step with a shared name itself, where it used the shared step, runs something else.
+awk '/^      - \*setup_tf$/ && !done {print "      - name: Setup Terraform"; print "        uses: hashicorp/setup-terraform@v3"; done = 1; next} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a job of ci.yml that replaces a shared step with its own step of that name is refused" refuses shared_steps_read_from
+# YAML 1.1 reads off as false, and GitHub hands an action the word as written, so the spelling of a value is compared too.
+sed -E 's/^( +cache: )false$/\1off/' "$image_workflow" > "$planted_dir/ci.yml"
+check "a value of a copied setup step that is spelled another way is refused" refuses image_setup_steps_are_the_shared_ones
+sed -E 's/^( +cache: )false$/\1off/' "$workflow" > "$planted_dir/ci.yml"
+check "a value of a shared setup step of ci.yml that is spelled another way is refused" refuses shared_steps_read_from
+awk -v step="$second_setup" '/^  acquisition:$/ {inside = 1} inside && /^      - name: Setup Python$/ {print step; inside = 0} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a second step with a shared name in a job of ci.yml that writes its own setup steps is refused" refuses shared_steps_read_from
+{ cat "$image_workflow"; printf '  second_job:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'; } > "$planted_dir/ci.yml"
+check "a second job in the image workflow is refused" refuses image_setup_steps_are_the_shared_ones
+# A job that writes some shared names itself still takes its other shared steps from the anchor.
+awk '/^  hook_samples_combine:$/ {inside = 1} inside && /^      - \*setup_py$/ {print "      - name: Setup Python"; print "        id: python"; print "        run: echo changed"; inside = 0; next} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a job that writes some setup steps itself and replaces a shared step it used is refused" refuses shared_steps_read_from
+awk '/^  acquisition_shard:$/ {inside = 1} inside && /^      - \*setup_dbt_cache$/ {print "      - name: Restore the dbt package archive"; print "        run: echo changed"; inside = 0; next} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a job that writes some setup steps itself and replaces the shared archive step is refused" refuses shared_steps_read_from
+# An own step that is listed here and is the shared one again must leave the list, so the list stays the exact exceptions.
+awk '/^  acquisition:$/ {inside = 1} inside && /^      - name: Setup Python$/ {skip = 1; inside = 0; print "      - *setup_py"; next} skip && /^      - |^$/ {skip = 0} !skip {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a listed own step that became the shared step is refused" refuses shared_steps_read_from
+# An entry of the list for a job that is gone, or that never was, excepts nothing and must leave the list.
+awk '/^  hook_samples_combine:$/ {skip = 1; next} skip && /^  [a-z_]+:$/ {skip = 0} !skip {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a listed own step of a job that is gone is refused" refuses shared_steps_read_from
+listed_steps=("${own_setup_steps[@]}")
+own_setup_steps+=('retired_job=Setup Python')
+check "a listed own step of a job that never was is refused" refuses image_setup_steps_are_the_shared_ones "$image_workflow"
+own_setup_steps=("${listed_steps[@]}" "${listed_steps[0]}")
+check "an own step listed twice is refused" refuses image_setup_steps_are_the_shared_ones "$image_workflow"
+own_setup_steps=("${listed_steps[@]}")
 rm -rf "$planted_dir"
 
 # --- the job listing check of the CI Checks job ---------------------------------------------------------------------------------------------------
@@ -203,9 +349,11 @@ check "the push workflow's sign-in step takes the Docker ID and the token's secr
 check "the push workflow reads the token from Secrets Manager by the variable's name and reads no parameter" push_reads_the_token_from_secrets_manager
 
 # --- the hardened image sign-in of the Orchestration Image Checks job -------------------------------------------------------------------------------
+# The job is in the reusable workflow image_checks.yml, which ci.yml calls: the CI image role trusts that file (job_workflow_ref) and the job's environment (infra/iam/github_oidc.tf).
 # The job builds on a hardened base from dhi.io, which refuses an anonymous pull (project rule 45). It assumes the CI image role and signs in with the push workflow's own
 # step before the build; .github/scripts/delivery_cases.sh runs that step's script against stand-ins, so an identical script here carries those cases.
-image_job() { awk '/^  orchestration_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on' "$workflow"; }
+image_job() { awk '/^  airflow_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on' "$image_workflow" 2> /dev/null || true; }
+image_call() { awk '/^  orchestration_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on && !/^ *(#|$)/' "$workflow"; }
 image_line() { image_job | grep -nxF -- "      - name: $1" | cut -d: -f1; }
 image_step() { image_job | awk -v name="      - name: $1" '$0 == name {on = 1; print; next} on && /^      - / {exit} on {print}'; }
 step_script() { awk '/^        run: \|$/ {run = 1; next} run && /^      - / {exit} run && /^          / {print}'; }
@@ -247,7 +395,12 @@ image_action_is_the_push_workflows_pin() {
 }
 image_job_runs_in_its_environment() { [[ "$(image_job | grep -E '^    environment:')" == '    environment: ci-image-checks' ]]; }
 image_job_permissions_are_the_two() { [[ "$(image_job | awk '/^    permissions:$/ {on = 1; next} on && /^      / {print; next} on {exit}')" == $'      contents: read\n      id-token: write' ]]; }
-no_other_ci_job_gets_a_token() { [[ "$(grep -c 'id-token:' "$workflow")" -eq 1 && "$(grep -c 'configure-aws-credentials@' "$workflow")" -eq 1 ]] && [[ "$(awk '/^permissions:$/ {on = 1; next} on && /^  / {print; next} on {exit}' "$workflow")" == '  contents: read' ]]; }
+# The call is the whole job: it grants the two permissions (a called workflow can only lower them) and passes no input and no secret.
+image_call_is_exact() { [[ "$(image_call)" == $'    name: Orchestration Image Checks\n    permissions:\n      contents: read\n      id-token: write\n    uses: ./.github/workflows/image_checks.yml' ]]; }
+image_workflow_only_runs_when_called() { [[ "$(awk '/^on:$/ {on = 1; next} on && /^[^ ]/ {exit} on && !/^ *(#|$)/' "$image_workflow" 2> /dev/null)" == '  workflow_call:' ]]; }
+image_workflow_holds_one_job() { [[ "$(awk '/^jobs:$/ {on = 1; next} on && /^  [A-Za-z0-9_-]+:/ {print}' "$image_workflow" 2> /dev/null)" == '  airflow_image:' ]] && grep -qxF 'permissions: {}' "$image_workflow"; }
+no_image_file_reads_a_github_secret() { [[ -f "$image_workflow" ]] && ! grep -qE '^ *secrets:|\$\{\{[^}]*secrets' "$workflow" "$image_workflow"; }
+no_other_ci_job_gets_a_token() { [[ "$(grep -c 'id-token:' "$workflow")" -eq 1 && "$(grep -c 'configure-aws-credentials@' "$workflow")" -eq 0 && "$(grep -cE '^    environment:' "$workflow")" -eq 0 ]] && [[ "$(awk '/^permissions:$/ {on = 1; next} on && /^  / {print; next} on {exit}' "$workflow")" == '  contents: read' ]]; }
 check "the image job checks the role variable, assumes the role and signs in before it builds the image" image_sign_in_precedes_the_build
 check "the image job's sign-in scripts hold no expression" image_scripts_hold_no_expression
 check "the image job's sign-in step takes the region, the Docker ID and the token's secret name through env" image_sign_in_takes_every_input_through_env
@@ -257,7 +410,11 @@ check "the image job's role is the repository variable AWS_ROLE_CI_IMAGE, and an
 check "the image job assumes the role with the push workflow's pinned action and masks the account" image_action_is_the_push_workflows_pin
 check "the image job runs in the ci-image-checks environment that the role trusts" image_job_runs_in_its_environment
 check "the image job's permissions are contents: read and id-token: write" image_job_permissions_are_the_two
-check "no other job of the workflow gets an OIDC token or assumes a role" no_other_ci_job_gets_a_token
+check "ci.yml calls the image workflow with the two permissions and passes no input and no secret" image_call_is_exact
+check "the image workflow runs only when another workflow calls it, and takes no input and no secret" image_workflow_only_runs_when_called
+check "the image workflow holds the image job alone and grants nothing outside it" image_workflow_holds_one_job
+check "neither workflow reads or passes a GitHub secret" no_image_file_reads_a_github_secret
+check "no other job of ci.yml gets an OIDC token, assumes a role or names an environment" no_other_ci_job_gets_a_token
 
 # --- the headroom report of the CI Headroom Report job ---------------------------------------------------------------------------------------------
 # It is not a gating job: it fails and names each leg that used over 80% of its timeout (whole job time from the jobs API), is missing from the run or has no limit.

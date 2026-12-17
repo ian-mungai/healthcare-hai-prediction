@@ -3,7 +3,7 @@
 # role of this stack, because the project profile may not create roles.
 #
 # Five roles, one per purpose. Each trusts exact web identity subjects of the one repository in the ID form of its immutable subject (var.github_oidc_subject_prefix), with no pattern in the subject:
-#   ci_image         environment ci-image-checks      reads the Docker read token for the image build of ci.yml, and only from that workflow file (job_workflow_ref, any branch)
+#   ci_image         environment ci-image-checks      reads the Docker read token for the image build of CI, and only from the reusable workflow image_checks.yml that ci.yml calls (job_workflow_ref, any branch)
 #   image_push       environment image-push           pushes images to the project repositories
 #   deploy           environment model-api-deploy     registers the next serving task definition revision and updates the named serving services
 #   terraform_plan   environment terraform-plan   read-only, plans without a lock
@@ -97,12 +97,13 @@ locals {
   # D18 saved plans: CI saves each plan and its digest here. The plan role may put objects under this prefix and do nothing else with it.
   github_plans_objects = "${local.github_state_bucket}/terraform_plans/*"
 
-  # job_workflow_refs limits a role to jobs of the named workflow files (the token's job_workflow_ref claim); an empty list adds no condition.
+  # job_workflow_refs limits a role to jobs of the named reusable workflow files; an empty list adds no condition. GitHub documents the token's job_workflow_ref claim as the
+  # path of the reusable workflow that runs the job, so name the called file, not its caller. The subject still names the caller's repository and the environment of the job.
   github_roles = var.github_oidc_enabled ? {
     ci_image = {
       subjects          = ["${local.github_subject_base}:environment:ci-image-checks"]
-      job_workflow_refs = ["${var.github_repository}/.github/workflows/ci.yml@refs/heads/*"]
-      description       = "GitHub Actions CI image checks: reads the Docker read token for the Airflow image build of ci.yml, from the ci-image-checks environment."
+      job_workflow_refs = ["${var.github_repository}/.github/workflows/image_checks.yml@refs/heads/*"]
+      description       = "GitHub Actions CI image checks: reads the Docker read token for the Airflow image build of image_checks.yml, from the ci-image-checks environment."
     }
     image_push = {
       subjects          = ["${local.github_subject_base}:environment:image-push"]
@@ -238,7 +239,7 @@ locals {
   ]
 
   github_statements = {
-    # The required image job of ci.yml builds on a hardened base from dhi.io, so it signs in like the push workflow (project rule 45). This read is the role's whole policy.
+    # The required image job of CI (image_checks.yml) builds on a hardened base from dhi.io, so it signs in like the push workflow (project rule 45). This read is the role's whole policy.
     ci_image = [
       {
         Sid      = "ReadDhiToken"

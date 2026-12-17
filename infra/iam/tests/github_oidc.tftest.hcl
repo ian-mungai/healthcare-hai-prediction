@@ -146,7 +146,23 @@ run "trust_binds_this_repository_and_named_environments" {
       (key == "ci_image" || !contains(keys(jsondecode(role.assume_role_policy).Statement[0].Condition), "StringLike")) &&
       length(jsondecode(role.assume_role_policy).Statement) == 1
     ])
-    error_message = "Every trust policy must be one web identity statement for the audience. Only the CI image role holds a pattern match, on the branch of its workflow file (the_ci_image_role_trusts_only_ci_yml_in_its_environment)."
+    error_message = "Every trust policy must be one web identity statement for the audience. Only the CI image role holds a pattern match, on the branch of its workflow file (the_ci_image_role_trusts_only_the_image_workflow_in_its_environment)."
+  }
+
+  # A condition on the workflow file under any operator, an exact one too, belongs to the CI image role alone. The four other roles are named one by one, because
+  # Terraform 1.16.1 crashes when a failed assertion prints whole aws_iam_role objects; enabled_provider_and_five_separate_roles pins the five names.
+  assert {
+    condition = alltrue([
+      for trust in [
+        aws_iam_role.github["code_staging"].assume_role_policy,
+        aws_iam_role.github["deploy"].assume_role_policy,
+        aws_iam_role.github["image_push"].assume_role_policy,
+        aws_iam_role.github["terraform_plan"].assume_role_policy,
+      ] :
+      join(",", keys(jsondecode(trust).Statement[0].Condition)) == "StringEquals" &&
+      join(",", sort(keys(jsondecode(trust).Statement[0].Condition.StringEquals))) == "token.actions.githubusercontent.com:aud,token.actions.githubusercontent.com:sub"
+    ])
+    error_message = "Every role but the CI image role is trusted by the audience and the subject only, with no job_workflow_ref."
   }
 
   assert {
@@ -180,10 +196,11 @@ run "trust_binds_this_repository_and_named_environments" {
   }
 }
 
-# Project rule 45 (owner, Dec 16 2026): the required image job of ci.yml signs in to dhi.io before its build. Its role is trusted only for that workflow file
+# Project rule 45 (owner, Dec 16 2026): the required image job of CI signs in to dhi.io before its build. The job is in the reusable workflow image_checks.yml, which
+# ci.yml calls, because GitHub documents job_workflow_ref as the path of the reusable workflow that runs a job. Its role is trusted only for that workflow file
 # of this repository, on any branch (CI runs on every pushed branch, at night and by hand), and only from the ci-image-checks environment: the subject stays
 # exact and the one pattern is the branch in job_workflow_ref. Another workflow file, another repository or a job without the environment matches neither.
-run "the_ci_image_role_trusts_only_ci_yml_in_its_environment" {
+run "the_ci_image_role_trusts_only_the_image_workflow_in_its_environment" {
   command = plan
 
   assert {
@@ -199,12 +216,12 @@ run "the_ci_image_role_trusts_only_ci_yml_in_its_environment" {
             "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:ci-image-checks"]
           }
           StringLike = {
-            "token.actions.githubusercontent.com:job_workflow_ref" = ["ian-mungai/healthcare-hai-prediction/.github/workflows/ci.yml@refs/heads/*"]
+            "token.actions.githubusercontent.com:job_workflow_ref" = ["ian-mungai/healthcare-hai-prediction/.github/workflows/image_checks.yml@refs/heads/*"]
           }
         }
       }]
     }
-    error_message = "The CI image role trusts one statement: the sts.amazonaws.com audience, the exact ci-image-checks environment subject of this repository and the ci.yml workflow file of this repository on a branch."
+    error_message = "The CI image role trusts one statement: the sts.amazonaws.com audience, the exact ci-image-checks environment subject of this repository and the image_checks.yml workflow file of this repository on a branch."
   }
 }
 
@@ -219,7 +236,7 @@ run "the_ci_image_role_trust_follows_the_repository" {
   assert {
     condition = (
       jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == ["repo:example-owner@111/example-repository@222:environment:ci-image-checks"] &&
-      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringLike["token.actions.githubusercontent.com:job_workflow_ref"] == ["example-owner/example-repository/.github/workflows/ci.yml@refs/heads/*"] &&
+      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringLike["token.actions.githubusercontent.com:job_workflow_ref"] == ["example-owner/example-repository/.github/workflows/image_checks.yml@refs/heads/*"] &&
       !strcontains(aws_iam_role.github["ci_image"].assume_role_policy, "ian-mungai")
     )
     error_message = "The workflow file condition and the subject of the CI image role both name the configured repository."
@@ -298,9 +315,7 @@ run "the_push_and_plan_roles_are_unchanged_by_the_ci_image_role" {
     condition = (
       [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Sid] == ["GetRegistryToken", "PushProjectImages", "ReadDhiToken"] &&
       !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "secretsmanager:GetSecretValue") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken") &&
-      !strcontains(aws_iam_role.github["terraform_plan"].assume_role_policy, "ci.yml") &&
-      !strcontains(aws_iam_role.github["image_push"].assume_role_policy, "ci.yml")
+      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken")
     )
     error_message = "The push role keeps its three statements and the plan role still reads no secret value."
   }

@@ -1,0 +1,162 @@
+name: Image Checks
+
+# The required image job of CI, in a workflow file of its own: ci.yml calls it as the job Orchestration Image Checks, so GitHub lists it as "Orchestration Image Checks / Airflow Image".
+# GitHub's OIDC token names the called file of a job in job_workflow_ref, and the CI image role (infra/iam/github_oidc.tf ci_image) is trusted only for this file, on any branch of this
+# repository, from the ci-image-checks environment. Moving or renaming the file or the environment needs the same change in that trust, which the owner applies.
+# The environment is set on the job here, because a job that calls a workflow cannot name one. The caller grants the two permissions below. The file takes no input and no secret:
+# the settings are repository variables.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # The image checks of scripts/orchestration/offline_checks.py on the thin Airflow image, built here from services/orchestration/Dockerfile (the pinned official
+  # image and the deadline entrypoint, both by digest). A disposable test launcher on the runner's Docker runs the in-image check with no network: the image's labels,
+  # user and layers, every DAG file imports, the graph and display-name validators, the real-image DAG runs, the constraints, and the task ID inventory
+  # (config/quality/airflow_task_ids.json) equal to the tasks of the DAGs Airflow loads, which the removed-names hook reads as the declared task IDs.
+  # The Go builder stage is a hardened base from dhi.io, so the job signs in first: it is the one job of CI with an OIDC token, and its role reads only the Docker read token.
+  # GitHub issues no OIDC token to a pull request from a fork.
+  airflow_image:
+    name: Airflow Image
+    runs-on: ubuntu-24.04
+    environment: ci-image-checks
+    permissions:
+      contents: read
+      id-token: write
+    # Estimate (no hosted run yet): the image section took 7.8 minutes on the Mac (Dec 9 2026); the image build and the setup add about 4. Resize from the first hosted run.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          lfs: true
+
+      # The setup steps from Setup Terraform to Save the wheel cache are copies of the steps that ci.yml anchors, because a YAML alias cannot reach into another file.
+      # Edit them there and copy them here: .github/scripts/workflow_input_cases.sh requires the same steps.
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: "1.16.1"
+          terraform_wrapper: false
+
+      - name: Setup Python
+        id: python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: uv.lock
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: scripts/quality/markdownlint/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.3"
+          cache: false
+
+      - name: Restore the dbt package archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/analytics/dbt/package_archive
+          key: dbt-archive-${{ hashFiles('config/lakehouse/dbt_package_archive.json', 'dbt/package-lock.yml') }}
+
+      - name: Restore the Terraform provider cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/.terraform.lock.hcl', 'infra/iam/.terraform.lock.hcl') }}
+
+      - name: Restore the wheel cache
+        id: python_env
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/hai_wheelhouse
+          key: python-env-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'scripts/quality/lock_env.py', 'scripts/quality/hosted_python_env.sh') }}
+
+      - name: Install shared dependencies
+        shell: bash
+        env:
+          ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+        run: |
+          python scripts/quality/install_tools.py
+          bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
+          .venv/bin/python -m pip check
+          .venv/bin/python -m scripts.quality.install_markdownlint
+          .venv/bin/python -m scripts.quality.install_sqlfluff
+          # The launcher E2E renders dbt_deps jobs from the pinned local package archive, which Git does not track.
+          if ! .venv/bin/python -m scripts.lakehouse.dbt_package_archive verify; then
+            .venv/bin/python -m scripts.lakehouse.dbt_package_archive fetch
+          fi
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Save the wheel cache
+        if: ${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/hai_wheelhouse
+          key: python-env-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'scripts/quality/lock_env.py', 'scripts/quality/hosted_python_env.sh') }}
+
+      - name: Check the CI image role variable
+        env:
+          AWS_ROLE_CI_IMAGE: ${{ vars.AWS_ROLE_CI_IMAGE }}
+        run: |
+          [[ -n "${AWS_ROLE_CI_IMAGE:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE to the ARN of the CI image role (gh_ci_image of infra/iam). It is not a secret." >&2; exit 1; }
+
+      - name: Assume the CI image role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_CI_IMAGE }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gh_ci_image
+          mask-aws-account-id: true
+
+      # The sign-in step of .github/workflows/push_image.yml, unchanged: .github/scripts/workflow_input_cases.sh keeps the two scripts identical.
+      - name: Sign in to the hardened image registry
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DHI_USERNAME: ${{ vars.DHI_USERNAME }}
+          DHI_TOKEN_SECRET_NAME: ${{ vars.DHI_TOKEN_SECRET_NAME }}
+        run: |
+          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_USERNAME to your Docker ID. It is not a secret." >&2; exit 1; }
+          [[ -n "${DHI_TOKEN_SECRET_NAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME to the Secrets Manager name of the Docker read token. It is not a secret." >&2; exit 1; }
+          # The token is one line. The decoded value is checked inside jq, before it reaches the shell: command substitution strips the line feeds at the end of its output, and
+          # a value of more than one line would make its first line the text of the mask command and print the rest unmasked. jq exits 3 for a line break and 4 for a value
+          # that is empty or no text, and prints nothing of the value.
+          set -o pipefail
+          status=0
+          token="$(aws secretsmanager get-secret-value --secret-id="$DHI_TOKEN_SECRET_NAME" --output json | jq -j '.SecretString | if type != "string" or . == "" then "" | halt_error(4) elif contains("\n") or contains("\r") then "" | halt_error(3) else . end')" || status=$?
+          case "$status" in
+            0) ;;
+            3) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME holds a line break; the token is one line. Nothing was masked or sent." >&2; exit 1 ;;
+            4) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1 ;;
+            *) echo "Cannot read the Secrets Manager secret $DHI_TOKEN_SECRET_NAME. The owner creates it by hand; the bootstrap step scripts.infrastructure.external_secrets checks it." >&2; exit 1 ;;
+          esac
+          [[ -n "$token" ]] || { echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1; }
+          echo "::add-mask::$token"
+          printf '%s' "$token" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin > /dev/null
+
+      - name: Build the thin Airflow image
+        run: docker build --tag hai-airflow:3.4.1-python3.12 --build-context hai=services/hai services/orchestration
+
+      - name: Run the image checks with a disposable test launcher
+        run: .venv/bin/python -m scripts.orchestration.offline_checks --only image --test-launcher
+
+      - name: Retain the image check evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestration_image_${{ github.run_id }}_${{ github.run_attempt }}
+          path: data/e2e/orchestration_offline/
+          if-no-files-found: warn
+          retention-days: 14

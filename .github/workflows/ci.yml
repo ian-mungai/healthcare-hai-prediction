@@ -61,7 +61,8 @@ jobs:
           lfs: true
 
       # The setup steps below (setup_tf to setup_deps) are written once here and used by an alias in every later job (a YAML anchor must come before its
-      # aliases, so the first job, hooks, holds them). They replace a local composite action, which zizmor reports as a self-repository reference. Edit them here only.
+      # aliases, so the first job, hooks, holds them). They replace a local composite action, which zizmor reports as a self-repository reference.
+      # Edit them here and copy the edit to image_checks.yml, which an alias cannot reach (.github/scripts/workflow_input_cases.sh compares the two).
       # The host Python environment (.venv) is always built fresh with the interpreter of the job (scripts/quality/hosted_python_env.sh) and installed from the hash-pinned host group
       # of uv.lock with --require-hashes --only-binary=:all:, so pip checks every wheel against the lock hashes itself. Only the downloaded wheel files are cached (~/hai_wheelhouse,
       # keyed on the Python version and the lock): a hit is the only install source (--no-index), a miss downloads the wheels, and no environment is ever restored. The cache is
@@ -1319,101 +1320,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The image checks of scripts/orchestration/offline_checks.py on the thin Airflow image, built here from services/orchestration/Dockerfile (the pinned official
-  # image and the deadline entrypoint, both by digest). A disposable test launcher on the runner's Docker runs the in-image check with no network: the image's labels,
-  # user and layers, every DAG file imports, the graph and display-name validators, the real-image DAG runs, the constraints, and the task ID inventory
-  # (config/quality/airflow_task_ids.json) equal to the tasks of the DAGs Airflow loads, which the removed-names hook reads as the declared task IDs.
-  # The Go builder stage is a hardened base from dhi.io, so the job signs in first: it is the one job here with an OIDC token, and its role (infra/iam/github_oidc.tf ci_image) is trusted only
-  # for this workflow file from the ci-image-checks environment and reads only the Docker read token. GitHub issues no OIDC token to a pull request from a fork.
+  # The image checks run in a workflow file of their own, .github/workflows/image_checks.yml, because the CI image role is trusted for that file by its path. A called
+  # workflow can only lower the permissions of this job, so the OIDC token is granted here. It is the one job here that may ask for one.
   orchestration_image:
     name: Orchestration Image Checks
-    runs-on: ubuntu-24.04
-    environment: ci-image-checks
     permissions:
       contents: read
       id-token: write
-    # Estimate (no hosted run yet): the image section took 7.8 minutes on the Mac (Dec 9 2026); the image build and the setup add about 4. Resize from the first hosted run.
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          lfs: true
-
-      - *setup_tf
-
-      - *setup_py
-
-      - *setup_node
-
-      - *setup_go
-
-      - *setup_dbt_cache
-
-      - *setup_tf_cache
-
-      - *setup_env_cache
-
-      - *setup_deps
-
-      - *save_env_cache
-
-      - name: Check the CI image role variable
-        env:
-          AWS_ROLE_CI_IMAGE: ${{ vars.AWS_ROLE_CI_IMAGE }}
-        run: |
-          [[ -n "${AWS_ROLE_CI_IMAGE:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE to the ARN of the CI image role (gh_ci_image of infra/iam). It is not a secret." >&2; exit 1; }
-
-      - name: Assume the CI image role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_CI_IMAGE }}
-          aws-region: ${{ vars.AWS_REGION }}
-          role-session-name: gh_ci_image
-          mask-aws-account-id: true
-
-      # The sign-in step of .github/workflows/push_image.yml, unchanged: .github/scripts/workflow_input_cases.sh keeps the two scripts identical.
-      - name: Sign in to the hardened image registry
-        env:
-          AWS_REGION: ${{ vars.AWS_REGION }}
-          DHI_USERNAME: ${{ vars.DHI_USERNAME }}
-          DHI_TOKEN_SECRET_NAME: ${{ vars.DHI_TOKEN_SECRET_NAME }}
-        run: |
-          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_USERNAME to your Docker ID. It is not a secret." >&2; exit 1; }
-          [[ -n "${DHI_TOKEN_SECRET_NAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME to the Secrets Manager name of the Docker read token. It is not a secret." >&2; exit 1; }
-          # The token is one line. The decoded value is checked inside jq, before it reaches the shell: command substitution strips the line feeds at the end of its output, and
-          # a value of more than one line would make its first line the text of the mask command and print the rest unmasked. jq exits 3 for a line break and 4 for a value
-          # that is empty or no text, and prints nothing of the value.
-          set -o pipefail
-          status=0
-          token="$(aws secretsmanager get-secret-value --secret-id="$DHI_TOKEN_SECRET_NAME" --output json | jq -j '.SecretString | if type != "string" or . == "" then "" | halt_error(4) elif contains("\n") or contains("\r") then "" | halt_error(3) else . end')" || status=$?
-          case "$status" in
-            0) ;;
-            3) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME holds a line break; the token is one line. Nothing was masked or sent." >&2; exit 1 ;;
-            4) echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1 ;;
-            *) echo "Cannot read the Secrets Manager secret $DHI_TOKEN_SECRET_NAME. The owner creates it by hand; the bootstrap step scripts.infrastructure.external_secrets checks it." >&2; exit 1 ;;
-          esac
-          [[ -n "$token" ]] || { echo "The Secrets Manager secret $DHI_TOKEN_SECRET_NAME is empty or holds no text value." >&2; exit 1; }
-          echo "::add-mask::$token"
-          printf '%s' "$token" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin > /dev/null
-
-      - name: Build the thin Airflow image
-        run: docker build --tag hai-airflow:3.4.1-python3.12 --build-context hai=services/hai services/orchestration
-
-      - name: Run the image checks with a disposable test launcher
-        run: .venv/bin/python -m scripts.orchestration.offline_checks --only image --test-launcher
-
-      - name: Retain the image check evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: orchestration_image_${{ github.run_id }}_${{ github.run_attempt }}
-          path: data/e2e/orchestration_offline/
-          if-no-files-found: warn
-          retention-days: 14
+    uses: ./.github/workflows/image_checks.yml
 
   # The acquisition tests run as six shards that share the work by measured time (config/acquisition/shard_weights.json). Each shard records its
   # coverage without a target. The combining job below is the "Acquisition Checks" gate: it needs every shard, merges their coverage and enforces

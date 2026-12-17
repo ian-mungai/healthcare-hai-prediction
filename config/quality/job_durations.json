@@ -1,5 +1,5 @@
 {
-  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name. A job whose basis says estimate has no hosted measurement yet: resize it from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 2 and 2.6 times measured_minutes (at least 5 minutes). The job CI Headroom Report (.github/scripts/ci_headroom.sh) reads this table: it fails a leg that used over 80% of its timeout. Update the entry with each CI change.",
+  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name (a job of a workflow file that ci.yml calls is named <calling job> / <called job>). A job whose basis says estimate has no hosted measurement yet: resize it from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 2 and 2.6 times measured_minutes (at least 5 minutes). The job CI Headroom Report (.github/scripts/ci_headroom.sh) reads this table: it fails a leg that used over 80% of its timeout. Update the entry with each CI change.",
   "schema_version": 1,
   "jobs": [
     {
@@ -513,7 +513,7 @@
       "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
     },
     {
-      "job": "Orchestration Image Checks",
+      "job": "Orchestration Image Checks / Airflow Image",
       "measured_minutes": 12,
       "timeout_minutes": 30,
       "basis": "estimate: the image section of offline_checks took 7.8 minutes on the Mac (Dec 9 2026, launcher and the local image) plus about 4 minutes for the setup and the image build; resize it from the first hosted run"

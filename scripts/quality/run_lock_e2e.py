@@ -478,7 +478,7 @@ def wheelhouse_install() -> Problems:
 SAVE_CONDITION = "${{ steps.python_env.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}"
 
 
-def workflow_cache_problems(text: str) -> Problems:
+def workflow_cache_problems(text: str, least: int = 20) -> Problems:
     """The Python caches of the workflow hold only the wheel folder and are saved only on a push or the nightly run on main; no pull request trigger.
 
     Trusted means a push by someone who can write to this repository, or the scheduled run on main: a pull request from a fork never runs this workflow,
@@ -503,7 +503,7 @@ def workflow_cache_problems(text: str) -> Problems:
         or "python-env" in str(step.get("with", {}).get("key", ""))
         or "hai_wheelhouse" in str(step.get("with", {}).get("path", ""))
     ]
-    if len(python_steps) < 20:
+    if len(python_steps) < least:
         problems.append(f"expected a restore and a save step in each of the jobs that install the shared dependencies, found {len(python_steps)}")
     for name, step in python_steps:
         if step["with"].get("path") != "~/hai_wheelhouse":
@@ -518,9 +518,12 @@ def workflow_cache_problems(text: str) -> Problems:
 
 
 def workflow_caches_only_wheels() -> Problems:
-    """The workflow passes the cache checks, and the workflow of the commit before this design (a restored .venv, saved on every run) fails them."""
+    """The workflow and the image workflow it calls pass the cache checks, and the workflow of the commit before this design (a restored .venv, saved on every
+    run) fails them."""
     current = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     problems = workflow_cache_problems(current)
+    image = (ROOT / ".github/workflows/image_checks.yml").read_text(encoding="utf-8")
+    problems += [f"image_checks.yml: {problem}" for problem in workflow_cache_problems(image, least=2)]
     if not workflow_cache_problems(current.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_" + "request:\n", 1)):
         problems.append("the checks accept a workflow with a pull request trigger")
     earlier = run_command("git", ["show", "913917f:.github/workflows/ci.yml"], cwd=ROOT, timeout=60)

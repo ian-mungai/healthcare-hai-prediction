@@ -37,7 +37,8 @@ the commit stage, a dropped privacy hook, a missing install type, an edited manu
 caught by named cases.
 
 The workflow cases require the triggers of ``.github/workflows/ci.yml`` (a push to every branch but main and a manual run), the concurrency group of
-one branch, the pushed commit in every checkout and a job list equal to ``config/quality/ci_jobs.json``.
+one branch, the pushed commit in every checkout and a job list equal to ``config/quality/ci_jobs.json``. The jobs of a workflow file that ci.yml calls
+(``.github/workflows/image_checks.yml``) count as its own jobs.
 ``scripts/run_ci.sh`` releases Docker once after a run on macOS and skips it on hosted CI, off macOS, in a list-only run and in the gates part
 (``release_docker`` runs on its own with a stand-in interpreter).
 """
@@ -139,6 +140,7 @@ def stack_config_read_cases() -> list[dict[str, Any]]:
 COPIED = (
     ".env.example",
     ".github/workflows/ci.yml",
+    ".github/workflows/image_checks.yml",
     ".markdownlint-cli2.jsonc",
     ".pre-commit-config.yaml",
     ".sqlfluff",
@@ -2015,10 +2017,26 @@ def workflow_document() -> dict[str, Any]:
     return loaded
 
 
+def running_jobs(jobs: dict[str, Any]) -> list[dict[str, Any]]:
+    """The jobs that run on a runner. A job that calls a workflow file of this repository stands for the jobs of that file, each with the name GitHub lists:
+    ``<calling job> / <called job>``."""
+    running: list[dict[str, Any]] = []
+    for definition in jobs.values():
+        target = str(definition.get("uses", "")).removeprefix("./")
+        if not target:
+            running.append(definition)
+            continue
+        called = load_yaml((ROOT / target).read_text(encoding="utf-8"))
+        if not isinstance(called, dict):
+            raise ValueError(f"{target} is not a mapping")
+        running += [{**job, "name": f"{definition['name']} / {job['name']}"} for job in called["jobs"].values()]
+    return running
+
+
 def expanded_job_names(jobs: dict[str, Any]) -> list[str]:
     """The job names of the workflow with matrix values filled in (a list under ``include``, or one list-valued key)."""
     names: list[str] = []
-    for definition in jobs.values():
+    for definition in running_jobs(jobs):
         matrix = definition.get("strategy", {}).get("matrix")
         if not matrix:
             names.append(str(definition["name"]))
@@ -2055,7 +2073,7 @@ def workflow_trigger_problems(text: str) -> list[str]:
         )
     refs = {
         str(step["with"]["ref"])
-        for job in jobs.values()
+        for job in running_jobs(jobs)
         for step in job.get("steps", [])
         if str(step.get("uses", "")).startswith("actions/checkout@") and "ref" in step.get("with", {})
     }
@@ -2375,10 +2393,8 @@ def fill_matrix(template: str, entry: dict[str, Any]) -> str:
 
 def workflow_timeouts() -> dict[str, int]:
     """The timeout in minutes of each job of the workflow by its expanded name."""
-    jobs = workflow_document()["jobs"]
     timeouts: dict[str, int] = {}
-    for name in jobs:
-        definition = jobs[name]
+    for definition in running_jobs(workflow_document()["jobs"]):
         for entry in matrix_entries(definition):
             label = fill_matrix(str(definition["name"]), entry)
             minutes = int(fill_matrix(str(definition["timeout-minutes"]), entry))
