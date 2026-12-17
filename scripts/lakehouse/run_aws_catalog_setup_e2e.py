@@ -746,6 +746,49 @@ def case_namespace_approval(_: Path) -> dict[str, bool]:
         }
 
 
+def case_dictionary_namespace_approval(_: Path) -> dict[str, bool]:
+    """A layer whose namespace approval was recorded before its dictionaries existed takes a second approval, for its dictionary namespace alone; the first
+    record stays as it is."""
+    checks: dict[str, bool] = {}
+    for layer in ("silver", "gold"):
+        with catalog_world() as (ssm, polaris, root):
+            services = Services(ssm, polaris)
+            space = f"{layer}_dictionary"
+            key, added = services.state.key("approvals", layer), services.state.key("approvals", space)
+            services.state.bounded(Deadline.after(30)).record_approval(layer, {"approval_id": f"owner_{layer}", "identity": layer, "namespaces": [layer]})
+            before = services.s3.objects[key][0]
+            polaris.namespaces.add(layer)
+            refused = principal(services, root, layer)
+            checks[f"{layer}: without an approval the absent dictionary namespace stops the step"] = (
+                refused[0] == 1 and "(approval)" in refused[2] and space in refused[2] and polaris.namespaces == {layer} and added not in services.s3.objects
+            )
+            first = principal(services, root, layer, f"owner_{space}")
+            record = json.loads(services.s3.objects[added][0]) if added in services.s3.objects else {}
+            grants = polaris.grants.get(setup.PRINCIPALS[layer], [])
+            checks[f"{layer}: the second approval creates the dictionary namespace and nothing else"] = first[0] == 0 and (outcome(first[1]) or {}).get(
+                "namespaces_created"
+            ) == [space]
+            checks[f"{layer}: the second record names the dictionary namespace alone"] = {
+                name: record.get(name) for name in ("approval_id", "identity", "namespaces")
+            } == {
+                "approval_id": f"owner_{space}",
+                "identity": space,
+                "namespaces": [space],
+            }
+            checks[f"{layer}: the first approval record is unchanged"] = services.s3.objects[key][0] == before
+            checks[f"{layer}: the writer may write tables in its dictionary namespace"] = {
+                "type": "namespace",
+                "namespace": [space],
+                "privilege": "TABLE_WRITE_DATA",
+            } in grants
+            again = principal(services, root, layer)
+            checks[f"{layer}: a rerun without a flag keeps both approvals"] = again[0] == 0
+            calls = len(polaris.calls)
+            other = principal(services, root, layer, "a_third_approval")
+            checks[f"{layer}: a third approval is refused before any request"] = other[0] == 1 and "(approval)" in other[2] and len(polaris.calls) == calls
+    return checks
+
+
 def case_prepared_phase(_: Path) -> dict[str, bool]:
     """P8: existing namespaces without an approval get the prepared plan only, with no NAMESPACE_CREATE."""
     with catalog_world() as (ssm, polaris, root):
@@ -766,7 +809,13 @@ def case_e2e_principal(_: Path) -> dict[str, bool]:
         grants = polaris.grants.get(setup.PRINCIPALS["e2e"], [])
         return {
             "the step succeeds": code == 0,
-            "the seven twin namespaces exist": polaris.namespaces == set(setup.namespace_set("e2e")),
+            "the nine twin namespaces exist, the two dictionary twins among them": polaris.namespaces == set(setup.namespace_set("e2e"))
+            and {"silver_dictionary_e2e", "gold_dictionary_e2e"} <= polaris.namespaces
+            and len(polaris.namespaces) == 9,
+            "the dictionary twins get table writes": all(
+                {"type": "namespace", "namespace": [name], "privilege": "TABLE_WRITE_DATA"} in grants
+                for name in ("silver_dictionary_e2e", "gold_dictionary_e2e")
+            ),
             "the grants equal the active qualification plan": same_grants(polaris, "e2e", True),
             "the silver, gold and features twins get table writes": all(
                 {"type": "namespace", "namespace": [name], "privilege": "TABLE_WRITE_DATA"} in grants for name in setup.E2E_TABLE_NAMESPACES
@@ -777,7 +826,8 @@ def case_e2e_principal(_: Path) -> dict[str, bool]:
 
 
 def case_layer_writers(_: Path) -> dict[str, bool]:
-    """The silver, gold, features and serving writers write their own namespace only, and their pairs go to the AWS names, never the Mac names."""
+    """The silver and gold writers write their own namespace and its dictionaries, the features and serving writers their own namespace only, and their pairs go
+    to the AWS names, never the Mac names."""
     checks: dict[str, bool] = {}
     with catalog_world() as (ssm, polaris, root):
         services = Services(ssm, polaris)
@@ -791,7 +841,9 @@ def case_layer_writers(_: Path) -> dict[str, bool]:
             grants = polaris.grants.get(setup.PRINCIPALS[layer], [])
             checks[f"the {layer} step succeeds"] = code == 0
             checks[f"the {layer} grants equal the writer plan"] = same_grants(polaris, layer, True)
-            checks[f"the {layer} grants name only {layer}"] = all(grant.get("namespace", [layer]) == [layer] for grant in grants)
+            own = [layer, f"{layer}_dictionary"] if layer in ("silver", "gold") else [layer]
+            named = {grant["namespace"][0] for grant in grants if "namespace" in grant}
+            checks[f"the {layer} grants name {' and '.join(own)} and nothing else"] = named == set(own)
             checks[f"the {layer} grants hold no forbidden privilege"] = not {grant["privilege"] for grant in grants} & set(polaris_writer.FORBIDDEN_PRIVILEGES)
             checks[f"the {layer} pair is in the AWS names"] = stored_pair(ssm, layer) == live_pair(polaris, layer)
             checks[f"the Mac {layer} names are untouched"] = mac not in ssm.values
@@ -1775,6 +1827,7 @@ CASES: dict[str, Case] = {
     "extra_grant": case_extra_grant,
     "namespace_needs_approval": case_namespace_needs_approval,
     "namespace_approval": case_namespace_approval,
+    "dictionary_namespace_approval": case_dictionary_namespace_approval,
     "prepared_phase": case_prepared_phase,
     "e2e_principal": case_e2e_principal,
     "layer_writers": case_layer_writers,

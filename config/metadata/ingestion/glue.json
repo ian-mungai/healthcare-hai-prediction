@@ -21,7 +21,9 @@
             "^bronze$",
             "^bronze_dictionary$",
             "^silver$",
+            "^silver_dictionary$",
             "^gold$",
+            "^gold_dictionary$",
             "^features$"
           ]
         }

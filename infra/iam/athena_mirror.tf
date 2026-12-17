@@ -2,19 +2,19 @@ locals {
   athena_mirror_config = jsondecode(file("${path.module}/../../config/lakehouse/athena_mirror.json"))
   # The mirror covers the silver, gold and features layers (every table their publishes write), the bronze layer (every table of config/lakehouse/bronze_tables.json
   # and the inventory table bronze.source_objects, which the source_objects job registers)
-  # and the bronze_dictionary layer (the generated dictionary of each bronze table, owner decision of Nov 20 2026), and no qualification or other test namespace and
-  # no runs table. The OpenMetadata Glue connector catalogs the registrations of every layer, the dictionaries included (owner decisions of Nov 7 and Nov 20 2026:
-  # OpenMetadata 2.0.7 has no Iceberg connector), so its task role reads the databases of all five layers.
+  # and the generated dictionaries of the bronze, silver and gold tables (the bronze_dictionary, silver_dictionary and gold_dictionary layers, owner decisions of
+  # Nov 20 and Dec 16 2026), and no qualification or other test namespace and no runs table. The OpenMetadata Glue connector catalogs the registrations of every
+  # layer, the dictionaries included (OpenMetadata 2.0.7 has no Iceberg connector), so its task role reads the databases of every configured layer.
   athena_layers        = local.athena_mirror_config.layers
   athena_account_arn   = "arn:aws:glue:${var.aws_region}:${var.expected_account_id}"
   athena_catalog_arn   = "${local.athena_account_arn}:catalog"
   athena_results_path  = "${local.athena_mirror_config.workgroup.results_prefix}*"
   athena_workgroup_arn = "arn:aws:athena:${var.aws_region}:${var.expected_account_id}:workgroup/${local.athena_mirror_config.workgroup.name}"
   athena_table_arns    = { for layer, spec in local.athena_layers : layer => "${local.athena_account_arn}:table/${spec.database}/*" }
-  # The reader reads the three published layer folders, one grant each, and nothing else of the bucket: not a test namespace, not bronze and not a folder
-  # that only starts with a layer name. Each grant ends at the directory boundary, lakehouse/<layer>/*. The bookkeeping table publish_runs of each layer sits
-  # inside its layer folder and stays unreadable by an explicit deny, which wins over the layer grant. 255 per-table folders would not fit one inline role
-  # policy, which is why the grant is per layer.
+  # The reader reads the folder of each configured mirror layer, bronze and the three dictionary layers included, one grant each, and of the rest of the bucket
+  # only the query results: not a test namespace and not a folder that only starts with a layer name. Each grant ends at the directory boundary,
+  # lakehouse/<namespace>/*. The bookkeeping table publish_runs of a layer sits inside its layer folder and stays unreadable by an explicit deny, which wins over
+  # the layer grant. Per-table folders would not fit one inline role policy, which is why the grant is per layer.
   athena_contracts = {
     silver   = "${path.module}/../../data_contracts/lakehouse/silver_publish.json"
     gold     = "${path.module}/../../data_contracts/lakehouse/gold_contract.json"
@@ -24,13 +24,13 @@ locals {
   athena_runs_tables   = { for layer, path in local.athena_contracts : layer => jsondecode(file(path)).publish.runs_table }
   athena_layer_folders = [for layer, spec in local.athena_layers : "lakehouse/${spec.namespace}/*"]
   athena_runs_folders  = [for layer, spec in local.athena_layers : "lakehouse/${spec.namespace}/${lookup(local.athena_runs_tables, layer, "publish_runs")}/*"]
-  # Every mirrored layer has a writer role that registers its tables when a load or publish commits: the silver, gold and features layer writers and, since the
-  # bronze load registers its tables too (owner, Nov 18 2026), the bronze writer, which also registers the bronze_dictionary layer (owner, Nov 20 2026). A writer
-  # reaches only the databases of the layers it writes (the grants below); the endpoint lets each of them use the four mirror actions, so its resources are the
-  # databases of all five layers.
+  # Every mirrored layer has a writer role that registers its tables when a load or publish commits: the silver, gold and features layer writers and the bronze
+  # writer. A dictionary layer names its writer in the config: the bronze load registers bronze_dictionary, and the silver and gold publishes register their own.
+  # A writer reaches only the databases of the layers it writes (the grants below); the endpoint lets each of them use the four mirror actions, so its resources
+  # are the databases of every configured layer.
   athena_mirror_arns        = concat([local.athena_catalog_arn], flatten([for layer, spec in local.athena_layers : ["${local.athena_account_arn}:database/${spec.database}", local.athena_table_arns[layer]]]))
   athena_writer_mirror_arns = local.athena_mirror_arns
-  # The layer whose writer role registers a layer's tables: the layer itself, unless the config names a writer (the bronze load registers the bronze_dictionary layer).
+  # The layer whose writer role registers a layer's tables: the layer itself, unless the config names a writer (the dictionary layers).
   athena_writer_layer  = { for layer, spec in local.athena_layers : layer => lookup(spec, "writer", layer) }
   athena_glue_endpoint = var.athena_mirror_prepared && var.job_endpoints_enabled
   athena_reader_policy = templatefile("${path.module}/owner_policies/athena_reader.json", {
@@ -44,8 +44,8 @@ locals {
   })
   athena_writer_arns = distinct([for layer, writer in local.athena_writer_layer : "arn:aws:iam::${var.expected_account_id}:role/${format(local.platform_name, "job_write_${writer}_task")}"])
   # The role that each layer's grant attaches to, behind its own switches: the layer writers follow job_writer_layers_prepared, the bronze writer follows
-  # bronze_writer_prepared (its own role in bronze_writer.tf, not one of the layer writer definitions) and carries the grant of every layer whose writer is
-  # bronze (bronze and bronze_dictionary, one policy each). All need the mirror itself.
+  # bronze_writer_prepared (its own role in bronze_writer.tf, not one of the layer writer definitions). A role carries the grant of every layer it writes, one
+  # policy each. All need the mirror itself.
   athena_writer_policies = {
     for layer, spec in local.athena_layers : layer => templatefile("${path.module}/owner_policies/job_writer_glue_mirror.json", {
       CATALOG_ARN       = local.athena_catalog_arn
@@ -54,7 +54,7 @@ locals {
     })
   }
   athena_writer_roles = merge(
-    var.athena_mirror_prepared && var.job_writer_layers_prepared ? { for layer, spec in local.athena_layers : layer => aws_iam_role.job_write_layer_task[layer].name if contains(keys(local.job_writer_layer_definitions), layer) } : {},
+    var.athena_mirror_prepared && var.job_writer_layers_prepared ? { for layer, writer in local.athena_writer_layer : layer => aws_iam_role.job_write_layer_task[writer].name if contains(keys(local.job_writer_layer_definitions), writer) } : {},
     var.athena_mirror_prepared && var.bronze_writer_prepared ? { for layer, writer in local.athena_writer_layer : layer => aws_iam_role.bronze_writer[0].name if writer == "bronze" } : {},
   )
   # The catalog task role of the OpenMetadata ingestion (the metadata host task) reads the registrations and writes nothing.
@@ -108,8 +108,8 @@ resource "aws_athena_workgroup" "athena_mirror" {
 resource "aws_iam_role_policy" "athena_mirror_writer" {
   for_each = local.athena_writer_roles
 
-  # One inline policy per layer on a role. A layer written by its own role keeps the name it always had; a layer that a second layer's role also writes
-  # (bronze_dictionary on the bronze writer) gets its own name, so the policy that is already applied is not changed.
+  # One inline policy per layer on a role. A layer written by its own role keeps the name it always had; a dictionary layer, which its layer's writer role also
+  # writes, gets its own name, so the policy that is already applied is not changed.
   name   = each.key == local.athena_writer_layer[each.key] ? "glue_mirror_registrations" : "glue_mirror_registrations_${each.key}"
   role   = each.value
   policy = local.athena_writer_policies[each.key]
@@ -122,7 +122,7 @@ resource "aws_iam_role" "athena_reader" {
 
   name                 = format(local.platform_name, "athena_reader")
   permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "athena_reader"), local.project_boundary_arn.role)
-  description          = "Athena review of the configured mirror databases (bronze, bronze_dictionary, silver, gold and features) for the owner's user only."
+  description          = "Athena review of the mirror databases that config/lakehouse/athena_mirror.json configures, for the owner's user only."
   max_session_duration = 3600
   tags                 = local.project_tags
   assume_role_policy = jsonencode({
@@ -172,7 +172,7 @@ resource "aws_iam_role_policy" "openmetadata_glue_read" {
 }
 
 # The private layer writers have no route to the public Glue API. This endpoint is the one way, restricted to the bronze, silver, gold and features writer roles
-# and the four mirror actions on the mirror databases (the bronze writer registers the bronze and bronze_dictionary databases), plus reads for the catalog task
+# and the four mirror actions on the mirror databases (the dictionary databases included), plus reads for the catalog task
 # role on the mirror databases when the catalog is prepared. It follows the reviewed private endpoint switch.
 resource "aws_security_group" "athena_glue_endpoint" {
   count = local.athena_glue_endpoint ? 1 : 0

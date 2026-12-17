@@ -12,8 +12,10 @@ sources:
           classification: Public
         columns:
           - name: generation
+            description: SHA-256 of the complete metadata generation content that the row belongs to.
             data_tests: [not_null]
           - name: kind
+            description: Which kind of metadata row this is, observation for one manifest entry or object for one canonical physical object.
             data_tests:
               - not_null
               - accepted_values:

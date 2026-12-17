@@ -2204,6 +2204,69 @@ def leaving_scope_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     return results
 
 
+def dictionary_lineage_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """The loader report names each dictionary that the load rebuilt, with the snapshot it describes and its own snapshot, through bronze.main. A retry that
+    changes nothing says that it rebuilt none, a dictionary whose snapshot cannot be read after its rebuild is named as rebuilt with that failure and no
+    snapshots, and a load whose dictionary rebuild fails leaves no report."""
+    namespace = "dictionary_lineage"
+    storage = FakeStorage()
+    names = ["lineage_first", "lineage_second"]
+    tables: list[dict[str, Any]] = [
+        {"table": name, "collection": "synthetic/" + name, "format": "csv", "encodings": ["utf-8"], "roles": ["data"], "dataset_ids": [name]} for name in names
+    ]
+    config = {"namespace": namespace, "tables": tables}
+    for name in names:
+        store(storage, "synthetic/" + name, name, f"capture_{name}", [(None, "data.csv", csv_bytes(["value"], [[name]]))])
+    tokens = ["--tables", ",".join(names)]
+
+    def expected(rebuilt: list[str]) -> dict[str, Any]:
+        return {
+            name: {
+                "describes": str(bronze.latest_snapshot(spark, namespace, name)),
+                "snapshot": str(bronze.latest_snapshot(spark, dictionary.NAMESPACE, name)),
+                "glossary": False,
+            }
+            for name in rebuilt
+        }
+
+    def timed(found: dict[str, Any]) -> bool:
+        times = [found.get("started_at"), found.get("completed_at")]
+        parsed = [datetime.fromisoformat(value) for value in times if isinstance(value, str)]
+        return len(parsed) == 2 and all(moment.utcoffset() is not None and not moment.utcoffset() for moment in parsed) and parsed[0] <= parsed[1]
+
+    code, report = leaving_scope_run(spark, root, "dictionary_lineage_first", storage, config, [], tokens)
+    found = report.get("dictionary_lineage", {})
+    results = {
+        "dictionary_lineage_names_each_rebuilt_dictionary_at_its_snapshots": code == 0 and found.get("tables") == expected(names),
+        "dictionary_lineage_holds_the_two_utc_times_of_the_rebuild": code == 0 and timed(found),
+    }
+    code, report = leaving_scope_run(spark, root, "dictionary_lineage_retry", storage, config, [], tokens)
+    found = report.get("dictionary_lineage", {})
+    said = (found.get("rebuilt"), found.get("snapshot_failures"), found.get("tables"))
+    results["dictionary_lineage_of_a_retry_that_changed_nothing_says_it_rebuilt_none"] = code == 0 and said == ([], {}, {})
+    for name in names:
+        store(storage, "synthetic/" + name, name, f"later_{name}", [(None, "more.csv", csv_bytes(["value"], [["later " + name]]))], release="2026-02-01")
+    real_snapshot = bronze.latest_snapshot
+
+    def unreadable(session: Any, space: str, name: str) -> Any:
+        if (space, name) == (dictionary.NAMESPACE, names[1]):
+            raise TimeoutError("synthetic catalog timeout")
+        return real_snapshot(session, space, name)
+
+    with patch.object(bronze, "latest_snapshot", unreadable):
+        code, report = leaving_scope_run(spark, root, "dictionary_lineage_unreadable", storage, config, [], tokens)
+    found = report.get("dictionary_lineage", {})
+    said = (found.get("rebuilt"), found.get("snapshot_failures"), found.get("tables"))
+    wanted = (names, {names[1]: "its snapshot cannot be read (TimeoutError)"}, expected(names[:1]))
+    results["dictionary_lineage_names_a_rebuilt_dictionary_whose_snapshot_cannot_be_read"] = code == 0 and said == wanted
+    for name in names:
+        store(storage, "synthetic/" + name, name, f"last_{name}", [(None, "last.csv", csv_bytes(["value"], [["last " + name]]))], release="2026-03-01")
+    with patch.object(dictionary, "replace_table", side_effect=bronze.BronzeError("synthetic rebuild failure")):
+        code, report = leaving_scope_run(spark, root, "dictionary_lineage_failed", storage, config, [], tokens)
+    results["dictionary_lineage_of_a_failed_rebuild_does_not_exist"] = code != 0 and report == {}
+    return results
+
+
 PERSON_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"synthetic bronze e2e person key").digest()).decode()
 PERSON_TABLE = "cms_hospital_owners"
 DROPPED_HEADERS = frozenset({"FIRST NAME - OWNER", "MIDDLE NAME - OWNER", "LAST NAME - OWNER", "TITLE - OWNER"})
@@ -2278,6 +2341,7 @@ def main() -> int:
         results.update(bootstrap_repair_scenarios(spark, root))
         results.update(leaving_scope_scenarios(spark, root))
         results.update(source_objects_cases.scenarios(spark, root / "warehouse"))
+        results.update(dictionary_lineage_scenarios(spark, root))
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)

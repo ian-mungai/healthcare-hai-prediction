@@ -20,6 +20,7 @@ import os
 import sys
 import tarfile
 import tempfile
+import time
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
@@ -32,8 +33,9 @@ from unittest import mock
 
 from botocore.exceptions import ClientError, ReadTimeoutError
 
-from orchestration import raw_lineage
+from orchestration import ecs_lineage, raw_lineage
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN
+from scripts import lineage_standin
 from scripts.lakehouse import (
     bronze,
     bronze_metadata,
@@ -49,6 +51,7 @@ from scripts.lakehouse import (
     task_capacity,
 )
 from scripts.lakehouse import run_glue_mirror_e2e as glue_stand_in
+from scripts.process import run_command
 from scripts.quality import lock_env
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
@@ -271,6 +274,16 @@ def loader(job: bronze_run.Job, module: str, arguments: Sequence[str | Path], en
     report = {"run_at_utc": stamp, "mode": "load", "tables": shown, "inputs": len(inputs), "checks": checks, "passed": "report_failed" not in DEFECTS}
     report["unsourced_tables"] = sorted(unsourced)
     report |= {"snapshots": snapshots, "metadata_index": {"generation": "1", "path": "stand_in", "sha256": "0" * 64}}
+    rebuilt = [name for name in names if name != "beta_data" or "dictionary_not_rebuilt" not in DEFECTS]
+    unread = [name for name in rebuilt if name == "beta_data" and "dictionary_snapshot_unread" in DEFECTS]
+    entries = {name: {"describes": str(snapshots[name]), "snapshot": str(snapshots[name] + 100), "glossary": False} for name in rebuilt if name not in unread}
+    report["dictionary_lineage"] = {
+        "started_at": "2026-11-18T11:58:00+00:00",
+        "completed_at": "2026-11-18T11:59:00+00:00",
+        "rebuilt": sorted(rebuilt),
+        "snapshot_failures": dict.fromkeys(unread, "its snapshot cannot be read (TimeoutError)"),
+        "tables": entries,
+    }
     report["mirror"] = stand_in_mirror(namespace, names, snapshots, unsourced, config, dictionary)
     folder = job.code / bronze_run.REPORT_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -411,6 +424,186 @@ def case_real_run_writes_only_bronze(case: Case) -> None:
     require(bronze_mirror.acceptance(STORAGE[0].client, BUCKET, RUN)["state"] == "ok", "the receipt and the attempt chain are not accepted")
 
 
+RECORD_KEY = f"lakehouse/bronze_runs/{RUN}/check.json"
+
+
+def expected_dictionaries(names: Sequence[str]) -> dict[str, Any]:
+    snapshots = {"alpha_data": 100, "beta_data": 101}
+    return {name: {"describes": str(snapshots[name]), "snapshot": str(snapshots[name] + 100), "glossary": False} for name in names}
+
+
+def case_a_real_run_records_the_dictionaries_its_load_rebuilt(case: Case) -> None:
+    require(case.chain() == [0, 0, 0], case.err)
+    record = json.loads(STORAGE[0].client.puts[RECORD_KEY])
+    wanted = {
+        "namespace": "bronze_dictionary",
+        "status": "ok",
+        "started_at": "2026-11-18T11:58:00+00:00",
+        "completed_at": "2026-11-18T11:59:00+00:00",
+        "rebuilt": ["alpha_data", "beta_data"],
+        "snapshot_failures": {},
+        "lineage": {"glossary_snapshot": None, "tables": expected_dictionaries(["alpha_data", "beta_data"])},
+        "mirror": {"status": "ok", "tables": {"alpha_data": "created", "beta_data": "created"}},
+    }
+    require(record.get("dictionary") == wanted, record)
+    raw_lineage.loaded_objects(record, RECORD_KEY, RUN)
+
+
+def case_a_dictionary_that_was_not_rebuilt_has_no_entry(case: Case) -> None:
+    DEFECTS.add("dictionary_not_rebuilt")
+    require(case.chain() == [0, 0, 0], case.err)
+    record = json.loads(STORAGE[0].client.puts[RECORD_KEY])
+    require(record["dictionary"]["lineage"]["tables"] == expected_dictionaries(["alpha_data"]), record)
+    require(record["dictionary"].get("rebuilt") == ["alpha_data"], record)
+    require(record["dictionary"].get("mirror") == {"status": "ok", "tables": {"alpha_data": "created"}}, record)
+
+
+def case_a_dictionary_whose_snapshot_could_not_be_read_stays_in_the_record(case: Case) -> None:
+    DEFECTS.add("dictionary_snapshot_unread")
+    require(case.chain() == [0, 0, 0], case.err)
+    part = json.loads(STORAGE[0].client.puts[RECORD_KEY])["dictionary"]
+    require(part.get("rebuilt") == ["alpha_data", "beta_data"], part)
+    require(part.get("snapshot_failures") == {"beta_data": "its snapshot cannot be read (TimeoutError)"}, part)
+    require(part.get("status") == "failed", part)
+    require(part["lineage"]["tables"] == expected_dictionaries(["alpha_data"]), part)
+
+
+def case_a_retry_keeps_the_first_dictionary_record_and_sends_nothing(case: Case) -> None:
+    require(case.chain(label="first") == [0, 0, 0], case.err)
+    first = STORAGE[0].client.puts[RECORD_KEY]
+    DEFECTS.add("dictionary_not_rebuilt")
+    declared = {"inputs": [], "outputs": [ecs_lineage.dataset("bronze", name) for name in ("alpha_data", "beta_data")]}
+    with lineage_standin.receiving() as receiver, mock.patch.object(ecs_lineage, "declared_lineage", lambda job: declared):
+        require(case.phase("pin", label="second") == 0 and case.phase("load", label="second") == 0, case.err)
+        require(case.phase("check", label="second", environment=lineage_variables(receiver.url)) == 0, case.err)
+    require(STORAGE[0].client.puts[RECORD_KEY] == first, "the second task replaced the record")
+    require(not receiver.requests, f"a check that kept an earlier attempt's record sent {len(receiver.requests)} events")
+
+
+def lineage_variables(url: str) -> dict[str, str]:
+    """What the check container of a launched bronze job holds when job lineage is on (infra/jobs/bronze.tf), aimed at the local stand-in receiver."""
+    request = {"template": "bronze_load", "dag_id": "bronze_dag", "task_id": "bronze_load", "dag_run_id": f"manual__{RUN}", "attempt": 1}
+    return {
+        "OPENLINEAGE__TRANSPORT__TYPE": "http",
+        "OPENLINEAGE__TRANSPORT__URL": url,
+        "OPENLINEAGE__TRANSPORT__AUTH__API_KEY": lineage_standin.CREDENTIAL,
+        "LINEAGE_INVOCATION": ecs_lineage.invocation_text(request, int(time.time()) + 4 * 3600),
+    }
+
+
+def case_the_check_phase_sends_one_edge_per_rebuilt_dictionary(case: Case) -> None:
+    catalogue = {(schema, name) for schema in ("bronze", "bronze_dictionary") for name in ("alpha_data", "beta_data")}
+    declared = {"inputs": [], "outputs": [ecs_lineage.dataset("bronze", name) for name in ("alpha_data", "beta_data")]}
+    with lineage_standin.receiving(catalogue=catalogue) as receiver, mock.patch.object(ecs_lineage, "declared_lineage", lambda job: declared):
+        require(case.phase("pin") == 0 and case.phase("load") == 0, case.err)
+        require(case.phase("check", environment=lineage_variables(receiver.url)) == 0, case.err)
+    sent = [json.loads(item["body"]) for item in receiver.requests]
+    wanted = {(lineage_standin.glue("bronze", name)["name"], lineage_standin.glue("bronze_dictionary", name)["name"]) for name in ("alpha_data", "beta_data")}
+    require(len(sent) == 4 and lineage_standin.table_pairs(sent) == wanted, f"{len(sent)} events\n{case.err}")
+    require(sum(reply["lineageEdgesCreated"] for _, reply in receiver.replies) == 2, receiver.replies)
+    require(lineage_standin.CREDENTIAL not in case.out + case.err, "the credential is shown")
+
+
+# The in-job bronze lineage send in a new interpreter that refuses the two packages before it imports anything of the repository, so a module-level import is
+# refused too and no earlier case has imported or cached them. The two functions that import them are spied on: a caller that caught the refusal is still seen.
+IN_JOB_SEND = """
+import json
+import sys
+from pathlib import Path
+
+asked = []
+
+
+class Blocker:
+    def find_spec(self, name, path, target=None):
+        if name.split(".")[0] in ("jsonschema", "referencing"):
+            asked.append(name)
+            raise ModuleNotFoundError(f"{name} is blocked, as in the Spark image", name=name)
+        return None
+
+
+sys.meta_path.insert(0, Blocker())
+
+from orchestration import ecs_lineage, snapshots
+from scripts.lakehouse import bronze_run
+
+called = []
+
+
+def spied(module, name):
+    real = getattr(module, name)
+
+    def spy(*arguments):
+        called.append(f"{module.__name__}.{name}")
+        return real(*arguments)
+
+    setattr(module, name, spy)
+
+
+spied(ecs_lineage, "validators")
+spied(snapshots, "schema_validator")
+declared = {"inputs": [], "outputs": [ecs_lineage.dataset("bronze", name) for name in ("alpha_data", "beta_data")]}
+ecs_lineage.declared_lineage = lambda job: declared
+run, work, bucket, record = sys.argv[1:]
+bronze_run.send_dictionary_lineage(bronze_run.Job(run, Path(work), bucket, ("alpha_data", "beta_data"), "real"), Path(record).read_bytes())
+imported = list(asked)
+blocked = []
+try:
+    import jsonschema
+except ModuleNotFoundError:
+    blocked.append("jsonschema")
+try:
+    import referencing
+except ModuleNotFoundError:
+    blocked.append("referencing")
+sys.stdout.write(json.dumps({"called": called, "imported": imported, "blocked": blocked}) + "\\n")
+"""
+
+
+def case_the_in_job_send_runs_without_jsonschema_and_referencing(case: Case) -> None:
+    """The Spark image has neither package, and the image case leaves the two functions that import them out of the driver's imports (``HOST_ONLY_FUNCTIONS``).
+    So the send of the check phase must call neither function, ask for neither package and still deliver every event."""
+    require(case.chain() == [0, 0, 0], case.err)
+    record = case.root / "check.json"
+    record.write_bytes(STORAGE[0].client.puts[RECORD_KEY])
+    catalogue = {(schema, name) for schema in ("bronze", "bronze_dictionary") for name in ("alpha_data", "beta_data")}
+    with lineage_standin.receiving(catalogue=catalogue) as receiver:
+        done = run_command(
+            sys.executable,
+            ["-c", IN_JOB_SEND, RUN, str(case.work()), BUCKET, str(record)],
+            cwd=Path(__file__).resolve().parents[2],
+            env={**os.environ, **lineage_variables(receiver.url)},
+            timeout=120,
+        )
+    require(done.returncode == 0, done.stderr)
+    found = json.loads(done.stdout.splitlines()[-1])
+    require(found["blocked"] == ["jsonschema", "referencing"], f"the packages were not blocked: {found}")
+    require(found["called"] == [], f"the in-job send called {found['called']}\n{done.stderr}")
+    require(found["imported"] == [], f"the in-job send imported {found['imported']}\n{done.stderr}")
+    sent = [json.loads(item["body"]) for item in receiver.requests]
+    wanted = {(lineage_standin.glue("bronze", name)["name"], lineage_standin.glue("bronze_dictionary", name)["name"]) for name in ("alpha_data", "beta_data")}
+    require(len(sent) == 4 and lineage_standin.table_pairs(sent) == wanted, f"{len(sent)} events\n{done.stderr}")
+    require(sum(reply["lineageEdgesCreated"] for _, reply in receiver.replies) == 2, receiver.replies)
+    require(lineage_standin.CREDENTIAL not in done.stdout + done.stderr, "the credential is shown")
+
+
+def case_without_the_lineage_settings_the_check_phase_sends_nothing(case: Case) -> None:
+    with lineage_standin.receiving() as receiver:
+        values = lineage_variables(receiver.url)
+        require(case.phase("pin") == 0 and case.phase("load") == 0, case.err)
+        require(case.phase("check", environment={**values, "LINEAGE_INVOCATION": ""}) == 0, case.err)
+    require(not receiver.requests, f"{len(receiver.requests)} events were sent without an identity")
+    require("dictionary" in json.loads(STORAGE[0].client.puts[RECORD_KEY]), "the record is written whether or not events are sent")
+
+
+def case_a_refused_lineage_send_does_not_fail_the_check(case: Case) -> None:
+    declared = {"inputs": [], "outputs": [ecs_lineage.dataset("bronze", name) for name in ("alpha_data", "beta_data")]}
+    require(case.phase("pin") == 0 and case.phase("load") == 0, case.err)
+    with mock.patch.object(ecs_lineage, "declared_lineage", lambda job: declared):
+        require(case.phase("check", environment=lineage_variables("http://127.0.0.1:1")) == 0, case.err)
+    require("job_lineage: dictionary events: not sent" in case.err and lineage_standin.CREDENTIAL not in case.err, case.err)
+
+
 def attempts() -> list[dict[str, Any]]:
     """The attempt records of the run as the owner reads them, oldest first."""
     return bronze_mirror.attempts(STORAGE[0].client, BUCKET, RUN)
@@ -456,10 +649,13 @@ def signoff(case: Case, report: Path | None) -> tuple[int, str]:
 
 
 def case_a_failed_glue_mirror_leaves_the_run_passed_and_is_recorded_and_shown(case: Case) -> None:
-    """The load is committed before the mirror runs: a Glue failure fails no phase, is kept as an attempt record and is shown by name."""
+    """The load is committed before the mirror runs: a Glue failure fails no phase, is kept as an attempt record and is shown by name. The run record says that
+    no rebuilt dictionary has a registration, which is what the acceptance of the dictionaries' edges reads."""
     DEFECTS.add("mirror_failed")
     require(case.chain() == [0, 0, 0], case.err)
     record = json.loads(STORAGE[0].client.puts[f"lakehouse/bronze_runs/{RUN}/check.json"])
+    recorded = {"status": "failed", "reason": "alpha_data failed: AccessDeniedException from Glue", "tables": {}}
+    require(record["dictionary"].get("mirror") == recorded, f"the run record does not hold the failed registration: {record['dictionary']}")
     latest = attempts()[-1]["mirror"]
     require(latest["status"] == "failed" and "AccessDeniedException" in latest["reason"], f"{latest}")
     require(record["snapshots"] == {"alpha_data": 100, "beta_data": 101} and PIPELINE_DAG in case.out, "the failed mirror held back the committed run")
@@ -1291,8 +1487,14 @@ LOCAL_PACKAGES = ("scripts", "orchestration", "services", "features", "config")
 # register of the Glue mirror reads the run records through ``bronze_unsourced`` (``orchestration.raw_lineage``, which needs jsonschema); the image imports
 # ``glue_mirror`` (the gold publish and the bronze hook do) and never calls it. The command line of ``bronze_consumer_columns`` imports the declaration module,
 # which parses the models with DuckDB, for the host drift check; the image imports the module for its readers and never runs ``main``. A module-level import
-# of the same module is still followed.
-HOST_ONLY_FUNCTIONS = {"scripts.lakehouse.glue_mirror": {"bronze_register_tables"}, "scripts.lakehouse.bronze_consumer_columns": {"main"}}
+# of the same module is still followed. ``validators`` of ``ecs_lineage`` and ``schema_validator`` of ``snapshots`` import jsonschema (and referencing) to check
+# closed schemas on the host; the job builds and sends its lineage events without them, which the case of the in-job send runs with both packages blocked.
+HOST_ONLY_FUNCTIONS = {
+    "scripts.lakehouse.glue_mirror": {"bronze_register_tables"},
+    "scripts.lakehouse.bronze_consumer_columns": {"main"},
+    "orchestration.ecs_lineage": {"validators"},
+    "orchestration.snapshots": {"schema_validator"},
+}
 
 
 def host_only_nodes(module: str, tree: ast.AST) -> set[int]:
@@ -1441,6 +1643,14 @@ CASES: dict[str, Callable[[Case], None]] = {
         case_the_source_objects_task_checks_and_limits_the_task_before_the_job_and_fails_with_it
     ),
     "a failed Glue mirror leaves the run passed and is recorded and shown": case_a_failed_glue_mirror_leaves_the_run_passed_and_is_recorded_and_shown,
+    "a real run records the dictionaries its load rebuilt": case_a_real_run_records_the_dictionaries_its_load_rebuilt,
+    "a dictionary that was not rebuilt has no entry in the record": case_a_dictionary_that_was_not_rebuilt_has_no_entry,
+    "a dictionary whose snapshot could not be read stays in the record as a failure": case_a_dictionary_whose_snapshot_could_not_be_read_stays_in_the_record,
+    "a retry keeps the first dictionary record and sends nothing": case_a_retry_keeps_the_first_dictionary_record_and_sends_nothing,
+    "the check phase sends one edge per rebuilt dictionary": case_the_check_phase_sends_one_edge_per_rebuilt_dictionary,
+    "the in-job lineage send runs without jsonschema and referencing": case_the_in_job_send_runs_without_jsonschema_and_referencing,
+    "without the lineage settings the check phase sends nothing": case_without_the_lineage_settings_the_check_phase_sends_nothing,
+    "a refused lineage send does not fail the check": case_a_refused_lineage_send_does_not_fail_the_check,
     "a loader report with a malformed mirror outcome is refused": case_a_loader_report_with_a_malformed_mirror_outcome_is_refused,
     "a retry that fails the mirror after a success shows the failure and keeps the receipt": case_a_retry_failing_the_mirror_after_a_success_keeps_the_receipt,
     "a retry that repairs a failed mirror shows the repair and keeps the receipt": case_a_retry_repairing_the_mirror_keeps_the_receipt,

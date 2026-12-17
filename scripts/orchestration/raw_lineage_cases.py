@@ -2,9 +2,10 @@
 
 An acquisition run names each raw file it stored as the dataset ``s3://<bucket>`` and the object key, with the object version as the dataset version facet.
 The COMPLETE event of the acquisition job carries every stored file as an output and its START event carries none. A state whose receipt and reconciliation
-disagree, or that names an unverified object, is refused by name, and the replay of a saved batch gives the same lines every time. A bronze run sends no table
-events: its task events are a START and a COMPLETE that name no dataset, and its run record, which the catalog writer reads for each table's raw files, is
-refused by its key and the rule when it is missing, unreadable or wrong. The evidence step of a gold job sends the per-table events byte for byte as the replay
+disagree, or that names an unverified object, is refused by name, and the replay of a saved batch gives the same lines every time. A bronze run sends no event
+for its own tables: its task events are a START and a COMPLETE that name no dataset. It sends one table event for each data dictionary that its load rebuilt,
+from the run's dictionary record, within the same deadlines. Its run record, which the catalog writer reads for each table's raw files, is refused by its key
+and the rule when it is missing, unreadable or wrong. The evidence step of a gold job sends the per-table events byte for byte as the replay
 gives them, with the bearer credential and only when HTTP lineage is on and the task passed. It sends every one of them even when the sends outlast the
 provider's execution timeout, it cuts a stalled receiver at one total deadline, and no failure of the sends fails its record. A refused credential or an
 exception of the sender thread is a delivery failure that shows no text of the key. The saved acquisition states are stand-ins written by the case in a
@@ -20,6 +21,7 @@ import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import time
 import traceback
@@ -31,7 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from orchestration import airflow_steps, ecs_lineage, raw_lineage
+from orchestration import airflow_steps, ecs_lineage, job_lineage, raw_lineage
 from orchestration.ecs_launch import LaunchRefused, S3LaunchStore
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
@@ -40,6 +42,7 @@ from scripts.orchestration.ecs_launch_cases import BUCKET as BUCKET_LAUNCH
 from scripts.orchestration.ecs_lineage_cases import (
     CREDENTIAL,
     START,
+    glue,
     invocation,
     operator,
     real_edges,
@@ -390,9 +393,145 @@ def layer_evidence_step_sends_only_when_http_lineage_is_on_and_the_task_passed()
         require(len(pairs) == sum(len(reads) for reads in wanted.values()), f"the pairs are the recorded edges, not the layer's cross product: {len(pairs)}")
 
 
+BRONZE_REQUEST = SubmissionRequest("bronze_load", RUN, "real", 1, "bronze_dag", "bronze_load", f"manual__{RUN}")
+DICTIONARY_KEY = f"lakehouse/bronze_runs/{RUN}/check.json"
+REBUILT = {"cms_hai_hospital": ("51", "71"), "cms_hai_state": ("52", "72")}
+
+
+def dictionary_record(rebuilt: dict[str, tuple[str, str]], run_id: str = RUN, **change: Any) -> bytes:
+    """The run record that the bronze check phase writes, with what the load's dictionary rebuild did: each rebuilt dictionary with the snapshot it describes
+    and its own. ``change`` replaces fields of that part."""
+    tables = {name: {"describes": described, "snapshot": own, "glossary": False} for name, (described, own) in rebuilt.items()}
+    part = {
+        "namespace": "bronze_dictionary",
+        "status": "ok",
+        "started_at": "2026-11-04T10:05:00+00:00",
+        "completed_at": "2026-11-04T10:25:00+00:00",
+        "lineage": {"glossary_snapshot": None, "tables": tables},
+    }
+    return json.dumps({**two_table_record(), "run_id": run_id, "dictionary": {**part, **change}}).encode()
+
+
+def bronze_with_dictionaries(body: bytes | None) -> tuple[Rig, ecs_lineage.LineageSource]:
+    rig, _, found = bronze_launch(two_table_record())
+    if body is not None:
+        rig.bucket.objects[DICTIONARY_KEY] = body
+    return rig, found
+
+
+def bronze_dictionaries_draw_one_edge_each() -> None:
+    """Each dictionary that a bronze load rebuilt is one table event of the run: the bronze table in and its dictionary out, at the recorded snapshots and
+    with the recorded times. The replay has them after the task's two events and the evidence step sends them byte for byte; the stand-in of the lineage route
+    resolves every name and draws exactly one edge per dictionary. No event names another bronze table."""
+    rig, found = bronze_with_dictionaries(dictionary_record(REBUILT))
+    lines = found.table_lines()
+    events = [json.loads(line) for line in lines]
+    require([event["eventType"] for event in events] == ["START", "COMPLETE"] * 2, f"{len(events)} events for two dictionaries")
+    check = validator()
+    require(all(not check(event) for event in events), "a dictionary event is not a valid OpenLineage event")
+    wanted = {(glue("bronze", name)["name"], glue("bronze_dictionary", name)["name"]) for name in REBUILT}
+    require(table_pairs(events) == wanted, f"pairs {sorted(table_pairs(events) ^ wanted)}")
+    for event in events:
+        start = event["eventType"] == "START"
+        require(event["eventTime"] == ("2026-11-04T10:05:00Z" if start else "2026-11-04T10:25:00Z"), f"the recorded times: {event['eventTime']}")
+        if start:
+            continue
+        name = event["outputs"][0]["name"].split(".")[-1]
+        described, own = REBUILT[name]
+        versions = [(item["name"], item["facets"]["version"]["datasetVersion"]) for item in [*event["inputs"], *event["outputs"]]]
+        require(versions == [(glue("bronze", name)["name"], described), (glue("bronze_dictionary", name)["name"], own)], f"{name}: {versions}")
+        require(event["run"]["facets"]["parent"]["run"]["runId"] == ecs_lineage.run_uuid(found.invocation), "a dictionary event is a child of the job's run")
+    replayed = [ecs_lineage.canonical(event) for event in found.events()]
+    require(replayed[2:] == lines and len(replayed) == 6, "the replay is the task's two events and then the dictionary events, byte for byte")
+    catalogue = {(schema, name) for schema in ("bronze", "bronze_dictionary") for name in REBUILT}
+    with receiving(catalogue=catalogue) as receiver, lineage_environment(http_on(receiver.url)):
+        record = run_evidence(rig, BRONZE_REQUEST)
+    require(record["job"] == "bronze", f"the evidence record: {record}")
+    sent = [json.loads(item["body"]) for item in receiver.requests]
+    require(table_pairs(sent) == wanted and len(sent) == 4, f"the evidence step sent {len(sent)} events")
+    require(all(reply["unresolvedDatasets"] == [] for _, reply in receiver.replies), "an unresolved dataset")
+    require(sum(reply["lineageEdgesCreated"] for _, reply in receiver.replies) == 2, "one edge per rebuilt dictionary")
+
+
+def a_bronze_dictionary_that_was_not_rebuilt_draws_no_edge() -> None:
+    """A dictionary whose rebuild failed has no entry in the record and gets no event, the other keeps its own. A load that rebuilt nothing sends nothing, and
+    so does a bronze job that did not succeed."""
+    _, found = bronze_with_dictionaries(dictionary_record({"cms_hai_state": REBUILT["cms_hai_state"]}))
+    outputs = {item["name"] for line in found.table_lines() for item in json.loads(line)["outputs"]}
+    require(outputs == {glue("bronze_dictionary", "cms_hai_state")["name"]}, f"a partial record: {sorted(outputs)}")
+    rig, found = bronze_with_dictionaries(dictionary_record({}))
+    require(found.table_lines() == [], "a load that rebuilt nothing has no table lines")
+    with receiving() as receiver, lineage_environment(http_on(receiver.url)):
+        run_evidence(rig, BRONZE_REQUEST)
+    require(not receiver.requests, f"a load that rebuilt nothing sent {len(receiver.requests)} events")
+    rig, _, failed = bronze_launch(two_table_record(), "failed")
+    rig.bucket.objects[DICTIONARY_KEY] = dictionary_record(REBUILT)
+    require(failed.table_lines() == [], "a bronze job that did not succeed claims no dictionary")
+    replayed = failed.events()
+    require(len(replayed) == 2 and all(event["outputs"] == [] for event in replayed), "the replay of a bronze job that did not succeed claims a dictionary")
+
+
+def a_missing_or_unreadable_bronze_dictionary_record_costs_no_event() -> None:
+    """A dictionary record that is missing, unreadable or refused draws nothing, and the task's own two events are what they are without it. A record that
+    breaks a rule is named with its key on standard error."""
+    _, found = bronze_with_dictionaries(None)
+    plain = found.events()
+    require([event["eventType"] for event in plain] == ["START", "COMPLETE"], "task events only without a record")
+    entry = {"describes": "51", "snapshot": "71", "glossary": False}
+
+    def lineage(**tables: Any) -> dict[str, Any]:
+        return {"glossary_snapshot": None, "tables": tables}
+
+    cases: list[tuple[str, bytes, str]] = [
+        ("not JSON", b"[nope", "not JSON"),
+        ("another run", dictionary_record(REBUILT, run_id="bronze_ffffffff"), "another run"),
+        ("another namespace", dictionary_record(REBUILT, namespace="silver_dictionary"), "namespace"),
+        ("a table bronze does not load", dictionary_record(REBUILT, lineage=lineage(no_such_table=entry)), "not a published table"),
+        ("a snapshot that is no number", dictionary_record(REBUILT, lineage=lineage(cms_hai_state={**entry, "snapshot": "latest"})), "snapshot"),
+        ("a glossary use", dictionary_record(REBUILT, lineage=lineage(cms_hai_state={**entry, "glossary": True})), "glossary"),
+        ("a time that is no time", dictionary_record(REBUILT, completed_at="soon"), "UTC time"),
+        ("no times", dictionary_record(REBUILT, started_at=None), "UTC time"),
+    ]
+    for label, body, phrase in cases:
+        _, found = bronze_with_dictionaries(body)
+        with sinks() as said:
+            events = found.events()
+            text = said()
+        require(events == plain, f"{label}: an edge was drawn or a task event changed")
+        require(DICTIONARY_KEY in text and phrase in text, f"{label}: the refusal must name the record and '{phrase}': {text!r}")
+    rig, found = bronze_with_dictionaries(dictionary_record(REBUILT))
+    rig.bucket.deny_keys.add(DICTIONARY_KEY)  # the run record: what an absent key answers where the role cannot list
+    with sinks() as said:
+        events = found.events()
+        text = said()
+    require(events == plain and DICTIONARY_KEY in text and "AccessDenied" in text, f"a denied record: {text!r}")
+    with receiving() as receiver, lineage_environment(http_on(receiver.url)):
+        require(run_evidence(rig, BRONZE_REQUEST)["job"] == "bronze", "a denied record does not fail the evidence step")
+    require(not receiver.requests, f"a denied record sent {len(receiver.requests)} events")
+
+
+def bronze_dictionary_events_fit_both_send_deadlines() -> None:
+    """A full bronze run rebuilds the dictionary of every table of the table map and sends a START and a COMPLETE for each. The events fit the evidence step's
+    deadline and the job's own at the 0.22 s per event that both deadlines are sized for, for the map as it is and for the 330 tables of the largest full run
+    the bronze job is sized for."""
+    tables = sorted(entry["table"] for entry in json.loads((ecs_lineage.ROOT / ecs_lineage.BRONZE_TABLES_FILE).read_text())["tables"])
+    rig, found = bronze_with_dictionaries(dictionary_record({name: ("51", "71") for name in tables}))
+    lines = found.table_lines()
+    require(len(tables) > 0 and len(lines) == 2 * len(tables), f"{len(lines)} events for {len(tables)} dictionaries")
+    needed = 2 * max(len(tables), 330) * 0.22
+    require(needed < job_lineage.TABLE_SECONDS, f"{needed:.0f} s of sends and the job gives them {job_lineage.TABLE_SECONDS:.0f}")
+    require(needed < ecs_lineage.TABLE_EVENTS_SECONDS, f"{needed:.0f} s of sends and the evidence step gives them {ecs_lineage.TABLE_EVENTS_SECONDS:.0f}")
+    with receiving() as receiver, lineage_environment(http_on(receiver.url)):
+        began = time.monotonic()
+        run_evidence(rig, BRONZE_REQUEST)
+        spent = time.monotonic() - began
+    require(len(receiver.requests) == len(lines), f"{len(receiver.requests)} of {len(lines)} events arrived")
+    sys.stderr.write(f"{len(lines)} bronze dictionary events of {len(tables)} tables: built and sent to the local stand-in in {spent:.1f} s\n")
+
+
 def bronze_sends_no_table_events() -> None:
-    """A bronze run sends no table events: bronze is not a job with table events, its launch holds no table lines, its task events are a START and a COMPLETE
-    that name no dataset, and the evidence step of a succeeded bronze run sends nothing with HTTP lineage on."""
+    """A bronze run sends no event for its own tables: bronze is not a job with table events, a run whose load left no dictionary record holds no table lines,
+    its task events are a START and a COMPLETE that name no dataset, and the evidence step of that run sends nothing with HTTP lineage on."""
     require(ecs_lineage.BRONZE_JOB not in ecs_lineage.TABLE_EVENT_JOBS, "bronze must not be a job with table events")
     rig, _, found = bronze_launch(two_table_record())
     require(found.table_lines() == [], "a bronze run has no table lines")
@@ -481,6 +620,10 @@ CASES: dict[str, Callable[[], None]] = {
     "layer_evidence_step_is_cut_at_the_total_deadline": layer_evidence_step_is_cut_at_the_total_deadline,
     "layer_evidence_step_sends_only_when_http_lineage_is_on_and_the_task_passed": layer_evidence_step_sends_only_when_http_lineage_is_on_and_the_task_passed,
     "bronze_sends_no_table_events": bronze_sends_no_table_events,
+    "bronze_dictionaries_draw_one_edge_each": bronze_dictionaries_draw_one_edge_each,
+    "a_bronze_dictionary_that_was_not_rebuilt_draws_no_edge": a_bronze_dictionary_that_was_not_rebuilt_draws_no_edge,
+    "a_missing_or_unreadable_bronze_dictionary_record_costs_no_event": a_missing_or_unreadable_bronze_dictionary_record_costs_no_event,
+    "bronze_dictionary_events_fit_both_send_deadlines": bronze_dictionary_events_fit_both_send_deadlines,
     "credential_errors_are_sanitized_delivery_failures": credential_errors_are_sanitized_delivery_failures,
     "sender_exceptions_are_delivery_failures": sender_exceptions_are_delivery_failures,
     "raw_files_are_named_by_bucket_key_and_version": raw_files_are_named_by_bucket_key_and_version,

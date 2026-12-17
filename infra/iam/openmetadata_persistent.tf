@@ -18,7 +18,7 @@ variable "airflow_lineage_prepared" {
 }
 
 variable "job_lineage_prepared" {
-  description = "Prepare the lineage bot token grant for the layer jobs: the shared job execution role may inject exactly the lineage bot token parameter (openmetadata_bot_token_names[\"lineage\"]) into the pin and upload containers of the silver, gold and features host jobs, which send their own lineage events (orchestration/job_lineage.py). Off by default. Needs openmetadata_persistent_prepared. The jobs input job_lineage_enabled needs this grant first: a task whose definition names a secret its execution role may not read does not start."
+  description = "Prepare the lineage bot token grant for the layer jobs: the shared job execution role may inject exactly the lineage bot token parameter (openmetadata_bot_token_names[\"lineage\"]) into the pin and upload containers of the silver, gold and features host jobs and the check container of the bronze job, which send their own lineage events (orchestration/job_lineage.py). Off by default. Needs openmetadata_persistent_prepared. The jobs input job_lineage_enabled needs this grant first: a task whose definition names a secret its execution role may not read does not start."
   type        = bool
   default     = false
   nullable    = false

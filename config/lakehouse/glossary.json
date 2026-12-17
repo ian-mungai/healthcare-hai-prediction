@@ -1,0 +1,3561 @@
+{
+  "schema": 1,
+  "note": "Every short form and prefix in the names and descriptions of the bronze, silver and gold tables and columns. An entry of origin publisher gives the publisher's own words: its meaning stands word for word in the quote of its evidence, which names the publisher's public page (url), the UTC date it was read (read), the line or field value (quote) and the name on that page that carries the form (form_in_source). Its host is in glossary_publisher_hosts.txt. An entry of origin project is the project's own short form, and its quote is in the tracked file its evidence names. An optional note adds context and is not evidence. A publisher short form whose meaning no publisher page states is under open, with where it appears and the pages tried, until the live run reads the publisher's dictionary row. The live run then records that row in glossary_publisher_evidence.json, and the entry cites the record in place of a page; the re-read lists every such entry, because no page can confirm it. A pattern's quote states the rule for its forms and holds none of them, and its meaning stands word for word in the quote, whatever its origin. The layer dictionaries show these meanings beside each column. An upper-case form that is also a plain word, and an identifier whose parts have no meaning, is under upper_case_forms with its meaning, its evidence and the words around it in the descriptions that hold it; it is accepted only inside those words. scripts/quality/layer_glossary.py checks these rules offline, and scripts/lakehouse/glossary_reread.py reads the pages again.",
+  "short_forms": {
+    "0007pe": {
+      "meaning": "percent",
+      "note": "line 0007 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP02_0007PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!HOUSEHOLDS BY TYPE!!Total households!!Male householder, no spouse/partner present!!With children of the householder under 18 years",
+        "form_in_source": "DP02_0007PE"
+      }
+    },
+    "0009pe": {
+      "meaning": "percent",
+      "note": "line 0009 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP03_0009PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!EMPLOYMENT STATUS!!Civilian labor force!!Unemployment Rate",
+        "form_in_source": "DP03_0009PE"
+      }
+    },
+    "0011pe": {
+      "meaning": "percent",
+      "note": "line 0011 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP02_0011PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!HOUSEHOLDS BY TYPE!!Total households!!Female householder, no spouse/partner present!!With children of the householder under 18 years",
+        "form_in_source": "DP02_0011PE"
+      }
+    },
+    "0012pe": {
+      "meaning": "percent",
+      "note": "line 0012 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0012PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!UNITS IN STRUCTURE!!Total housing units!!10 to 19 units",
+        "form_in_source": "DP04_0012PE"
+      }
+    },
+    "0013pe": {
+      "meaning": "percent",
+      "note": "line 0013 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0013PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!UNITS IN STRUCTURE!!Total housing units!!20 or more units",
+        "form_in_source": "DP04_0013PE"
+      }
+    },
+    "0014pe": {
+      "meaning": "percent",
+      "note": "line 0014 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0014PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!UNITS IN STRUCTURE!!Total housing units!!Mobile home",
+        "form_in_source": "DP04_0014PE"
+      }
+    },
+    "0019e": {
+      "meaning": "estimate",
+      "note": "line 0019 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP05_0019E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!SEX AND AGE!!Total population!!Under 18 years",
+        "form_in_source": "DP05_0019E"
+      }
+    },
+    "0019pe": {
+      "meaning": "percent",
+      "note": "line 0019 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP05_0019PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!SEX AND AGE!!Total population!!Under 18 years",
+        "form_in_source": "DP05_0019PE"
+      }
+    },
+    "001e": {
+      "meaning": "estimate",
+      "note": "line 001 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_001E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total",
+        "form_in_source": "B16005_001E"
+      }
+    },
+    "001m": {
+      "meaning": "margin of error",
+      "note": "line 001 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B19013_001M.json",
+        "read": "2026-12-17",
+        "quote": "Margin of Error!!Median household income in the past 12 months (in 2017 inflation-adjusted dollars)",
+        "form_in_source": "B19013_001M"
+      }
+    },
+    "0057pe": {
+      "meaning": "percent",
+      "note": "line 0057 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2014/acs/acs5/profile/variables/DP04_0057PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!VEHICLES AVAILABLE!!Occupied housing units!!No vehicles available",
+        "form_in_source": "DP04_0057PE"
+      }
+    },
+    "0058pe": {
+      "meaning": "percent",
+      "note": "line 0058 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0058PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!VEHICLES AVAILABLE!!Occupied housing units!!No vehicles available",
+        "form_in_source": "DP04_0058PE"
+      }
+    },
+    "005e": {
+      "meaning": "estimate",
+      "note": "line 005 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_005E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Spanish!!Speak English less than \"very well\"",
+        "form_in_source": "C16001_005E"
+      }
+    },
+    "0071pe": {
+      "meaning": "percent estimate",
+      "note": "line 0071 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2018/acs/acs5/profile/variables/DP02_0071PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent Estimate!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability",
+        "form_in_source": "DP02_0071PE"
+      }
+    },
+    "0072pe": {
+      "meaning": "percent",
+      "note": "line 0072 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP02_0072PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability",
+        "form_in_source": "DP02_0072PE"
+      }
+    },
+    "0077pe": {
+      "meaning": "percent",
+      "note": "line 0077 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2014/acs/acs5/profile/variables/DP04_0077PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!OCCUPANTS PER ROOM!!Occupied housing units!!1.01 to 1.50",
+        "form_in_source": "DP04_0077PE"
+      }
+    },
+    "0078pe": {
+      "meaning": "percent",
+      "note": "line 0078 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0078PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!OCCUPANTS PER ROOM!!Occupied housing units!!1.01 to 1.50",
+        "form_in_source": "DP04_0078PE"
+      }
+    },
+    "0079pe": {
+      "meaning": "percent",
+      "note": "line 0079 of a data profile table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0079PE.json",
+        "read": "2026-12-17",
+        "quote": "Percent!!OCCUPANTS PER ROOM!!Occupied housing units!!1.51 or more",
+        "form_in_source": "DP04_0079PE"
+      }
+    },
+    "007e": {
+      "meaning": "estimate",
+      "note": "line 007 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_007E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak Spanish!!Speak English \"not well\"",
+        "form_in_source": "B16005_007E"
+      }
+    },
+    "008e": {
+      "meaning": "estimate",
+      "note": "line 008 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_008E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak Spanish!!Speak English \"not at all\"",
+        "form_in_source": "B16005_008E"
+      }
+    },
+    "009e": {
+      "meaning": "estimate",
+      "note": "line 009 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25070_009E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!40.0 to 49.9 percent",
+        "form_in_source": "B25070_009E"
+      }
+    },
+    "010e": {
+      "meaning": "estimate",
+      "note": "line 010 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25070_010E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!50.0 percent or more",
+        "form_in_source": "B25070_010E"
+      }
+    },
+    "011e": {
+      "meaning": "estimate",
+      "note": "line 011 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25070_011E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Not computed",
+        "form_in_source": "B25070_011E"
+      }
+    },
+    "012e": {
+      "meaning": "estimate",
+      "note": "line 012 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_012E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak other Indo-European languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_012E"
+      }
+    },
+    "013e": {
+      "meaning": "estimate",
+      "note": "line 013 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_013E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak other Indo-European languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_013E"
+      }
+    },
+    "014e": {
+      "meaning": "estimate",
+      "note": "line 014 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_014E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Russian, Polish, or other Slavic languages!!Speak English less than \"very well\"",
+        "form_in_source": "C16001_014E"
+      }
+    },
+    "017e": {
+      "meaning": "estimate",
+      "note": "line 017 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_017E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak Asian and Pacific Island languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_017E"
+      }
+    },
+    "018e": {
+      "meaning": "estimate",
+      "note": "line 018 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_018E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak Asian and Pacific Island languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_018E"
+      }
+    },
+    "019e": {
+      "meaning": "estimate",
+      "note": "line 019 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25091_019E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Housing units without a mortgage!!30.0 to 34.9 percent",
+        "form_in_source": "B25091_019E"
+      }
+    },
+    "020e": {
+      "meaning": "estimate",
+      "note": "line 020 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25091_020E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Housing units without a mortgage!!35.0 to 39.9 percent",
+        "form_in_source": "B25091_020E"
+      }
+    },
+    "021e": {
+      "meaning": "estimate",
+      "note": "line 021 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25091_021E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Housing units without a mortgage!!40.0 to 49.9 percent",
+        "form_in_source": "B25091_021E"
+      }
+    },
+    "022e": {
+      "meaning": "estimate",
+      "note": "line 022 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_022E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak other languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_022E"
+      }
+    },
+    "023e": {
+      "meaning": "estimate",
+      "note": "line 023 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_023E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Native!!Speak other languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_023E"
+      }
+    },
+    "026e": {
+      "meaning": "estimate",
+      "note": "line 026 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_026E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Vietnamese!!Speak English less than \"very well\"",
+        "form_in_source": "C16001_026E"
+      }
+    },
+    "028e": {
+      "meaning": "estimate",
+      "note": "line 028 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2503_C01_028E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Occupied housing units!!Occupied housing units!!MONTHLY HOUSING COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS!!Less than $20,000!!30 percent or more",
+        "form_in_source": "S2503_C01_028E"
+      }
+    },
+    "029e": {
+      "meaning": "estimate",
+      "note": "line 029 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_029E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak Spanish!!Speak English \"not well\"",
+        "form_in_source": "B16005_029E"
+      }
+    },
+    "030e": {
+      "meaning": "estimate",
+      "note": "line 030 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_030E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak Spanish!!Speak English \"not at all\"",
+        "form_in_source": "B16005_030E"
+      }
+    },
+    "032e": {
+      "meaning": "estimate",
+      "note": "line 032 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_032E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Other Asian and Pacific Island languages!!Speak English less than \"very well\"",
+        "form_in_source": "C16001_032E"
+      }
+    },
+    "033e": {
+      "meaning": "estimate",
+      "note": "line 033 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S0601_C01_033E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!EDUCATIONAL ATTAINMENT!!Population 25 years and over!!Less than high school graduate",
+        "form_in_source": "S0601_C01_033E"
+      }
+    },
+    "034e": {
+      "meaning": "estimate",
+      "note": "line 034 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_034E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak other Indo-European languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_034E"
+      }
+    },
+    "035e": {
+      "meaning": "estimate",
+      "note": "line 035 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_035E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak other Indo-European languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_035E"
+      }
+    },
+    "036e": {
+      "meaning": "estimate",
+      "note": "line 036 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2503_C01_036E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Occupied housing units!!Occupied housing units!!MONTHLY HOUSING COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS!!$35,000 to $49,999!!30 percent or more",
+        "form_in_source": "S2503_C01_036E"
+      }
+    },
+    "038e": {
+      "meaning": "estimate",
+      "note": "line 038 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_038E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Other and unspecified languages!!Speak English less than \"very well\"",
+        "form_in_source": "C16001_038E"
+      }
+    },
+    "039e": {
+      "meaning": "estimate",
+      "note": "line 039 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_039E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak Asian and Pacific Island languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_039E"
+      }
+    },
+    "040e": {
+      "meaning": "estimate",
+      "note": "line 040 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_040E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak Asian and Pacific Island languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_040E"
+      }
+    },
+    "044e": {
+      "meaning": "estimate",
+      "note": "line 044 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_044E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak other languages!!Speak English \"not well\"",
+        "form_in_source": "B16005_044E"
+      }
+    },
+    "045e": {
+      "meaning": "estimate",
+      "note": "line 045 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_045E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Total!!Foreign born!!Speak other languages!!Speak English \"not at all\"",
+        "form_in_source": "B16005_045E"
+      }
+    },
+    "632h": {
+      "meaning": "Unplanned Hospital Visits - Hospital",
+      "note": "first part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/632h-zaca",
+        "read": "2026-12-17",
+        "quote": "Unplanned Hospital Visits - Hospital",
+        "form_in_source": "632h-zaca"
+      }
+    },
+    "9n3s": {
+      "meaning": "Hospital Readmissions Reduction Program",
+      "note": "first part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/9n3s-kdb3",
+        "read": "2026-12-17",
+        "quote": "Hospital Readmissions Reduction Program",
+        "form_in_source": "9n3s-kdb3"
+      }
+    },
+    "acs": {
+      "meaning": "American Community Survey",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "publisher_name": "American Community Survey five-year estimates",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/acs/data/data-tables/table-ids-explained.html",
+        "read": "2026-12-17",
+        "quote": "American Community Survey (ACS)",
+        "form_in_source": "ACS"
+      }
+    },
+    "adhd": {
+      "meaning": "Attention-Deficit / Hyperactivity Disorder",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "evidence": {
+        "url": "https://www.cdc.gov/adhd/about/index.html",
+        "read": "2026-12-17",
+        "quote": "Attention-Deficit / Hyperactivity Disorder (ADHD)",
+        "form_in_source": "ADHD"
+      }
+    },
+    "afib": {
+      "meaning": "atrial fibrillation",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for atrial fibrillation/flutter.",
+        "form_in_source": "Bene_CC_PH_Afib_V2_Pct"
+      }
+    },
+    "afltn": {
+      "meaning": "affiliation",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Medical School Affiliation Code",
+        "form_in_source": "MDCL_SCHL_AFLTN_CD"
+      }
+    },
+    "ageadjprv": {
+      "meaning": "age-adjusted prevalence",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cdc.gov/resource/swc5-untb.json?$select=datavaluetypeid,data_value_type&$group=datavaluetypeid,data_value_type",
+        "read": "2026-12-17",
+        "quote": "\"datavaluetypeid\":\"AgeAdjPrv\",\"data_value_type\":\"Age-adjusted prevalence\"",
+        "form_in_source": "AgeAdjPrv"
+      }
+    },
+    "agecat": {
+      "meaning": "age category",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/AGECAT.json",
+        "read": "2026-12-17",
+        "quote": "Age Category",
+        "form_in_source": "AGECAT"
+      }
+    },
+    "aha": {
+      "meaning": "American Hospital Association",
+      "origin": "publisher",
+      "publisher": "American Hospital Association",
+      "evidence": {
+        "url": "https://www.aha.org/about",
+        "read": "2026-12-17",
+        "quote": "The American Hospital Association (AHA)",
+        "form_in_source": "AHA"
+      }
+    },
+    "alos": {
+      "meaning": "Average Length of Stay",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://hcai.ca.gov/wp-content/uploads/2025/06/Appendix-A-Glossary.pdf",
+        "read": "2026-12-17",
+        "quote": "Average Length of Stay (ALOS). Average stay by days of all or a class of inpatients discharged over a given period",
+        "form_in_source": "ALOS"
+      }
+    },
+    "alpthc": {
+      "meaning": "allopathic",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Allopathic",
+        "form_in_source": "RSDNT_PGM_ALPTHC_SW"
+      }
+    },
+    "alz": {
+      "meaning": "Alzheimer's disease",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithms for both Alzheimer's disease and/or non-",
+        "form_in_source": "Bene_CC_BH_Alz_NonAlzdem_V2_Pct"
+      }
+    },
+    "amt": {
+      "meaning": "amount",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Pymt_Amt Total Payment Amount",
+        "form_in_source": "Tot_Pymt_Amt"
+      }
+    },
+    "api": {
+      "meaning": "Asian Pacific Islander",
+      "note": "in census table names a download service",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of Asian Pacific Islander beneficiaries.",
+        "form_in_source": "Bene_Race_API_Cnt"
+      }
+    },
+    "atsdr": {
+      "meaning": "Agency for Toxic Substances and Disease Registry",
+      "origin": "publisher",
+      "publisher": "Agency for Toxic Substances and Disease Registry",
+      "evidence": {
+        "url": "https://www.atsdr.cdc.gov/place-health/php/svi/index.html",
+        "read": "2026-12-17",
+        "quote": "The Centers for Disease Control and Prevention and Agency for Toxic Substances and Disease Registry Social Vulnerability Index (hereafter, CDC/ATSDR SVI or SVI)",
+        "form_in_source": "ATSDR"
+      }
+    },
+    "avg": {
+      "meaning": "average",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Avg_Age Beneficiary Average Age",
+        "form_in_source": "Bene_Avg_Age"
+      }
+    },
+    "b16005": {
+      "meaning": "nativity by language spoken at home by ability to speak english for the population 5 years and over",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B16005_001E.json",
+        "read": "2026-12-17",
+        "quote": "NATIVITY BY LANGUAGE SPOKEN AT HOME BY ABILITY TO SPEAK ENGLISH FOR THE POPULATION 5 YEARS AND OVER",
+        "form_in_source": "B16005_001E"
+      }
+    },
+    "b19013": {
+      "meaning": "median household income in the past 12 months",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B19013_001E.json",
+        "read": "2026-12-17",
+        "quote": "MEDIAN HOUSEHOLD INCOME IN THE PAST 12 MONTHS (IN 2017 INFLATION-ADJUSTED DOLLARS)",
+        "form_in_source": "B19013_001E"
+      }
+    },
+    "b25070": {
+      "meaning": "gross rent as a percentage of household income in the past 12 months",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25070_001E.json",
+        "read": "2026-12-17",
+        "quote": "GROSS RENT AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS",
+        "form_in_source": "B25070_001E"
+      }
+    },
+    "b25091": {
+      "meaning": "mortgage status by selected monthly owner costs as a percentage of household income in the past 12 months",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B25091_001E.json",
+        "read": "2026-12-17",
+        "quote": "MORTGAGE STATUS BY SELECTED MONTHLY OWNER COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS",
+        "form_in_source": "B25091_001E"
+      }
+    },
+    "b26001": {
+      "meaning": "group quarters population",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/B26001_001E.json",
+        "read": "2026-12-17",
+        "quote": "GROUP QUARTERS POPULATION",
+        "form_in_source": "B26001_001E"
+      }
+    },
+    "bene": {
+      "meaning": "beneficiary",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Avg_Age Beneficiary Average Age",
+        "form_in_source": "Bene_Avg_Age"
+      }
+    },
+    "benes": {
+      "meaning": "beneficiaries",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Benes Number of Medicare Beneficiaries",
+        "form_in_source": "Tot_Benes"
+      }
+    },
+    "bls": {
+      "meaning": "Bureau of Labor Statistics",
+      "origin": "publisher",
+      "publisher": "Bureau of Labor Statistics",
+      "evidence": {
+        "url": "https://www.bls.gov/help/hlpforma.htm",
+        "read": "2026-12-17",
+        "quote": "U.S. Bureau of Labor Statistics",
+        "form_in_source": "BLS"
+      }
+    },
+    "bridge": {
+      "meaning": "bridge table of the gold layer: a many-to-many relation",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/_dimensions__models.yml",
+        "quote": "Many-to-many of a measure identity (with its value column), a vintage range and a registry control: one row per bridge seed"
+      }
+    },
+    "c03": {
+      "meaning": "percent below poverty level",
+      "note": "column 03 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S1701_C03_001E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Percent below poverty level!!Population for whom poverty status is determined",
+        "form_in_source": "S1701_C03_001E"
+      }
+    },
+    "c04": {
+      "meaning": "uninsured",
+      "note": "column 04 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2701_C04_001E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Uninsured!!Civilian noninstitutionalized population",
+        "form_in_source": "S2701_C04_001E"
+      }
+    },
+    "c05": {
+      "meaning": "percent uninsured",
+      "note": "column 05 of a census table",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2701_C05_001E.json",
+        "read": "2026-12-17",
+        "quote": "Estimate!!Percent Uninsured!!Civilian noninstitutionalized population",
+        "form_in_source": "S2701_C05_001E"
+      }
+    },
+    "c16001": {
+      "meaning": "language spoken at home for the population 5 years and over",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2017/acs/acs5/variables/C16001_001E.json",
+        "read": "2026-12-17",
+        "quote": "LANGUAGE SPOKEN AT HOME FOR THE POPULATION 5 YEARS AND OVER",
+        "form_in_source": "C16001_001E"
+      }
+    },
+    "cah": {
+      "meaning": "critical access hospital",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_Enrollments_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "hospital or critical access hospital (CAH) that converted to a",
+        "form_in_source": "CAH"
+      }
+    },
+    "cancer6": {
+      "meaning": "six cancer types",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithms for six cancer types; includes breast cancer",
+        "form_in_source": "Bene_CC_PH_Cancer6_V2_Pct"
+      }
+    },
+    "cauti": {
+      "meaning": "catheter-associated urinary tract infection",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/hospital-acquired-condition-reduction-program-hacrp",
+        "read": "2026-12-17",
+        "quote": "Catheter-Associated Urinary Tract Infection (CAUTI)",
+        "form_in_source": "CAUTI"
+      }
+    },
+    "cbsa": {
+      "meaning": "Core Based Statistical Area",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "CBSA (Core Based Statistical Area) geographic entities",
+        "form_in_source": "CBSA_CD"
+      }
+    },
+    "cc": {
+      "meaning": "chronic condition",
+      "note": "care compare in table names",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "Percent of beneficiaries meeting the CCW chronic condition",
+        "form_in_source": "Bene_CC_BH_ADHD_OthCD_V1_Pct"
+      }
+    },
+    "ccn": {
+      "meaning": "CMS Certification Number",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_Enrollments_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital’s CMS Certification Number (CCN), formerly called",
+        "form_in_source": "CCN"
+      }
+    },
+    "cd": {
+      "meaning": "code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Medical School Affiliation Code",
+        "form_in_source": "MDCL_SCHL_AFLTN_CD"
+      }
+    },
+    "cdc": {
+      "meaning": "Centers for Disease Control and Prevention",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "evidence": {
+        "url": "https://www.cdc.gov/about/index.html",
+        "read": "2026-12-17",
+        "quote": "Centers for Disease Control and Prevention",
+        "form_in_source": "CDC"
+      }
+    },
+    "cdi": {
+      "meaning": "Clostridium difficile Infection",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/hospital-acquired-condition-reduction-program-hacrp",
+        "read": "2026-12-17",
+        "quote": "Clostridium difficile Infection (CDI)",
+        "form_in_source": "CDI"
+      }
+    },
+    "cdph": {
+      "meaning": "California Department of Public Health",
+      "origin": "publisher",
+      "publisher": "California Department of Public Health",
+      "evidence": {
+        "url": "https://www.cdph.ca.gov/",
+        "read": "2026-12-17",
+        "quote": "the California Department of Public Health (CDPH)",
+        "form_in_source": "CDPH"
+      }
+    },
+    "chip": {
+      "meaning": "Children's Health Insurance Program",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.medicaid.gov/chip",
+        "read": "2026-12-17",
+        "quote": "Children's Health Insurance Program (CHIP)",
+        "form_in_source": "CHIP"
+      }
+    },
+    "chow": {
+      "meaning": "change of ownership",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_CHOW_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "CHOW TYPE CODE Change of ownership type code, see Change of Ownership",
+        "form_in_source": "CHOW TYPE CODE"
+      }
+    },
+    "chpl": {
+      "meaning": "Certified Health IT Product List",
+      "origin": "publisher",
+      "publisher": "Office of the National Coordinator for Health Information Technology",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "ONC Certified Health IT Product List (CHPL)",
+        "form_in_source": "CHPL"
+      }
+    },
+    "chrg": {
+      "meaning": "charges",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Submtd_Cvrd_Chrg Total Covered Charges",
+        "form_in_source": "Tot_Submtd_Cvrd_Chrg"
+      }
+    },
+    "ckd": {
+      "meaning": "chronic kidney disease",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithms for chronic kidney disease.",
+        "form_in_source": "Bene_CC_PH_CKD_V2_Pct"
+      }
+    },
+    "clabsi": {
+      "meaning": "central line-associated bloodstream infections",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "central line-associated bloodstream infections (CLABSI)",
+        "form_in_source": "CLABSI"
+      }
+    },
+    "cmi": {
+      "meaning": "case mix indexes",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/medicare-fee-for-service-payment/acuteinpatientpps/acute-inpatient-files-for-download-items/cms022630",
+        "read": "2026-12-17",
+        "quote": "This file contains hospitals case mix indexes (CMI) for discharges.",
+        "form_in_source": "CMI"
+      }
+    },
+    "cms": {
+      "meaning": "Centers for Medicare & Medicaid Services",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/about-cms",
+        "read": "2026-12-17",
+        "quote": "The Centers for Medicare & Medicaid Services (CMS) is the federal agency",
+        "form_in_source": "CMS"
+      }
+    },
+    "cnt": {
+      "meaning": "count",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Operating Room Count",
+        "form_in_source": "OPRTG_ROOM_CNT"
+      }
+    },
+    "cnty": {
+      "meaning": "county",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "FIPS County Code",
+        "form_in_source": "FIPS_CNTY_CD"
+      }
+    },
+    "copd": {
+      "meaning": "chronic obstructive pulmonary disease",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "MORT-30-COPD Death rate for chronic obstructive pulmonary disease (COPD) patients",
+        "form_in_source": "COPD"
+      }
+    },
+    "countyfips": {
+      "meaning": "unique FIPS code for each county within a state",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/programs-surveys/sahie/technical-documentation/file-layouts/sahie-file-layout-2008-2024.pdf",
+        "read": "2026-12-17",
+        "quote": "countyfips Unique FIPS code for each county within a state",
+        "form_in_source": "countyfips"
+      }
+    },
+    "countyfips20": {
+      "meaning": "5-digit 2020 county identification code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5441/2020-rural-urban-commuting-area-codes-census-tracts.xlsx?v=57255",
+        "read": "2026-12-17",
+        "quote": "Unique 5-digit 2020 county identification code (county GEOID), text with leading zeros",
+        "form_in_source": "CountyFIPS20"
+      }
+    },
+    "countyfips23": {
+      "meaning": "5-digit 2023 county identification code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5441/2020-rural-urban-commuting-area-codes-census-tracts.xlsx?v=57255",
+        "read": "2026-12-17",
+        "quote": "Unique 5-digit 2023 county identification code (county GEOID), text with leading zeros",
+        "form_in_source": "CountyFIPS23"
+      }
+    },
+    "covid": {
+      "meaning": "coronavirus disease",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.cdc.gov/covid/about/index.html",
+        "read": "2026-12-17",
+        "quote": "COVID-19 (coronavirus disease 2019) is a disease caused by the SARS-CoV-2 virus.",
+        "form_in_source": "COVID-19"
+      }
+    },
+    "crdc": {
+      "meaning": "cardiac",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Cardiac Catheterization Procedure Room Count",
+        "form_in_source": "CRDC_CTHRTZTN_PRCDR_ROOMS_CNT"
+      }
+    },
+    "crdprv": {
+      "meaning": "crude prevalence",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cdc.gov/resource/swc5-untb.json?$select=datavaluetypeid,data_value_type&$group=datavaluetypeid,data_value_type",
+        "read": "2026-12-17",
+        "quote": "\"datavaluetypeid\":\"CrdPrv\",\"data_value_type\":\"Crude prevalence\"",
+        "form_in_source": "CrdPrv"
+      }
+    },
+    "crna": {
+      "meaning": "Certified Registered Nurse Anesthetists",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of full-time equivalent Certified Registered Nurse Anesthetists employed by a provider.",
+        "form_in_source": "CRNA_CNT"
+      }
+    },
+    "crtfctn": {
+      "meaning": "certification",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Certification Date",
+        "form_in_source": "CRTFCTN_DT"
+      }
+    },
+    "crtfd": {
+      "meaning": "certified",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Bed Count: Certified",
+        "form_in_source": "CRTFD_BED_CNT"
+      }
+    },
+    "csv": {
+      "meaning": "comma-separated values file",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/_intermediate__models.yml",
+        "quote": "comma-separated values with quoted fields"
+      }
+    },
+    "csvs": {
+      "meaning": "comma-separated values files",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "HCRIS hospital cost-report CSVs, every stored copy"
+      }
+    },
+    "ctgry": {
+      "meaning": "category",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Provider Category Code",
+        "form_in_source": "PRVDR_CTGRY_CD"
+      }
+    },
+    "cthrtztn": {
+      "meaning": "catheterization",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Cardiac Catheterization Procedure Room Count",
+        "form_in_source": "CRDC_CTHRTZTN_PRCDR_ROOMS_CNT"
+      }
+    },
+    "cvrd": {
+      "meaning": "covered",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Cvrd_Days Total Covered Days",
+        "form_in_source": "Tot_Cvrd_Days"
+      }
+    },
+    "datavaluetypeid": {
+      "meaning": "identifier for the data value type",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "evidence": {
+        "url": "https://data.cdc.gov/api/views/swc5-untb.json",
+        "read": "2026-12-17",
+        "quote": "Identifier for the data value type",
+        "form_in_source": "DataValueTypeID"
+      }
+    },
+    "dbt": {
+      "meaning": "dbt, the tool that builds the silver and gold models",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/dbt_project.yml",
+        "quote": "model-paths"
+      }
+    },
+    "dctd": {
+      "meaning": "dedicated",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Indicates how dedicated emergency department services",
+        "form_in_source": "DCTD_ER_SRVC_CD"
+      }
+    },
+    "dd": {
+      "meaning": "two-digit day in a date pattern",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_mua_components.sql",
+        "quote": "dates typed (YYYY-MM-DD)"
+      }
+    },
+    "depress": {
+      "meaning": "major depressive affective disorders",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for major depressive affective disorders.",
+        "form_in_source": "Bene_CC_BH_Depress_V1_Pct"
+      }
+    },
+    "dept": {
+      "meaning": "departments",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Off-Site Count: Emergency Departments",
+        "form_in_source": "TOT_OFSITE_EMER_DEPT_CNT"
+      }
+    },
+    "desc": {
+      "meaning": "description",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "The description of the RUCA code.",
+        "form_in_source": "Rndrng_Prvdr_RUCA_Desc"
+      }
+    },
+    "dim": {
+      "meaning": "dimension table of the gold layer",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/facts_quality/fct_cc_window_hold.sql",
+        "quote": "{'dimension': 'dim_hospital'"
+      }
+    },
+    "dlys": {
+      "meaning": "dialysis",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Acute Renal Dialysis Code",
+        "form_in_source": "ACUTE_RNL_DLYS_SRVC_CD"
+      }
+    },
+    "dntl": {
+      "meaning": "dental",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Dental",
+        "form_in_source": "RSDNT_PGM_DNTL_SW"
+      }
+    },
+    "docx": {
+      "meaning": "Word document",
+      "origin": "project",
+      "evidence": {
+        "file": "scripts/lakehouse/file_readers.py",
+        "quote": "Word documents keep each"
+      }
+    },
+    "dp02": {
+      "meaning": "Selected Social Characteristics in the United States",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP02_0007PE.json",
+        "read": "2026-12-17",
+        "quote": "Selected Social Characteristics in the United States",
+        "form_in_source": "DP02_0007PE"
+      }
+    },
+    "dp03": {
+      "meaning": "Selected Economic Characteristics",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP03_0009PE.json",
+        "read": "2026-12-17",
+        "quote": "Selected Economic Characteristics",
+        "form_in_source": "DP03_0009PE"
+      }
+    },
+    "dp04": {
+      "meaning": "Selected Housing Characteristics",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP04_0012PE.json",
+        "read": "2026-12-17",
+        "quote": "Selected Housing Characteristics",
+        "form_in_source": "DP04_0012PE"
+      }
+    },
+    "dp05": {
+      "meaning": "ACS Demographic and Housing Estimates",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/profile/variables/DP05_0019E.json",
+        "read": "2026-12-17",
+        "quote": "ACS Demographic and Housing Estimates",
+        "form_in_source": "DP05_0019E"
+      }
+    },
+    "drg": {
+      "meaning": "Diagnosis Related Group",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-05/394bc336-d146-4579-8ff3-9260c96ecd4e/MUP_INP_RY23_20230426_DD_PrvSrvc_508.pdf",
+        "read": "2026-12-17",
+        "quote": "DRG_Cd Diagnosis Related Group (DRG)",
+        "form_in_source": "DRG_Cd"
+      }
+    },
+    "dschrgs": {
+      "meaning": "discharges",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Dschrgs Total Discharges",
+        "form_in_source": "Tot_Dschrgs"
+      }
+    },
+    "dsh": {
+      "meaning": "Disproportionate Share Hospital",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps",
+        "read": "2026-12-17",
+        "quote": "Disproportionate Share Hospital (DSH)",
+        "form_in_source": "DSH"
+      }
+    },
+    "dt": {
+      "meaning": "date",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Certification Date",
+        "form_in_source": "CRTFCTN_DT"
+      }
+    },
+    "duckdb": {
+      "meaning": "DuckDB, the database engine of the silver and gold builds",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/features/int_cmi_hospital_years.sql",
+        "quote": "DuckDB"
+      }
+    },
+    "e2e": {
+      "meaning": "end-to-end test",
+      "origin": "project",
+      "evidence": {
+        "file": "README.md",
+        "quote": "end-to-end (E2E)"
+      }
+    },
+    "ed": {
+      "meaning": "Emergency Department",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Admissions and Emergency Department (ED) Visits",
+        "form_in_source": "ED"
+      }
+    },
+    "edac": {
+      "meaning": "excess days in acute care",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/632h-zaca",
+        "read": "2026-12-17",
+        "quote": "hospital return days (or excess days in acute care [EDAC]) measures",
+        "form_in_source": "EDAC"
+      }
+    },
+    "ehr": {
+      "meaning": "Electronic Health Record",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "Medicare and Medicaid Electronic Health Record (EHR) Incentive Programs",
+        "form_in_source": "EHR"
+      }
+    },
+    "ehrs": {
+      "meaning": "Electronic Health Record",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "Medicare and Medicaid Electronic Health Record (EHR) Incentive Programs",
+        "form_in_source": "Meets.criteria.for.promoting.interoperability.of.EHRs"
+      }
+    },
+    "emer": {
+      "meaning": "emergency",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Off-Site Count: Emergency Departments",
+        "form_in_source": "TOT_OFSITE_EMER_DEPT_CNT"
+      }
+    },
+    "endscpy": {
+      "meaning": "endoscopy",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Endoscopy Procedure Room Count",
+        "form_in_source": "ENDSCPY_PRCDR_ROOMS_CNT"
+      }
+    },
+    "ers": {
+      "meaning": "Economic Research Service",
+      "origin": "publisher",
+      "publisher": "Economic Research Service",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/about-ers",
+        "read": "2026-12-17",
+        "quote": "About ERS | Economic Research Service",
+        "form_in_source": "ERS"
+      }
+    },
+    "fac": {
+      "meaning": "facility",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Facility Name",
+        "form_in_source": "FAC_NAME"
+      }
+    },
+    "fct": {
+      "meaning": "fact table of the gold layer",
+      "origin": "project",
+      "evidence": {
+        "file": "data_contracts/lakehouse/gold_contract.json",
+        "quote": "\"facts\""
+      }
+    },
+    "feml": {
+      "meaning": "female",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Feml_Cnt Number of Female Beneficiaries",
+        "form_in_source": "Bene_Feml_Cnt"
+      }
+    },
+    "fips": {
+      "meaning": "Federal Information Processing Series",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+        "read": "2026-12-17",
+        "quote": "Federal Information Processing Series (FIPS) codes",
+        "form_in_source": "FIPS"
+      }
+    },
+    "fy": {
+      "meaning": "Fiscal Year",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.cms.gov/files/zip/fy2026-ipps-fr-wage-index-puf.zip",
+        "read": "2026-12-17",
+        "quote": "wage data from cost reports for Fiscal Year (FY) 2022",
+        "form_in_source": "FY"
+      }
+    },
+    "geo": {
+      "meaning": "geography",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://api.census.gov/data/2022/acs/acs5/variables/GEO_ID.json",
+        "read": "2026-12-17",
+        "quote": "Geography",
+        "form_in_source": "GEO_ID"
+      }
+    },
+    "geoid": {
+      "meaning": "geographic identifiers",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+        "read": "2026-12-17",
+        "quote": "responsible for assigning geographic identifiers, or GEOIDs, to geographic entities",
+        "form_in_source": "GEOID"
+      }
+    },
+    "gt": {
+      "meaning": "greater",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Age_GT_84_Cnt Number of Beneficiaries Age Greater",
+        "form_in_source": "Bene_Age_GT_84_Cnt"
+      }
+    },
+    "gv": {
+      "meaning": "Geographic Variation",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Medicare Geographic Variation",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2025-03/Geographic%20Variation%20Public%20Use%20File%20Methods%20Paper.pdf",
+        "read": "2026-12-17",
+        "quote": "the Fee-for-Service Geographic Variation Public Use File (FFS GV PUF)",
+        "form_in_source": "GV"
+      }
+    },
+    "hac": {
+      "meaning": "Hospital-Acquired Condition",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Hospital-Acquired Condition Reduction Program",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital-Acquired Condition (HAC) Reduction Program",
+        "form_in_source": "HAC"
+      }
+    },
+    "hai": {
+      "meaning": "Healthcare-Associated Infections",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Complications: Healthcare-Associated Infections (HAI) Measures",
+        "form_in_source": "HAI"
+      }
+    },
+    "hcahps": {
+      "meaning": "Hospital Consumer Assessment of Healthcare Providers and Systems",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "HCAHPS",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital Consumer Assessment of Healthcare Providers and Systems (HCAHPS) Survey",
+        "form_in_source": "HCAHPS"
+      }
+    },
+    "hcai": {
+      "meaning": "Department of Health Care Access and Information",
+      "origin": "publisher",
+      "publisher": "California Department of Health Care Access and Information",
+      "publisher_name": "California HCAI financial staffing data",
+      "evidence": {
+        "url": "https://hcai.ca.gov/about/",
+        "read": "2026-12-17",
+        "quote": "Department of Health Care Access and Information (HCAI)",
+        "form_in_source": "HCAI"
+      }
+    },
+    "hcris": {
+      "meaning": "Healthcare Cost Report Information System",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/data-research/statistics-trends-and-reports/cost-reports",
+        "read": "2026-12-17",
+        "quote": "our Healthcare Cost Report Information System (HCRIS) mailbox",
+        "form_in_source": "HCRIS"
+      }
+    },
+    "hf": {
+      "meaning": "heart failure",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for heart failure/non-ischemic heart disease.",
+        "form_in_source": "Bene_CC_PH_HF_NonIHD_V2_Pct"
+      }
+    },
+    "hgi": {
+      "meaning": "Hospital General Information",
+      "origin": "project",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Hospital General Information",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_hgi_hospital_releases.sql",
+        "quote": "One Hospital General Information row per hospital"
+      }
+    },
+    "hhs": {
+      "meaning": "U.S. Department of Health and Human Services",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://healthdata.hhs.gov/",
+        "read": "2026-12-17",
+        "quote": "U.S. Department of Health and Human Services (HHS)",
+        "form_in_source": "HHS"
+      }
+    },
+    "hosp": {
+      "meaning": "hospital",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Count: Co-Located Hospital",
+        "form_in_source": "TOT_COLCTD_HOSP_CNT"
+      }
+    },
+    "hpsa": {
+      "meaning": "Health Professional Shortage Area",
+      "origin": "publisher",
+      "publisher": "Health Resources and Services Administration",
+      "publisher_name": "HRSA primary-care shortage designations",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/HPSA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "This attribute represents the primary identifier for a Health Professional Shortage Area (HPSA)",
+        "form_in_source": "HPSA_SOURCE_ID"
+      }
+    },
+    "hr": {
+      "meaning": "hour",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Compliance: 24-Hour RN Waiver Indicator",
+        "form_in_source": "RN_24_HR_WVR_SW"
+      }
+    },
+    "hrrp": {
+      "meaning": "Hospital Readmissions Reduction Program",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Hospital Readmissions Reduction Program",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital Readmissions Reduction Program (HRRP)",
+        "form_in_source": "HRRP"
+      }
+    },
+    "hrsa": {
+      "meaning": "Health Resources and Services Administration",
+      "origin": "publisher",
+      "publisher": "Health Resources and Services Administration",
+      "evidence": {
+        "url": "https://bhw.hrsa.gov/workforce-shortage-areas/shortage-designation",
+        "read": "2026-12-17",
+        "quote": "Health Resources and Services Administration",
+        "form_in_source": "HRSA"
+      }
+    },
+    "hspnc": {
+      "meaning": "Hispanic",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Race_Hspnc_Cnt Number of Hispanic Beneficiaries",
+        "form_in_source": "Bene_Race_Hspnc_Cnt"
+      }
+    },
+    "hud": {
+      "meaning": "U.S. Department of Housing and Urban Development",
+      "origin": "publisher",
+      "publisher": "U.S. Department of Housing and Urban Development",
+      "evidence": {
+        "url": "https://www.hud.gov/about",
+        "read": "2026-12-17",
+        "quote": "U.S. Department of Housing and Urban Development (HUD)",
+        "form_in_source": "HUD"
+      }
+    },
+    "hvbp": {
+      "meaning": "Hospital Value-Based Purchasing",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital Value-Based Purchasing (HVBP) Program",
+        "form_in_source": "HVBP"
+      }
+    },
+    "i98g": {
+      "meaning": "Hospital-Acquired Condition (HAC) Reduction Program",
+      "note": "last part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/yq43-i98g",
+        "read": "2026-12-17",
+        "quote": "Hospital-Acquired Condition (HAC) Reduction Program",
+        "form_in_source": "yq43-i98g"
+      }
+    },
+    "id": {
+      "meaning": "identifier",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "This is a unique identifier generated by the Office of the National Coordinator for Health Information Technology (ONC)",
+        "form_in_source": "CEHRT.ID"
+      }
+    },
+    "il": {
+      "meaning": "Illinois",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/geo/docs/reference/codes2020/national_state2020.txt",
+        "read": "2026-12-17",
+        "quote": "IL|17|01779784|Illinois",
+        "form_in_source": "IL"
+      }
+    },
+    "ime": {
+      "meaning": "Indirect Medical Education",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps",
+        "read": "2026-12-17",
+        "quote": "Indirect Medical Education (IME)",
+        "form_in_source": "IME"
+      }
+    },
+    "imu": {
+      "meaning": "Index of Medical Underservice",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/MUA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "This attribute represents the Index of Medical Underservice (IMU) score.",
+        "form_in_source": "IMU Score"
+      }
+    },
+    "ind": {
+      "meaning": "individual",
+      "note": "a flag in urban rural names",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_All_Owners_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Owner – Owned by Another Organization or Individual",
+        "form_in_source": "OWNED BY ANOTHER ORG OR IND – OWNER"
+      }
+    },
+    "int": {
+      "meaning": "intermediate model of the silver layer",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/stg_bronze__file_selection.sql",
+        "quote": "whether intermediate models may read it"
+      }
+    },
+    "ipps": {
+      "meaning": "Inpatient Prospective Payment System",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-06/MUP_INP_RY24_20240523_Methodology_508.pdf",
+        "read": "2026-12-17",
+        "quote": "Inpatient Prospective Payment System (IPPS) payments",
+        "form_in_source": "IPPS"
+      }
+    },
+    "iprcat": {
+      "meaning": "income poverty ratio category",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/IPRCAT.json",
+        "read": "2026-12-17",
+        "quote": "Income Poverty Ratio Category",
+        "form_in_source": "IPRCAT"
+      }
+    },
+    "ischemicheart": {
+      "meaning": "ischemic heart disease",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "Ischemic Heart Disease",
+        "form_in_source": "Bene_CC_PH_IschemicHeart_V2_Pct"
+      }
+    },
+    "iso": {
+      "meaning": "ISO 8601 date standard",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/dim_date.sql",
+        "quote": "iso_year and iso_week follow ISO 8601"
+      }
+    },
+    "json": {
+      "meaning": "JSON document",
+      "origin": "project",
+      "evidence": {
+        "file": "scripts/lakehouse/file_readers.py",
+        "quote": "JSON variable lists keep each variable's attributes"
+      }
+    },
+    "kdb3": {
+      "meaning": "Hospital Readmissions Reduction Program",
+      "note": "last part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/9n3s-kdb3",
+        "read": "2026-12-17",
+        "quote": "Hospital Readmissions Reduction Program",
+        "form_in_source": "9n3s-kdb3"
+      }
+    },
+    "lab": {
+      "meaning": "laboratory",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Laboratory Code",
+        "form_in_source": "LAB_SRVC_CD"
+      }
+    },
+    "laus": {
+      "meaning": "Local Area Unemployment Statistics",
+      "origin": "publisher",
+      "publisher": "Bureau of Labor Statistics",
+      "publisher_name": "BLS Local Area Unemployment Statistics",
+      "evidence": {
+        "url": "https://www.bls.gov/lau/",
+        "read": "2026-12-17",
+        "quote": "Local Area Unemployment Statistics",
+        "form_in_source": "LAUS"
+      }
+    },
+    "lb90": {
+      "meaning": "lower bound for 90% confidence interval",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/poverty/saipe/variables/SAEPOVALL_LB90.json",
+        "read": "2026-12-17",
+        "quote": "All ages in Poverty, Count Lower Bound for 90% Confidence Interval",
+        "form_in_source": "SAEPOVALL_LB90"
+      }
+    },
+    "llc": {
+      "meaning": "limited liability company",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_All_Owners_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "A flag that indicates if the owner’s organization type is limited liability company (Y/N; blank if not reported).",
+        "form_in_source": "LLC – OWNER"
+      }
+    },
+    "locationid": {
+      "meaning": "county FIPS",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cdc.gov/api/views/swc5-untb.json",
+        "read": "2026-12-17",
+        "quote": "County FIPS",
+        "form_in_source": "LocationID"
+      }
+    },
+    "locationname": {
+      "meaning": "county name",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cdc.gov/api/views/swc5-untb.json",
+        "read": "2026-12-17",
+        "quote": "County name",
+        "form_in_source": "LocationName"
+      }
+    },
+    "lpn": {
+      "meaning": "licensed practical or vocational nurses",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of full-time equivalent licensed practical or vocational nurses employed by a provider.",
+        "form_in_source": "LPN_LVN_CNT"
+      }
+    },
+    "lt": {
+      "meaning": "less",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Bene_Age_LT_65_Cnt Number of Beneficiaries Age Less 65",
+        "form_in_source": "Bene_Age_LT_65_Cnt"
+      }
+    },
+    "lvl": {
+      "meaning": "level",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-05/267755af-8e26-4bcd-a3ea-fef41c96b7fc/2014-2024%20Original%20Medicare%20Geographic%20Variation%20Data%20Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Age Level BENE_AGE_LVL",
+        "form_in_source": "BENE_AGE_LVL"
+      }
+    },
+    "m": {
+      "meaning": "meters",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_county_adjacency_edges.sql",
+        "quote": "the shared border length is typed in meters"
+      }
+    },
+    "md5": {
+      "meaning": "MD5 hash, used for surrogate keys",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/dim_census_tract.sql",
+        "quote": "md5(census_tract_geoid) as census_tract_sk"
+      }
+    },
+    "mdcl": {
+      "meaning": "medical",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Medical School Affiliation Code",
+        "form_in_source": "MDCL_SCHL_AFLTN_CD"
+      }
+    },
+    "mdcr": {
+      "meaning": "Medicare",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Mdcr_Pymt_Amt Total Medicare Payment Amount",
+        "form_in_source": "Tot_Mdcr_Pymt_Amt"
+      }
+    },
+    "measureid": {
+      "meaning": "measure identifier",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "evidence": {
+        "url": "https://data.cdc.gov/api/views/swc5-untb.json",
+        "read": "2026-12-17",
+        "quote": "Measure identifier",
+        "form_in_source": "MeasureId"
+      }
+    },
+    "mm": {
+      "meaning": "two-digit month in a date pattern",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_mua_components.sql",
+        "quote": "dates typed (YYYY-MM-DD)"
+      }
+    },
+    "mmd": {
+      "meaning": "Mapping Medicare Disparities",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Mapping Medicare Disparities",
+      "evidence": {
+        "url": "https://www.cms.gov/about-cms/agency-information/omh/downloads/mapping-technical-documentation.pdf",
+        "read": "2026-12-17",
+        "quote": "THE MAPPING MEDICARE DISPARITIES TOOL TECHNICAL DOCUMENTATION",
+        "form_in_source": "MMD Tool"
+      }
+    },
+    "moe": {
+      "meaning": "margin of error",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/NIC_MOE.json",
+        "read": "2026-12-17",
+        "quote": "Number Insured, Margin of Error",
+        "form_in_source": "NIC_MOE"
+      }
+    },
+    "mrsa": {
+      "meaning": "methicillin-resistant Staphylococcus Aureus",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "methicillin-resistant Staphylococcus Aureus (MRSA) blood laboratory-identified events",
+        "form_in_source": "MRSA"
+      }
+    },
+    "mu": {
+      "meaning": "Meaningful Use",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/ehr-products-used-meaningful-use-attestation/",
+        "read": "2026-12-17",
+        "quote": "EHR Products Used for Meaningful Use Attestation",
+        "form_in_source": "MU_REPORT"
+      }
+    },
+    "mua": {
+      "meaning": "Medically Underserved Area",
+      "origin": "publisher",
+      "publisher": "Health Resources and Services Administration",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/MUA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "a geographical area included as part of the Medically Underserved Area/Population (MUA/P).",
+        "form_in_source": "MUA_AREA_CD"
+      }
+    },
+    "natind": {
+      "meaning": "American Indian or Alaska Native",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of American Indian or Alaska Native beneficiaries.",
+        "form_in_source": "Bene_Race_NatInd_Cnt"
+      }
+    },
+    "nber": {
+      "meaning": "National Bureau of Economic Research",
+      "origin": "publisher",
+      "publisher": "National Bureau of Economic Research",
+      "evidence": {
+        "url": "https://www.nber.org/about-nber",
+        "read": "2026-12-17",
+        "quote": "NBER: National Bureau of Economic Research",
+        "form_in_source": "NBER"
+      }
+    },
+    "ndual": {
+      "meaning": "Medicare only entitlement",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Medicare Only Entitlement",
+        "form_in_source": "Bene_Ndual_Cnt"
+      }
+    },
+    "neontl": {
+      "meaning": "neonatal",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Neonatal ICU Code",
+        "form_in_source": "NEONTL_ICU_SRVC_CD"
+      }
+    },
+    "nic": {
+      "meaning": "number insured",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/NIC_PT.json",
+        "read": "2026-12-17",
+        "quote": "Number Insured, Estimate",
+        "form_in_source": "NIC_PT"
+      }
+    },
+    "nipr": {
+      "meaning": "number in demographic group for selected income range",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/NIPR_PT.json",
+        "read": "2026-12-17",
+        "quote": "Number in Demographic Group for Selected Income Range, Estimate",
+        "form_in_source": "NIPR_PT"
+      }
+    },
+    "nonalzdem": {
+      "meaning": "Non-Alzheimer's Dementia",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "Alzheimer's Disease And Non-Alzheimer's Dementia",
+        "form_in_source": "Bene_CC_BH_Alz_NonAlzdem_V2_Pct"
+      }
+    },
+    "nonihd": {
+      "meaning": "non-ischemic heart disease",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for heart failure/non-ischemic heart disease.",
+        "form_in_source": "Bene_CC_PH_HF_NonIHD_V2_Pct"
+      }
+    },
+    "npi": {
+      "meaning": "National Provider Identifier",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_Enrollments_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Hospital’s National Provider Identifier (NPI).",
+        "form_in_source": "NPI"
+      }
+    },
+    "nrs": {
+      "meaning": "nurse",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Staff Count: Nurse Practitioner",
+        "form_in_source": "NRS_PRCTNR_CNT"
+      }
+    },
+    "nui": {
+      "meaning": "number uninsured",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/NUI_PT.json",
+        "read": "2026-12-17",
+        "quote": "Number Uninsured, Estimate",
+        "form_in_source": "NUI_PT"
+      }
+    },
+    "num": {
+      "meaning": "number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Six or ten position identification number that is",
+        "form_in_source": "PRVDR_NUM"
+      }
+    },
+    "occmix": {
+      "meaning": "occupational mix",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/files/zip/fy2026-ipps-fr-wage-index-puf.zip",
+        "read": "2026-12-17",
+        "quote": "This tab contains the FY 26 Final Rule occupational mix survey data collected from pay periods",
+        "form_in_source": "FY26 Final Rule OccMix Data PUF"
+      }
+    },
+    "ofsite": {
+      "meaning": "off-site",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Off-Site Count: Emergency Departments",
+        "form_in_source": "TOT_OFSITE_EMER_DEPT_CNT"
+      }
+    },
+    "onc": {
+      "meaning": "Office of the National Coordinator for Health Information Technology",
+      "origin": "publisher",
+      "publisher": "Office of the National Coordinator for Health Information Technology",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "the Office of the National Coordinator for Health Information Technology (ONC)",
+        "form_in_source": "ONC"
+      }
+    },
+    "op": {
+      "meaning": "outpatient",
+      "note": "operating in period names",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "OP Outpatient",
+        "form_in_source": "OP"
+      }
+    },
+    "oprtg": {
+      "meaning": "operating",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Operating Room Count",
+        "form_in_source": "OPRTG_ROOM_CNT"
+      }
+    },
+    "org": {
+      "meaning": "organization",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_All_Owners_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Owner – Owned by Another Organization or Individual",
+        "form_in_source": "OWNED BY ANOTHER ORG OR IND – OWNER"
+      }
+    },
+    "orgnl": {
+      "meaning": "original",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Original Participation Date",
+        "form_in_source": "ORGNL_PRTCPTN_DT"
+      }
+    },
+    "ostpthc": {
+      "meaning": "osteopathic",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Osteopathic",
+        "form_in_source": "RSDNT_PGM_OSTPTHC_SW"
+      }
+    },
+    "othcd": {
+      "meaning": "other conduct disorders",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for ADHD and other conduct disorders.",
+        "form_in_source": "Bene_CC_BH_ADHD_OthCD_V1_Pct"
+      }
+    },
+    "othpsy": {
+      "meaning": "other psychotic disorders",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for schizophrenia and other psychotic disorders.",
+        "form_in_source": "Bene_CC_BH_Schizo_OthPsy_V1_Pct"
+      }
+    },
+    "othr": {
+      "meaning": "other",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Other",
+        "form_in_source": "RSDNT_PGM_OTHR_SW"
+      }
+    },
+    "p": {
+      "meaning": "population",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/MUA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "a geographical area included as part of the Medically Underserved Area/Population (MUA/P).",
+        "form_in_source": "MUA/P"
+      }
+    },
+    "patientcarelink": {
+      "meaning": "A Quality & Safety Initiative for MA & RI",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.patientcarelink.org/",
+        "read": "2026-12-17",
+        "quote": "PatientCareLink – A Quality & Safety Initiative for MA & RI",
+        "form_in_source": "PatientCareLink"
+      }
+    },
+    "pct": {
+      "meaning": "percent",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "Percent of beneficiaries meeting the CCW chronic condition",
+        "form_in_source": "Bene_CC_PH_CKD_V2_Pct"
+      }
+    },
+    "pctui": {
+      "meaning": "percent uninsured",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/PCTUI_PT.json",
+        "read": "2026-12-17",
+        "quote": "Percent Uninsured in Demographic Group for Selected Income Range, Estimate",
+        "form_in_source": "PCTUI_PT"
+      }
+    },
+    "pd": {
+      "meaning": "personality disorders",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for personality disorders.",
+        "form_in_source": "Bene_CC_BH_PD_V1_Pct"
+      }
+    },
+    "pdf": {
+      "meaning": "PDF document",
+      "origin": "project",
+      "evidence": {
+        "file": "config/acquisition/first_hai_references.json",
+        "quote": "HOSPITAL_Data_Dictionary.pdf"
+      }
+    },
+    "pdtrc": {
+      "meaning": "podiatric",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Podiatric",
+        "form_in_source": "RSDNT_PGM_PDTRC_SW"
+      }
+    },
+    "ped": {
+      "meaning": "pediatric",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Pediatric ICU Code",
+        "form_in_source": "PED_ICU_SRVC_CD"
+      }
+    },
+    "pgm": {
+      "meaning": "program",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Dental",
+        "form_in_source": "RSDNT_PGM_DNTL_SW"
+      }
+    },
+    "pi": {
+      "meaning": "Promoting Interoperability",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "Hospital Promoting Interoperability (PI) participation data",
+        "form_in_source": "PI"
+      }
+    },
+    "places": {
+      "meaning": "Local Data for Better Health",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "publisher_name": "CDC PLACES county estimates",
+      "evidence": {
+        "url": "https://www.cdc.gov/places/about/index.html",
+        "read": "2026-12-17",
+        "quote": "PLACES: Local Data for Better Health",
+        "form_in_source": "PLACES"
+      }
+    },
+    "pos": {
+      "meaning": "Provider of Service",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "publisher_name": "Provider of Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-06/MUP_INP_RY24_20240523_Methodology_508.pdf",
+        "read": "2026-12-17",
+        "quote": "CMS’s Provider of Service (POS) data",
+        "form_in_source": "POS"
+      }
+    },
+    "prcdr": {
+      "meaning": "procedure",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Cardiac Catheterization Procedure Room Count",
+        "form_in_source": "CRDC_CTHRTZTN_PRCDR_ROOMS_CNT"
+      }
+    },
+    "prctnr": {
+      "meaning": "practitioner",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Staff Count: Nurse Practitioner",
+        "form_in_source": "NRS_PRCTNR_CNT"
+      }
+    },
+    "primaryruca": {
+      "meaning": "Primary Rural-Urban Commuting Area (RUCA) code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5441/2020-rural-urban-commuting-area-codes-census-tracts.xlsx?v=57255",
+        "read": "2026-12-17",
+        "quote": "Primary Rural-Urban Commuting Area (RUCA) code, 2020",
+        "form_in_source": "PrimaryRUCA"
+      }
+    },
+    "prtcptn": {
+      "meaning": "participation",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Original Participation Date",
+        "form_in_source": "ORGNL_PRTCPTN_DT"
+      }
+    },
+    "prvdr": {
+      "meaning": "provider",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Rndrng_Prvdr_Org_Name Rendering Provider Name",
+        "form_in_source": "Rndrng_Prvdr_Org_Name"
+      }
+    },
+    "psi": {
+      "meaning": "Patient Safety Indicator",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "Please note that the Patient Safety Indicator (PSI)-90 data",
+        "form_in_source": "PSI"
+      }
+    },
+    "psych": {
+      "meaning": "psychiatric",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Psychiatric Unit Bed Count",
+        "form_in_source": "PSYCH_UNIT_BED_CNT"
+      }
+    },
+    "ptsd": {
+      "meaning": "post-traumatic stress disorders",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for post-traumatic stress disorders.",
+        "form_in_source": "Bene_CC_BH_PTSD_V1_Pct"
+      }
+    },
+    "pymt": {
+      "meaning": "payment",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Pymt_Amt Total Payment Amount",
+        "form_in_source": "Tot_Pymt_Amt"
+      }
+    },
+    "r877": {
+      "meaning": "Complications and Deaths - Hospital",
+      "note": "last part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/ynj2-r877",
+        "read": "2026-12-17",
+        "quote": "Complications and Deaths - Hospital",
+        "form_in_source": "ynj2-r877"
+      }
+    },
+    "racecat": {
+      "meaning": "race category",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/RACECAT.json",
+        "read": "2026-12-17",
+        "quote": "Race Category",
+        "form_in_source": "RACECAT"
+      }
+    },
+    "readm": {
+      "meaning": "readmission",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "READM-30-COPD Rate of readmission for chronic obstructive pulmonary disease (COPD) patients",
+        "form_in_source": "READM-30-COPD"
+      }
+    },
+    "reh": {
+      "meaning": "Rural Emergency Hospitals",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "The Rural Emergency Hospitals (REH) Quality Reporting Program",
+        "form_in_source": "REH"
+      }
+    },
+    "rehab": {
+      "meaning": "rehabilitation",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Rehabilitation Unit Bed Count",
+        "form_in_source": "REHAB_UNIT_BED_CNT"
+      }
+    },
+    "reit": {
+      "meaning": "real estate investment trust",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2026-07/Hospital_All_Owners_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "A flag that indicates if the owner’s organization type is real estate investment trust (REIT) (Y/N; blank if not reported).",
+        "form_in_source": "REIT – OWNER"
+      }
+    },
+    "res": {
+      "meaning": "residential addresses",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.huduser.gov/portal/dataset/uspszip-api.html",
+        "read": "2026-12-17",
+        "quote": "The ratio of residential addresses in the ZIP – Tract, County, or CBSA part to the total number of",
+        "form_in_source": "res_ratio"
+      }
+    },
+    "rhc": {
+      "meaning": "rural health clinic",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/health-safety-standards/certification-compliance/rural-health-clinics",
+        "read": "2026-12-17",
+        "quote": "certified as a Medicare participating rural health clinic (RHC) supplier",
+        "form_in_source": "RHC"
+      }
+    },
+    "rn": {
+      "meaning": "registered nurses",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of full-time equivalent registered nurses",
+        "form_in_source": "RN_CNT"
+      }
+    },
+    "rnl": {
+      "meaning": "renal",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Acute Renal Dialysis Code",
+        "form_in_source": "ACUTE_RNL_DLYS_SRVC_CD"
+      }
+    },
+    "rrl": {
+      "meaning": "rural",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "CBSA Urban Rural Indicator",
+        "form_in_source": "CBSA_URBN_RRL_IND"
+      }
+    },
+    "rsdnt": {
+      "meaning": "resident",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Affiliated Resident Program: Dental",
+        "form_in_source": "RSDNT_PGM_DNTL_SW"
+      }
+    },
+    "ruca": {
+      "meaning": "Rural-Urban Commuting Area",
+      "origin": "publisher",
+      "publisher": "Economic Research Service",
+      "publisher_name": "USDA Rural-Urban Commuting Area Codes",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/data-products/rural-urban-commuting-area-codes/documentation",
+        "read": "2026-12-17",
+        "quote": "The Rural-Urban Commuting Area (RUCA) codes are a detailed and flexible scheme for delineating sub-county rural and urban areas using census tracts.",
+        "form_in_source": "RUCA"
+      }
+    },
+    "ruca1": {
+      "meaning": "primary RUCA code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5439/2010-rural-urban-commuting-area-codes-zip-code-file.xlsx?v=45629",
+        "read": "2026-12-17",
+        "quote": "Primary RUCA code",
+        "form_in_source": "RUCA1"
+      }
+    },
+    "ruca2": {
+      "meaning": "secondary RUCA code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5439/2010-rural-urban-commuting-area-codes-zip-code-file.xlsx?v=45629",
+        "read": "2026-12-17",
+        "quote": "Secondary RUCA code",
+        "form_in_source": "RUCA2"
+      }
+    },
+    "rucc": {
+      "meaning": "Rural-Urban Continuum Code",
+      "origin": "publisher",
+      "publisher": "Economic Research Service",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5767/2023-rural-urban-continuum-codes.xlsx?v=86138",
+        "read": "2026-12-17",
+        "quote": "Rural-Urban Continuum Code, 2023",
+        "form_in_source": "RUCC_2023"
+      }
+    },
+    "s0101": {
+      "meaning": "Age and Sex",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S0101_C01_030E.json",
+        "read": "2026-12-17",
+        "quote": "Age and Sex",
+        "form_in_source": "S0101_C01_030E"
+      }
+    },
+    "s0601": {
+      "meaning": "Selected Characteristics of the Total and Native Populations in the United States",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S0601_C01_033E.json",
+        "read": "2026-12-17",
+        "quote": "Selected Characteristics of the Total and Native Populations in the United States",
+        "form_in_source": "S0601_C01_033E"
+      }
+    },
+    "s1701": {
+      "meaning": "Poverty Status in the Past 12 Months",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S1701_C01_001E.json",
+        "read": "2026-12-17",
+        "quote": "Poverty Status in the Past 12 Months",
+        "form_in_source": "S1701_C01_001E"
+      }
+    },
+    "s2503": {
+      "meaning": "Financial Characteristics",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2503_C01_001E.json",
+        "read": "2026-12-17",
+        "quote": "Financial Characteristics",
+        "form_in_source": "S2503_C01_001E"
+      }
+    },
+    "s2701": {
+      "meaning": "Selected Characteristics of Health Insurance Coverage in the United States",
+      "note": "title of a census table",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/2024/acs/acs5/subject/variables/S2701_C04_001E.json",
+        "read": "2026-12-17",
+        "quote": "Selected Characteristics of Health Insurance Coverage in the United States",
+        "form_in_source": "S2701_C04_001E"
+      }
+    },
+    "s3": {
+      "meaning": "Amazon S3 object storage",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "Hash of the S3 key, version ID and member path"
+      }
+    },
+    "sahie": {
+      "meaning": "Small Area Health Insurance Estimates",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "publisher_name": "Census Small Area Health Insurance Estimates",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/sahie.html",
+        "read": "2026-12-17",
+        "quote": "Small Area Health Insurance Estimates (SAHIE) Program",
+        "form_in_source": "SAHIE"
+      }
+    },
+    "saipe": {
+      "meaning": "Small Area Income and Poverty Estimates",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "publisher_name": "Census Small Area Income and Poverty Estimates",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/saipe.html",
+        "read": "2026-12-17",
+        "quote": "Small Area Income and Poverty Estimates (SAIPE) Program",
+        "form_in_source": "SAIPE"
+      }
+    },
+    "sas": {
+      "meaning": "SAS dataset file",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "The IPPS SAS file, one row per record."
+      }
+    },
+    "sbtyp": {
+      "meaning": "subtype",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Identifies the subtype of the provider, within the",
+        "form_in_source": "PRVDR_CTGRY_SBTYP_CD"
+      }
+    },
+    "schizo": {
+      "meaning": "schizophrenia",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for schizophrenia and other psychotic disorders.",
+        "form_in_source": "Bene_CC_BH_Schizo_OthPsy_V1_Pct"
+      }
+    },
+    "schl": {
+      "meaning": "school",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Medical School Affiliation Code",
+        "form_in_source": "MDCL_SCHL_AFLTN_CD"
+      }
+    },
+    "scre": {
+      "meaning": "score",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Average Hierarchical Condition Category (HCC) risk score of beneficiaries.",
+        "form_in_source": "Bene_Avg_Risk_Scre"
+      }
+    },
+    "secondaryruca": {
+      "meaning": "Secondary Rural-Urban Commuting Area (RUCA) code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5441/2020-rural-urban-commuting-area-codes-census-tracts.xlsx?v=57255",
+        "read": "2026-12-17",
+        "quote": "Secondary Rural-Urban Commuting Area (RUCA) code, 2020",
+        "form_in_source": "SecondaryRUCA"
+      }
+    },
+    "seriesid": {
+      "meaning": "series ID",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.bls.gov/developers/api_signature_v2.htm",
+        "read": "2026-12-17",
+        "quote": "Users should also include at least one series ID, the start year, and the end year in the body of the request.",
+        "form_in_source": "seriesid"
+      }
+    },
+    "sexcat": {
+      "meaning": "sex category",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/healthins/sahie/variables/SEXCAT.json",
+        "read": "2026-12-17",
+        "quote": "Sex Category",
+        "form_in_source": "SEXCAT"
+      }
+    },
+    "sha": {
+      "meaning": "SHA hash function, as in SHA-256",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "SHA-256 of the file."
+      }
+    },
+    "sha256": {
+      "meaning": "SHA-256 content hash",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "SHA-256 of the file."
+      }
+    },
+    "sha256s": {
+      "meaning": "SHA-256 content hashes",
+      "origin": "project",
+      "evidence": {
+        "file": "data_contracts/lakehouse/gold_contract.json",
+        "quote": "member_sha256s"
+      }
+    },
+    "sirs": {
+      "meaning": "Standardized Infection Ratio",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "The CDC calculates a Standardized Infection Ratio (SIR)",
+        "form_in_source": "SIRs"
+      }
+    },
+    "sk": {
+      "meaning": "surrogate key",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/facts_hospital/fct_impact_hold.sql",
+        "quote": "then the surrogate keys"
+      }
+    },
+    "sn": {
+      "meaning": "Skilled Nursing",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://hcai.ca.gov/wp-content/uploads/2025/06/Appendix-A-Glossary.pdf",
+        "read": "2026-12-17",
+        "quote": "Skilled Nursing/Intermediate Care (SN/IC)",
+        "form_in_source": "SN/IC"
+      }
+    },
+    "soda3": {
+      "meaning": "the publisher's SODA3 export of a dataset",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_places_county_values.sql",
+        "quote": "The SODA3 export.csv groups thousands"
+      }
+    },
+    "srgcl": {
+      "meaning": "surgical",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Inpatient Surgical Code",
+        "form_in_source": "IP_SRGCL_SRVC_CD"
+      }
+    },
+    "srgry": {
+      "meaning": "surgery",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Cardiac Thoracic Surgery Code",
+        "form_in_source": "OPEN_HRT_SRGRY_SRVC_CD"
+      }
+    },
+    "srvc": {
+      "meaning": "services",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Services: Inpatient Surgical Code",
+        "form_in_source": "IP_SRGCL_SRVC_CD"
+      }
+    },
+    "ssi": {
+      "meaning": "surgical site infections",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "evidence": {
+        "url": "https://www.cdc.gov/nhsn/psc/index.html",
+        "read": "2026-12-17",
+        "quote": "Surgical Site Infections (SSI) Events",
+        "form_in_source": "SSI"
+      }
+    },
+    "statefips": {
+      "meaning": "unique FIPS code for each state",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/programs-surveys/sahie/technical-documentation/file-layouts/sahie-file-layout-2008-2024.pdf",
+        "read": "2026-12-17",
+        "quote": "statefips Unique FIPS code for each state",
+        "form_in_source": "statefips"
+      }
+    },
+    "stg": {
+      "meaning": "staging model of the silver layer",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/stg_illinois_report_card_csv.sql",
+        "quote": "canonical_projection('illinois_report_card_csv', illinois_staging_projection())"
+      }
+    },
+    "submtd": {
+      "meaning": "submitted",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "The total submitted charge of all provider services covered by",
+        "form_in_source": "Tot_Submtd_Cvrd_Chrg"
+      }
+    },
+    "svi": {
+      "meaning": "Social Vulnerability Index",
+      "origin": "publisher",
+      "publisher": "Agency for Toxic Substances and Disease Registry",
+      "publisher_name": "CDC/ATSDR Social Vulnerability Index",
+      "evidence": {
+        "url": "https://www.atsdr.cdc.gov/place-health/php/svi/index.html",
+        "read": "2026-12-17",
+        "quote": "The Centers for Disease Control and Prevention and Agency for Toxic Substances and Disease Registry Social Vulnerability Index (hereafter, CDC/ATSDR SVI or SVI)",
+        "form_in_source": "SVI"
+      }
+    },
+    "sw": {
+      "meaning": "indicator",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Psychiatric Unit Indicator",
+        "form_in_source": "PSYCH_UNIT_SW"
+      }
+    },
+    "tia": {
+      "meaning": "transient ischemic attack",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/8347e242-ce5c-43fb-95c2-d8d73629e903/MUP_INP_RY24_20230528_DD_Prvdr_508.pdf",
+        "read": "2026-12-17",
+        "quote": "algorithm for stroke/transient ischemic attack.",
+        "form_in_source": "Bene_CC_PH_Stroke_TIA_V2_Pct"
+      }
+    },
+    "tot": {
+      "meaning": "total",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Tot_Dschrgs Total Discharges",
+        "form_in_source": "Tot_Dschrgs"
+      }
+    },
+    "totalpopulation": {
+      "meaning": "total population",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cdc.gov/api/views/swc5-untb.json",
+        "read": "2026-12-17",
+        "quote": "Total population of census 2023 estimates",
+        "form_in_source": "TotalPopulation"
+      }
+    },
+    "tps": {
+      "meaning": "Total Performance Score",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "TPS Total Performance Score",
+        "form_in_source": "TPS"
+      }
+    },
+    "tractfips20": {
+      "meaning": "11-digit 2020 census tract identification code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5441/2020-rural-urban-commuting-area-codes-census-tracts.xlsx?v=57255",
+        "read": "2026-12-17",
+        "quote": "Unique 11-digit 2020 census tract identification code (census tract GEOID), text with leading zeros",
+        "form_in_source": "TractFIPS20"
+      }
+    },
+    "trmntn": {
+      "meaning": "termination",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "Termination Code",
+        "form_in_source": "PGM_TRMNTN_CD"
+      }
+    },
+    "ub90": {
+      "meaning": "upper bound for 90% confidence interval",
+      "origin": "publisher",
+      "publisher": "U.S. Census Bureau",
+      "evidence": {
+        "url": "https://api.census.gov/data/timeseries/poverty/saipe/variables/SAEPOVALL_UB90.json",
+        "read": "2026-12-17",
+        "quote": "All ages in Poverty, Count Upper Bound for 90% Confidence Interval",
+        "form_in_source": "SAEPOVALL_UB90"
+      }
+    },
+    "urbn": {
+      "meaning": "urban",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2023-07/0ca58d5d-7914-4532-b22d-41741d3e6151/P.QWB.POSQ.OTHER.LAYOUT.MAR23.pdf",
+        "read": "2026-12-17",
+        "quote": "CBSA Urban Rural Indicator",
+        "form_in_source": "CBSA_URBN_RRL_IND"
+      }
+    },
+    "us": {
+      "meaning": "United States",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/",
+        "read": "2026-12-17",
+        "quote": "The State or United States (US) territory code location of the hospital.",
+        "form_in_source": "US"
+      }
+    },
+    "usda": {
+      "meaning": "U.S. Department of Agriculture",
+      "origin": "publisher",
+      "publisher": "U.S. Department of Agriculture",
+      "evidence": {
+        "url": "https://www.usda.gov/about-usda",
+        "read": "2026-12-17",
+        "quote": "U.S. Department of Agriculture",
+        "form_in_source": "USDA"
+      }
+    },
+    "usps": {
+      "meaning": "United States Postal Service",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+        "read": "2026-12-17",
+        "quote": "United States Postal Service (USPS) ZIP Code service areas",
+        "form_in_source": "USPS"
+      }
+    },
+    "utf": {
+      "meaning": "UTF text encoding",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/staging/_bronze__sources.yml",
+        "quote": "UTF-16 FY 2017 final-rule occupational-mix text files"
+      }
+    },
+    "utf16": {
+      "meaning": "UTF-16 text encoding",
+      "origin": "project",
+      "evidence": {
+        "file": "config/lakehouse/bronze_tables.json",
+        "quote": "utf-16"
+      }
+    },
+    "util": {
+      "meaning": "utilization",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.chhs.ca.gov/api/3/action/package_show?id=1902083c-f16a-434d-b8ac-f7a573a305df",
+        "read": "2026-12-17",
+        "quote": "2018 Hospital Annual Utilization (November 2019)",
+        "form_in_source": "hosp18_util_data_final.xlsx"
+      }
+    },
+    "v": {
+      "meaning": "Title V—Maternal and Child Health Services Block Grant",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ssa.gov/OP_Home/ssact/title05/0500.htm",
+        "read": "2026-12-17",
+        "quote": "TITLE V—MATERNAL AND CHILD HEALTH SERVICES BLOCK GRANT",
+        "form_in_source": "TITLE V"
+      }
+    },
+    "vbp": {
+      "meaning": "Value-Based Purchasing",
+      "origin": "publisher",
+      "publisher": "Centers for Medicare & Medicaid Services",
+      "evidence": {
+        "url": "https://www.cms.gov/medicare/quality/value-based-programs/hospital-purchasing",
+        "read": "2026-12-17",
+        "quote": "The Hospital Value-Based Purchasing (VBP) Program",
+        "form_in_source": "VBP"
+      }
+    },
+    "wht": {
+      "meaning": "non-Hispanic white",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Number of non-Hispanic white beneficiaries.",
+        "form_in_source": "Bene_Race_Wht_Cnt"
+      }
+    },
+    "wonder": {
+      "meaning": "Wide-ranging ONline Data for Epidemiologic Research",
+      "origin": "publisher",
+      "publisher": "Centers for Disease Control and Prevention",
+      "publisher_name": "CDC WONDER",
+      "evidence": {
+        "url": "https://wonder.cdc.gov/wonder/help/main.html",
+        "read": "2026-12-17",
+        "quote": "Welcome to CDC WONDER -- Wide-ranging ONline Data for Epidemiologic Research --",
+        "form_in_source": "CDC WONDER"
+      }
+    },
+    "xix": {
+      "meaning": "Title XIX—Grants to States for Medical Assistance Programs",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ssa.gov/OP_Home/ssact/title19/1900.htm",
+        "read": "2026-12-17",
+        "quote": "TITLE XIX—GRANTS TO STATES FOR MEDICAL ASSISTANCE PROGRAMS",
+        "form_in_source": "TITLE XIX"
+      }
+    },
+    "xviii": {
+      "meaning": "Title XVIII—Health Insurance for the Aged and Disabled",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ssa.gov/OP_Home/ssact/title18/1800.htm",
+        "read": "2026-12-17",
+        "quote": "TITLE XVIII—HEALTH INSURANCE FOR THE AGED AND DISABLED",
+        "form_in_source": "TITLE XVIII"
+      }
+    },
+    "ynj2": {
+      "meaning": "Complications and Deaths - Hospital",
+      "note": "first part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/ynj2-r877",
+        "read": "2026-12-17",
+        "quote": "Complications and Deaths - Hospital",
+        "form_in_source": "ynj2-r877"
+      }
+    },
+    "yq43": {
+      "meaning": "Hospital-Acquired Condition (HAC) Reduction Program",
+      "note": "first part of a dataset number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/yq43-i98g",
+        "read": "2026-12-17",
+        "quote": "Hospital-Acquired Condition (HAC) Reduction Program",
+        "form_in_source": "yq43-i98g"
+      }
+    },
+    "yr": {
+      "meaning": "year",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/MUA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "Geography Year",
+        "form_in_source": "GEO_YR"
+      }
+    },
+    "yyyy": {
+      "meaning": "four-digit year in a date pattern",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_mua_components.sql",
+        "quote": "dates typed (YYYY-MM-DD)"
+      }
+    },
+    "z": {
+      "meaning": "Z Score",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/provider-data/sites/default/files/data_dictionaries/hospital/HOSPITAL_Data_Dictionary.pdf",
+        "read": "2026-12-17",
+        "quote": "CLABSI W Z Score",
+        "form_in_source": "CLABSI W Z Score"
+      }
+    },
+    "zip": {
+      "meaning": "Zone Improvement Plan",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.hrsa.gov/DataDownload/DD_Files/HPSA_DATAMART_METADATA.XLSX",
+        "read": "2026-12-17",
+        "quote": "U.S. Postal Service Zone Improvement Plan (ZIP) Code portion of the address of a health care facility",
+        "form_in_source": "SITE_ZIP_CD"
+      }
+    },
+    "zip5": {
+      "meaning": "zip code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://data.cms.gov/sites/default/files/2024-05/Medicare%20Inpatient%20Hospitals%20-%20by%20Provider%20Data%20Dictionary%202013%20-%202016.pdf",
+        "read": "2026-12-17",
+        "quote": "Rndrng_Prvdr_Zip5 Rendering Provider Zip Code",
+        "form_in_source": "Rndrng_Prvdr_Zip5"
+      }
+    },
+    "zipcode": {
+      "meaning": "5-digit postal route identifier",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5442/2020-rural-urban-commuting-area-codes-zip-codes.xlsx?v=39160",
+        "read": "2026-12-17",
+        "quote": "Unique 5-digit postal route identifier used by the U.S. Postal Service (USPS), text with leading zeros",
+        "form_in_source": "ZIPCode"
+      }
+    },
+    "zipcodetype": {
+      "meaning": "type of ZIP code",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.ers.usda.gov/media/5442/2020-rural-urban-commuting-area-codes-zip-codes.xlsx?v=39160",
+        "read": "2026-12-17",
+        "quote": "Type of ZIP Code",
+        "form_in_source": "ZIPCodeType"
+      }
+    }
+  },
+  "patterns": [
+    {
+      "pattern": "[em][0-9]{3}",
+      "meaning": "a letter to indicate the variable type (E = estimate, M = margin of error), and a three-digit line number",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.census.gov/content/dam/Census/library/publications/2023/acs/acs_table_based_summary_file_handbook.pdf",
+        "read": "2026-12-17",
+        "quote": "The unique ID includes four elements: a table ID, an underscore, a letter to indicate the variable type (E = estimate, M = margin of error), and a three-digit line number, which identifies ACS estimates within each table.",
+        "form_in_source": "B01001C_E001"
+      }
+    },
+    {
+      "pattern": "c[0-9]{3}",
+      "meaning": "registry control ID: the letter C, E or L and a three-digit number",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/_dimensions__models.yml",
+        "quote": "registry control ID: the letter C, E or L and a three-digit number"
+      }
+    },
+    {
+      "pattern": "s[0-9]{2}",
+      "meaning": "source family (the letter S and a two-digit number in the registry)",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/_dimensions__models.yml",
+        "quote": "source family (the letter S and a two-digit number in the registry)"
+      }
+    },
+    {
+      "pattern": "[0-9]{4}q[1-4]",
+      "meaning": "a four-digit year, the letter Q and the quarter number 1 to 4",
+      "origin": "project",
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/_intermediate__models.yml",
+        "quote": "a four-digit year, the letter Q and the quarter number 1 to 4"
+      }
+    }
+  ],
+  "upper_case_forms": {
+    "BCD_HPSA_FCT_DET_PC": {
+      "meaning": "HPSA – Primary Care",
+      "origin": "publisher",
+      "contexts": [
+        "(BCD_HPSA_FCT_DET_PC.csv)"
+      ],
+      "evidence": {
+        "url": "https://data.hrsa.gov/data/download",
+        "read": "2026-12-17",
+        "quote": "HPSA – Primary Care",
+        "form_in_source": "BCD_HPSA_FCT_DET_PC"
+      }
+    },
+    "DATE": {
+      "meaning": "the SQL date type",
+      "origin": "project",
+      "contexts": [
+        "DATE source date",
+        "the key is a DATE",
+        "Earliest DATE value",
+        "Latest DATE value"
+      ],
+      "evidence": {
+        "file": "dbt/models/gold/dimensions/dim_date.sql",
+        "quote": "cast(null as date) as calendar_date"
+      }
+    },
+    "FROM": {
+      "meaning": "Reporting Period (From Date)",
+      "origin": "publisher",
+      "contexts": [
+        "FROM and TO define the survey period",
+        "FROM date, parsed"
+      ],
+      "evidence": {
+        "url": "https://www.cms.gov/files/zip/2022-occupational-mix-survey-hospital-reporting-form-cms-10079-wage-index-beginning-fy-2025.zip",
+        "read": "2026-12-17",
+        "quote": "Reporting Period (From Date): (Must Be Filled Out In The Following Format: MM/DD/YYYY)",
+        "form_in_source": "From Date"
+      }
+    },
+    "INTEGER": {
+      "meaning": "the SQL integer type",
+      "origin": "project",
+      "contexts": [
+        "in the INTEGER range"
+      ],
+      "evidence": {
+        "file": "dbt/models/silver/intermediate/int_onc_attestation_rows.sql",
+        "quote": "outside the INTEGER range is null by try_cast"
+      }
+    },
+    "MUA_DET": {
+      "meaning": "Medically Underserved Areas/Populations",
+      "origin": "publisher",
+      "contexts": [
+        "(MUA_DET.csv)"
+      ],
+      "evidence": {
+        "url": "https://data.hrsa.gov/data/download",
+        "read": "2026-12-17",
+        "quote": "Medically Underserved Areas/Populations (MUA/P)",
+        "form_in_source": "MUA_DET"
+      }
+    },
+    "TO": {
+      "meaning": "Reporting Period (To Date)",
+      "origin": "publisher",
+      "contexts": [
+        "FROM and TO define the survey period",
+        "TO date, parsed"
+      ],
+      "evidence": {
+        "url": "https://www.cms.gov/files/zip/2022-occupational-mix-survey-hospital-reporting-form-cms-10079-wage-index-beginning-fy-2025.zip",
+        "read": "2026-12-17",
+        "quote": "Reporting Period (To Date): (Must Be Filled Out In The Following Format: MM/DD/YYYY)",
+        "form_in_source": "To Date"
+      }
+    }
+  },
+  "open": {
+    "090xx": "Connecticut county codes that begin with 090, in the descriptions of the county columns of the Provider of Services snapshots; pages tried: the Census note on the 2022 change of Connecticut's county-equivalents and its fact sheet, the Census county changes page, the county crosswalk and the 2020 county code list, the ERS rural-urban continuum documentation, the HRSA health resources definitions and the CMS state and county methodology, which state that nine planning regions replaced the eight counties or list the codes one by one, and state no rule for the first digits; the BLS and CDC pages on the change refused the reader",
+    "091xx": "Connecticut county codes that begin with 091, in the descriptions of the county columns of the Provider of Services snapshots; pages tried: the Census note on the 2022 change of Connecticut's county-equivalents and its fact sheet, the Census county changes page, the county crosswalk and the 2020 county code list, the ERS rural-urban continuum documentation, the HRSA health resources definitions and the CMS state and county methodology, which state that nine planning regions replaced the eight counties or list the codes one by one, and state no rule for the first digits; the BLS and CDC pages on the change refused the reader",
+    "1231": "in column names ending on_1231, HCAI utilization",
+    "1500gm": "live_births_lt_1500gm: no unit or birth weight wording in the repository",
+    "2500gm": "live_births_lt_2500gm: no unit or birth weight wording in the repository",
+    "abrvtn": "rndrng_prvdr_state_abrvtn in the Medicare inpatient provider summary: the header is stored, its wording is not",
+    "apr": "emer_dept_hr_diversion_apr, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "aug": "emer_dept_hr_diversion_aug, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "bh": "bene_cc_bh columns of the Medicare inpatient provider summary; pages tried: the 2016 and 2024 provider data dictionaries and the 2024 methodology of CMS",
+    "brz": "BRZ in model comments and descriptions, such as BRZ-002",
+    "bus": "bus_ratio in the HUD crosswalk: the header is stored, its wording is not",
+    "c": "live_births_c_section",
+    "c01": "s0101_c01_030e, American Community Survey subject tables; pages tried: the Census variable pages of S0101, S0601, S1701 and S2503, which head this column differently in each table, and the table-based summary file handbook, which states no rule for it",
+    "c02": "s0101_c02_030e, American Community Survey subject tables; pages tried: the Census variable pages of S0101, S0601, S1701 and S2503, which head this column differently in each table, and the table-based summary file handbook, which states no rule for it",
+    "cal": "pats_med_cal columns, HCAI utilization",
+    "card": "card_cath_ped_ip_diag_vst, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "cat": "lic_cat, HCAI utilization",
+    "cath": "card_cath_ped_ip_diag_vst and diagnostic_cardiac_cath_proc, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "ccns": "the description of the impact-file release model; pages tried: the CMS hospital enrollment, ownership and Care Compare data dictionaries, which explain CCN and do not print this plural",
+    "cdrs": "gac_cdrs and acute_psych_cdrs columns, HCAI utilization",
+    "cehrt": "cehrt_id, ONC attestations",
+    "cen": "columns ending _cen_days, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "cens": "cens_tract, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "chem": "chem_depend columns, HCAI utilization",
+    "chp": "ehr_product_chp_id, ONC attestations",
+    "cn": "state code CN, which has no FIPS row",
+    "cntl": "gnrl_cntl_type_cd, Provider of Services; pages tried: the CMS file layout of March 2023, which describes the column by its ownership values",
+    "ctr": "rehab_ctr columns, HCAI utilization",
+    "cy": "columns ending _cy beside columns ending _py, HCAI utilization",
+    "dc": "is_state_or_dc, Provider of Services",
+    "dec": "emer_dept_hr_diversion_dec, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "defib": "implanable_cardio_defib_implantation, HCAI utilization",
+    "depend": "chem_depend columns, HCAI utilization",
+    "dev": "intermediate_care_dev_dis columns, HCAI utilization",
+    "diag": "card_cath_ped_ip_diag_vst, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "dis": "intermediate_care_dev_dis columns, HCAI utilization",
+    "ems": "ems_visits columns, HCAI utilization",
+    "emsa": "emsa_trauma_designation, HCAI utilization",
+    "ep": "diagnostic_electrophysiology_ep, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's 2018 reporting form states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "er": "er_traffic_tot, HCAI utilization",
+    "exprtn": "trmntn_exprtn_dt, Provider of Services: the repository reads it as the termination date and holds no wording for this part",
+    "feb": "emer_dept_hr_diversion_feb, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "fqhc": "wage_related_costs_rhc_fqhc, cost reports",
+    "fte": "fte_employees_on_payroll, cost reports",
+    "gac": "gac_subtot_lic_beds and other gac columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's 2024 reporting instructions states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "gen": "gen_acute_care_sn_swing_beds, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's financial file documentation states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "geocat": "SAHIE column geocat: the repository reads value 50 as county rows and holds no wording for the name",
+    "gnrl": "gnrl_cntl_type_cd, Provider of Services: the repository reads it as the control type and holds no wording for this part",
+    "hrt": "open_hrt_srgry_srvc_cd, Provider of Services; pages tried: the CMS file layout of March 2023, which calls the column Cardiac Thoracic Surgery",
+    "hsa": "cms_hsa_csv and int_hsa_zip_cases; pages tried: the CMS hospital service area documentation, which writes the words without the form, and the HCAI financial file documentation, where the form is another term",
+    "ic": "ic_alos and other ic_ columns, HCAI utilization",
+    "icu": "icu columns, HHS capacity",
+    "ids": "hhs_ids in the HHS hospital capacity file; pages tried: the HHS open data site, which no longer serves the pages of this dataset, and an archived list of its columns, which gives no wording",
+    "inpat": "cardiac_catheterization_adult_inpat_diagnostic_visits, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "ip": "card_cath_ped_ip columns beside card_cath_ped_op, HCAI utilization",
+    "jan": "emer_dept_hr_diversion_jan, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "jul": "emer_dept_hr_diversion_jul, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "jun": "emer_dept_hr_diversion_jun, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "lev": "lic_ed_lev columns, HCAI utilization",
+    "lic": "columns ending _lic_beds, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's financial file documentation states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "licee": "licee_toc, HCAI utilization",
+    "lpnsthr": "lpnsthr and lpnsthr_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
+    "lvn": "lpn_lvn_count, Provider of Services",
+    "mahr": "occupational mix hours column MAHR",
+    "mar": "emer_dept_hr_diversion_mar, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "may": "emer_dept_hr_diversion_may, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "med": "med_surg and pats_med columns, HCAI utilization",
+    "mins": "surg_oper_rm_mins, HCAI utilization",
+    "mup": "int_mup_drg_discharges and int_mup_providers; pages tried: the 2016 and 2024 provider data dictionaries, the 2023 provider and service data dictionary and the 2024 methodology of CMS",
+    "mx": "state code MX, which has no FIPS row",
+    "na": "the description of int_gv_county_values; pages tried: the CMS geographic variation data dictionary and methods paper",
+    "naorathr": "occupational mix hours column NAORATHR",
+    "nov": "emer_dept_hr_diversion_nov, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "nursehr": "nursehr and nursehr_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
+    "oct": "emer_dept_hr_diversion_oct, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "oper": "cardiovascular_surg_oper and inpatient_surg_oper columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "oth": "oth_ratio (HUD) and oth_ columns (HCAI utilization)",
+    "outpat": "cardiac_catheterization_adult_outpat_diagnostic_visits, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "pats": "acute_psychiatric_pats columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "pci": "pci_with_stent and pci_wo_stent, HCAI utilization",
+    "pctelig": "SAHIE column pctelig",
+    "pctic": "SAHIE column pctic",
+    "pctliic": "SAHIE column pctliic",
+    "peds": "hospital_number_of_beds_for_adults_peds, hospital cost reports; pages tried: the CMS hospital cost report data dictionary, which repeats the form",
+    "perm": "perm_pacemaker_implant, HCAI utilization",
+    "ph": "bene_cc_ph columns of the Medicare inpatient provider summary; pages tried: the 2016 and 2024 provider data dictionaries and the 2024 methodology of CMS",
+    "pk": "hospital_pk in the HHS hospital capacity file; pages tried: the HHS open data site, which no longer serves the pages of this dataset, and an archived list of its columns, which gives no wording",
+    "prin": "prin_service_type, HCAI utilization",
+    "proc": "catheterization_proc_tot and diagnostic_cardiac_cath_proc, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "prov": "medicare_prov_num, CMS hospital service area file, and prov_text of the occupational mix survey; pages tried: the CMS hospital service area documentation and the CMS occupational mix file descriptions",
+    "ptbv": "column ptbv, HCAI utilization",
+    "py": "columns ending _py beside columns ending _cy, HCAI utilization",
+    "rec": "rpt_rec_num, hospital cost reports; pages tried: the CMS hospital cost report data dictionary, which lists the column without a description, and the CMS cost report pages",
+    "recov": "chem_depend_recov columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "rm": "inpat_oper_rm and cardiac_catheterization_lab_rm, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "rnahw": "rnahw and rnahw_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
+    "rndrng": "rndrng_prvdr_ccn in the Medicare inpatient provider summary: the header is stored, its wording is not",
+    "rnhr": "rnhr and rnhr_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
+    "rnsal": "rnsal and rnsal_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
+    "rpt": "rpt_rec_num, hospital cost reports; pages tried: the CMS hospital cost report data dictionary, which lists the column without a description, and the CMS cost report pages",
+    "sep": "emer_dept_hr_diversion_sep, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "ssa": "ssa_county_code, Provider of Services",
+    "stateabbr": "CDC PLACES column stateabbr: the header is stored, its wording is not",
+    "subtot": "gac_subtot columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "surg": "inpatient_surg_oper, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's financial file documentation states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "teach": "teach_hosp and teach_rural, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI; HCAI's financial file documentation states it, at an address that redirects to a signed one, which the re-read does not follow",
+    "ther": "card_cath_ped_ip_ther_vst, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "toc": "licee_toc, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "trad": "pats_med_trad beside pats_med_managed_care, HCAI utilization",
+    "v1": "bene_cc_bh columns ending _v1_pct, Medicare inpatient by provider",
+    "v2": "bene_cc_ph columns ending _v2_pct, Medicare inpatient by provider",
+    "vst": "card_cath_ped_ip_diag_vst, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
+    "w": "w_z_score columns, HAC Reduction Program",
+    "wo": "pci_wo_stent and leave_wo_being_seen, HCAI utilization",
+    "xxx": "the descriptions of the primary-care shortage area models; pages tried: the HRSA metadata workbook of the shortage areas",
+    "xxxxx": "the descriptions of the primary-care shortage area models; pages tried: the HRSA metadata workbook of the shortage areas",
+    "zctas": "the Rural-Urban Commuting Area description says ZIP codes are not ZCTAs: the repository holds no expansion"
+  }
+}

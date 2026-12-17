@@ -245,13 +245,15 @@ run "bronze_rendered_storage_scope" {
         "arn:aws:s3:::example-data-bucket/lakehouse/silver_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/gold_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/features_e2e/*",
+        "arn:aws:s3:::example-data-bucket/lakehouse/silver_dictionary_e2e/*",
+        "arn:aws:s3:::example-data-bucket/lakehouse/gold_dictionary_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/bronze_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/bronze_dictionary_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/smoke_check_e2e/*",
         "arn:aws:s3:::example-data-bucket/lakehouse/duckdb_view_check_e2e/*"
       ]) &&
       toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset([
-        "lakehouse/silver_e2e/*", "lakehouse/gold_e2e/*", "lakehouse/features_e2e/*",
+        "lakehouse/silver_e2e/*", "lakehouse/gold_e2e/*", "lakehouse/features_e2e/*", "lakehouse/silver_dictionary_e2e/*", "lakehouse/gold_dictionary_e2e/*",
         "lakehouse/bronze_e2e/*", "lakehouse/bronze_dictionary_e2e/*", "lakehouse/smoke_check_e2e/*", "lakehouse/duckdb_view_check_e2e/*"
       ]) &&
       jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[2].Resource == ["arn:aws:s3:::example-data-bucket/cms/hospitals/*"] &&

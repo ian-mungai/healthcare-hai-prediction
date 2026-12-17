@@ -72,6 +72,7 @@ def snapshot() -> dict[str, str]:
         "scripts/lakehouse/run_aws_bronze_writer_e2e.py",
         "scripts/lakehouse/bronze.py",
         "scripts/lakehouse/dictionary.py",
+        "scripts/lakehouse/layer_dictionary.py",
         "scripts/lakehouse/smoke.py",
         "scripts/lakehouse/checksums.py",
         "scripts/lakehouse/namespace_binding.py",

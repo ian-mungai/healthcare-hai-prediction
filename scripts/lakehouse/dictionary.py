@@ -13,7 +13,9 @@ bronze format defines the column, the published type where the dictionary gives 
 release range when releases are dates, and its rows, nulls and empty values counted only within those files. Lineage
 columns are left out. Each dictionary is replaced whole in one Iceberg commit, so reruns are safe. Failure modes 83 to
 96: plans/bronze_dictionary_20261002/failure_modes.md; 97 to 112: publisher_dictionaries_20261002/;
-113 to 129: bronze_county_20261002/.
+113 to 129: bronze_county_20261002/. The silver and gold dictionaries are in ``layer_dictionary``, whose ``replace_table`` writes these too.
+The loader puts what it rebuilt into its report (``rebuilt``); the bronze check phase records it for the dictionaries' lineage events and for the acceptance
+of their edges.
 """
 
 from __future__ import annotations
@@ -23,9 +25,11 @@ import json
 import re
 import sys
 import unicodedata
+from datetime import UTC, datetime
 from typing import Any
 
 from scripts.lakehouse import bronze
+from scripts.lakehouse.layer_dictionary import replace_table
 from scripts.lakehouse.namespace_binding import DICTIONARY_NAMESPACE, namespace_name
 
 NAMESPACE = DICTIONARY_NAMESPACE
@@ -334,12 +338,34 @@ def build(spark: Any, config: dict[str, Any], names: list[str], namespace: str, 
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {dictionary_namespace}")
     written = {}
     for name in names:
-        rows = describe(spark, namespace, name, tables[name], batch)
-        spark.createDataFrame(rows, SCHEMA).coalesce(1).writeTo(f"{dictionary_namespace}.{name}").using("iceberg").tableProperty(
-            "format-version", "2"
-        ).createOrReplace()
-        written[name] = len(rows)
+        written[name] = replace_table(spark, f"{dictionary_namespace}.{name}", describe(spark, namespace, name, tables[name], batch), SCHEMA)
     return written
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def rebuilt(spark: Any, dictionary_namespace: str, names: list[str], snapshots: dict[str, int], started_at: str) -> dict[str, Any]:
+    """What a load's dictionary rebuild did, for the record of the run: the times it began and ended, the names of the dictionaries it rebuilt (none for a load
+    that rebuilt none), each rebuilt dictionary with the snapshot of the bronze table it describes and its own new snapshot, and each rebuilt dictionary whose
+    snapshots are not known with the reason. The dictionaries are already written, so a snapshot that cannot be read fails nothing here: it is in the record,
+    and the acceptance of the run's dictionary edges fails on it."""
+    tables: dict[str, Any] = {}
+    failures: dict[str, str] = {}
+    for name in sorted(names):
+        try:
+            own = bronze.latest_snapshot(spark, dictionary_namespace, name)
+        except Exception as error:
+            failures[name] = f"its snapshot cannot be read ({type(error).__name__})"
+            continue
+        if own is None or name not in snapshots:
+            failures[name] = "it or its table has no snapshot"
+            continue
+        tables[name] = {"describes": str(snapshots[name]), "snapshot": str(own), "glossary": False}
+    for name, reason in failures.items():
+        sys.stderr.write(f"dictionary: no lineage for {dictionary_namespace}.{name}: {reason}\n")
+    return {"started_at": started_at, "completed_at": now(), "rebuilt": sorted(names), "snapshot_failures": failures, "tables": tables}
 
 
 def main(argv: list[str] | None = None) -> int:

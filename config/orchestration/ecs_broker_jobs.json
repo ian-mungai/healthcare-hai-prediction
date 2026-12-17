@@ -350,6 +350,7 @@
           "BRONZE_TARGET",
           "BRONZE_DRY_RUN",
           "BRONZE_REQUEST_SHA256",
+          "LINEAGE_INVOCATION",
           "HAI_DEADLINE_UTC"
         ]
       },

@@ -5290,6 +5290,7 @@ COMMIT_PATH_HOOKS = frozenset(
         "sqlfluff",
         "build-contexts",
         "model-metadata",
+        "layer-glossary",
     }
 )
 PUSH_HOOKS = frozenset({"local_ci_pushed"})
@@ -5329,6 +5330,7 @@ MANUAL_FINGERPRINTS = {
     "gofmt": "de0cf2f5169c",
     "go-vet": "5bcd441b4c87",
     "model-metadata": "3d8c0edf7a2b",
+    "layer-glossary": "acc24d9148aa",
     "lint-settings": "60a35b84518b",
     "suppressions": "eda6794008b9",
     "subprocess-imports": "7bae5ddf818b",
@@ -5440,11 +5442,31 @@ COMMIT_PATH_INPUTS = {
         "uv.lock",
         "pyproject.toml",
     ],
+    "layer-glossary": [
+        "README.md",
+        "dbt/dbt_project.yml",
+        "dbt/models/silver/staging/_bronze__sources.yml",
+        "dbt/models/gold/dimensions/dim_date.sql",
+        "config/acquisition/first_hai_references.json",
+        "config/lakehouse/bronze_tables.json",
+        "config/lakehouse/glossary.json",
+        "config/lakehouse/glossary_plain_words.txt",
+        "config/lakehouse/glossary_publisher_hosts.txt",
+        "data_contracts/lakehouse/gold_contract.json",
+        "data_contracts/lakehouse/silver_columns.json",
+        "scripts/lakehouse/bronze_consumer_columns.py",
+        "scripts/process.py",
+        "scripts/quality/layer_glossary.py",
+        "scripts/quality/repo_checks.py",
+        "uv.lock",
+        "pyproject.toml",
+    ],
 }
 # Staged paths that a hook never reads, so they must not select it.
 COMMIT_PATH_NON_INPUTS = {
     "sqlfluff": ["dbt/models/features/_feature_inputs.json", "dbt/seeds/acs_variable_map.csv"],
     "model-metadata": ["dbt/models/features/_feature_inputs.json"],
+    "layer-glossary": ["dbt/models/features/_feature_inputs.json", "config/quality/ci_groups.json", "scripts/lakehouse/glossary_reread.py"],
 }
 # The hooks whose selection is "any staged path", which includes a symlink: pre-commit's default ``types: [file]`` leaves a symlink out.
 ANY_PATH_HOOKS = ("gitleaks-outgoing", "env-example", "orphan-files")

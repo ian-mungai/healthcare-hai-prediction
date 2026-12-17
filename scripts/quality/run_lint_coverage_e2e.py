@@ -48,6 +48,21 @@ YAML_PROFILE = (ROOT / ".yamllint").read_text()
 SQLFLUFF_SIZE_LIMIT = (ROOT / ".sqlfluff").read_text().replace("large_file_skip_byte_limit = 0", "large_file_skip_byte_limit = 20000")
 if "large_file_skip_byte_limit = 20000" not in SQLFLUFF_SIZE_LIMIT:
     raise SystemExit(".sqlfluff no longer sets large_file_skip_byte_limit = 0; adapt the size-skip samples")
+GLOSSARY_INPUTS = (
+    "config/lakehouse/bronze_consumer_columns.json",
+    "config/lakehouse/bronze_descriptions.json",
+    "config/lakehouse/bronze_tables.json",
+    "config/lakehouse/glossary_plain_words.txt",
+    "config/lakehouse/glossary_publisher_evidence.json",
+    "config/lakehouse/glossary_publisher_hosts.txt",
+    "config/lakehouse/layer_descriptions.json",
+    "data_contracts/lakehouse/gold_contract.json",
+    "data_contracts/lakehouse/silver_columns.json",
+    "data_contracts/lakehouse/silver_publish.json",
+    "scripts/lakehouse/__init__.py",
+    "scripts/lakehouse/bronze_consumer_columns.py",
+    "scripts/quality/layer_glossary.py",
+)
 NO_IMAGES = ("infra/services/images.json", '{"images": {}}\n')
 HEAD = "FROM debian:12\nWORKDIR /app\n"
 COVER = "RUN find /app -type d -exec chmod 0555 {} +\n"
@@ -69,12 +84,28 @@ class Sample:
     good_diagnostic: str | None = None
 
 
+def glossary_sample() -> Sample:
+    """The layer glossary as it is committed, and with one meaning a word off its publisher's quote, beside every other file the check reads."""
+    glossary, right = "config/lakehouse/glossary.json", '"meaning": "American Community Survey"'
+    text = (ROOT / glossary).read_text()
+    if text.count(right) != 1:
+        raise SystemExit(f"{glossary} no longer holds {right} once; adapt the glossary sample")
+    document = json.loads(text)
+    entries = [*document["short_forms"].values(), *document["patterns"], *document["upper_case_forms"].values()]
+    paths = {entry["evidence"]["file"] for entry in entries if "file" in entry["evidence"]} | set(GLOSSARY_INPUTS)
+    paths |= {path.relative_to(ROOT).as_posix() for layer in ("silver", "gold") for path in (ROOT / "dbt/models" / layer).rglob("*.yml")}
+    support = tuple((path, (ROOT / path).read_text()) for path in sorted(paths))
+    bad = text.replace(right, '"meaning": "American Community Census"')
+    return Sample("glossary_meaning_off_its_quote", "layer-glossary", glossary, bad, text, "acs: its meaning is not word for word", support=support)
+
+
 def copy_mode(name: str, bad: str, good: str, *tracked: str, diagnostic: str = "cannot enter") -> Sample:
     """A Dockerfile sample for the COPY --chmod rule: both bodies follow a base image and a working folder; each tracked path is a source file."""
     return Sample(name, "hadolint", "Dockerfile", HEAD + bad, HEAD + good, diagnostic, support=tuple((path, "x = 1\n") for path in tracked))
 
 
 SAMPLES = (
+    glossary_sample(),
     *(
         Sample(f"ruff_{folder}", "ruff", f"{folder}/lint sample.py", "value: int = missing_name\n", "value: int = 1\n", "F821")
         for folder in ("dags", "orchestration", "services", "new_folder")
@@ -519,6 +550,9 @@ def fixture(repo: Path, mutant: bool) -> None:
             "def lint(check: str) -> int:\n",
             'def lint(check: str) -> int:\n    sys.stdout.write("MUTANT disabled " + check + "\\n")\n    return 0\n',
         )
+        path.write_text(text)
+        path = repo / "scripts/quality/repo_checks.py"  # the layer glossary has its own check, outside the dispatch of lint_sources
+        text = path.read_text().replace("def layer_glossary() -> list[Finding]:\n", "def layer_glossary() -> list[Finding]:\n    return []\n")
         path.write_text(text)
     for name in (".venv", ".tools"):
         (repo / name).symlink_to(ROOT / name)

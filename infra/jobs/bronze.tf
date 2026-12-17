@@ -36,7 +36,7 @@ locals {
     fetch = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256", "HAI_DEADLINE_UTC"]
     pin   = ["RUN_ID", "POLARIS_URI", "CODE_SHA256", "BRONZE_TABLES", "BRONZE_TARGET", "BRONZE_DRY_RUN", "BRONZE_REQUEST_SHA256", "BRONZE_INVENTORY_SHA256", "HAI_DEADLINE_UTC"]
     load  = ["RUN_ID", "POLARIS_URI", "BRONZE_TABLES", "BRONZE_TARGET", "BRONZE_DRY_RUN", "BRONZE_REQUEST_SHA256", "HAI_DEADLINE_UTC"]
-    check = ["RUN_ID", "BRONZE_TABLES", "BRONZE_TARGET", "BRONZE_DRY_RUN", "BRONZE_REQUEST_SHA256", "HAI_DEADLINE_UTC"]
+    check = ["RUN_ID", "BRONZE_TABLES", "BRONZE_TARGET", "BRONZE_DRY_RUN", "BRONZE_REQUEST_SHA256", "LINEAGE_INVOCATION", "HAI_DEADLINE_UTC"]
   }
   # The bronze stage job (scripts.lakehouse.bronze_run stage) runs before the bronze job under the same run ID: it writes the run's request and source inventory
   # with the bronze task role. It has no catalog, so it holds no pair and no Polaris address. It shares the bronze enable flag, image, role and read environment.
@@ -98,9 +98,14 @@ locals {
         # The check phase names the files that no run of the ingestion retry period captured: it reads the run records under the capture root (raw/, only while the
         # raw read is on) and publishes the owner notice to the alerts topic, once the stack is told it (the way the promote task gets it).
         step.name == "check" && contains(keys(var.bronze_read_environment), "HAI_READ_RAW_ROOT") ? [{ name = "HAI_CAPTURE_ROOT", value = "raw/" }] : [],
-        step.name == "check" && var.alerts_topic_arn != null ? [{ name = "ALERTS_TOPIC_ARN", value = var.alerts_topic_arn }] : []
+        step.name == "check" && var.alerts_topic_arn != null ? [{ name = "ALERTS_TOPIC_ARN", value = var.alerts_topic_arn }] : [],
+        # The check phase sends the lineage events of the data dictionaries the load rebuilt, with the settings of the layer jobs' pin and upload containers.
+        step.name == "check" ? local.layer_lineage_environment : []
       )
-      secrets = contains(["load", "inventory"], step.name) ? lookup(local.writer_parameters, local.bronze_role, []) : []
+      secrets = concat(
+        contains(["load", "inventory"], step.name) ? lookup(local.writer_parameters, local.bronze_role, []) : [],
+        step.name == "check" ? local.layer_lineage_secrets : []
+      )
       mountPoints = [
         { sourceVolume = "workspace", containerPath = "/workspace", readOnly = false },
         { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }

@@ -33,8 +33,8 @@ from orchestration.ecs_adapter import EcsAdapter, EcsSettings, client_config, en
 from orchestration.ecs_launch import Clock, EcsFitProbe, JobSpec, Launcher, LaunchError, LaunchRefused, S3LaunchStore, iso, launch_record_prefix
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.ecs_lineage import (
+    EVENT_JOBS,
     JOB_TASK,
-    TABLE_EVENT_JOBS,
     DeliveryFailed,
     EvidenceUnavailable,
     LineageRefused,
@@ -435,7 +435,7 @@ def evidence_step(request: SubmissionRequest, context: Mapping[str, Any], select
         except layer_report.ReportError as error:
             raise LaunchRefused(str(error)) from None
         result |= {"report": accepted["report"], "passed": True}
-    if lineage_layer(job) in TABLE_EVENT_JOBS:
+    if lineage_layer(job) in EVENT_JOBS:
         send_job_table_events(launch_services, request, job, int(claim["attempt"]))
     return result
 

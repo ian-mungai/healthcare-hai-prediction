@@ -371,3 +371,59 @@ run "without_the_raw_read_or_the_topic_the_check_phase_gets_neither" {
     error_message = "With neither the raw read nor the alerts topic, no bronze container names the capture root or the topic."
   }
 }
+
+# The lineage events of a bronze load's data dictionaries (orchestration/job_lineage.py) leave from the check container only. With job_lineage_enabled true that
+# container holds the HTTP transport settings at the host address, the lineage bot token as an ECS secret and LINEAGE_INVOCATION for the launch to fill; no other
+# bronze container holds any of them, and the stage job holds none.
+run "lineage_settings_reach_only_the_check_container" {
+  command = plan
+
+  variables {
+    bronze_job_enabled              = true
+    job_lineage_enabled             = true
+    host_private_ip                 = "10.0.1.5"
+    host_jobs                       = ["bronze", "bronze_stage"]
+    openmetadata_lineage_token_name = "/example_project/openmetadata_bot_lineage"
+  }
+
+  assert {
+    condition = alltrue([for container in jsondecode(output.host_container_definitions["bronze"]) : (
+      container.name == "check" ? (
+        [for variable in container.environment : variable.value if startswith(variable.name, "OPENLINEAGE__")] == ["hai_lineage.http_transport.UtcHttpTransport", "http://10.0.1.5:8585"] &&
+        [for secret in container.secrets : secret.valueFrom if secret.name == "OPENLINEAGE__TRANSPORT__AUTH__API_KEY"] == ["arn:aws:ssm:us-west-2:111111111111:parameter/example_project/openmetadata_bot_lineage"] &&
+        length(container.secrets) == 1
+        ) : (
+        length([for variable in container.environment : variable if startswith(variable.name, "OPENLINEAGE__") || variable.name == "LINEAGE_INVOCATION"]) == 0 &&
+        length([for secret in container.secrets : secret if startswith(secret.name, "OPENLINEAGE__")]) == 0
+      )
+    )])
+    error_message = "The lineage transport settings and the lineage bot token reach exactly the check container of the bronze job, and the URL is the catalog's host address without a path."
+  }
+
+  assert {
+    condition = alltrue([for container in jsondecode(output.host_container_definitions["bronze_stage"]) :
+      length([for variable in container.environment : variable if startswith(variable.name, "OPENLINEAGE__") || variable.name == "LINEAGE_INVOCATION"]) == 0 && length([for secret in container.secrets : secret if startswith(secret.name, "OPENLINEAGE__")]) == 0
+    ])
+    error_message = "The stage job sends no lineage events and holds no lineage setting."
+  }
+
+  assert {
+    condition     = output.host_run_tasks["bronze"].container_environment.check == jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs.bronze.containers.check && contains(output.host_run_tasks["bronze"].container_environment.check, "LINEAGE_INVOCATION")
+    error_message = "The check container declares LINEAGE_INVOCATION for the launch to fill, as the job catalog names it."
+  }
+}
+
+run "lineage_off_leaves_the_bronze_containers_without_settings" {
+  command = plan
+
+  variables {
+    bronze_job_enabled = true
+  }
+
+  assert {
+    condition = alltrue([for container in jsondecode(output.host_container_definitions["bronze"]) :
+      length([for variable in container.environment : variable if startswith(variable.name, "OPENLINEAGE__")]) == 0 && length([for secret in container.secrets : secret if startswith(secret.name, "OPENLINEAGE__")]) == 0
+    ])
+    error_message = "With job_lineage_enabled false no bronze container holds a lineage transport setting or the lineage token."
+  }
+}

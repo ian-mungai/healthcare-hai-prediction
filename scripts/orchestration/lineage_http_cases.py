@@ -67,7 +67,7 @@ def stored_millis(text: str) -> int | None:
     """The epoch milliseconds OpenMetadata 2.0.7 stores for an eventTime, or None when it refuses the text. Its mapper reads a time with
     ``SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'")`` (JsonUtils.java, 2.0.7-release, line 121) after padding a bare-second time with ``.000000``. That
     format takes the digits after the point as one whole number of milliseconds, so ``.123`` is 123 ms and ``.123456`` is 123456 ms. Only ``Z`` is read.
-    The same rule is in ``scripts/orchestration/ecs_lineage_cases.py`` (this file runs in the Airflow image, where that module does not import).
+    The same rule is in ``scripts/lineage_standin.py`` (this file runs in the Airflow image, where that module does not import).
     The stand-in accepts only the form production sends (owner A, Nov 17 2026): a year from 2000 to 2099, valid calendar fields, three fraction digits
     or none, and Z. In that form Java's reading equals the instant the text says. Every other form returns None (refused), so no corner of Java's
     lenient parser (other fraction lengths, rolled-over fields, the 1582 calendar cutover) can pass a case."""

@@ -4724,6 +4724,19 @@ def launcher_list() -> list[Finding]:
     return [Finding(location, problem, rule, fix) for location, problem in committed_lists.launcher_problems()]
 
 
+def layer_glossary() -> list[Finding]:
+    """Every bronze, silver and gold table and column name can be read: descriptions, the glossary and the plain words (scripts/quality/layer_glossary.py)."""
+    from scripts.quality import layer_glossary as glossary
+
+    rule = "scripts/quality/layer_glossary.py: each table and declared column is described, and each short form is explained in its publisher's words or listed"
+    fix = (
+        "add the description, add a short form to config/lakehouse/glossary.json with the line of its publisher's page that states its meaning word for word, "
+        "or add an ordinary word to config/lakehouse/glossary_plain_words.txt; "
+        "after a dbt description change run .venv/bin/python -m scripts.quality.layer_glossary --write"
+    )
+    return [Finding(location, problem, rule, fix) for location, problem in glossary.problems(Path.cwd())]
+
+
 def warn(findings: list[Finding]) -> int:
     """Report findings without failing: the warn period before a check blocks."""
     for finding in findings:
@@ -4746,6 +4759,7 @@ def main() -> int:
         "command-modules",
     ]
     checks += ["unused-code", "unused-dependencies", "orphan-files", "terraform-unused", "temporary-code", "collector-code-versions", "launcher-list"]
+    checks += ["layer-glossary"]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "check", choices=[*checks, "commit-msg", "commit-range", "privacy-scan", "writing-check", "front-matter", "docs-references", "markdown-links"]
@@ -4813,6 +4827,7 @@ def run(args: argparse.Namespace) -> int:
         "temporary-code": temporary_code,
         "collector-code-versions": collector_code_versions,
         "launcher-list": launcher_list,
+        "layer-glossary": layer_glossary,
         "front-matter": front_matter,
         "docs-references": docs_references,
         "markdown-links": link_findings,

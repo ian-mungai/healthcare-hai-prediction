@@ -13,6 +13,7 @@ models:
         description: SHA-256 of the complete metadata generation content.
         data_tests: [not_null]
       - name: kind
+        description: Which kind of metadata row this is, observation for one manifest entry or object for one canonical physical object.
         data_tests:
           - not_null
           - accepted_values:
@@ -30,6 +31,7 @@ models:
         description: SHA-256 of manifest key, exact manifest version and original entry position.
         data_tests: [unique, not_null]
       - name: member_sha256
+        description: SHA-256 of the file the manifest entry names.
         data_tests: [not_null]
       - name: object_key
         description: Original capture and member-chain identity retained for seed reconciliation.
@@ -41,11 +43,13 @@ models:
               config:
                 where: not is_retired and not is_failed_attempt
       - name: release_type
+        description: How the release of the manifest entry is identified, by publication date, by download run ID or unresolved.
         data_tests:
           - accepted_values:
               arguments:
                 values: [publication_date, download_run_id, unresolved]
       - name: is_retired
+        description: True when the manifest entry is a retired version, which is never counted as a live copy.
         data_tests: [not_null]
   - name: stg_bronze__physical_object_index
     meta:
@@ -53,14 +57,19 @@ models:
     description: One immutable live physical object and canonical loaded identity per SHA-256.
     columns:
       - name: member_sha256
+        description: SHA-256 of the file, one row per distinct value.
         data_tests: [unique, not_null]
       - name: canonical_object_key
+        description: The bronze `_object_key` of the canonical loaded copy of the file.
         data_tests: [not_null]
       - name: canonical_observation_id
+        description: The `observation_id` of the manifest entry chosen as the canonical copy of the file.
         data_tests: [not_null]
       - name: s3_key
+        description: S3 key of the canonical stored object.
         data_tests: [not_null]
       - name: s3_version_id
+        description: S3 version ID of the canonical stored object.
         data_tests: [not_null]
   - name: stg_bronze__file_copies
     description: >

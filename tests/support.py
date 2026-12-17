@@ -20,6 +20,11 @@ def check(condition: object, message: str) -> None:
         raise AssertionError(message)
 
 
+def with_user(name: str, host: str, path: str) -> str:
+    """An https URL that names the user ``name`` before ``host``, then ``path``: the form a host check must not read as ``name``."""
+    return f"https://{name}@{host}{path}"
+
+
 def subreaper_exec_folder() -> Path | None:
     """The folder that holds ``subreaper_exec``, a build of services/hai/subreaper_exec.go for this machine, on Linux, where the step program must be the
     child subreaper of its descendants and so starts through it, as in a job container; None elsewhere, where the step starts directly. HAI_SUBREAPER_EXEC_DIR

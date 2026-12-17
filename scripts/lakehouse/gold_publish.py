@@ -10,7 +10,8 @@ step runs only on the exact output of the step before:
 - ``reconcile``: rows and a content fingerprint of exactly the candidate snapshot IDs against the export.
 - ``backup``: the catalog state written under a repeatable name and read back.
 - ``commit``: set ``main`` of each table to its reconciled candidate in one compare-and-swap commit, then write the ``publish_runs`` row last.
-  Readers read that row first and read only the snapshot IDs it names.
+  Readers read that row first and read only the snapshot IDs it names. After the row, the step registers the tables in Glue (``mirror_after_commit``) and, for
+  silver and gold, rebuilds the data dictionaries of the published tables (``dictionaries_after_commit``); neither can undo the commit.
 
 Spark runs inside the project's Spark image; this module imports no Spark package at load time. It records counts, names, hashes and snapshot
 IDs only, never row values or credentials.
@@ -64,6 +65,9 @@ SNAPSHOT_IDS = range(1, 2**63)  # Iceberg's snapshot ID: a positive signed 64-bi
 FINGERPRINT_VERSION = 4
 
 DEFAULT_PUBLISH_DIR = "/workspace/out/publish"
+# The layers whose publishes rebuild data dictionaries, and the longest the rebuild may hold the commit step. A table not reached by then is reported failed.
+DICTIONARY_LAYERS = ("silver", "gold")
+DICTIONARY_SECONDS = 900.0
 
 
 ABSENT_NAMESPACE = ("SCHEMA_NOT_FOUND", "NAMESPACE_NOT_FOUND", "does not exist")
@@ -90,6 +94,7 @@ RUNS_COLUMNS = (
     ("base_run", "STRING"),
 )
 NULL_COLUMN = "CAST(NULL AS STRING) AS {column}"
+MAIN_SNAPSHOT = "SELECT snapshot_id FROM {table}.refs WHERE name = 'main'"
 MERGE_RUN = "MERGE INTO {table} AS t USING {view} AS s ON t.run_id = s.run_id WHEN NOT MATCHED THEN INSERT *"
 SELECT_RUN = "SELECT {columns} FROM {table} WHERE run_id = '{run_id}'"
 SELECT_HEAD = "SELECT {columns} FROM {table} ORDER BY committed_at DESC, run_id DESC LIMIT 1"
@@ -349,6 +354,8 @@ class Context:
     needs_sealed: bool = True
     accepted_result_sha256: str = ""
     base_run: str | None = None
+    # The folder whose config/lakehouse holds the glossary and the generated descriptions that the layer dictionaries show.
+    config_root: Path = REPO_ROOT
 
     def __post_init__(self) -> None:
         if self.mode not in self.plan.namespaces:
@@ -549,17 +556,19 @@ def run_row(row: Any) -> dict[str, Any]:
     return document
 
 
-def ensure_namespace(ctx: Context) -> None:
-    """The namespace must exist. A local catalog creates it; the writer principal never creates one (its grants stop at the tables)."""
+def ensure_namespace(ctx: Context, namespace: str | None = None) -> None:
+    """The namespace (the publish's own unless another is named) must exist. A local catalog creates it; the writer principal never creates one (its grants
+    stop at the tables)."""
+    name = ident(namespace or ctx.namespace)
     try:
-        ctx.sql(NAMESPACE_EXISTS).collect()
+        ctx.spark.sql(NAMESPACE_EXISTS.format(catalog=CATALOG, namespace=name)).collect()
         return
     except Exception as error:
         if not any(marker in str(error) for marker in ABSENT_NAMESPACE):
             raise
     if not ctx.create_namespace:
-        raise PublishError(f"namespace {ctx.namespace} does not exist")
-    ctx.sql(CREATE_NAMESPACE)
+        raise PublishError(f"namespace {name} does not exist")
+    ctx.spark.sql(CREATE_NAMESPACE.format(catalog=CATALOG, namespace=name))
 
 
 def same_columns(columns: Sequence[Sequence[str]], key: Sequence[str]) -> str:
@@ -1136,6 +1145,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
             "recovery_snapshot": recovery,
             "branches_left": branches_left(ctx, snapshot_set),
             "mirror": mirror_after_commit(ctx),
+            "dictionaries": dictionaries_after_commit(ctx),
         }
     for label, record in (("candidates", candidates), ("reconcile", reconcile)):
         if record.get("fingerprint_version") != FINGERPRINT_VERSION:
@@ -1194,6 +1204,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         "branches_left": left,
         "branches_unknown": unknown,
         "mirror": mirror_after_commit(ctx),
+        "dictionaries": dictionaries_after_commit(ctx),
     }
 
 
@@ -1234,6 +1245,148 @@ def mirror_after_commit(ctx: Context, source: Any = None, glue: Any = None, conf
         with contextlib.suppress(OSError):
             sys.stderr.write(
                 f"{layer} publish: the Glue mirror FAILED and the publish stays committed: {report['reason']}. Rerun this step to retry the mirror.\n"
+            )
+    return report
+
+
+def dictionary_namespace(ctx: Context) -> str:
+    """The namespace of the plan's dictionaries: ``<layer>_dictionary``, and ``<layer>_dictionary_e2e`` for a test publish."""
+    return ident(f"{ctx.plan.namespaces['real']}_dictionary" + ("" if ctx.mode == "real" else "_e2e"))
+
+
+def iceberg_columns(ctx: Context, name: str, snapshot: int) -> list[tuple[str, str]]:
+    """The names and Iceberg types of the columns of ``snapshot``, in table order."""
+    table = iceberg_table(ctx, name)
+    schema = table.schemas().get(table.snapshot(int(snapshot)).schemaId())
+    return [(str(field.name()), str(field.type().toString())) for field in schema.columns()]
+
+
+def cause(error: Exception) -> str:
+    """One line for a failed dictionary step. This module's own refusals and a local file error say what is wrong; any other error is named by its class only,
+    because its message can hold a catalog response body."""
+    return str(error) if isinstance(error, PublishError | glue_mirror.MirrorError | OSError) else error_kind(error)
+
+
+def mirror_dictionaries(
+    ctx: Context, space: str, names: Sequence[str], run_id: str, source: Any = None, glue: Any = None, config: Any = None
+) -> dict[str, Any]:
+    """Register the newest snapshot of each rebuilt dictionary in the layer's dictionary Glue database, under a mirror deadline of its own. Never raises."""
+    try:
+        config = config or glue_mirror.load_config()
+        wanted, reason = glue_mirror.tables_to_mirror(config, space, ctx.mode, names)
+        if not wanted:
+            return {"status": "skipped", "reason": reason, "tables": {}}
+        budget = glue_mirror.Budget(config.mirror_seconds)
+        snapshots = {name: main_snapshot(ctx, space, name, budget) for name in wanted}
+        if glue is None:
+            glue = budget.run("creating the Glue client", glue_mirror.glue_client)
+        source = source or glue_mirror.SparkSource(ctx.spark, CATALOG, space)
+        return glue_mirror.mirror(config, space, ctx.mode, snapshots, source, glue, run_id, budget)
+    except Exception as error:
+        return {"status": "failed", "reason": glue_mirror.explain(error), "tables": {}}
+
+
+def main_snapshot(ctx: Context, space: str, name: str, budget: Any) -> int:
+    """The snapshot that ``main`` of ``space.name`` is at, read inside ``budget``."""
+    rows = budget.run(
+        f"reading the snapshot of {space}.{name}", lambda: ctx.spark.sql(MAIN_SNAPSHOT.format(table=f"{CATALOG}.{space}.{ident(name)}")).collect()
+    )
+    return int(rows[0][0])
+
+
+def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
+    """Rebuild the data dictionary of each table of the newest committed set, and the layer's glossary table, then register them in Glue.
+
+    Only silver and gold have dictionaries. The publish is already committed, so this never raises and never undoes it: a failure is in the report, in
+    ``dictionary.json`` in the publish folder and on standard error, and a rerun of the commit step rebuilds everything. Only the run that the newest
+    ``publish_runs`` row names rebuilds: a retry of a run that a later commit superseded is skipped and its record stays as it is, because a record names the
+    snapshots of its own run. A retry that cannot read that row writes over no record either. Each dictionary is replaced whole in one Iceberg commit, and one
+    that fails stops no other. One absolute deadline bounds the rebuild.
+
+    The record in ``dictionary.json`` also holds the time the rebuild ended and ``lineage``: each dictionary this step rebuilt with the published snapshot it
+    describes, its own new snapshot and whether it uses the glossary table this step rebuilt. The layer job's lineage events and the metadata job's replay of
+    them are built from it (``orchestration/ecs_lineage.py``), so a dictionary whose rebuild failed has no entry and draws no edge.
+    """
+    layer = ctx.plan.namespaces["real"]
+    if layer not in DICTIONARY_LAYERS:
+        return {"status": "skipped", "reason": f"the {layer} layer has no data dictionaries", "tables": {}}
+    from scripts.lakehouse import layer_dictionary as dictionary
+
+    started = time.monotonic()
+    outcomes: dict[str, str] = {}
+    report: dict[str, Any]
+    lineage: dict[str, Any] = {}
+    head_is_this_run = False
+    try:
+        budget = glue_mirror.Budget(DICTIONARY_SECONDS, started=started)
+        head = budget.run("reading the newest committed set", published_head, ctx)
+        if head is None:
+            raise PublishError("no committed snapshot set exists")
+        if str(head["run_id"]) != ctx.run_id:
+            reason = f"run {ctx.run_id} is superseded by the committed run {head['run_id']}, whose publish rebuilds the dictionaries"
+            return {"status": "skipped", "reason": reason, "tables": {}}
+        head_is_this_run = True
+        described, glossary = dictionary.layer_texts(ctx.config_root, layer)
+        space = dictionary_namespace(ctx)
+        budget.run(f"checking namespace {space}", ensure_namespace, ctx, space)
+        snapshots = {name: int(snapshot) for name, snapshot in dict(head["snapshot_set"]).items()}
+        edges: dict[str, dict[str, Any]] = {}
+        glossary_table: list[str] = []
+
+        def rebuild(name: str) -> int:
+            columns: list[tuple[str, str]] = []
+            if name == dictionary.GLOSSARY_TABLE:
+                rows, schema = dictionary.glossary_rows(glossary), dictionary.GLOSSARY_SCHEMA
+            else:
+                columns = budget.run(f"reading the schema of {name}", iceberg_columns, ctx, name, snapshots[name])
+                rows = dictionary.layer_rows(columns, described.get(name), glossary)
+                schema = dictionary.LAYER_SCHEMA
+            count = int(
+                budget.run(f"replacing {space}.{name}", dictionary.replace_table, ctx.spark, f"{CATALOG}.{space}.{ident(name)}", rows, schema, write=True)
+            )
+            written = str(main_snapshot(ctx, space, name, budget))
+            if name == dictionary.GLOSSARY_TABLE:
+                glossary_table.append(written)
+            else:
+                edges[name] = {"describes": str(snapshots[name]), "snapshot": written, "glossary": dictionary.uses_glossary_table(columns, glossary)}
+            return count
+
+        rebuilt: list[str] = []
+        for name in [*sorted(snapshots), dictionary.GLOSSARY_TABLE]:
+            try:
+                outcomes[name] = f"{rebuild(name)} rows"
+                rebuilt.append(name)
+            except Exception as error:
+                outcomes[name] = f"failed: {cause(error)}"
+        lineage = {
+            "glossary_snapshot": glossary_table[0] if glossary_table else None,
+            "tables": {name: {**edge, "glossary": edge["glossary"] and bool(glossary_table)} for name, edge in edges.items()},
+        }
+        failed = {name: text for name, text in outcomes.items() if text.startswith("failed")}
+        report = {"status": "failed" if failed else "ok", "namespace": space, "tables": outcomes}
+        if failed:
+            report["reason"] = f"{len(failed)} of {len(outcomes)} dictionaries failed; the first: {next(iter(failed))} {next(iter(failed.values()))}"
+        if rebuilt:
+            report["mirror"] = mirror_dictionaries(ctx, space, rebuilt, str(head["run_id"]))
+    except Exception as error:
+        report = {"status": "failed", "reason": cause(error), "tables": outcomes}
+    report["seconds"] = round(time.monotonic() - started, 1)
+    try:
+        rebuilt_record = {"lineage": lineage, "completed_at": datetime.now(UTC).isoformat(timespec="seconds")} if lineage else {}
+        if head_is_this_run or not ctx.path("dictionary.json").exists():
+            write_record(ctx.path("dictionary.json"), {"schema": SCHEMA, "run_id": ctx.run_id, **report, **rebuilt_record})
+    except OSError as error:
+        report["record"] = f"dictionary.json was not written: {error.__class__.__name__}"
+    mirrored = report.get("mirror", {})
+    if report["status"] == "failed":
+        with contextlib.suppress(OSError):
+            sys.stderr.write(
+                f"{layer} publish: the data dictionaries FAILED and the publish stays committed: {report['reason']}. Rerun this step to rebuild them.\n"
+            )
+    elif mirrored.get("status") == "failed":
+        with contextlib.suppress(OSError):
+            sys.stderr.write(
+                f"{layer} publish: the Glue mirror of the data dictionaries FAILED and the publish stays committed: {mirrored['reason']}. Rerun this step.\n"
             )
     return report
 

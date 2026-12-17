@@ -78,6 +78,7 @@ BRONZE_RECORD_KEYS = {
     "objects",
     "skipped_tables",
 }
+BRONZE_OPTIONAL_KEYS = {"dictionary"}  # the data dictionaries the load rebuilt, read by ecs_lineage for their lineage events
 BRONZE_OBJECT_KEYS = {"table", "bucket", "key", "version_id", "sha256", "byte_count"}
 BRONZE_NAMESPACES = ["bronze", "bronze_dictionary"]
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -90,7 +91,7 @@ def loaded_objects(record: Any, key: str, run_id: str) -> tuple[list[dict[str, A
             f"{key}: has the older shape without skipped_tables, which the bronze check phase wrote before it named the tables it skipped; "
             "a record of that shape is not read, so run bronze again to write a new one"
         )
-    if not isinstance(record, dict) or set(record) != BRONZE_RECORD_KEYS or record["schema_version"] != 1:
+    if not isinstance(record, dict) or not BRONZE_RECORD_KEYS <= set(record) <= BRONZE_RECORD_KEYS | BRONZE_OPTIONAL_KEYS or record["schema_version"] != 1:
         raise LineageRefused(f"{key}: does not have exactly the keys {sorted(BRONZE_RECORD_KEYS)} of schema version 1")
     if record["run_id"] != run_id:
         raise LineageRefused(f"{key}: belongs to another run ({record['run_id']})")

@@ -129,6 +129,8 @@ run "prepared_test_writer_has_exact_storage_and_bindings" {
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_e2e/*",
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_e2e/*",
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/features_e2e/*",
+        "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary_e2e/*",
+        "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary_e2e/*",
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_e2e/*",
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary_e2e/*",
         "arn:aws:s3:::example-project-ci-bucket/lakehouse/smoke_check_e2e/*",
@@ -147,7 +149,7 @@ run "prepared_test_writer_has_exact_storage_and_bindings" {
       jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[1].Action == ["s3:ListBucket"] &&
       jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[1].Resource == "arn:aws:s3:::example-project-ci-bucket" &&
       toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset([
-        "lakehouse/silver_e2e/*", "lakehouse/gold_e2e/*", "lakehouse/features_e2e/*", "lakehouse/bronze_e2e/*",
+        "lakehouse/silver_e2e/*", "lakehouse/gold_e2e/*", "lakehouse/features_e2e/*", "lakehouse/silver_dictionary_e2e/*", "lakehouse/gold_dictionary_e2e/*", "lakehouse/bronze_e2e/*",
         "lakehouse/bronze_dictionary_e2e/*", "lakehouse/smoke_check_e2e/*", "lakehouse/duckdb_view_check_e2e/*"
       ]) &&
       aws_iam_role_policy.job_writer_e2e_storage[0].role == aws_iam_role.job_write_e2e_task[0].name &&

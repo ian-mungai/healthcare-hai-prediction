@@ -23,6 +23,10 @@ pin.
 The target ``real`` writes the namespaces ``bronze`` and ``bronze_dictionary``. The target ``qualify`` writes ``bronze_e2e`` and ``bronze_dictionary_e2e``
 and takes the tables of one collection. No other namespace can be named.
 
+The run record of a real run also holds what the load's dictionary rebuild did, under ``dictionary``, with what the load's Glue mirror reported for each
+rebuilt dictionary: the mirror runs in ``load``, before ``check`` writes the record. The ``check`` that wrote the record sends one lineage event per rebuilt
+dictionary when the launch gave the phase its lineage settings (``orchestration/job_lineage.py``). The send cannot fail the phase.
+
 ``load`` runs the loader ``scripts.lakehouse.bronze``, which reads the versioned manifests of the acquisition bucket, checks every object against its recorded
 version, SHA-256 and size, replaces each object's rows in place and publishes one metadata generation, so a retry of one run writes the same rows and no
 second generation. A table the stage left out (no source object yet) is named to the loader with ``--unsourced-tables``: the loader reads the pinned manifests
@@ -43,8 +47,10 @@ import re
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +73,7 @@ ABSENT_CODES = ("NoSuchKey", "404", "AccessDenied", "403")
 STAGE_KEY = "lakehouse/run_stage/{run}/inputs/{name}"
 REQUEST_KEYS = {"tables", "target", "dry_run", "inventory_sha256", "skipped_tables"}
 TABLE_MAP = Path("config/lakehouse/bronze_tables.json")
+LINEAGE_VARIABLE = "LINEAGE_INVOCATION"  # filled by the launch in the check container only (orchestration/job_lineage.py)
 REPORT_FOLDER = bronze.REPORT_ROOT
 STEP_SECONDS = 4 * 3600
 RECORD = "bronze_run.json"
@@ -452,6 +459,16 @@ def staged_skipped(job: Job) -> list[dict[str, str]]:
     return [{"table": name, "reason": reasons[name]} for name in names]
 
 
+def dictionary_registrations(outcome: dict[str, Any], names: object) -> dict[str, Any]:
+    """The part of a loader report's Glue mirror ``outcome`` that is about the rebuilt dictionaries ``names``: its status, its reason and, by table name, the
+    outcome of each of them that has one. It goes into the run record, the only record of the run that the metadata job reads, where the acceptance of the
+    dictionaries' edges needs a registration of every one. The record is written once, so it is the outcome of the load that made it."""
+    tables = outcome["tables"]
+    keys = {name: f"{bronze_mirror.DICTIONARY_PREFIX}{name}" for name in (names if isinstance(names, list) else [])}
+    found = {name: tables[key] for name, key in keys.items() if key in tables}
+    return {**{key: outcome[key] for key in ("status", "reason") if key in outcome}, "tables": found}
+
+
 def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory: dict[str, Any], skipped: Sequence[dict[str, str]] = ()) -> dict[str, Any]:
     """The run record ``lakehouse/bronze_runs/<run>/check.json`` of a passed real run, in the shape ``orchestration.raw_lineage.loaded_objects`` reads: the
     tables, the snapshot of each (which the loader read from the catalog), the generation of the metadata it published, the digest of the loader report
@@ -468,7 +485,7 @@ def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory:
     ]
     if not objects:
         raise StepError("the pinned inventory lists no object of the requested tables")
-    return {
+    record = {
         "schema_version": 1,
         "run_id": job.run,
         "target": job.target,
@@ -480,12 +497,48 @@ def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory:
         "objects": objects,
         "skipped_tables": list(skipped),
     }
+    rebuilt = report.get("dictionary_lineage")
+    if isinstance(rebuilt, dict):  # what the lineage events of the run's data dictionaries are built from (orchestration.ecs_lineage.dictionary_events)
+        failures = rebuilt.get("snapshot_failures")
+        record["dictionary"] = {
+            "namespace": job.namespaces[1],
+            "status": "ok" if failures == {} else "failed",
+            "started_at": rebuilt.get("started_at"),
+            "completed_at": rebuilt.get("completed_at"),
+            "rebuilt": rebuilt.get("rebuilt"),
+            "snapshot_failures": failures,
+            "lineage": {"glossary_snapshot": None, "tables": rebuilt.get("tables")},
+        }
+        if "mirror" in report:
+            record["dictionary"]["mirror"] = dictionary_registrations(report["mirror"], rebuilt.get("rebuilt"))
+    return record
 
 
 def store_run_record(client: Any, bucket: str, run: str, record: dict[str, Any]) -> str:
     """Write the run record once. A retry of the run finds it and keeps the first one, so the record names the load that made the tables."""
     created = put_once(client, bucket, f"lakehouse/bronze_runs/{run}/check.json", json_bytes(record))
     return "written" if created else "kept"
+
+
+def send_dictionary_lineage(job: Job, body: bytes) -> None:
+    """Send the lineage events of the data dictionaries in the run record this check wrote (``body``), when the launch gave the phase its lineage settings. The
+    send is bounded by ``job_lineage.emit`` and by what is left before the launch's deadline, and nothing here can fail the phase."""
+    text = os.environ.get(LINEAGE_VARIABLE, "")
+    if not text:
+        return
+    try:
+        from orchestration import job_lineage
+
+        run = job_lineage.job_run(text, "bronze", job.run, "", job.folder, datetime.now(UTC).isoformat())
+        deadline = os.environ.get("HAI_DEADLINE_UTC", "")
+        ends = min(run.deadline, float(deadline)) if deadline.isdigit() else run.deadline
+        seconds, why = job_lineage.delivery_budget(job_lineage.TABLE_SECONDS, ends - time.time())
+        if not seconds:
+            job_lineage.note("dictionary events", f"not sent: {why}")
+            return
+        job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body), os.environ, seconds)
+    except Exception as error:  # the load is committed and checked: no lineage may change the phase's exit code
+        sys.stderr.write(f"bronze_run: the lineage of the data dictionaries was not sent: {type(error).__name__}\n")
 
 
 def read_run_record(client: Any, bucket: str, key: str) -> dict[str, Any] | None:
@@ -779,10 +832,13 @@ def check(job: Job) -> None:
     if job.target == "real":
         skipped = staged_skipped(job)
         accepted_unsourced(report, skipped)
-        stored = store_run_record(storage().client, job.bucket, job.run, run_record(job, report, body, pinned_inventory(job), skipped))
+        record = run_record(job, report, body, pinned_inventory(job), skipped)
+        stored = store_run_record(storage().client, job.bucket, job.run, record)
         sys.stdout.write(f"run record {stored}; skipped_tables {len(skipped)}\n")
         run_notice(job, skipped)
         record_mirror_attempt(job, report, body, retry=stored == "kept")
+        if stored == "written":  # a kept record is an earlier attempt's: the evidence step and the replay send what it says
+            send_dictionary_lineage(job, json_bytes(record))
     if job.target == "real":
         parts = run_id_parts(job.run)
         conf = json.dumps({"run_id": compose_run_id(PIPELINE_RUN, parts.hex, parts.attempt), "mode": "real", "start_from": "silver"})

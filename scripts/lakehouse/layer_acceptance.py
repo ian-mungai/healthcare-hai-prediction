@@ -71,8 +71,8 @@ PRODUCER = {"gold": "silver", "features": "gold"}  # the layer whose passed run 
 # The prefixes of the layer writer role (infra/iam/job_writer.tf) beside the run's own upload prefix.
 CONTRACT_FILES = (*CONTRACT.values(), BRONZE_MAP, str(pins.SOURCES))
 WRITE_PREFIXES = {
-    "silver": ("lakehouse/silver/",),
-    "gold": ("lakehouse/gold/", "lakehouse/catalog_backups/", "metadata/dbt/"),
+    "silver": ("lakehouse/silver/", "lakehouse/silver_dictionary/"),
+    "gold": ("lakehouse/gold/", "lakehouse/gold_dictionary/", "lakehouse/catalog_backups/", "metadata/dbt/"),
     "features": ("lakehouse/features/", "lakehouse/feast/registry.pb"),
 }
 # The folder of the publish lease objects, as scripts/lakehouse/layer_run.py LEASE_PREFIX states it; Airflow mounts this module without layer_run.

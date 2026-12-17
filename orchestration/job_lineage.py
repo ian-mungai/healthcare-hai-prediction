@@ -1,9 +1,10 @@
-"""Lineage events that a layer job sends from inside its own phases: silver, gold, features and the six model sets of the features job.
+"""Lineage events that a job sends from inside its own phases: silver, gold, features and the six model sets of the features job, and the bronze job for
+the data dictionaries its load rebuilt.
 
-``scripts/lakehouse/layer_run.py`` calls this module after the ``pin`` and ``upload`` phases of a job, the only two containers that hold the lineage
-settings (``infra/jobs/layers.tf``): the HTTP transport settings of the Airflow scheduler (``OPENLINEAGE__TRANSPORT__*``, the project transport that sends
-the event time in the Z form OpenMetadata 2.0.7 accepts), the lineage bot token as an ECS secret and ``LINEAGE_INVOCATION``, which the launch fills. With
-any of them missing nothing is read or sent.
+``scripts/lakehouse/layer_run.py`` calls this module after the ``pin`` and ``upload`` phases of a layer job and ``scripts/lakehouse/bronze_run.py`` after the
+``check`` phase of the bronze job. Only those containers hold the lineage settings (``infra/jobs/layers.tf``, ``infra/jobs/bronze.tf``): the HTTP transport
+settings of the Airflow scheduler (``OPENLINEAGE__TRANSPORT__*``, the project transport that sends the event time in the Z form OpenMetadata 2.0.7 accepts), the
+lineage bot token as an ECS secret and ``LINEAGE_INVOCATION``, which the launch fills. With any of them missing nothing is read or sent.
 
 - After a successful ``pin``: the task's START (``start_lines``).
 - After a successful ``upload``: one START and one COMPLETE per published table (``table_lines``), built by the same code as the Airflow evidence step's
@@ -13,7 +14,10 @@ any of them missing nothing is read or sent.
   step reads them (``ecs_lineage.job_times``), the events have the same run IDs, job names, times and bytes as the evidence step's, so an event sent from
   here and one sent from Airflow for the same table are the same event and OpenMetadata keeps one edge. The only events that differ in content are the
   task's START (the job sends it before the outcome of the run is known, so its run facet says not_applicable where the replay's says complete) and the
-  task's FAIL and terminal events (the job's clock at the failure against the launch records' end time).
+  task's FAIL and terminal events (the job's clock at the failure against the launch records' end time). A silver or gold upload's events end with those of
+  the data dictionaries its publish rebuilt, from the ``publish/dictionary.json`` of the same run folder (``ecs_lineage.dictionary_events``).
+- After a ``check`` of a bronze run that wrote its run record: one START and one COMPLETE per rebuilt dictionary (``dictionary_lines``), from the bytes
+  of the record it wrote, the same events as the evidence step's.
 - After a failed ``pin`` or ``upload``: the task's FAIL (``failure_lines``). A job that is killed sends nothing; the Airflow side sends its FAIL from the
   launch records. OpenMetadata 2.0.7 writes nothing for an event without both inputs and outputs, so START and FAIL say what happened and draw no edge;
   only a table's COMPLETE does.
@@ -53,7 +57,7 @@ from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 
 INVOCATION_VARIABLE = "LINEAGE_INVOCATION"
 START_SECONDS = 10.0  # the whole send of the task's START or FAIL, builder included
-TABLE_SECONDS = 120.0  # the whole send of a layer's per-table events, builder included: about 140 events at 0.22 s each
+TABLE_SECONDS = 240.0  # the whole send of a layer's per-table events, builder included: 572 events for silver's 143 tables and their dictionaries, 0.22 s each
 STOP_GRACE_SECONDS = 1.0  # how long the caller waits, after it stopped the sending, for a send in flight to end
 RESERVE_SECONDS = 1800.0  # time a send never uses: the phases after the upload (gold maintenance, features Feast), the scratch wipe, the launcher's poll
 JOB_CHECKS = ecs_lineage.Checks(inputs=checked_input_record, outputs=checked_snapshot_record, frozen=False)
@@ -115,8 +119,8 @@ def parse_invocation(text: str) -> dict[str, Any]:
 
 def job_run(text: str, layer: str, run: str, feature_set: str, folder: Path, started_at: str) -> JobRun:
     """The run of a layer job from its settings. Anything the launch or the driver could not have set is refused by name."""
-    if layer not in ecs_lineage.TABLE_EVENT_JOBS:
-        raise LineageRefused(f"{layer} is not a layer job that sends table events")
+    if layer not in ecs_lineage.EVENT_JOBS:
+        raise LineageRefused(f"{layer} is not a job that sends table events")
     if not ecs_lineage.RUN_ID.fullmatch(run):
         raise LineageRefused(f"{run!r} is not a run ID")
     sets = json.loads((ecs_lineage.ROOT / ecs_lineage.FEATURE_SCHEMA_FILE).read_text())["model_sets"]
@@ -227,6 +231,26 @@ def table_lines(run: JobRun, ended_at: str, inputs: bytes | None, declared: Mapp
     (None when it wrote none, which refuses the build)."""
     lineage = ecs_lineage.declared_lineage(run.family) if declared is None else declared
     found = ecs_lineage.layer_table_events(FolderEvidence(run, inputs), lineage, run.invocation, facts(run, ended_at, "succeeded"), JOB_CHECKS)
+    return [ecs_lineage.canonical(event) for event in found]
+
+
+class RecordEvidence(S3Evidence):
+    """The one run record a bronze check phase has just written, read under the key the evidence step reads it by."""
+
+    def __init__(self, key: str, body: bytes) -> None:
+        super().__init__(None, "")
+        self.key, self.body = key, body
+
+    def read(self, key: str) -> Any:
+        if key != self.key:
+            raise EvidenceUnavailable(f"{key}: a bronze job reads only the run record it wrote")
+        return ecs_lineage.parse_record(key, self.body)
+
+
+def dictionary_lines(run: JobRun, body: bytes) -> list[str]:
+    """The START and COMPLETE of each data dictionary of a bronze run's record (``body``, the bytes the check phase wrote), as canonical JSON lines."""
+    evidence = RecordEvidence(ecs_lineage.dictionary_record_key(run.layer, run.run), body)
+    found = ecs_lineage.dictionary_events(evidence, ecs_lineage.declared_lineage(run.layer), run.invocation, facts(run, run.started_at, "succeeded"))
     return [ecs_lineage.canonical(event) for event in found]
 
 

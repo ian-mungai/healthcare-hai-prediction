@@ -763,6 +763,8 @@ run "lakehouse_roles" {
       ]) == toset([
       "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze/*",
       "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary/*",
+      "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/*",
+      "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/*",
       "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*",
       "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*",
     ])
@@ -775,6 +777,7 @@ run "lakehouse_roles" {
       if statement.Sid == "ListTablePrefixes"
       ]) == toset([
       "lakehouse/bronze", "lakehouse/bronze/*", "lakehouse/bronze_dictionary", "lakehouse/bronze_dictionary/*", "lakehouse/silver", "lakehouse/silver/*", "lakehouse/gold", "lakehouse/gold/*",
+      "lakehouse/silver_dictionary", "lakehouse/silver_dictionary/*", "lakehouse/gold_dictionary", "lakehouse/gold_dictionary/*",
     ])
     error_message = "The reader lists only the bronze, bronze dictionary, silver and gold prefixes."
   }

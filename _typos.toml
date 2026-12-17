@@ -29,6 +29,8 @@ extend-glob = [
   "run_staging_e2e.py",
   "state_columns.sql",
   "extract_cross_source_keys.py",
+  "layer_glossary.py",
+  "test_layer_glossary.py",
 ]
 extend-words = { wht = "wht", othr = "othr", nd = "nd", pn = "pn", alos = "alos", ther = "ther" }
 

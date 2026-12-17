@@ -1,5 +1,5 @@
 locals {
-  job_writer_e2e_namespaces = concat(["silver_e2e", "gold_e2e", "features_e2e"], local.bronze_test_namespaces)
+  job_writer_e2e_namespaces = concat(["silver_e2e", "gold_e2e", "features_e2e", "silver_dictionary_e2e", "gold_dictionary_e2e"], local.bronze_test_namespaces)
   job_writer_e2e_parameters = [var.aws_polaris_e2e_client_id_name, var.aws_polaris_e2e_client_secret_name]
   job_writer_e2e_inputs = {
     BUCKET_ARN                = local.bronze_bucket_arn
@@ -18,7 +18,7 @@ resource "aws_iam_role" "job_write_e2e_task" {
 
   name                 = format(local.platform_name, "job_write_e2e_task")
   permissions_boundary = lookup(local.project_role_boundary, format(local.platform_name, "job_write_e2e_task"), local.project_boundary_arn.role)
-  description          = "Qualification writer: seven test namespaces and versioned reads of one selected source collection."
+  description          = "Qualification writer: nine test namespaces and versioned reads of one selected source collection."
   max_session_duration = 3600
   assume_role_policy   = local.ecs_tasks_trust
   tags                 = local.project_tags
@@ -76,11 +76,11 @@ output "job_writer_e2e_contract" {
 locals {
   job_writer_layer_definitions = {
     silver = {
-      prefixes        = ["silver"]
+      prefixes        = ["silver", "silver_dictionary"]
       parameter_names = [var.aws_polaris_silver_client_id_name, var.aws_polaris_silver_client_secret_name]
     }
     gold = {
-      prefixes        = ["gold", "catalog_backups"]
+      prefixes        = ["gold", "gold_dictionary", "catalog_backups"]
       parameter_names = [var.aws_polaris_gold_client_id_name, var.aws_polaris_gold_client_secret_name]
     }
     features = {

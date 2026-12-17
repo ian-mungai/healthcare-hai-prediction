@@ -34,10 +34,19 @@ Where the parts come from:
   ``metadata/dbt/<layer>/<run>/table_inputs.json`` (written beside its dbt copy by the job's upload phase from the manifest's dependencies) gives each table
   the tables its own model reads (``layer_table_events``), and the versions come from the evidence above. The task's own event and the facets the provider
   gets carry the run facet and its state only. The evidence step sends the table events like the bronze ones (below), and the replay adds them.
-- The bronze job sends no table event. Its tables' only inputs are the raw S3 files its run record lists, and OpenMetadata 2.0.7 resolves an S3 dataset only
-  to a container entity that an S3 storage connector made, which this project does not run; the receiver would discard every such event (a dataset it cannot
-  resolve is skipped, and an event with no resolvable input writes nothing). The bronze task's own event names no dataset either, and the bronze to silver
-  edge comes from the silver job's table events. The raw files of each bronze table are written onto the table by the metadata job (owner decision
+- A bronze load and a silver or gold publish also rebuild the data dictionary of each table they loaded or published, and each records what it rebuilt:
+  under ``dictionary`` in the bronze run record (``scripts/lakehouse/bronze_run.py``) and in ``publish/dictionary.json`` of a layer run's evidence
+  (``scripts/lakehouse/gold_publish.py``). Each dictionary in a record is one table event of the run (for silver and gold, after the layer's own): the table it
+  describes in, with the glossary table where the dictionary uses it, and ``<layer>_dictionary.<table>`` out, at the recorded snapshots
+  (``dictionary_events``; owner decisions Dec 16 2026). A bronze run's dictionary events carry the two times of its record. A dictionary whose rebuild failed
+  has no entry and gets no event. A record that is missing, unreadable or refused costs no other event.
+- A record also draws its events again on their own, without the launch records (``dictionary_replay``): on a fresh catalog the events of the run arrive before
+  the Glue ingestion has catalogued the dictionaries, the receiver answers them with HTTP 200 and draws nothing, so the metadata job checks that the record
+  proves its rebuild, replays them after that ingestion and reads the edges back (``scripts/infrastructure/openmetadata_dictionary_edges.py``).
+- The bronze job sends no event for its own tables. Their only inputs are the raw S3 files its run record lists, and OpenMetadata 2.0.7 resolves an S3
+  dataset only to a container entity that an S3 storage connector made, which this project does not run; the receiver would discard every such event (a dataset
+  it cannot resolve is skipped, and an event with no resolvable input writes nothing). The bronze task's own event names no dataset either, and the bronze to
+  silver edge comes from the silver job's table events. The raw files of each bronze table are written onto the table by the metadata job (owner decision
   "Raw-file lineage route", Nov 13 2026).
 
 Recorded limits:
@@ -90,7 +99,7 @@ from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = "/api/v1/openlineage/lineage"
 DELIVERY_SECONDS = 5.0
-TABLE_EVENTS_SECONDS = 300.0  # one deadline for all the per-table events of a bronze run: the 664 declared tables are 1,328 events, which fit at 0.22 s each
+TABLE_EVENTS_SECONDS = 300.0  # one deadline for all the per-table events of one bronze or layer run, sized at 0.22 s an event
 TRANSPORT_TYPE, TRANSPORT_URL, TRANSPORT_KEY = "OPENLINEAGE__TRANSPORT__TYPE", "OPENLINEAGE__TRANSPORT__URL", "OPENLINEAGE__TRANSPORT__AUTH__API_KEY"
 # the client's HTTP type and the project's (infra/services/airflow.tf sets the second)
 HTTP_TRANSPORT_TYPES = ("http", "hai_lineage.http_transport.UtcHttpTransport")
@@ -125,6 +134,13 @@ SOURCE_TABLE = re.compile(r"\s*- name:\s*(\S+)\s*")
 EVIDENCE_PREFIX = "lakehouse/layer_runs"
 INPUTS_KEY = "metadata/dbt/{layer}/{run}/table_inputs.json"  # written by the layer job's upload phase beside its dbt copy (scripts/lakehouse/layer_run.py)
 INPUTS_KEYS = {"schema", "layer", "run_id", "tables"}
+DICTIONARY_LAYERS = ("bronze", "silver", "gold")  # the jobs that rebuild data dictionaries
+DICTIONARY_RECORD = "publish/dictionary.json"  # in a layer run's evidence: what its publish rebuilt
+BRONZE_DICTIONARY_RECORD = "lakehouse/bronze_runs/{run}/check.json"  # the bronze run record, which holds what the run's load rebuilt under ``dictionary``
+DICTIONARY_LINEAGE_KEYS = {"glossary_snapshot", "tables"}
+DICTIONARY_EDGE_KEYS = {"describes", "snapshot", "glossary"}
+GLOSSARY_TABLE = "glossary"  # in each dictionary namespace: the short forms the dictionaries explain
+SNAPSHOT_ID = re.compile(r"[1-9][0-9]{0,18}")
 MODE = "real"
 EVIDENCE_BYTES = 2 * 1024**2
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,127}")
@@ -195,6 +211,7 @@ class Checks:
 SCHEMA_CHECKS = Checks()
 
 TABLE_EVENT_JOBS = tuple(LAYERS)  # the jobs whose datasets travel in one event per table, never in the task's own event
+EVENT_JOBS = (*TABLE_EVENT_JOBS, BRONZE_JOB)  # the jobs that send per-table events: the layer jobs, and bronze for the dictionaries its load rebuilt
 
 
 def canonical(value: Any) -> str:
@@ -697,12 +714,145 @@ def table_inputs(evidence: S3Evidence, layer: str, run_id: str, declared: Mappin
     return found
 
 
+def dictionary_record_key(layer: str, run_id: str) -> str:
+    """Where a bronze, silver or gold run records the data dictionaries it rebuilt."""
+    return BRONZE_DICTIONARY_RECORD.format(run=run_id) if layer == BRONZE_JOB else f"{EVIDENCE_PREFIX}/{layer}/{run_id}/{DICTIONARY_RECORD}"
+
+
+def read_dictionary_record(evidence: S3Evidence, layer: str, run_id: str) -> Any:
+    """The record of the data dictionaries a run rebuilt, or None when it has none: a layer run's record file, or the ``dictionary`` part of a bronze run
+    record under the run ID of that record."""
+    record = evidence.read(dictionary_record_key(layer, run_id))
+    if layer != BRONZE_JOB or not isinstance(record, dict):
+        return record
+    rebuilt = record.get("dictionary")
+    return {**rebuilt, "run_id": record.get("run_id")} if isinstance(rebuilt, dict) else rebuilt
+
+
+def dictionary_edges(layer: str, run_id: str, record: Any, declared: Mapping[str, Any]) -> list[tuple[str, list[dict[str, Any]], dict[str, Any]]]:
+    """Each dictionary that the run's record says it rebuilt, by table name, with its input datasets and its output dataset at the recorded snapshots. No
+    record, or a record of a rebuild that replaced nothing, gives none; a record that breaks a rule is refused with its key."""
+    key = dictionary_record_key(layer, run_id)
+    if record is None:
+        return []
+    if not isinstance(record, dict) or record.get("run_id") != run_id:
+        raise LineageRefused(f"{key}: belongs to another run or is not a record")
+    if "lineage" not in record:
+        return []
+    space = f"{layer}_dictionary"
+    if record.get("namespace") != space:
+        raise LineageRefused(f"{key}: names namespace {record.get('namespace')!r}, not {space}")
+    lineage = record["lineage"]
+    if not isinstance(lineage, dict) or set(lineage) != DICTIONARY_LINEAGE_KEYS or not isinstance(lineage["tables"], dict):
+        raise LineageRefused(f"{key}: the lineage does not have exactly the keys {sorted(DICTIONARY_LINEAGE_KEYS)}")
+    glossary = lineage["glossary_snapshot"]
+
+    def versioned(schema: str, table: str, snapshot: Any) -> dict[str, Any]:
+        if not isinstance(snapshot, str) or not SNAPSHOT_ID.fullmatch(snapshot):
+            raise LineageRefused(f"{key}: {schema}.{table} has the snapshot {snapshot!r}, which is not a snapshot ID")
+        return {**dataset(schema, table), "facets": version_facet({"id": snapshot})}
+
+    published = {item["name"] for item in declared["outputs"]}
+    found = []
+    for table, edge in sorted(lineage["tables"].items()):
+        if not IDENTIFIER.fullmatch(str(table)) or dataset(layer, table)["name"] not in published:
+            raise LineageRefused(f"{key}: {table!r} is not a published table of the {layer} job")
+        if not isinstance(edge, dict) or set(edge) != DICTIONARY_EDGE_KEYS:
+            raise LineageRefused(f"{key}: the entry of {table} does not have exactly the keys {sorted(DICTIONARY_EDGE_KEYS)}")
+        uses = edge["glossary"]
+        if not isinstance(uses, bool) or (uses and glossary is None):
+            raise LineageRefused(f"{key}: the glossary use of {table} is not a boolean, or names a glossary table the record has no snapshot of")
+        inputs = [versioned(layer, table, edge["describes"])]
+        if uses:
+            inputs.append(versioned(space, GLOSSARY_TABLE, glossary))
+        found.append((table, inputs, versioned(space, table, edge["snapshot"])))
+    return found
+
+
+def parent_facet(invocation: Mapping[str, Any]) -> dict[str, Any]:
+    """The parent run of a job's per-table events: the job's own task run."""
+    return {
+        "_producer": PRODUCER,
+        "_schemaURL": PARENT_SCHEMA,
+        "run": {"runId": run_uuid(invocation)},
+        "job": {"namespace": JOB_NAMESPACE, "name": f"{invocation['dag_id']}.{invocation['task_id']}"},
+    }
+
+
+def recorded_times(record: Any, key: str, facts: LaunchFacts) -> LaunchFacts:
+    """``facts`` with the two times a dictionary record holds. Both senders of a bronze run read them, so one run's events have one set of times."""
+    return replace(
+        facts,
+        started_at=timestamp_text(record.get("started_at"), f"{key} started_at"),
+        ended_at=timestamp_text(record.get("completed_at"), f"{key} completed_at"),
+    )
+
+
+def dictionary_events(evidence: S3Evidence, declared: Mapping[str, Any], invocation: Mapping[str, Any], facts: LaunchFacts) -> list[dict[str, Any]]:
+    """The events of the data dictionaries that a succeeded bronze, silver or gold run rebuilt, in the form of a table event and under the job's task run. The
+    dictionaries are extra to the load or the publish: a record that cannot be read or is refused is one line on standard error and gives no event."""
+    if facts.job not in DICTIONARY_LAYERS or facts.outcome != "succeeded":
+        return []
+    try:
+        key = dictionary_record_key(facts.job, facts.run_id)
+        record = read_dictionary_record(evidence, facts.job, facts.run_id)
+        rebuilt = dictionary_edges(facts.job, facts.run_id, record, declared)
+        if rebuilt and facts.job == BRONZE_JOB:
+            facts = recorded_times(record, key, facts)
+    except (LineageRefused, EvidenceUnavailable) as error:
+        sys.stderr.write(f"no lineage for the data dictionaries of {facts.job} run {facts.run_id}: {type(error).__name__}: {error}\n")
+        return []
+    return rebuilt_events(rebuilt, invocation, facts)
+
+
+def rebuilt_events(
+    rebuilt: Sequence[tuple[str, list[dict[str, Any]], dict[str, Any]]], invocation: Mapping[str, Any], facts: LaunchFacts
+) -> list[dict[str, Any]]:
+    """The START and COMPLETE of each rebuilt dictionary of ``dictionary_edges``, each its own run under the task run of ``invocation``."""
+    launch = launch_facet(invocation, facts, "complete", [])
+    parent = parent_facet(invocation)
+    found = []
+    for table, inputs, output in rebuilt:
+        dictionary_invocation = {**invocation, "task_id": f"{invocation['task_id']}.{facts.job}_dictionary.{table}"}
+        for event in events(JobLineage(inputs, [output], launch), dictionary_invocation, facts):
+            event["run"]["facets"]["parent"] = parent
+            found.append(event)
+    return found
+
+
+def dictionary_replay(layer: str, run_id: str, record: Any) -> tuple[list[tuple[str, list[dict[str, Any]], dict[str, Any]]], list[str]]:
+    """The dictionaries that a bronze, silver or gold run rebuilt (``dictionary_edges``) and their events as canonical JSON lines, from the run's record alone:
+    no launch record is read, so the metadata job can send them again after its Glue ingestion. ``record`` is the record that the caller read
+    (``read_dictionary_record``), so what the caller validated is what is replayed. The events name a replay task of the run and the time the rebuild ended, so
+    a repeat gives the same bytes. Unlike the senders of a run, a record that is missing is refused, as is one that breaks a rule."""
+    key = dictionary_record_key(layer, run_id)
+    if record is None:
+        raise LineageRefused(f"{key}: missing, or it holds no record of rebuilt data dictionaries")
+    rebuilt = dictionary_edges(layer, run_id, record, declared_lineage(layer))
+    if not rebuilt:
+        return [], []
+    ended = timestamp_text(record.get("completed_at"), f"{key} completed_at")
+    invocation = {
+        "request_version": 2,
+        "template": "dictionary_replay",
+        "run_id": run_id,
+        "mode": MODE,
+        "attempt": 1,
+        "dag_id": "metadata_ingest_dag",
+        "task_id": "metadata_run",
+        "dag_run_id": run_id,
+    }
+    facts = LaunchFacts(run_id, layer, 1, ended, ended, "succeeded", "latest")
+    return rebuilt, [canonical(event) for event in rebuilt_events(rebuilt, invocation, facts)]
+
+
 def layer_table_events(
     evidence: S3Evidence, declared: Mapping[str, Any], invocation: Mapping[str, Any], facts: LaunchFacts, checks: Checks = SCHEMA_CHECKS
 ) -> list[dict[str, Any]]:
     """The events of a layer job's published tables. Each table is its own run, a child of the step's run: the tables its own model reads in (as the run's
     record beside its dbt copy lists them) and itself out, each with the version the layer's evidence proves, so the receiver's pairing of the inputs of an
-    event with its outputs gives the tables' real edges, not every input with every output of the layer. A job that did not succeed claims no table."""
+    event with its outputs gives the tables' real edges, not every input with every output of the layer. The events of the data dictionaries that a silver
+    or gold run rebuilt follow (``dictionary_events``). A job that did not succeed claims no table."""
     if facts.outcome != "succeeded":
         return []
     layer = facts.job
@@ -712,12 +862,7 @@ def layer_table_events(
     full = job_lineage(layer, invocation, declared, evidence, facts, checks)
     versioned = {(item["namespace"], item["name"]): item for item in [*full.inputs, *full.outputs]}
     reads = table_inputs(evidence, layer, facts.run_id, declared)
-    parent = {
-        "_producer": PRODUCER,
-        "_schemaURL": PARENT_SCHEMA,
-        "run": {"runId": run_uuid(invocation)},
-        "job": {"namespace": JOB_NAMESPACE, "name": f"{invocation['dag_id']}.{invocation['task_id']}"},
-    }
+    parent = parent_facet(invocation)
     found = []
     for table in sorted(reads):
         output = versioned[(dataset(layer, table)["namespace"], dataset(layer, table)["name"])]
@@ -729,7 +874,7 @@ def layer_table_events(
         for event in events(JobLineage(inputs, [output], launch), table_invocation, facts):
             event["run"]["facets"]["parent"] = parent
             found.append(event)
-    return found
+    return found + dictionary_events(evidence, declared, invocation, facts)
 
 
 def launch_facet(invocation: Mapping[str, Any], facts: LaunchFacts, state: str, missing: list[dict[str, str]], refusal: str | None = None) -> dict[str, Any]:
@@ -831,13 +976,16 @@ class LineageSource:
         return (JobLineage([], [], full.launch) if self.layer in TABLE_EVENT_JOBS else full), facts
 
     def table_events(self, facts: LaunchFacts) -> list[dict[str, Any]]:
-        """The per-table events of a succeeded layer job: its published tables and their own inputs."""
+        """The per-table events of a succeeded job: a layer job's published tables with their own inputs and its rebuilt dictionaries, or a bronze job's rebuilt
+        dictionaries."""
+        if self.layer == BRONZE_JOB:
+            return dictionary_events(self.evidence, self.declared, self.invocation, facts)
         return layer_table_events(self.evidence, self.declared, self.invocation, facts)
 
     def table_lines(self) -> list[str]:
         """The per-table events of a succeeded job as canonical JSON lines, the bytes the replay gives; nothing for a run that did not succeed."""
         facts = launch_facts(self.store, self.run_id, self.job, self.attempt)
-        if self.layer not in TABLE_EVENT_JOBS or facts.outcome != "succeeded":
+        if self.layer not in EVENT_JOBS or facts.outcome != "succeeded":
             return []
         found = self.table_events(facts)
         for event in found:
@@ -848,7 +996,7 @@ class LineageSource:
         """Send the per-table events of a succeeded bronze or layer run to the receiver of the HTTP lineage settings, within ``TABLE_EVENTS_SECONDS``.
         Nothing is read or sent without those settings. Returns how many events were sent; ``DeliveryFailed`` when the receiver fails or the deadline passes."""
         target = http_lineage(os.environ if environ is None else environ)
-        if self.layer not in TABLE_EVENT_JOBS or target is None:
+        if self.layer not in EVENT_JOBS or target is None:
             return 0
         lines = self.table_lines()
         send_within(lines, target[0], target[1], TABLE_EVENTS_SECONDS)
@@ -860,7 +1008,7 @@ class LineageSource:
             times = job_times(self.evidence, self.layer, self.run_id, complete=False)
             facts = facts if times is None else replace(facts, started_at=times[0])
         found = events(lineage, self.invocation, facts)
-        if self.layer in TABLE_EVENT_JOBS:
+        if self.layer in EVENT_JOBS:
             found += self.table_events(facts)
         for event in found:
             check_event(event)

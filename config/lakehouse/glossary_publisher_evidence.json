@@ -1,0 +1,5 @@
+{
+ "schema": 1,
+ "note": "The rows of the publishers' own dictionaries in the bronze layer that the live run finds for the short forms no publisher page explains. It is empty until that run. One record per short form under short_forms: table is the bronze_dictionary table the row is in (it has the name of its bronze table), column is the row's column_name and quote is the publisher's description of that row, copied exactly. A glossary entry cites its record with evidence {\"file\": this file, \"quote\": words of the record's quote}. Find candidate rows with python -m scripts.lakehouse.glossary_candidates. There is no page to read again for such an entry, so python -m scripts.lakehouse.glossary_reread lists it as no_page_record and a reader checks the row.",
+ "short_forms": {}
+}

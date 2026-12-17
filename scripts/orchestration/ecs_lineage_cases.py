@@ -11,20 +11,19 @@ from __future__ import annotations
 
 import ast
 import calendar
+import contextlib
 import copy
 import hashlib
 import importlib
+import io
 import json
 import re
 import sys
-import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -36,6 +35,7 @@ from referencing import Registry, Resource
 from orchestration import ecs_lineage
 from orchestration.ecs_launch import JobSpec, S3LaunchStore
 from orchestration.ecs_launch_operator import LaunchGuarantees
+from scripts.lineage_standin import CREDENTIAL, MIRROR_SCHEMA, OPENMETADATA_REFUSAL, SERVICE, glue, receiving, resolve, stored_millis, table_pairs
 from scripts.orchestration.ecs_launch_cases import BOUND, BUCKET, CLUSTER, PREFIX, RUN, Rig, refuses, require, spec
 from scripts.orchestration.ecs_launch_standin import StandInEcsRunTaskOperator
 
@@ -46,19 +46,8 @@ JOBS = json.loads((ROOT / "config/orchestration/ecs_broker_jobs.json").read_text
 GOLD_RUN = RUN  # the run of the gold job the launch rig runs
 GOLD_INPUT = BOUND["input_run"]  # the silver run the rig's gold launch is bound to
 FEATURES_RUN = "features_feed0001"
-CREDENTIAL = "synthetic-lineage-credential"
 START = "2026-11-04T10:00:00+00:00"
 END = "2026-11-04T10:30:00+00:00"
-
-
-# The OpenMetadata table of each lakehouse namespace: glue_mirror.hai_lakehouse.<Glue database>.<table> (config/metadata/ingestion/glue.json). Written out here,
-# not read from the config, so a changed config or module fails a case. Every layer, bronze included, has a Glue database in athena_mirror.json.
-SERVICE = "glue_mirror"
-MIRROR_SCHEMA = {"bronze": "bronze", "bronze_dictionary": "bronze_dictionary", "silver": "silver", "gold": "gold", "features": "features"}
-
-
-def glue(schema: str, table: str) -> dict[str, str]:
-    return {"namespace": f"iceberg://{SERVICE}", "name": f"hai_lakehouse.{MIRROR_SCHEMA[schema]}.{table}"}
 
 
 DECLARED = {
@@ -469,11 +458,6 @@ def names_equal_the_connector_names() -> None:
             ecs_lineage.connector_fqn(entry)  # refuses a declared dataset the connector would name differently
 
 
-def table_pairs(events: list[dict[str, Any]]) -> set[tuple[str, str]]:
-    """The input to output name pairs that OpenMetadata 2.0.7 makes of these events: every input of an event with every output of the same event."""
-    return {(i["name"], o["name"]) for event in events if event["eventType"] == "COMPLETE" for i in event["inputs"] for o in event["outputs"]}
-
-
 def layer_table_events_carry_each_tables_own_edges() -> None:
     """A layer job's datasets travel in one event per published table, with the tables its own model reads in and itself out, so the receiver's pairing
     gives exactly the manifest's edges. Versions: an output has its snapshot, an input its pin."""
@@ -725,101 +709,6 @@ def unreadable_output_record() -> None:
     found = source(unready, spec(), DECLARED["gold"]).facets()
     require(found["run_facets"]["haiLaunch"]["snapshotState"] == "unreadable", f"the live facets say unreadable: {found['run_facets']}")
     require(found["inputs"] == [] and found["outputs"] == [], f"the live facets name no dataset: {found}")
-
-
-OPENMETADATA_REFUSAL = json.dumps({"code": 400, "message": "Invalid request format"}).encode()
-JAVA_TIME = re.compile(r"(20\d{2})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z", re.ASCII)
-
-
-def stored_millis(text: str) -> tuple[int, int] | None:
-    """What OpenMetadata 2.0.7 stores for an eventTime string, as (stored, meant) epoch milliseconds, or None when it refuses the string. Its mapper reads a
-    time with ``SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'")`` (JsonUtils.java, 2.0.7-release, line 121), after padding a bare-second time with
-    ``.000000``. That format takes the digits after the point as one whole number of milliseconds, whatever their count: ``.123`` is 123 ms (meant),
-    ``.123456`` is 123456 ms (2 min 3.456 s later than meant) and ``.1`` is 1 ms (not the 100 ms meant). Only a ``Z`` zone is read, so a numeric offset is
-    refused. ``meant`` is the instant the text says, cut to whole milliseconds.
-    The stand-in accepts only the form production sends (owner A, Nov 17 2026): a year from 2000 to 2099, valid calendar fields, three fraction digits
-    or none, and Z. In that form Java's reading equals the instant the text says. Every other form returns None (refused), so no corner of Java's
-    lenient parser (other fraction lengths, rolled-over fields, the 1582 calendar cutover) can pass a case."""
-    found = JAVA_TIME.fullmatch(text)
-    if found is None:
-        return None
-    year, month, day, hour, minute, second = (int(part) for part in found.groups()[:6])
-    try:
-        datetime(year, month, day, hour, minute, second)
-    except ValueError:
-        return None
-    seconds = calendar.timegm((year, month, day, hour, minute, second)) * 1000
-    digits = found.group(7) or ""
-    return seconds + (int(digits) if digits else 0), seconds + int(digits.ljust(3, "0")[:3])
-
-
-def resolve(event: dict[str, Any], catalogue: set[tuple[str, str]]) -> tuple[int, dict[str, Any]]:
-    """What OpenMetadata 2.0.7 does with an event (observed Nov 16 2026, and read from its source): an eventTime that is not read (a numeric offset, no
-    ``Z``) is refused with 400; one that it would store as another instant (see ``stored_millis``) is refused here too, with a reply that names the
-    two instants, so that a case fails where OpenMetadata would store the wrong time without a word. A dataset is found by its last two name parts
-    (``<schema>.<table>``, whatever its namespace and database part) among the catalogued tables, and a COMPLETE event draws an edge from every resolved
-    input to every resolved output."""
-    decoded = stored_millis(str(event.get("eventTime", "")))
-    if decoded is None:
-        return 400, json.loads(OPENMETADATA_REFUSAL)
-    if decoded[0] != decoded[1]:
-        return 400, {"code": 400, "message": f"eventTime {event['eventTime']} is stored as {decoded[0]} ms since the epoch, not {decoded[1]}"}
-    found = {side: [item for item in event.get(side, []) if tuple(item["name"].split(".")[-2:]) in catalogue] for side in ("inputs", "outputs")}
-    unresolved = [item["name"] for side in ("inputs", "outputs") for item in event.get(side, []) if tuple(item["name"].split(".")[-2:]) not in catalogue]
-    edges = len(found["inputs"]) * len(found["outputs"]) if event.get("eventType") == "COMPLETE" else 0
-    return 200, {"status": "success", "lineageEdgesCreated": edges, "unresolvedDatasets": unresolved}
-
-
-class Receiver:
-    """A local HTTP stand-in of OpenMetadata's lineage route. ``delay`` holds every reply that long, as a slow or hung receiver does. With a ``catalogue`` of
-    ``(schema, table)`` pairs it answers as ``resolve`` says, and ``replies`` keeps the answer to each event."""
-
-    def __init__(self, delay: float = 0.0, catalogue: set[tuple[str, str]] | None = None) -> None:
-        self.requests: list[dict[str, Any]] = []
-        self.replies: list[tuple[int, dict[str, Any]]] = []
-        self.delay = delay
-        self.release = threading.Event()
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                owner.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
-                if owner.delay:
-                    owner.release.wait(owner.delay)
-                status, found = (
-                    (200, {"status": "success", "lineageEdgesCreated": 1, "unresolvedDatasets": []})
-                    if catalogue is None
-                    else resolve(json.loads(body), catalogue)
-                )
-                owner.replies.append((status, found))
-                reply = json.dumps(found).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(reply)))
-                self.end_headers()
-                self.wfile.write(reply)
-
-            def log_message(self, format: str, *args: Any) -> None:
-                return
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-
-@contextmanager
-def receiving(delay: float = 0.0, catalogue: set[tuple[str, str]] | None = None) -> Iterator[Receiver]:
-    receiver = Receiver(delay, catalogue)
-    receiver.thread.start()
-    try:
-        yield receiver
-    finally:
-        receiver.release.set()
-        receiver.server.shutdown()
-        receiver.server.server_close()
-        receiver.thread.join(10)
 
 
 def receiver_gets_the_bearer_and_the_timeout() -> None:
@@ -1243,14 +1132,160 @@ def table_events_are_sent_for_the_project_transport_type() -> None:
     require(len(receiver.requests) == 4, f"{len(receiver.requests)} requests reached the receiver")
 
 
+def dictionary_key(layer: str) -> str:
+    return f"lakehouse/layer_runs/{layer}/{RUN_OF[layer]}/publish/dictionary.json"
+
+
+def put_dictionaries(bucket: Any, layer: str, rebuilt: dict[str, tuple[str, str, bool]], glossary: str | None = "99", **change: Any) -> None:
+    """The record the publish writes beside its commit record (``gold_publish.dictionaries_after_commit``): each dictionary it rebuilt with the snapshot it
+    describes, its own snapshot and whether it uses the glossary table."""
+    tables = {name: {"describes": described, "snapshot": own, "glossary": uses} for name, (described, own, uses) in rebuilt.items()}
+    record = {
+        "schema": 1,
+        "run_id": RUN_OF[layer],
+        "status": "ok",
+        "namespace": f"{layer}_dictionary",
+        "tables": {name: "2 rows" for name in rebuilt},
+        "seconds": 1.5,
+        "lineage": {"glossary_snapshot": glossary, "tables": tables},
+    }
+    put(bucket, dictionary_key(layer), {**record, **change})
+
+
+REBUILT = {"silver": {"s1": ("21", "81", True), "s2": ("22", "82", False)}, "gold": {"g1": ("31", "91", True)}}
+
+
+def layer_events_over(layer: str, bucket: Any) -> tuple[list[dict[str, Any]], str]:
+    """The per-table events of a layer run over ``bucket``, and what building them wrote to standard error."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        found = ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(bucket, BUCKET), DECLARED[layer], invocation(layer), facts(layer))
+    return found, err.getvalue()
+
+
+def a_rebuilt_dictionary_draws_its_edges() -> None:
+    """Each dictionary that a silver or gold publish rebuilt is one more table event of the run, after the layer's own table events and in the same form: the
+    table it describes in, with the glossary table where the dictionary uses it, and the dictionary out, each at its recorded snapshot. The stand-in of the
+    lineage route resolves every name and draws exactly those edges."""
+    check = validator()
+    for layer, rebuilt in REBUILT.items():
+        plain, _ = layer_events_over(layer, evidence_bucket())
+        bucket = evidence_bucket()
+        put_dictionaries(bucket, layer, rebuilt)
+        found, said = layer_events_over(layer, bucket)
+        require(said == "", f"{layer}: standard error {said!r}")
+        require(found[: len(plain)] == plain, f"{layer}: the layer's own table events changed")
+        added = found[len(plain) :]
+        require([event["eventType"] for event in added] == ["START", "COMPLETE"] * len(rebuilt), f"{layer}: {len(added)} dictionary events")
+        for event in added:
+            require(not check(event), f"{layer} {event['eventType']}: {check(event)[:3]}")
+        space = f"{layer}_dictionary"
+        wanted: set[tuple[str, str]] = set()
+        versions: dict[str, str] = {}
+        for name, (described, own, uses) in rebuilt.items():
+            output = glue(space, name)["name"]
+            wanted.add((glue(layer, name)["name"], output))
+            versions |= {glue(layer, name)["name"]: described, output: own}
+            if uses:
+                wanted.add((glue(space, "glossary")["name"], output))
+                versions[glue(space, "glossary")["name"]] = "99"
+        require(table_pairs(added) == wanted, f"{layer}: pairs {sorted(table_pairs(added) ^ wanted)}")
+        completes = [event for event in added if event["eventType"] == "COMPLETE"]
+        for event in completes:
+            require(len(event["outputs"]) == 1, f"{layer}: one dictionary per event: {event['outputs']}")
+            for item in [*event["inputs"], *event["outputs"]]:
+                require(item["facets"]["version"]["datasetVersion"] == versions[item["name"]], f"{layer}: version of {item['name']}")
+            require(event["run"]["facets"]["haiLaunch"]["snapshotState"] == "complete", f"{layer}: {event['run']['facets']['haiLaunch']}")
+            require(event["run"]["facets"]["parent"] == plain[0]["run"]["facets"]["parent"], f"{layer}: a dictionary event is not a child of the job's run")
+        jobs = [event["job"]["name"] for event in found if event["eventType"] == "COMPLETE"]
+        require(len(jobs) == len(set(jobs)), f"{layer}: two events share a job name: {jobs}")
+        catalogue = {(item["name"].split(".")[-2], item["name"].split(".")[-1]) for side in DECLARED[layer].values() for item in side}
+        catalogue |= {(MIRROR_SCHEMA[space], name) for name in [*rebuilt, "glossary"]}
+        with receiving(catalogue=catalogue) as receiver:
+            for event in added:
+                require(ecs_lineage.post_event(receiver.url, ecs_lineage.canonical(event).encode(), CREDENTIAL) == 200, f"{layer}: an event was refused")
+        replies = [reply for _, reply in receiver.replies]
+        require(all(reply["unresolvedDatasets"] == [] for reply in replies), f"{layer}: unresolved {replies}")
+        require(sum(reply["lineageEdgesCreated"] for reply in replies) == len(wanted), f"{layer}: the edges differ from the recorded dictionaries")
+
+
+def a_failed_dictionary_rebuild_draws_no_edge() -> None:
+    """A dictionary whose rebuild failed has no entry in the record and gets no event, the others keep theirs. A rebuild that failed whole, a run with no
+    record and a record the role is denied (what an absent key answers in production) add nothing, and the layer's own table events are the same in each."""
+    plain, _ = layer_events_over("silver", evidence_bucket())
+    bucket = evidence_bucket()
+    put_dictionaries(bucket, "silver", {"s1": REBUILT["silver"]["s1"]}, status="failed", tables={"s1": "2 rows", "s2": "failed: DeadlineExceeded"})
+    found, _ = layer_events_over("silver", bucket)
+    outputs = {item["name"] for event in found[len(plain) :] for item in event["outputs"]}
+    require(found[: len(plain)] == plain and outputs == {glue("silver_dictionary", "s1")["name"]}, f"a partial rebuild: {sorted(outputs)}")
+    whole = evidence_bucket()
+    put(whole, dictionary_key("silver"), {"schema": 1, "run_id": RUN_OF["silver"], "status": "failed", "reason": "FileNotFoundError", "tables": {}})
+    require(layer_events_over("silver", whole)[0] == plain, "a rebuild that failed whole drew an edge or changed the table events")
+    none = evidence_bucket()
+    put_dictionaries(none, "silver", {}, glossary=None, status="failed", tables={"s1": "failed: OSError", "s2": "failed: OSError"})
+    require(layer_events_over("silver", none)[0] == plain, "a rebuild in which every dictionary failed drew an edge")
+    require(layer_events_over("silver", evidence_bucket())[0] == plain, "a run with no dictionary record drew an edge")
+    denied = evidence_bucket()
+    put_dictionaries(denied, "silver", REBUILT["silver"])
+    denied.deny_keys.add(dictionary_key("silver"))
+    found, said = layer_events_over("silver", denied)
+    require(found == plain, "a denied dictionary record drew an edge or stopped the table events")
+    require(dictionary_key("silver") in said and "AccessDenied" in said, f"the denial is not said: {said!r}")
+    features, _ = layer_events_over("features", evidence_bucket())
+    bucket = evidence_bucket()
+    put_dictionaries(bucket, "features", {"f1": ("41", "95", True)})
+    require(layer_events_over("features", bucket)[0] == features, "the features layer has no dictionaries")
+    failed = evidence_bucket()
+    put_dictionaries(failed, "gold", REBUILT["gold"])
+    events_of_failure = ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(failed, BUCKET), DECLARED["gold"], invocation("gold"), facts("gold", "failed"))
+    require(events_of_failure == [], "a job that did not succeed claims no dictionary")
+
+
+def a_refused_dictionary_record_draws_no_edge() -> None:
+    """A dictionary record that breaks a rule draws nothing and is named with its key on standard error. It never costs the layer its own table events: the
+    dictionaries are extra to the publish."""
+    plain, _ = layer_events_over("silver", evidence_bucket())
+    rebuilt = REBUILT["silver"]
+    entry = {"describes": "21", "snapshot": "81", "glossary": True}
+
+    def lineage(glossary: Any = "99", **tables: Any) -> dict[str, Any]:
+        return {"glossary_snapshot": glossary, "tables": tables}
+
+    cases: list[tuple[str, dict[str, Any], str]] = [
+        ("another run", {"run_id": RUN_OF["gold"]}, "another run"),
+        ("another layer's namespace", {"namespace": "gold_dictionary"}, "namespace"),
+        ("a table the job does not publish", {"lineage": lineage(s9=entry)}, "not a published table"),
+        ("a snapshot that is no number", {"lineage": lineage(s1={**entry, "snapshot": "latest"})}, "snapshot"),
+        ("a described snapshot that is no number", {"lineage": lineage(s1={**entry, "describes": 21})}, "snapshot"),
+        ("an entry with another key", {"lineage": lineage(s1={**entry, "rows": 2})}, "keys"),
+        ("a glossary use that is no boolean", {"lineage": lineage(s1={**entry, "glossary": "yes"})}, "glossary"),
+        ("a glossary use without the glossary table's snapshot", {"lineage": lineage(None, s1=entry)}, "glossary"),
+        ("a lineage with another key", {"lineage": {**lineage(s1=entry), "extra": 1}}, "keys"),
+    ]
+    for label, change, phrase in cases:
+        bucket = evidence_bucket()
+        put_dictionaries(bucket, "silver", rebuilt, **change)
+        found, said = layer_events_over("silver", bucket)
+        require(found == plain, f"{label}: an edge was drawn or a table event was lost")
+        require(dictionary_key("silver") in said and phrase in said, f"{label}: the refusal must name the record and '{phrase}': {said!r}")
+    bucket = evidence_bucket()
+    put(bucket, dictionary_key("silver"), b"[nope")
+    found, said = layer_events_over("silver", bucket)
+    require(found == plain and "not JSON" in said, f"a record that is not JSON: {said!r}")
+
+
 def catalogue_of_the_mirror() -> set[tuple[str, str]]:
     """The ``(schema, table)`` of every table that a lineage dataset can name, from the code that writes them (the bronze table map, the pin, the silver,
-    gold and features publish plans and each model set's plan), not from the files ``declared_lineage`` reads. The dictionaries are catalogued too but
-    have no lineage dataset in this change, so they are not in this set."""
+    gold and features publish plans and each model set's plan), not from the files ``declared_lineage`` reads. The silver and gold dictionaries of those
+    tables and their two glossary tables are catalogued too, and are the datasets of the dictionaries' lineage events."""
     from scripts.features import features_publish
 
     schema = json.loads((ROOT / ecs_lineage.FEATURE_SCHEMA_FILE).read_text())
-    found = {tuple(item["name"].split(".")[-2:]) for lineage in code_derived_lineage().values() for side in lineage.values() for item in side}
+    derived = code_derived_lineage()
+    found = {tuple(item["name"].split(".")[-2:]) for lineage in derived.values() for side in lineage.values() for item in side}
+    for layer in ("silver", "gold"):
+        names = [item["name"].split(".")[-1] for item in derived[layer]["outputs"]]
+        found |= {(MIRROR_SCHEMA[f"{layer}_dictionary"], name) for name in [*names, "glossary"]}
     for model in schema["model_sets"]:
         found |= {(MIRROR_SCHEMA["features"], table) for table in features_publish.publish_plan("real", feature_set=model).tables}
     return {(str(schema_name), str(table)) for schema_name, table in found}
@@ -1327,6 +1362,9 @@ CASES: dict[str, Callable[[], None]] = {
     "a_mirror_layer_without_dbt_models_needs_no_dbt_mapping": a_mirror_layer_without_dbt_models_needs_no_dbt_mapping,
     "layer_table_events_carry_each_tables_own_edges": layer_table_events_carry_each_tables_own_edges,
     "real_gold_edges_are_not_a_cross_product": real_gold_edges_are_not_a_cross_product,
+    "a_rebuilt_dictionary_draws_its_edges": a_rebuilt_dictionary_draws_its_edges,
+    "a_failed_dictionary_rebuild_draws_no_edge": a_failed_dictionary_rebuild_draws_no_edge,
+    "a_refused_dictionary_record_draws_no_edge": a_refused_dictionary_record_draws_no_edge,
     "layer_task_event_names_no_dataset": layer_task_event_names_no_dataset,
     "table_inputs_record_refusals": table_inputs_record_refusals,
     "refused_records": refused_records,

@@ -1077,7 +1077,9 @@ models:
               arguments:
                 natural_key: measure_control
       - name: measure_control
-        description: The registry control ID. The unknown member holds '<unknown>'.
+        description: >
+          The registry control ID: the letter C, E or L and a three-digit number. A child control adds a point and two digits or a field name.
+          The unknown member holds '<unknown>'.
         data_tests:
           - unique
           - not_null
@@ -1093,7 +1095,8 @@ models:
         description: The parent control; null for a top-level control.
       - name: family
         description: The analytic domain of the control. The domain of the dimension of its sources' original source families, or for a control with no
-          source family the reviewed registry_family_supplement seed. The source family stays reachable through the source bridge. Null on the unknown member.
+          source family the reviewed registry_family_supplement seed. The source family (the letter S and a two-digit number in the registry) stays
+          reachable through the source bridge. Null on the unknown member.
         data_tests:
           - not_null:
               name: not_null_dim_registry_control_family_known_controls

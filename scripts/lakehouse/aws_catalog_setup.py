@@ -26,10 +26,13 @@ of the data bucket under the task role and registers or advances each table thro
 restored a database; ``--dry-run`` reports what would change and writes nothing.
 
 ``principal`` sets up one AWS identity: its principal role, catalog role, grants and credentials. The grants are the approved plan of the
-identity (``bronze_writer.grant_plan`` for ``bronze`` and ``e2e``, which also gets the table grants on ``silver_e2e``, ``gold_e2e`` and
-``features_e2e``; ``polaris_writer.grants`` on ``silver``, ``gold``, ``features`` or ``serving`` only; the Mac reader privileges for ``reader``).
+identity (``bronze_writer.grant_plan`` for ``bronze`` and ``e2e``, which also gets the table grants on ``silver_e2e``, ``gold_e2e``, ``features_e2e``
+and the two dictionary twins; ``polaris_writer.grants`` on ``silver`` with ``silver_dictionary``, on ``gold`` with ``gold_dictionary``, on ``features``
+or on ``serving`` only; the Mac reader privileges for ``reader``).
 Every namespace a grant names must exist. An absent one is created only under ``--namespace-approval``, which the task records once, as a write-once S3
-record, for that identity and its exact namespace set before it creates anything; for ``bronze`` and ``e2e`` the approval also grants
+record, for that identity and its exact namespace set before it creates anything. The dictionary namespaces of an identity have a record of their own,
+so an identity that was approved before they existed takes a second approval for them and keeps its first record. For ``bronze`` and ``e2e`` the approval
+also grants
 ``NAMESPACE_CREATE`` (phase ``active``). After the grants the task lists the catalog role's grants and compares them with the plan; any extra, missing
 or duplicate grant stops it before the catalog role is assigned (P7). The issued pair goes from the Polaris reply straight to Parameter Store
 (``principal_credentials``), so a stored pair that Polaris accepts is kept, and a missing, half-written or refused pair is reset (P3 to P5). Updates of
@@ -100,6 +103,9 @@ MAX_REPLY_BYTES = 1 << 20
 MANAGEMENT = "/api/management/v1"
 APPROVAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 E2E_TABLE_NAMESPACES = ("silver_e2e", "gold_e2e", "features_e2e")
+# The data dictionary namespaces that an identity's writer also writes. Their creation is approved apart from the identity's other namespaces, because a
+# recorded approval is never replaced.
+DICTIONARY_NAMESPACES = {"silver": ("silver_dictionary",), "gold": ("gold_dictionary",), "e2e": ("silver_dictionary_e2e", "gold_dictionary_e2e")}
 PRINCIPALS = {
     "reader": "lakehouse_reader",
     "e2e": "test_writer",
@@ -508,8 +514,8 @@ def step_restore(services: Services, seconds: float, *, apply: bool, clock: Cloc
     return catalog_restore.restore_catalog(store, services.bucket, request, access, apply=apply, deadline=deadline, clock=clock)
 
 
-def namespace_set(identity: str) -> tuple[str, ...]:
-    """The namespaces the identity's grants name, in plan order; each must exist before its grant."""
+def approved_namespaces(identity: str) -> tuple[str, ...]:
+    """The namespaces the identity's own approval covers, in plan order: every namespace its grants name but its dictionary namespaces."""
     if identity == "reader":
         return ()
     if identity == "e2e":
@@ -517,6 +523,11 @@ def namespace_set(identity: str) -> tuple[str, ...]:
     if identity == "bronze":
         return bronze_writer.PRODUCTION
     return (identity,)
+
+
+def namespace_set(identity: str) -> tuple[str, ...]:
+    """The namespaces the identity's grants name, in plan order; each must exist before its grant."""
+    return (*approved_namespaces(identity), *DICTIONARY_NAMESPACES.get(identity, ()))
 
 
 def grant_plan(identity: str, approved: bool) -> list[dict[str, Any]]:
@@ -529,11 +540,11 @@ def grant_plan(identity: str, approved: bool) -> list[dict[str, Any]]:
         if identity == "e2e":
             grants += [
                 {"grant": {"type": "namespace", "namespace": [name], "privilege": privilege}}
-                for name in E2E_TABLE_NAMESPACES
+                for name in (*E2E_TABLE_NAMESPACES, *DICTIONARY_NAMESPACES["e2e"])
                 for privilege in polaris_writer.NAMESPACE_PRIVILEGES
             ]
         return grants
-    return polaris_writer.grants(polaris_writer.Writer(PRINCIPALS[identity], (identity,), configured_pairs()[identity]))
+    return polaris_writer.grants(polaris_writer.Writer(PRINCIPALS[identity], namespace_set(identity), configured_pairs()[identity]))
 
 
 def ensure_status(status: int, action: str, allowed: tuple[int, ...] = (200, 201, 204)) -> None:
@@ -565,10 +576,43 @@ def approval_for(state: CatalogState, identity: str, approval_id: str | None) ->
         if found is None:
             return None
         approval_id = str(found.get("approval_id"))
-    approval = Approval(approval_id, identity, namespace_set(identity))
+    approval = Approval(approval_id, identity, approved_namespaces(identity))
     if found is not None and {key: found.get(key) for key in approval.document()} != approval.document():
         raise SetupError("approval", f"{identity} already has another recorded namespace approval; it is never replaced")
     return approval
+
+
+def dictionary_approval_for(state: CatalogState, identity: str, approval_id: str | None) -> Approval | None:
+    """The approval in force for the identity's dictionary namespaces: the recorded one, or the flag's while none is recorded."""
+    namespaces = DICTIONARY_NAMESPACES.get(identity)
+    if namespaces is None:
+        return None
+    scope = f"{identity}_dictionary"
+    found = state.approval(scope)
+    if found is None:
+        return None if approval_id is None else Approval(approval_id, scope, namespaces)
+    approval = Approval(str(found.get("approval_id")), scope, namespaces)
+    if {key: found.get(key) for key in approval.document()} != approval.document():
+        raise SetupError("approval", f"{scope} already has another recorded namespace approval; it is never replaced")
+    return approval
+
+
+def approvals_for(state: CatalogState, identity: str, approval_id: str | None) -> tuple[Approval | None, Approval | None]:
+    """The approvals in force for the identity and for its dictionary namespaces.
+
+    With nothing recorded, one flag approves both. Once the identity's own approval is recorded, a flag with another ID is the approval of the dictionary
+    namespaces, and it is refused when those are already approved under a third ID.
+    """
+    if identity not in DICTIONARY_NAMESPACES or state.approval(identity) is None:
+        return approval_for(state, identity, approval_id), dictionary_approval_for(state, identity, approval_id)
+    own = approval_for(state, identity, None)
+    other = approval_id if own is not None and approval_id != own.approval_id else None
+    if other is not None and not APPROVAL_ID.fullmatch(other):
+        raise SetupError("approval", "an approval ID has letters, digits, dashes and underscores only, at most 64")
+    added = dictionary_approval_for(state, identity, other)
+    if other is not None and (added is None or added.approval_id != other):
+        raise SetupError("approval", f"{identity} already has another recorded namespace approval; it is never replaced")
+    return own, added
 
 
 def listed_grants(request: Request, access: str, role: str) -> list[dict[str, Any]]:
@@ -658,6 +702,7 @@ def ensure_principal(
     access: str,
     identity: str,
     approval: Approval | None,
+    dictionary_approval: Approval | None,
     vault: PairVault,
     *,
     bucket: str,
@@ -677,10 +722,14 @@ def ensure_principal(
             absent.append(name)
         else:
             ensure_status(status, f"reading namespace {name}")
-    if absent and approval is None:
-        raise SetupError("approval", f"namespaces {', '.join(absent)} are absent; creating them needs --namespace-approval")
+    dictionaries = [name for name in absent if name in DICTIONARY_NAMESPACES.get(identity, ())]
+    unapproved = [name for name in absent if (dictionary_approval if name in dictionaries else approval) is None]
+    if unapproved:
+        raise SetupError("approval", f"namespaces {', '.join(unapproved)} are absent; creating them needs --namespace-approval")
     if approval is not None:
         state.record_approval(approval.identity, approval.document())
+    if dictionaries and dictionary_approval is not None:
+        state.record_approval(dictionary_approval.identity, dictionary_approval.document())
     for name in absent:
         status, _ = request("POST", f"/api/catalog/v1/{CATALOG}/namespaces", access, body={"namespace": [name], "properties": {}})
         ensure_status(status, f"creating namespace {name}", (200, 201, 409))
@@ -744,7 +793,7 @@ def step_principal(services: Services, identity: str, approval_id: str | None, s
     bound = Deadline(deadline, clock)
     state = services.state.bounded(bound)
     services.guard.require_room(bound)
-    approval = approval_for(state, identity, approval_id)
+    approval, dictionary_approval = approvals_for(state, identity, approval_id)
     role = PRINCIPALS[identity]
     wait = min(principal_credentials.LOCK_WAIT_SECONDS, check_deadline(deadline, clock))
     hold = check_deadline(deadline, clock) + WRITE_SETTLE_SECONDS + LEASE_MARGIN_SECONDS
@@ -754,7 +803,9 @@ def step_principal(services: Services, identity: str, approval_id: str | None, s
         secret = services.root_secret()
         request = CatalogRequest(services.polaris_port, deadline=deadline, clock=clock)
         access = root_token(request, secret)
-        return ensure_principal(request, access, identity, approval, vault, bucket=services.bucket, state=state, guard=services.guard, deadline=bound)
+        return ensure_principal(
+            request, access, identity, approval, dictionary_approval, vault, bucket=services.bucket, state=state, guard=services.guard, deadline=bound
+        )
 
 
 def check_principals(request: Request, access: str, state: CatalogState) -> dict[str, str]:

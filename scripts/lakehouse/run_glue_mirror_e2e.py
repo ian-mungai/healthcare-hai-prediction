@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -45,7 +46,7 @@ class FakeGlue:
 
     def __init__(
         self,
-        databases: Sequence[str] = ("gold", "features", "silver", "bronze", "bronze_dictionary"),
+        databases: Sequence[str] = ("gold", "features", "silver", "bronze", "bronze_dictionary", "silver_dictionary", "gold_dictionary"),
         fail: dict[str, str] | None = None,
     ) -> None:
         self.databases = set(databases)
@@ -658,12 +659,13 @@ def case_other_pointers_are_refused() -> Check:
     return checks
 
 
-def case_config_scope_is_the_five_configured_layers() -> Check:
+def case_config_scope_is_the_seven_configured_layers() -> Check:
     config = glue_mirror.load_config()
     gold = config.layers["gold"]
     return {
-        "only_the_five_layers_are_configured_bronze_first": list(config.layers) == ["bronze", "bronze_dictionary", "silver", "gold", "features"]
-        and all(config.layers[layer].namespace == layer for layer in ("silver", "gold", "features", "bronze", "bronze_dictionary"))
+        "only_the_seven_layers_are_configured_bronze_first": list(config.layers)
+        == ["bronze", "bronze_dictionary", "silver", "silver_dictionary", "gold", "gold_dictionary", "features"]
+        and all(config.layers[layer].namespace == config.layers[layer].database == layer for layer in config.layers)
         and config.layers["bronze"].database == "bronze"
         and config.layers["bronze_dictionary"].database == "bronze_dictionary",
         "real_config_has_no_violation": glue_mirror.violations(config) == [],
@@ -1723,6 +1725,70 @@ def case_dictionary_layer_is_written_only_by_the_bronze_load() -> Check:
     }
 
 
+class DictionarySnapshots:
+    """The one read the dictionary mirror makes of Spark: the main snapshot of each dictionary table it rebuilt."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    def sql(self, statement: str) -> Any:
+        self.statements.append(statement)
+        return SimpleNamespace(collect=lambda: [(10,)])
+
+
+def dictionary_mirror(layer: str, mode: str, glue: FakeGlue) -> tuple[dict[str, Any], list[str]]:
+    """One ``mirror_dictionaries`` call of a committed publish of ``layer``, over one rebuilt table and the glossary."""
+    names = ["glossary", "int_acs_county_values" if layer == "silver" else PILOT]
+    space = f"{layer}_dictionary" + ("" if mode == "real" else "_e2e")
+    spark = DictionarySnapshots()
+    plan = replace(gold_publish.load_plan(), namespaces={"publish_fixture": f"{layer}_e2e", "real": layer})
+    ctx = gold_publish.Context(spark, plan, RUN_ID, mode, Path("/nonexistent"), "", needs_sealed=False)
+    source = FakeSource({name: f"s3://{BUCKET}/lakehouse/{space}/{name}/metadata/00001-eeee.metadata.json" for name in names})
+    return gold_publish.mirror_dictionaries(ctx, space, names, RUN_ID, source=source, glue=glue, config=enabled()), spark.statements
+
+
+def case_layer_dictionaries_are_mirrored_in_their_own_databases() -> Check:
+    checks: Check = {}
+    for layer, table in (("silver", "int_acs_county_values"), ("gold", PILOT)):
+        glue = FakeGlue()
+        report, statements = dictionary_mirror(layer, "real", glue)
+        database = f"{layer}_dictionary"
+        checks[f"{layer}_dictionaries_and_glossary_created_in_{database}"] = sorted(glue.writes()) == sorted(
+            [("create_table", database, "glossary"), ("create_table", database, table)]
+        )
+        checks[f"{layer}_dictionaries_reported_ok"] = report.get("status") == "ok"
+        checks[f"{layer}_snapshots_read_from_the_dictionary_namespace"] = len(statements) == 2 and all(f".{database}." in text for text in statements)
+        checks[f"{layer}_registration_names_the_publish_run"] = glue.tables[(database, table)]["Parameters"]["hai_run_id"] == RUN_ID
+    return checks
+
+
+def case_layer_dictionaries_of_a_test_publish_touch_nothing() -> Check:
+    checks: Check = {}
+    for layer in ("silver", "gold"):
+        glue = FakeGlue()
+        report, statements = dictionary_mirror(layer, "publish_fixture", glue)
+        checks[f"{layer}_test_dictionaries_skipped"] = report.get("status") == "skipped" and glue.calls == [] and statements == []
+    return checks
+
+
+def case_layer_dictionary_mirror_failure_is_reported_not_raised() -> Check:
+    glue = FakeGlue(databases=("gold",))
+    report, _ = dictionary_mirror("gold", "real", glue)
+    return {"reported_failed_with_the_cause": report.get("status") == "failed" and "gold_dictionary does not exist" in str(report.get("reason"))}
+
+
+def case_layer_dictionaries_are_written_only_by_their_publish() -> Check:
+    document = json.loads(glue_mirror.CONFIG.read_text())["layers"]
+    checks: Check = {}
+    for layer in ("silver", "gold"):
+        name = f"{layer}_dictionary"
+        checks[f"{name}_writer_is_the_{layer}_writer"] = document.get(name, {}).get("writer") == layer
+        checks[f"{name}_is_a_configured_layer"] = name in glue_mirror.CONFIG_LAYERS
+        checks[f"{name}_has_no_publish_contract"] = name not in glue_mirror.LAYER_CONTRACTS and name not in glue_mirror.PUBLISHED_LAYERS
+        checks[f"{name}_is_not_in_the_register_choices"] = name not in glue_mirror.MIRRORED_LAYERS
+    return checks
+
+
 def _refuses_the_layer(command: str) -> bool:
     arguments = ["register", "--source", "s3", "--bucket", BUCKET] if command == "register" else ["check"]
     try:
@@ -1745,6 +1811,10 @@ CASES: dict[str, Callable[[], Check]] = {
     "test_namespace_touches_nothing": case_test_namespace_touches_nothing,
     "bronze_dictionary_qualification_namespace_and_other_layers_touch_nothing": case_bronze_dictionary_qualification_namespace_and_other_layers_touch_nothing,
     "dictionary_layer_is_written_only_by_the_bronze_load": case_dictionary_layer_is_written_only_by_the_bronze_load,
+    "layer_dictionaries_are_mirrored_in_their_own_databases": case_layer_dictionaries_are_mirrored_in_their_own_databases,
+    "layer_dictionaries_of_a_test_publish_touch_nothing": case_layer_dictionaries_of_a_test_publish_touch_nothing,
+    "layer_dictionary_mirror_failure_is_reported_not_raised": case_layer_dictionary_mirror_failure_is_reported_not_raised,
+    "layer_dictionaries_are_written_only_by_their_publish": case_layer_dictionaries_are_written_only_by_their_publish,
     "second_gold_table_is_mirrored": case_second_gold_table_is_mirrored,
     "other_layers_touch_nothing": case_other_layers_touch_nothing,
     "silver_layer_is_mirrored": case_silver_layer_is_mirrored,
@@ -1769,7 +1839,7 @@ CASES: dict[str, Callable[[], Check]] = {
     "check_compares_the_run": case_check_compares_the_run,
     "glue_client_has_short_timeouts": case_glue_client_has_short_timeouts,
     "closed_diagnostic_pipe_does_not_escape": case_closed_diagnostic_pipe_does_not_escape,
-    "config_scope_is_the_five_configured_layers": case_config_scope_is_the_five_configured_layers,
+    "config_scope_is_the_seven_configured_layers": case_config_scope_is_the_seven_configured_layers,
     "reader_access_is_one_role_for_one_user": case_reader_access_is_one_role_for_one_user,
     "check_compares_the_two_pointers": case_check_compares_the_two_pointers,
     "s3_register_creates_each_table_at_its_main_snapshot": case_s3_register_creates_each_table_at_its_main_snapshot,

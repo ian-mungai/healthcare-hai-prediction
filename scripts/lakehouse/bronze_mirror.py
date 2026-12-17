@@ -54,6 +54,9 @@ must be the receipt's own report, every record must carry the receipt's generati
 appear twice. Anything else is ``unavailable``, never a pass that another record lends. ``python -m scripts.lakehouse.bronze_mirror show --run <bronze
 run> [--bucket NAME]`` prints the attempts and the verdict and exits 1 unless it is ok, unchanged or skipped.
 
+The receipt also holds, under ``dictionary``, what the mirror of its own load said about each dictionary that the load rebuilt
+(``bronze_run.dictionary_registrations``): the acceptance of the dictionaries' lineage edges reads it there.
+
 Known limit (owner decision, Nov 18 2026): ``show`` reads only the records that exist. If the role loses its write access to the attempt records after
 an earlier ``ok`` record (a policy change, or a task that stops between the hook and the record), the retry leaves no record and ``show`` still reads
 that earlier ``ok``. The check phase of such a retry fails (exit 1, the key, report digest and generation are named), but nothing in S3 says so. A

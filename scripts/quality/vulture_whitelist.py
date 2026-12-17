@@ -74,7 +74,7 @@ def uses(
         timetables.HaiTimetablesPlugin,  # Airflow's plugin manager loads each AirflowPlugin subclass of the plugins folder by scanning the module.
         connection.auto_open,  # http.client reads it of the lineage delivery's connection, which sets it to 0 so that a closed connection never reconnects.
         sender._credentials,  # botocore's request signer reads it of the send boundary case's sender, which the case sets to an expiring object.
-        server.daemon_threads,  # socketserver reads it when the bridge starts a request thread, and on the server that ecs_lineage_cases sets it on.
+        server.daemon_threads,  # socketserver reads it when the bridge starts a request thread, and on the server that lineage_standin sets it on.
     )
 
 

@@ -3,8 +3,8 @@
 # from scripts/quality/install_tools.py in .tools. Install once with `.venv/bin/pre-commit install`: default_install_hook_types covers all three hook types.
 # Then run `.venv/bin/python -m scripts.quality.pre_push install-shim` once: the pre-push run is a Git config hook (Git 2.54 or newer) that Git starts for
 # every push with the whole push input, whatever reference pre-commit hands its own hooks. The local_ci_pushed hook below only refuses a push without it.
-# Stages: the commit stage holds the fast checks and the path checks. A path check (the cleanup checks, the outgoing secret scan, dependency lock, SQLFluff
-# and model metadata) also has the manual stage and runs at commit only when a staged file is one it reads (`files`, `exclude`, `types`),
+# Stages: the commit stage holds the fast checks and the path checks. A path check (the cleanup checks, the outgoing secret scan, dependency lock, SQLFluff,
+# model metadata and the layer glossary) also has the manual stage and runs at commit only when a staged file is one it reads (`files`, `exclude`, `types`),
 # over its whole scope; with no `files` it reads every file, so any staged file selects it. Two limits follow from what Git hands pre-commit. A commit that
 # only deletes files hands it nothing, so a path check skips it. A path check reads the working tree, so a staged deletion that leaves the file on disk
 # (git rm --cached) beside a matching edit still lets build-contexts or terraform-unused read the leftover file. The hosted run checks out the committed
@@ -348,6 +348,15 @@ repos:
         # It reads dbt/'s YAML, SQL and macros, its seed names and project file, the gold contract, the two silver contracts that the deferral record is checked
         # against and the bronze table map.
         files: ^(dbt/.*\.(ya?ml|sql|csv)|data_contracts/lakehouse/(gold_contract|silver_publish|silver_columns)\.json|config/lakehouse/bronze_tables\.json|scripts/(process\.py|quality/(model_metadata\.py|install_sqlfluff\.py|lock_env\.py))|uv\.lock|pyproject\.toml)$
+        stages: [pre-commit, manual]
+      - id: layer-glossary
+        name: Every bronze, silver and gold table and column name can be read, and a publisher's short form has the publisher's words
+        entry: .venv/bin/python -m scripts.quality.repo_checks layer-glossary
+        language: system
+        pass_filenames: false
+        # It reads the dbt YAML, the bronze table map, the publish contracts, the glossary files and the tracked files that the project's own short forms quote.
+        # It never reads the network: scripts/lakehouse/glossary_reread.py reads the publisher pages again and is run by hand.
+        files: ^(README\.md|dbt/.*\.(ya?ml|sql|csv)|config/(acquisition|lakehouse)/[^/]+\.(json|txt)|data_contracts/lakehouse/[^/]+\.json|scripts/(process\.py|lakehouse/(bronze_consumer_columns|file_readers)\.py|quality/(layer_glossary|repo_checks)\.py)|uv\.lock|pyproject\.toml)$
         stages: [pre-commit, manual]
       - id: lint-settings
         name: Lint and type settings never loosened

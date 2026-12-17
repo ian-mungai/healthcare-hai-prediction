@@ -1622,6 +1622,7 @@ def main(argv: list[str] | None = None) -> int:
 
     spark = spark_session("bronze", memory=job_memory())
     dictionaries: dict[str, int] = {}
+    dictionary_lineage: dict[str, Any] = {}
     pruned: dict[str, int] = {}
     copies = 0
     metadata_index: dict[str, str] = {}
@@ -1671,11 +1672,13 @@ def main(argv: list[str] | None = None) -> int:
         # Dictionaries follow every passing load, so they never describe an older bronze table [91].
         if all(check["passed"] for check in checks.values()):
             dictionary_names = sorted(set(repair_names) & checks.keys()) if args.bootstrap_all else sorted(checks)
+            rebuild_began = dictionary.now()
             dictionaries = (
                 dictionary.build(spark, config, dictionary_names, config["namespace"], dictionary_namespace=args.dictionary_namespace)
                 if dictionary_names and not unchanged
                 else {}
             )
+            dictionary_lineage = dictionary.rebuilt(spark, args.dictionary_namespace, sorted(dictionaries), snapshots, rebuild_began)
             generation = str(metadata[0]["generation"]) if unchanged else bronze_metadata.publish(spark, config["namespace"], metadata)
             index_path = REPORT_ROOT / "object_index" / f"{generation}.json"
             index_sha256 = bronze_metadata.write_bootstrap(metadata, index_path)
@@ -1724,6 +1727,7 @@ def main(argv: list[str] | None = None) -> int:
         "metadata_index": metadata_index,
         "snapshots": snapshots,
         "dictionaries": dictionaries,
+        **({"dictionary_lineage": dictionary_lineage} if dictionary_lineage else {}),
         "mirror": mirror,
         "unselected": unloaded,
         "unsourced_tables": sorted(unsourced),

@@ -23,7 +23,7 @@ variable "mlflow_metadata_reader_password_name" {
 }
 
 variable "openmetadata_lineage_token_name" {
-  description = "Parameter Store SecureString name of the lineage bot token of the persistent catalog, the one Airflow's scheduler sends with. The execution role injects it into the pin and upload containers of the layer jobs while job_lineage_enabled is true. The persistent catalog bootstrap writes it. Terraform references the name and never reads the value."
+  description = "Parameter Store SecureString name of the lineage bot token of the persistent catalog, the one Airflow's scheduler sends with. The execution role injects it into the pin and upload containers of the layer jobs and the check container of the bronze job while job_lineage_enabled is true. The persistent catalog bootstrap writes it. Terraform references the name and never reads the value."
   type        = string
   default     = "/healthcare_hai_prediction/openmetadata_bot_lineage"
   nullable    = false
@@ -35,7 +35,7 @@ variable "openmetadata_lineage_token_name" {
 }
 
 variable "job_lineage_enabled" {
-  description = "Send the lineage events of the silver, gold and features host jobs (and the six model sets) from their pin and upload containers (orchestration/job_lineage.py): the HTTP transport settings at the host address and the lineage bot token as an ECS secret. Needs host_private_ip, and the shared job execution role must hold the lineage token grant (IAM input job_lineage_prepared) before the first launch of a revision that has it, or ECS cannot start the task. False adds no lineage setting and no lineage secret to any container."
+  description = "Send the lineage events of the silver, gold and features host jobs (and the six model sets) from their pin and upload containers, and of the data dictionaries of the bronze job from its check container (orchestration/job_lineage.py): the HTTP transport settings at the host address and the lineage bot token as an ECS secret. Needs host_private_ip, and the shared job execution role must hold the lineage token grant (IAM input job_lineage_prepared) before the first launch of a revision that has it, or ECS cannot start the task. False adds no lineage setting and no lineage secret to any container."
   type        = bool
   default     = false
   nullable    = false

@@ -71,6 +71,7 @@
     "scripts/lakehouse/glue_mirror.py",
     "scripts/lakehouse/gold_publish.py",
     "scripts/lakehouse/gold_publish_record.py",
+    "scripts/lakehouse/layer_dictionary.py",
     "scripts/lakehouse/memory_budget.py",
     "scripts/lakehouse/namespace_binding.py",
     "scripts/lakehouse/person_fields.py",

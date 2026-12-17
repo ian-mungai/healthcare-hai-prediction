@@ -16,6 +16,8 @@
         "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/gold/*/silver_pins.json",
         "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/launch_records/*/silver/claim.json",
         "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/bronze_runs/*/check.json",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/*/publish/dictionary.json",
+        "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/gold/*/publish/dictionary.json",
         "arn:aws:s3:::${DATA_BUCKET_NAME}/raw/ingestion_units/*"
       ]
     },

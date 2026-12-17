@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
@@ -25,10 +26,12 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 from orchestration.pipeline_protocol import PipelineError
 from scripts.lakehouse import gold_maintenance as maintenance
 from scripts.lakehouse import gold_publish as publish
+from scripts.lakehouse import layer_dictionary
 from scripts.lakehouse.gold_publish import Context, Faults, FolderStore, InjectedFault, Plan
 from scripts.lakehouse.gold_publish_record import PublishError
 from scripts.lakehouse.publish_plan import plan_state
@@ -456,6 +459,238 @@ def happy_path(h: Harness) -> Check:
     } == view1["content"]
     checks["publish_runs holds one row per run"] = [r["run_id"] for r in publish.published_runs(ctx2)] == [run_id(1), run_id(2)]
     return checks
+
+
+DICTIONARY_ROWS_Q = "SELECT position, column_name, data_type, description, short_forms, table_description FROM {table} ORDER BY position"
+GLOSSARY_ROWS_Q = "SELECT short_form, meaning, publisher, publisher_name FROM {table} ORDER BY short_form"
+MAIN_SNAPSHOT_Q = "SELECT snapshot_id FROM {table}.refs WHERE name = 'main'"
+
+
+def dictionary_config(root: Path, short_forms: tuple[str, ...] = ("amt", "sk", "fct")) -> Path:
+    """A config folder of the layer dictionaries for the test tables: two described tables, one described column each and the named short forms."""
+    folder = root / "config/lakehouse"
+    folder.mkdir(parents=True, exist_ok=True)
+    gold = {
+        "dim_site": {"description": "One row per site.", "columns": {"site_sk": "Surrogate key of the site."}},
+        "fct_visit": {"description": "One row per visit.", "columns": {"amount": "The visit's amount."}},
+    }
+    meanings = {
+        "amt": {"meaning": "amount"},
+        "sk": {"meaning": "surrogate key"},
+        "fct": {"meaning": "fact table", "publisher": "A publisher", "publisher_name": "Its own name"},
+    }
+    glossary = {"short_forms": {token: meanings[token] for token in short_forms}, "patterns": [], "open": {"zz": "nowhere"}}
+    (folder / "layer_descriptions.json").write_text(json.dumps({"silver": {}, "gold": gold}))
+    (folder / "glossary.json").write_text(json.dumps(glossary))
+    return root
+
+
+def layer_dictionaries(h: Harness) -> Check:
+    """A commit is followed by the dictionaries of its tables and the glossary; a rerun replaces each in one commit; a failure leaves the publish committed."""
+    h.fresh()
+    checks = h.begin()
+    config_root = dictionary_config(h.root / "dictionary_config")
+    space = "gold_dictionary_e2e"
+
+    def rows(name: str) -> list[tuple[Any, ...]]:
+        return [(*row[:4], list(row[4]), row[5]) for row in q(h.spark, DICTIONARY_ROWS_Q, table=f"{CATALOG}.{space}.{name}").collect()]
+
+    def snapshots(name: str) -> int:
+        return int(q(h.spark, SNAP_COUNT_Q, table=f"{CATALOG}.{space}.{name}").collect()[0][0])
+
+    def lineage_of(ctx: publish.Context) -> Any:
+        return publish.read_record(ctx.path("dictionary.json"))[0].get("lineage")
+
+    def edge(ctx: publish.Context, name: str, *, glossary: bool) -> dict[str, Any]:
+        published = publish.published_head(ctx) or {}
+        current = q(h.spark, MAIN_SNAPSHOT_Q, table=f"{CATALOG}.{space}.{name}").collect()[0][0]
+        return {"describes": str(published["snapshot_set"][name]), "snapshot": str(current), "glossary": glossary}
+
+    ctx = replace(h.context(1, 1, work="dictionary_work"), config_root=config_root)
+    run_steps(ctx, ("candidates", "reconcile", "backup"))
+    spaces = {str(row[0]) for row in q(h.spark, SHOW_SPACES).collect()}
+    checks["no dictionary exists before the publish commits"] = space not in spaces
+    result = step(ctx, "commit")
+    outcome = result.get("dictionaries", {})
+    checks["the commit reports the dictionaries it rebuilt"] = outcome.get("status") == "ok" and set(outcome.get("tables", {})) == {
+        *TEST_PLAN.tables,
+        "glossary",
+    }
+    checks["the outcome is recorded beside the publish records"] = (
+        ctx.path("dictionary.json").is_file() and publish.read_record(ctx.path("dictionary.json"))[0].get("status") == "ok"
+    )
+    names = {str(row[1]) for row in q(h.spark, SHOW_TABLES, namespace=space).collect()}
+    checks["the dictionary namespace holds one table per published table and the glossary, and no runs table"] = names == {*TEST_PLAN.tables, "glossary"}
+    checks["a dimension's dictionary has its columns in table order with type, description, short forms and table description"] = rows("dim_site") == [
+        (1, "site_sk", "string", "Surrogate key of the site.", ["sk: surrogate key"], "One row per site."),
+        (2, "site_name", "string", None, [], "One row per site."),
+    ]
+    checks["a fact's dictionary carries the Iceberg types"] = [(row[1], row[2]) for row in rows("fct_visit")] == [
+        ("visit_key", "string"),
+        ("site_sk", "string"),
+        ("visit_date", "date"),
+        ("amount", "double"),
+        ("flag", "boolean"),
+        ("note", "string"),
+        ("noted_at", "timestamptz"),
+    ]
+    checks["a table the model files do not describe gets rows with null descriptions"] = [(row[1], row[2], row[3], row[5]) for row in rows("bridge_pair")] == [
+        ("a_sk", "string", None, None),
+        ("b_sk", "string", None, None),
+        ("weight", "long", None, None),
+        ("vintage_start", "date", None, None),
+    ]
+    checks["the glossary table lists the short forms with a meaning, and none that is open"] = [
+        tuple(row) for row in q(h.spark, GLOSSARY_ROWS_Q, table=f"{CATALOG}.{space}.glossary").collect()
+    ] == [("amt", "amount", None, None), ("fct", "fact table", "A publisher", "Its own name"), ("sk", "surrogate key", None, None)]
+    glossary_snapshot = str(q(h.spark, MAIN_SNAPSHOT_Q, table=f"{CATALOG}.{space}.glossary").collect()[0][0])
+    checks["the record names each rebuilt dictionary with the snapshot it describes, its own snapshot and that it uses the glossary table"] = lineage_of(
+        ctx
+    ) == {"glossary_snapshot": glossary_snapshot, "tables": {name: edge(ctx, name, glossary=True) for name in TEST_PLAN.tables}}
+    ended = datetime.fromisoformat(str(publish.read_record(ctx.path("dictionary.json"))[0].get("completed_at") or "2000-01-01T00:00:00"))
+    checks["the record holds the UTC time the rebuild ended"] = ended.utcoffset() == timedelta(0)
+    first = {name: (rows(name), snapshots(name)) for name in TEST_PLAN.tables}
+    again = step(ctx, "commit")
+    checks["a rerun of the committed run reports the dictionaries again"] = (
+        again.get("already_committed") is True and again.get("dictionaries", {}).get("status") == "ok"
+    )
+    checks["a rerun leaves the same rows"] = all(rows(name) == first[name][0] for name in TEST_PLAN.tables)
+    checks["a rerun replaces each dictionary in exactly one Iceberg commit"] = all(snapshots(name) == first[name][1] + 1 for name in TEST_PLAN.tables)
+    checks["a rerun records the snapshots of the replaced dictionaries"] = (lineage_of(ctx) or {}).get("tables") == {
+        name: edge(ctx, name, glossary=True) for name in TEST_PLAN.tables
+    }
+    unused = replace(ctx, config_root=dictionary_config(h.root / "unused_glossary", ("fct",)))
+    step(unused, "commit")
+    checks["a dictionary with no short form of the glossary table is not recorded as using it"] = (lineage_of(unused) or {}).get("tables") == {
+        name: edge(unused, name, glossary=False) for name in TEST_PLAN.tables
+    }
+    real_replace = layer_dictionary.replace_table
+
+    def failing(target: str) -> Callable[..., int]:
+        def replace_or_fail(spark: Any, name: str, rows: Any, schema: str) -> int:
+            if name.endswith(f".{space}.{target}"):
+                raise OSError(f"stand-in failure of {target}")
+            return int(real_replace(spark, name, rows, schema))
+
+        return replace_or_fail
+
+    with mock.patch.object(layer_dictionary, "replace_table", failing("fct_visit")):
+        partial_result = step(ctx, "commit")
+    checks["one dictionary that fails is reported failed"] = partial_result.get("dictionaries", {}).get("tables", {}).get("fct_visit") == (
+        "failed: stand-in failure of fct_visit"
+    )
+    checks["a dictionary whose rebuild failed is not in the lineage record, and the others are"] = (lineage_of(ctx) or {}).get("tables") == {
+        name: edge(ctx, name, glossary=True) for name in TEST_PLAN.tables if name != "fct_visit"
+    }
+    with mock.patch.object(layer_dictionary, "replace_table", failing("glossary")):
+        step(ctx, "commit")
+    checks["a glossary table whose rebuild failed is no input of any dictionary"] = lineage_of(ctx) == {
+        "glossary_snapshot": None,
+        "tables": {name: edge(ctx, name, glossary=False) for name in TEST_PLAN.tables},
+    }
+    checks |= hung_schema_read(ctx, space, real_replace)
+    wider = replace(h.context(71, 9, work="dictionary_work"), config_root=config_root)
+    run_steps(wider)
+    checks["a column that a later publish adds is in the rebuilt dictionary"] = (8, "visit_ordinal", "long", None, [], "One row per visit.") in rows(
+        "fct_visit"
+    )
+    checks |= superseded_retry(h, ctx, wider, space)
+    broken = replace(h.context(72, 9, work="dictionary_work"), config_root=h.root / "no_config")
+    run_steps(broken, ("candidates", "reconcile", "backup"))
+    failed = step(broken, "commit")
+    checks["a dictionary that cannot be built is reported failed with its cause"] = failed.get("dictionaries", {}).get(
+        "status"
+    ) == "failed" and "layer_descriptions.json" in str(failed.get("dictionaries", {}).get("reason", ""))
+    checks["the failure is recorded"] = publish.read_record(broken.path("dictionary.json"))[0].get("status") == "failed"
+    checks["a rebuild that failed records no lineage"] = lineage_of(broken) is None
+    checks["the publish stays committed when its dictionaries fail"] = (
+        failed.get("already_committed") is False
+        and publish.committed_run(broken) is not None
+        and publish.read_record(broken.path("commit.json"))[0]["state"] == "committed"
+    )
+    other = replace(
+        h.context(1, 1, work="dictionary_work"),
+        config_root=config_root,
+        plan=replace(TEST_PLAN, namespaces={"publish_fixture": "features_e2e", "real": "features"}),
+    )
+    checks["a layer without dictionaries is skipped"] = publish.dictionaries_after_commit(other).get("status") == "skipped"
+    return checks
+
+
+def superseded_retry(h: Harness, older: publish.Context, newer: publish.Context, space: str) -> Check:
+    """A rerun of the commit of a superseded run rebuilds no dictionary and writes no record, so none of the newer head's snapshots is recorded under the older
+    run's ID. A head that cannot be read leaves the run's record as it is too."""
+
+    def stored(ctx: publish.Context) -> bytes | None:
+        path = ctx.path("dictionary.json")
+        return path.read_bytes() if path.is_file() else None
+
+    def versions() -> dict[str, int]:
+        return {name: int(q(h.spark, SNAP_COUNT_Q, table=f"{CATALOG}.{space}.{name}").collect()[0][0]) for name in (*TEST_PLAN.tables, "glossary")}
+
+    head = publish.published_head(older) or {}
+    kept, newest, before = stored(older), stored(newer), versions()
+    result = step(older, "commit")
+    outcome = result.get("dictionaries", {})
+    reason = str(outcome.get("reason", ""))
+    checks = {
+        "the newer run is at the head and the older run has its own record": head.get("run_id") == newer.run_id != older.run_id and kept is not None,
+        "the retry of the older run is a committed run's retry": result.get("already_committed") is True,
+        "a superseded run's dictionaries are skipped, naming the run that superseded it": outcome.get("status") == "skipped" and newer.run_id in reason,
+        "a superseded run keeps the record it wrote": stored(older) == kept,
+        "a superseded run rebuilds no dictionary": versions() == before,
+        "a superseded run leaves the newer run's record as it is": stored(newer) == newest,
+    }
+    older.path("dictionary.json").unlink()
+    again = publish.dictionaries_after_commit(older)
+    checks["a superseded run without a record gets none"] = again.get("status") == "skipped" and stored(older) is None
+    with mock.patch.object(publish, "published_head", side_effect=OSError("stand-in head failure")):
+        unread = publish.dictionaries_after_commit(newer)
+    checks["a head that cannot be read is reported failed"] = unread.get("status") == "failed" and "stand-in head failure" in str(unread.get("reason", ""))
+    checks["a head that cannot be read leaves the record the run already has"] = stored(newer) == newest
+    return checks
+
+
+def hung_schema_read(ctx: publish.Context, space: str, real_replace: Callable[..., int]) -> Check:
+    """A read of a published table's schema that does not come back holds the rebuild only to its deadline, and starts no write when it does come back."""
+    deadline, held = 20.0, 120.0
+    first = sorted(TEST_PLAN.tables)[0]
+    release = threading.Event()
+    readers: list[threading.Thread] = []
+    written: list[str] = []
+    real_columns = publish.iceberg_columns
+
+    def columns(context: publish.Context, name: str, snapshot: int) -> list[tuple[str, str]]:
+        if name == first:
+            readers.append(threading.current_thread())
+            release.wait(held)
+        return real_columns(context, name, snapshot)
+
+    def recording(spark: Any, name: str, rows: Any, schema: str) -> int:
+        written.append(name)
+        return int(real_replace(spark, name, rows, schema))
+
+    with (
+        mock.patch.object(publish, "DICTIONARY_SECONDS", deadline),
+        mock.patch.object(publish, "iceberg_columns", columns),
+        mock.patch.object(layer_dictionary, "replace_table", recording),
+    ):
+        began = time.monotonic()
+        report = publish.dictionaries_after_commit(ctx)
+        spent = time.monotonic() - began
+        release.set()
+        for reader in readers:
+            if reader is not threading.current_thread():
+                reader.join(60)
+    outcome = str(report.get("tables", {}).get(first, ""))
+    lineage = publish.read_record(ctx.path("dictionary.json"))[0].get("lineage", {})
+    return {
+        "a schema read that hangs holds the rebuild only to its deadline": len(readers) == 1 and spent < held / 2,
+        "the dictionary whose schema read hung is reported failed at the deadline": outcome.startswith("failed")
+        and f"during reading the schema of {first}" in outcome,
+        "a schema read that comes back after the deadline starts no write": f"{CATALOG}.{space}.{first}" not in written,
+        "a dictionary whose schema read hung is not in the lineage record": first not in lineage.get("tables", {}),
+    }
 
 
 def branch_isolation(h: Harness) -> Check:
@@ -2173,6 +2408,7 @@ def base_pin_and_extract(h: Harness) -> Check:
 CASES: dict[str, Case] = {
     "iceberg_check": iceberg_check,
     "happy_path": happy_path,
+    "layer_dictionaries": layer_dictionaries,
     "branch_isolation": branch_isolation,
     "interruptions": interruptions,
     "recovery_snapshot": recovery_snapshot,

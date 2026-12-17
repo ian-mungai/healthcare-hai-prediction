@@ -916,7 +916,14 @@ def a_full_bronze_run_fits_the_runtask_overrides() -> None:
         require(all(names == ["environment", "name"] for names in fields), f"a container override of {arguments['taskDefinition']} sets {fields}")
     values = rig.environment(1)
     require(set(values) == {"fetch", "pin", "load", "check"}, f"{sorted(values)}")
-    require(all(not value or "," not in value for variables in values.values() for value in variables.values()), "a table list is in the container overrides")
+    # The check container's lineage identity is JSON, so it holds commas: it must be exactly the closed identity, which has no room for a table name.
+    identity = json.loads(values["check"]["LINEAGE_INVOCATION"])
+    require(set(identity) == {"template", "dag_id", "task_id", "dag_run_id", "attempt", "input_run", "deadline_epoch"}, f"{sorted(identity)}")
+    require(not set(map(str, identity.values())) & set(names) and len(values["check"]["LINEAGE_INVOCATION"]) < 512, f"{identity}")
+    require(
+        all(not value or "," not in value for variables in values.values() for name, value in variables.items() if name != "LINEAGE_INVOCATION"),
+        "a table list is in the container overrides",
+    )
     require(values["pin"]["BRONZE_TABLES"] == values["load"]["BRONZE_TABLES"] == values["check"]["BRONZE_TABLES"] == "", f"{values}")
     require(len(values["load"]["BRONZE_REQUEST_SHA256"]) == 64 and values["pin"]["BRONZE_INVENTORY_SHA256"] == INVENTORY, f"{values['pin']}")
 

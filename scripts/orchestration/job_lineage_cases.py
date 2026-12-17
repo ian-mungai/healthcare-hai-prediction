@@ -184,6 +184,83 @@ def job_events_resolve_in_the_stand_in_receiver() -> None:
         require(all(item["authorization"] == f"Bearer {CREDENTIAL}" for item in receiver.requests), f"{layer}: a request lacks the bearer credential")
 
 
+def the_job_sends_the_edges_of_its_rebuilt_dictionaries() -> None:
+    """A silver or gold job whose publish rebuilt the dictionary of every published table sends a START and a COMPLETE for each dictionary after its table
+    events, byte for byte what the Airflow evidence step builds from the uploaded record, and the stand-in receiver resolves each. Both senders' deadlines hold
+    all the events at the 0.22 s each that they are sized for."""
+    for layer in ("silver", "gold"):
+        run = TEXT_FOR[layer][0]
+        declared = ecs_lineage.declared_lineage(layer)
+        bucket = base.template_bucket()
+        published = base.tables_of(declared["outputs"])
+        rebuilt = {name: (str(snapshot), str(snapshot + 1), True) for name, snapshot in published.items()}
+        base.put_dictionaries(bucket, layer, rebuilt)
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            inputs = write_run_folder(bucket, layer, run, folder)
+            job = job_of(layer, folder)
+            lines = job_lineage.table_lines(job, ENDED, inputs)
+            with base.receiving(catalogue=base.catalogue_of_the_mirror()) as receiver:
+                text = text_of(request_of(layer, TEXT_FOR[layer][1]))
+                sent = job_lineage.emit("table events", partial_lines(job, inputs), environ_for(receiver.url, text), 120.0)
+        require(lines == airflow_lines(layer, bucket, declared), f"{layer}: the job's events differ from the Airflow step's")
+        require(len(lines) == 4 * len(published) == sent, f"{layer}: {len(lines)} events for {len(published)} tables and their dictionaries, sent {sent}")
+        outputs = {item["name"] for line in lines for item in json.loads(line)["outputs"]}
+        require(outputs == {f"hai_lakehouse.{schema}.{table}" for schema in (layer, f"{layer}_dictionary") for table in published}, f"{layer}: outputs")
+        require(all(reply["unresolvedDatasets"] == [] for _, reply in receiver.replies), f"{layer}: an unresolved dataset")
+        needed = len(lines) * 0.22
+        require(needed < job_lineage.TABLE_SECONDS, f"{layer}: {len(lines)} events need {needed:.0f} s and the job gives them {job_lineage.TABLE_SECONDS:.0f}")
+        require(needed < ecs_lineage.TABLE_EVENTS_SECONDS, f"{layer}: {len(lines)} events need {needed:.0f} s and Airflow gives them less")
+
+
+def the_bronze_job_sends_the_edges_of_its_rebuilt_dictionaries() -> None:
+    """A bronze check phase sends a START and a COMPLETE for each dictionary of the record it wrote, byte for byte what the Airflow evidence step builds from
+    the stored record, and the stand-in receiver resolves each and draws one edge per dictionary."""
+    run_id = "bronze_abcdef01"
+    tables = ["cms_hai_hospital", "cms_hai_state"]
+    part = {
+        "namespace": "bronze_dictionary",
+        "status": "ok",
+        "started_at": "2026-11-04T10:05:00+00:00",
+        "completed_at": "2026-11-04T10:25:00+00:00",
+        "lineage": {"glossary_snapshot": None, "tables": {name: {"describes": "51", "snapshot": "71", "glossary": False} for name in tables}},
+    }
+    record = {"run_id": run_id, "dictionary": part}
+    body = json.dumps(record).encode()
+    request = {
+        "request_version": 2,
+        "template": "bronze_load",
+        "run_id": run_id,
+        "mode": "real",
+        "attempt": 1,
+        "dag_id": "bronze_fixture_dag",
+        "task_id": "job",
+        "dag_run_id": f"manual__{run_id}",
+    }
+    text = text_of(request, 4 * 3600)
+    with tempfile.TemporaryDirectory() as name:
+        run = job_lineage.job_run(text, "bronze", run_id, "", Path(name), base.START)
+    bucket = base.template_bucket()
+    bucket.objects[f"lakehouse/bronze_runs/{run_id}/check.json"] = body
+    declared = ecs_lineage.declared_lineage("bronze")
+    facts = ecs_lineage.LaunchFacts(run_id, "bronze", 1, base.START, ENDED, "succeeded", "latest")
+    wanted = [
+        ecs_lineage.canonical(event)
+        for event in ecs_lineage.dictionary_events(ecs_lineage.S3Evidence(bucket, BUCKET), declared, ecs_lineage.step_invocation(request), facts)
+    ]
+    catalogue = {(schema, table) for schema in ("bronze", "bronze_dictionary") for table in tables}
+    with base.receiving(catalogue=catalogue) as receiver:
+        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body), environ_for(receiver.url, text), 30.0)
+    require(sent == 4 == len(wanted), f"sent {sent}, built {len(wanted)}")
+    require([item["body"].decode() for item in receiver.requests] == wanted, "the job's events differ from the Airflow step's")
+    require(all(reply["unresolvedDatasets"] == [] for _, reply in receiver.replies), "an unresolved dataset")
+    require(sum(reply["lineageEdgesCreated"] for _, reply in receiver.replies) == 2, "one edge per rebuilt dictionary")
+    with base.receiving() as receiver:
+        nothing = json.dumps({**record, "dictionary": {**part, "lineage": {"glossary_snapshot": None, "tables": {}}}}).encode()
+        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, nothing), environ_for(receiver.url, text), 30.0)
+    require(sent == 0 and not receiver.requests, "a record with no rebuilt dictionary sends nothing")
+
+
 def partial_lines(run: job_lineage.JobRun, inputs: bytes | None) -> Callable[[], list[str]]:
     return lambda: job_lineage.table_lines(run, ENDED, inputs)
 
@@ -289,7 +366,7 @@ def the_invocation_variable_is_closed() -> None:
         refuses(ecs_lineage.LineageRefused, partial(parse, text))
         require(True, label)
     refuses(ecs_lineage.LineageRefused, lambda: job_lineage.job_run(json.dumps(good), "gold", "not-a-run", "", Path("/x"), base.START))
-    refuses(ecs_lineage.LineageRefused, lambda: job_lineage.job_run(json.dumps(good), "bronze", run, "", Path("/x"), base.START))
+    refuses(ecs_lineage.LineageRefused, lambda: job_lineage.job_run(json.dumps(good), "train", run, "", Path("/x"), base.START))
     refuses(ecs_lineage.LineageRefused, lambda: job_lineage.job_run(json.dumps(good), "gold", run, "m9", Path("/x"), base.START))
 
 
@@ -1098,6 +1175,8 @@ def the_job_skips_and_says_why_when_its_own_records_fail() -> None:
 CASES: dict[str, Callable[[], None]] = {
     "job_events_equal_the_airflow_side_events": job_events_equal_the_airflow_side_events,
     "job_events_resolve_in_the_stand_in_receiver": job_events_resolve_in_the_stand_in_receiver,
+    "the_job_sends_the_edges_of_its_rebuilt_dictionaries": the_job_sends_the_edges_of_its_rebuilt_dictionaries,
+    "the_bronze_job_sends_the_edges_of_its_rebuilt_dictionaries": the_bronze_job_sends_the_edges_of_its_rebuilt_dictionaries,
     "a_failed_send_never_fails_the_job": a_failed_send_never_fails_the_job,
     "nothing_is_read_or_sent_without_the_settings": nothing_is_read_or_sent_without_the_settings,
     "the_invocation_variable_is_closed": the_invocation_variable_is_closed,

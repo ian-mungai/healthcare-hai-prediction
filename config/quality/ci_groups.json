@@ -398,6 +398,7 @@
       "removed-names",
       "task-ids",
       "command-modules",
+      "layer-glossary",
       "temporary-code",
       "unused-code",
       "unused-dependencies",

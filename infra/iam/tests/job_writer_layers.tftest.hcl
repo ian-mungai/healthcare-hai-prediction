@@ -202,10 +202,10 @@ run "silver_storage_has_only_its_approved_prefixes" {
       toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[0].Action) == toset([
         "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"
       ]) &&
-      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[0].Resource) == toset(["arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*"]) &&
+      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[0].Resource) == toset(["arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*", "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/*"]) &&
       jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[1].Action == ["s3:ListBucket"] &&
       jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[1].Resource == "arn:aws:s3:::example-project-ci-bucket" &&
-      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset(["lakehouse/silver/*"])
+      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["silver"].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset(["lakehouse/silver/*", "lakehouse/silver_dictionary/*"])
     )
     error_message = "silver must have only the five object operations and scoped listing on its approved table and backup prefixes."
   }
@@ -222,10 +222,10 @@ run "gold_storage_has_only_its_approved_prefixes" {
       toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[0].Action) == toset([
         "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"
       ]) &&
-      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[0].Resource) == toset(["arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*", "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_backups/*"]) &&
+      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[0].Resource) == toset(["arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*", "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/*", "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_backups/*"]) &&
       jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[1].Action == ["s3:ListBucket"] &&
       jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[1].Resource == "arn:aws:s3:::example-project-ci-bucket" &&
-      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset(["lakehouse/gold/*", "lakehouse/catalog_backups/*"])
+      toset(jsondecode(aws_iam_role_policy.job_writer_layer_storage["gold"].policy).Statement[1].Condition.StringLike["s3:prefix"]) == toset(["lakehouse/gold/*", "lakehouse/gold_dictionary/*", "lakehouse/catalog_backups/*"])
     )
     error_message = "gold must have only the five object operations and scoped listing on its approved table and backup prefixes."
   }

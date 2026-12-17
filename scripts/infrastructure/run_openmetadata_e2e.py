@@ -26,6 +26,7 @@ from unittest import mock
 
 from orchestration.training_contract import BASE_RUN, run_id_pattern
 from scripts.infrastructure.openmetadata_bootstrap import ADMIN_EMAIL
+from scripts.infrastructure.openmetadata_dictionary_edges_cases import CASES as DICTIONARY_EDGES_CASES
 from scripts.infrastructure.openmetadata_lineage_check_cases import CASES as LINEAGE_CHECK_CASES
 from scripts.infrastructure.openmetadata_mlmodel_cases import CASES as MLMODEL_CASES
 from scripts.process import run_command
@@ -1734,6 +1735,7 @@ CASES: list[Callable[[], None]] = [
     dag_runs_one_broker_step_with_bounds_and_no_schedule,
     *MLMODEL_CASES,
     *LINEAGE_CHECK_CASES,
+    *DICTIONARY_EDGES_CASES,
 ]
 
 

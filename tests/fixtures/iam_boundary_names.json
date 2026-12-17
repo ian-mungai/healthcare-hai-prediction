@@ -57,12 +57,16 @@
       "arn:aws:glue:us-west-2:111111111111:database/bronze_dictionary",
       "arn:aws:glue:us-west-2:111111111111:database/features",
       "arn:aws:glue:us-west-2:111111111111:database/gold",
+      "arn:aws:glue:us-west-2:111111111111:database/gold_dictionary",
       "arn:aws:glue:us-west-2:111111111111:database/silver",
+      "arn:aws:glue:us-west-2:111111111111:database/silver_dictionary",
       "arn:aws:glue:us-west-2:111111111111:table/bronze/*",
       "arn:aws:glue:us-west-2:111111111111:table/bronze_dictionary/*",
       "arn:aws:glue:us-west-2:111111111111:table/features/*",
       "arn:aws:glue:us-west-2:111111111111:table/gold/*",
-      "arn:aws:glue:us-west-2:111111111111:table/silver/*"
+      "arn:aws:glue:us-west-2:111111111111:table/gold_dictionary/*",
+      "arn:aws:glue:us-west-2:111111111111:table/silver/*",
+      "arn:aws:glue:us-west-2:111111111111:table/silver_dictionary/*"
     ],
     "ReadProjectParameters": [
       "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",

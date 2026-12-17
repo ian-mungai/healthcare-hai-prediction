@@ -1,8 +1,9 @@
 """Mirror published Iceberg tables into read-only Glue registrations for Athena. Polaris stays the catalog and the source of truth.
 
 After a publish commits, ``gold_publish.mirror_after_commit`` calls ``mirror``; the silver and features publishes commit through the same engine
-(``gold_publish.commit_publish``), so they call it too. After a bronze load commits, ``bronze_mirror.mirror_after_load`` calls it for the loaded tables and
-for the dictionary of each (the ``bronze_dictionary`` layer, a Glue database of its own).
+(``gold_publish.commit_publish``), so they call it too, and the silver and gold publishes also register the data dictionaries they rebuild, in the
+``silver_dictionary`` and ``gold_dictionary`` databases (``gold_publish.mirror_dictionaries``). After a bronze load commits,
+``bronze_mirror.mirror_after_load`` calls it for the loaded tables and for the dictionary of each (the ``bronze_dictionary`` layer, a Glue database of its own).
 For every table that the publish contract names, all Public research data, the mirror makes one Glue table. Its ``metadata_location`` is the metadata
 file of the table's committed snapshot, taken from the newest ``publish_runs`` row. A repeat with the same file, snapshot and run writes nothing. Only mode
 ``real`` and the layers of ``config/lakehouse/athena_mirror.json`` are mirrored, so test namespaces and the runs
@@ -53,7 +54,9 @@ MIRRORED_LAYERS = ("bronze", *PUBLISHED_LAYERS)
 # The generated bronze data dictionaries: a configured layer with a Glue database of its own, registered only by the bronze load (``bronze_mirror``), so the
 # by-hand ``register`` and ``check`` do not take it. A load registers every dictionary of its tables again, so a rerun repairs a failed registration.
 DICTIONARY_LAYER = "bronze_dictionary"
-CONFIG_LAYERS = (*MIRRORED_LAYERS, DICTIONARY_LAYER)
+# The dictionaries of the silver and gold tables, registered only by the publish that rebuilds them (``gold_publish.mirror_dictionaries``).
+PUBLISH_DICTIONARY_LAYERS = ("silver_dictionary", "gold_dictionary")
+CONFIG_LAYERS = (*MIRRORED_LAYERS, DICTIONARY_LAYER, *PUBLISH_DICTIONARY_LAYERS)
 BRONZE_TABLES = REPO_ROOT / "config/lakehouse/bronze_tables.json"
 SILVER_BRONZE_SOURCES = REPO_ROOT / "dbt/models/silver/staging/_bronze__sources.yml"
 # The bronze tables that silver reads, derived on the host from the dbt sources above and staged with the bronze job (the Spark image has no dbt or yaml).

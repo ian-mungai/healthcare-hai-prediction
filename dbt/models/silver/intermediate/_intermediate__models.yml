@@ -809,7 +809,7 @@ models:
         description: File checksum and source row number.
         data_tests: [unique, not_null]
       - name: quarter_label
-        description: USPS quarter, for example 2021Q1, from the capture receipt.
+        description: USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.
         data_tests: [not_null]
       - name: zip_code
         description: USPS ZIP code as 5-character text.

@@ -33,6 +33,7 @@ SOURCES = (
     "config/metadata/ingestion/glue.json",
     "config/lakehouse/athena_mirror.json",
     "scripts/orchestration/ecs_lineage_cases.py",
+    "scripts/lineage_standin.py",
     "scripts/orchestration/run_ecs_lineage_e2e.py",
 )
 SUBSTITUTIONS = [
