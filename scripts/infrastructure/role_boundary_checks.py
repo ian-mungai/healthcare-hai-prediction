@@ -164,6 +164,17 @@ def ungranting_at_root(address: str) -> bool:
     return not modules and mode == "managed" and kind in UNGRANTING_TYPES
 
 
+# The IAM resources that infra/iam keeps only to order a later delete, each with the literal count 0 (airflow_launch_lineage: infra/iam/airflow_launch.tf,
+# removed once the owner has applied step 3 there). No case creates one and it grants nothing, so no boundary decides it. A listed address that a declared
+# case creates, or that the inventory no longer holds, is a problem: the list never hides a live resource and never outlives its block.
+RETIRED_RESOURCES = frozenset({"aws_iam_role_policy.airflow_launch_lineage"})
+
+
+def retired_created_problem(address: str) -> str:
+    """The problem of a resource listed as retired that a declared case creates."""
+    return f"{address} is listed in RETIRED_RESOURCES but a declared case creates it: remove it from the list, so the plan decides it"
+
+
 def check_graphs(workspace: Workspace, selected: Sequence[str] | None = None) -> tuple[list[str], set[str]]:
     """Every IAM resource of the selected roots is a decided resource of infra/iam. Returns the problems and the decided addresses of infra/iam."""
     problems: list[str] = []
@@ -177,9 +188,14 @@ def check_graphs(workspace: Workspace, selected: Sequence[str] | None = None) ->
         except terraform.TerraformError as error:
             problems.append(f"{shown}: {error}")
             continue
+        if relative == IAM.name:
+            problems += [
+                f"{shown}: {address} is listed in RETIRED_RESOURCES but the stack no longer declares it: remove it from the list"
+                for address in sorted(RETIRED_RESOURCES - set(addresses))
+            ]
         for address in addresses:
             modules, mode, kind = split_address(address)
-            if mode != "managed" or not kind.startswith("aws_iam_"):
+            if mode != "managed" or not kind.startswith("aws_iam_") or (relative == IAM.name and address in RETIRED_RESOURCES):
                 continue
             if relative != IAM.name or modules:
                 problems.append(f"{shown}: {address} is outside infra/iam, where no boundary decides it")
@@ -410,7 +426,11 @@ def check_plan(workspace: Workspace, decided: set[str], report: dict[str, Any] |
         report["activation_cases"] = outcome.report
     created = {instance_base(address) for item in outcome.planned for address in item.instances}
     missing = sorted(decided - created) if selected is None else []
-    return outcome.problems + [uncovered_problem(address) for address in missing]
+    return (
+        outcome.problems
+        + [uncovered_problem(address) for address in missing]
+        + [retired_created_problem(address) for address in sorted(RETIRED_RESOURCES & created)]
+    )
 
 
 def check_test(workspace: Workspace, test_file: str) -> list[str]:

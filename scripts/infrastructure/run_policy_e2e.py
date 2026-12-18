@@ -1119,7 +1119,8 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             "delivery_apply",
             "github_oidc.tf",
             "    terraform_plan = {\n      subjects",
-            '    terraform_apply = {\n      subjects    = []\n      description = "x"\n    }\n    terraform_plan = {\n      subjects',
+            '    terraform_apply = {\n      subjects          = []\n      description       = "x"\n'
+            "      job_workflow_refs = []\n    }\n    terraform_plan = {\n      subjects",
         )
         record("a Terraform apply role is back among the delivery roles", check_delivery_roles(oidc))
     return results

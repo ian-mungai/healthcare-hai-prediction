@@ -19,7 +19,8 @@ from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
 VALUES = {"AWS_REGION": R, "AWS_ACCOUNT_ID": A, "PROJECT_NAME": P, "ENVIRONMENT": E, "DATA_BUCKET_NAME": B}
 TAG = {"Project": P}
-# The policy files of the project user, by the service part of their name. ssmcap holds the services apply command's grants on the launch hold and apply lock.
+# The policy files of the project user, by the service part of their name. ssmcap holds the services apply command's grants on the launch hold and apply lock,
+# and the host image read, apart from ssm to stay under the managed policy limit.
 # s3content holds the single-copy content object statements, apart from s3 to stay under the managed policy limit at a 63 character bucket name.
 # ssmforward holds the Session Manager documents that forward a port, apart from ssm to stay under the managed policy size limit.
 # The iam policy also holds the delegated IAM administrator grants (owner A, Dec 9 2026): the project profile creates and changes project roles, instance

@@ -319,6 +319,7 @@ def merge_checks(
         expected_decided = set(results.get(GRAPH, {}).get("decided", [])) if decided is None else set(decided)
         missing = sorted(expected_decided - created) if complete and (decided is not None or GRAPH in results) else []
         problems += grouped + [item for item in failed if item not in grouped] + [checks.uncovered_problem(address) for address in missing]
+        problems += [checks.retired_created_problem(address) for address in sorted(checks.RETIRED_RESOURCES & created)]
         report = matrix.summary(registry, [case for case, _ in rows], environments, planned, grouped, seconds)
     problems += results.get(NAMES, {}).get("problems", [])
     return problems, report
