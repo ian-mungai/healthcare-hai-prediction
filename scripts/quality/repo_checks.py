@@ -4728,7 +4728,11 @@ def layer_glossary() -> list[Finding]:
     """Every bronze, silver and gold table and column name can be read: descriptions, the glossary and the plain words (scripts/quality/layer_glossary.py)."""
     from scripts.quality import layer_glossary as glossary
 
-    rule = "scripts/quality/layer_glossary.py: each table and declared column is described, and each short form is explained in its publisher's words or listed"
+    rule = (
+        "scripts/quality/layer_glossary.py: each table, declared column and column of the silver and gold column contracts, "
+        "and each staging column that the bronze consumer contract names plus the two label-hold columns, is described, "
+        "and each short form is explained in its publisher's words or listed"
+    )
     fix = (
         "add the description, add a short form to config/lakehouse/glossary.json with the line of its publisher's page that states its meaning word for word, "
         "or add an ordinary word to config/lakehouse/glossary_plain_words.txt; "

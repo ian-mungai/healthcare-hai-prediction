@@ -1,12 +1,13 @@
 """The layer-glossary repository check, run through its command line on a copy of the files it reads.
 
-Contract: every bronze, silver and gold table and every declared silver and gold column has a description, every short form in a name or a description is
-explained (identifier-shaped forms included, and an upper-case form that is also a plain word only where the reviewed list names it), only the approved short
-forms may stay open, every meaning of a publisher short form stands word for word in a quote from a listed publisher's page, or from a complete record of a
-publisher dictionary row, whose source name holds the short form, only the pinned project short forms are backed by a quote from a tracked file of the
-repository instead, and the generated descriptions file equals the dbt model files. A contract that names no table or no column is a failure, not a pass with
-nothing checked. Each case plants one defect in a fresh copy and expects the check to fail on that defect; the unchanged copy passes, so no case can pass
-through a check that always fails.
+Contract: every bronze, silver and gold table, every declared column, every column of the silver column contract and the gold contract, and every staging
+column that the bronze consumer contract names plus the two label-hold columns has a description,
+every short form in a name or a description is explained (identifier-shaped forms included, and an upper-case form that is also a plain word only where the
+reviewed list names it), only the approved short forms may stay open, every meaning of a publisher short form stands word for word in a quote from a listed
+publisher's page, or from a complete record of a publisher dictionary row, whose source name holds the short form, only the pinned project short forms are
+backed by a quote from a tracked file of the repository instead, and the generated descriptions file equals the dbt model files. A contract that names no table
+or no column is a failure, not a pass with nothing checked. Each case plants one defect in a fresh copy and expects the check to fail on that defect; the
+unchanged copy passes, so no case can pass through a check that always fails.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ FIXED = (
     "data_contracts/lakehouse/gold_contract.json",
 )
 SOURCES = "dbt/models/silver/staging/_bronze__sources.yml"
+CONSUMER_COLUMNS = "config/lakehouse/bronze_consumer_columns.json"
+STAGING = "dbt/models/silver/staging/_staging__models.yml"
 GOLD = "dbt/models/gold/dimensions/_dimensions__models.yml"
 SILVER = "dbt/models/silver/intermediate/_intermediate__models.yml"
 COUNTY_FACTS = "dbt/models/gold/facts_county/_facts_county__models.yml"
@@ -122,6 +125,37 @@ def undescribed_silver_column(root: Path) -> None:
     regenerate(root)
 
 
+def silver_contract_column_no_model_declares(root: Path) -> None:
+    edit_json(root, SILVER_COLUMNS, lambda document: document["models"]["int_bls_county_series"]["columns"].append(["county_name", "VARCHAR"]))
+
+
+def gold_contract_column_no_model_declares(root: Path) -> None:
+    column = {"footnote": None, "name": "county_name", "silver_column": "county_name", "type": "VARCHAR"}
+    edit_json(root, GOLD_CONTRACT, lambda document: document["facts"]["fct_acs_county_value"]["columns"].append(column))
+
+
+def staging_consumer_column_no_model_declares(root: Path) -> None:
+    """A bronze column that a silver model reads through its staging model is a column of that staging table, so it needs a staging description."""
+    edit_json(root, CONSUMER_COLUMNS, lambda document: document["tables"]["cms_hai_state"]["columns"].update(county_name=["int_hai_state_windows"]))
+
+
+def staging_label_hold_column_undeclared(root: Path) -> None:
+    """Every staging table that reads one copy of each stored file carries the file's label hold columns, so they need a staging description."""
+    path = root / STAGING
+    text = path.read_text()
+    start = text.index("  - name: stg_acs_b16005\n")
+    end = text.find("\n  - name: ", start + 1)
+    block = re.sub(r"\n      - name: is_label_held\n        description: [^\n]*", "", text[start:end])
+    path.write_text(text[:start] + block + text[end:])
+
+
+def contract_column_declared_with_an_empty_description(root: Path) -> None:
+    replace_once(
+        root, SILVER, "      - name: measure\n        description: The LAUS measure named from its code.\n", '      - name: measure\n        description: ""\n'
+    )
+    regenerate(root)
+
+
 def unexplained_name_token(root: Path) -> None:
     add_column(root, GOLD, "dim_census_tract", "zzqx_count", "A count of rows.")
     regenerate(root)
@@ -195,6 +229,11 @@ def word_in_both_files(root: Path) -> None:
     [
         (undescribed_gold_column, "gold.dim_census_tract.county_name has no description"),
         (undescribed_silver_column, "silver.int_bls_county_series.county_name has no description"),
+        (silver_contract_column_no_model_declares, "silver.int_bls_county_series.county_name has no description"),
+        (gold_contract_column_no_model_declares, "gold.fct_acs_county_value.county_name has no description"),
+        (staging_consumer_column_no_model_declares, "silver.stg_cms_hai_state.county_name has no description"),
+        (staging_label_hold_column_undeclared, "silver.stg_acs_b16005.is_label_held has no description"),
+        (contract_column_declared_with_an_empty_description, "silver.int_bls_county_series.measure has no description"),
         (unexplained_name_token, "short form 'zzqx'"),
         (unexplained_contract_column_token, "short form 'qqzv'"),
         (unexplained_description_token, "short form 'wqxz'"),
@@ -242,11 +281,12 @@ def meaning_quoted_from_a_file_no_checkout_has(root: Path) -> None:
     edit_glossary(root, lambda document: document["short_forms"]["dbt"].update(evidence=evidence))
 
 
-# The open short forms by name. The first list is the owner's (Dec 16 2026); the second holds the forms whose meaning no publisher page states in its own words.
+# The open short forms by name. The first list is the owner's (Dec 16 2026), less the forms a publisher page now explains.
+# The second holds the forms whose meaning no publisher page states in its own words.
 OPEN_SINCE_DESIGN_1 = [
-    ["1231", "1500gm", "2500gm", "abrvtn", "brz", "bus", "c", "cal", "cat", "cdrs", "cehrt", "chem", "chp", "cn", "ctr", "cy", "dc", "defib", "depend"],
+    ["1231", "1500gm", "2500gm", "abrvtn", "brz", "c", "cal", "cat", "cdrs", "cehrt", "chem", "chp", "cn", "ctr", "cy", "dc", "defib", "depend"],
     ["dev", "dis", "ems", "emsa", "er", "exprtn", "fqhc", "fte", "geocat", "gnrl", "ic", "icu", "ip", "lev", "licee", "lvn", "mahr", "med", "mins", "mx"],
-    ["naorathr", "oth", "pci", "pctelig", "pctic", "pctliic", "perm", "prin", "ptbv", "py", "rndrng", "ssa", "stateabbr", "trad", "v1", "v2", "w", "wo"],
+    ["naorathr", "pci", "perm", "prin", "ptbv", "py", "rndrng", "ssa", "stateabbr", "trad", "v1", "v2", "w", "wo"],
     ["zctas"],
 ]
 OPEN_WITHOUT_A_PUBLISHER_LINE = [
@@ -268,7 +308,7 @@ PROJECT_UPPER_CASE_FORMS = ["DATE", "INTEGER"]
 def test_the_approved_open_short_forms_are_pinned() -> None:
     since_design_1, without_a_line = {*chain(*OPEN_SINCE_DESIGN_1)}, {*chain(*OPEN_WITHOUT_A_PUBLISHER_LINE)}
     pinned = since_design_1 | without_a_line | {*OPEN_WITHOUT_A_PUBLISHER_RULE}
-    check(len(since_design_1) == 58 and len(pinned) == 117, f"{len(pinned)} pinned open short forms")
+    check(len(since_design_1) == 53 and len(pinned) == 112, f"{len(pinned)} pinned open short forms")
     check(pinned == layer_glossary.APPROVED_OPEN, f"{sorted(layer_glossary.APPROVED_OPEN ^ pinned)} differ from the pinned open short forms")
 
 
@@ -482,10 +522,9 @@ ROW = {"table": "hud_zip_county", "column": "bus_ratio", "quote": "Stand-in publ
 
 
 def cite_publisher_row(root: Path, records: dict[str, object], quote: str = "share of zqv business addresses") -> None:
-    """Explain the open short form ``bus`` as the data-only fix does: its meaning, with the publisher evidence file as its evidence."""
+    """Explain the short form ``bus`` as the data-only fix does: its meaning, with the publisher evidence file as its evidence."""
     path = root / GLOSSARY
     document = json.loads(path.read_text())
-    del document["open"]["bus"]
     document["short_forms"]["bus"] = {"meaning": "business addresses", "origin": "publisher", "evidence": {"file": PUBLISHER_EVIDENCE, "quote": quote}}
     path.write_text(json.dumps(document))
     set_records(root, records)
@@ -502,7 +541,7 @@ def test_an_open_short_form_is_explained_by_the_publisher_dictionary_row_the_liv
     """What the route without a page is for (owner, Dec 16 2026): a short form stays open while no publisher page states its meaning, and the live run fills it
     from a row of the publisher's own dictionary in the bronze layer. There is no page to read again, so the re-read lists the entry as ``no_page_record``."""
     root = copy_of_inputs(tmp_path)
-    check("bus" in json.loads((root / GLOSSARY).read_text())["open"], "bus is no longer open: use another open short form")
+    check("bus" in json.loads((root / GLOSSARY).read_text())["short_forms"], "the glossary has no bus entry: use another short form")
     cite_publisher_row(root, {"bus": ROW})
     code, output = findings(root)
     check(code == 0, output)

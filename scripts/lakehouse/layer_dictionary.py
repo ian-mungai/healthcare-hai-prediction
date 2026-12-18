@@ -7,8 +7,9 @@ of the two namespaces lists the short forms that have a meaning. This module bui
 draw each dictionary's edges (``orchestration/ecs_lineage.py``). The bronze dictionaries are built by ``dictionary`` and written with the same
 ``replace_table``. This module imports no loader code, because the publish containers mount only what a publish needs.
 
-The description of a column is null where no dbt model file declares the column, which is the case for many columns of the silver column contract and the gold
-contract, until the follow-up card that writes those descriptions lands (owner, Dec 16 2026).
+The description of a column is null where no dbt model file declares the column. scripts/quality/layer_glossary.py requires a description for every column
+of the silver column contract and the gold contract and for every staging column that a silver model reads (the bronze consumer contract) with the label hold
+columns. A staging column that no silver model reads passes through undeclared and keeps a null description (accepted limit, owner A, Dec 18 2026).
 """
 
 from __future__ import annotations

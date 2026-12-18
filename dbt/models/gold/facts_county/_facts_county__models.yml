@@ -37,6 +37,32 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: bronze_table
+        description: The bronze ACS table the row comes from.
+      - name: vintage
+        description: Last year of the five-year period, from the publisher file name.
+      - name: concept_id
+        description: The mapped concept.
+      - name: column_name
+        description: The published column of the value, as the reviewed acs_variable_map names it for the vintage.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: value_published
+        description: The value as published.
+      - name: missing_token
+        description: The published mark when the value is not given, for example (X) or -999999999.
+      - name: is_top_coded
+        description: The published value is a cap such as 250,000+.
+      - name: is_bottom_coded
+        description: The published value is a lower cap that ends in a minus sign, such as 2,500-.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_acs_county_value
@@ -112,6 +138,38 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: capture_date
+        description: The date of the API capture, the revision vintage of the value.
+      - name: series_id
+        description: The published LAUS series ID, trimmed.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: measure_code
+        description: The published LAUS measure code, trimmed.
+      - name: measure
+        description: The LAUS measure named from its code.
+      - name: data_year
+        description: The published year as an integer; null when it is not one.
+      - name: period_code
+        description: "The published period code, trimmed: the letter M and a 2-digit month 01 to 12, or M and 13 for the annual average."
+      - name: month_number
+        description: The month 1 to 12 from a monthly period code; null for the annual average and other codes.
+      - name: is_annual_average
+        description: True when the period code is M and 13, the annual average.
+      - name: is_seasonally_adjusted
+        description: True when the third character of the series ID is S.
+      - name: value_published
+        description: The value as published.
+      - name: missing_token
+        description: "- when the value is published as -; null otherwise."
+      - name: footnote_codes
+        description: The codes of the published footnotes, in order, nulls removed.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_bls_county_series
@@ -190,6 +248,26 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: field
+        description: The published field name, lowercase.
+      - name: value_published
+        description: The value as published.
+      - name: data_year
+        description: The published year as an integer; null when it is not one.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: missing_token
+        description: "* (suppressed) or NA (not applicable) when the value is published as one; null otherwise."
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
+      - name: bene_age_lvl
+        description: The published beneficiary age level (for example All); part of the grain.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_gv_county_value
@@ -262,6 +340,56 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: capture_date
+        description: The capture date from geography_file_periods; status and dates are as of this day.
+      - name: hpsa_id
+        description: HPSA ID; one ID can hold successive designations, told apart by designation date.
+      - name: hpsa_name
+        description: The published HPSA name; null when blank.
+      - name: designation_type
+        description: The published designation type; null when blank.
+      - name: discipline
+        description: The published HPSA discipline class; null when blank.
+      - name: hpsa_status
+        description: The published HPSA status; null when blank.
+      - name: hpsa_score_published
+        description: The HPSA score as published.
+      - name: designation_date_published
+        description: The HPSA designation date as published.
+      - name: designation_date
+        description: The HPSA designation date, read from MM/DD/YYYY; null for any other value.
+      - name: last_update_date_published
+        description: The HPSA designation last update date as published.
+      - name: last_update_date
+        description: The HPSA designation last update date, read from MM/DD/YYYY; null for any other value.
+      - name: withdrawn_date_published
+        description: The withdrawn date as published.
+      - name: withdrawn_date
+        description: The withdrawn date, read from MM/DD/YYYY; null for any other value.
+      - name: component_type
+        description: The published HPSA component type description; null when blank.
+      - name: geography_id
+        description: The published HPSA geography identification number; null when blank.
+      - name: county_code_published
+        description: The state and county FIPS code as published, XXXXX and XXX included.
+      - name: county_fips
+        description: County code as 5-character text; filled where the publisher prints XXXXX or XXX and a route applies.
+      - name: county_source
+        description: published, geography_id or hud_zip_single_county; null without a county.
+      - name: county_token
+        description: The published XXXXX or XXX mark where there is no county code.
+      - name: rural_status
+        description: The published rural status; null when blank.
+      - name: hold_reason
+        description: exact_repeat for a row identical to an earlier row of the same file; null otherwise.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (state code 09).
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_hpsa_component
@@ -386,6 +514,34 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: data_year
+        description: "Data year from the job plan's catalog coverage."
+      - name: period_start
+        description: "First day of the data year's catalog coverage."
+      - name: period_end
+        description: "Last day of the data year's catalog coverage."
+      - name: ccn_published
+        description: Provider ID as published, letters and leading zeros kept.
+      - name: zip_published
+        description: "The beneficiary ZIP code of residence as published, * included."
+      - name: zip_code
+        description: "The beneficiary ZIP code of residence as 5-character text; null for * or any other value."
+      - name: is_ccn_shape_valid
+        description: The provider ID is 6 letters or digits.
+      - name: is_zip_suppressed
+        description: "The 2015 whole-row suppression mark (ZIP code *)."
+      - name: is_zip_missing
+        description: The ZIP code is blank.
+      - name: is_cases_suppressed
+        description: "The case count is published as *."
+      - name: is_days_suppressed
+        description: "The days of care are published as *."
+      - name: is_charges_suppressed
+        description: "The charges are published as *."
     data_tests:
       - dbt_utils.expression_is_true:
           name: keys_follow_natural_keys_fct_hsa_zip_cases
@@ -441,6 +597,20 @@ models:
               arguments:
                 to: ref('dim_zip')
                 field: zip_sk
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: quarter_label
+        description: USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.
+      - name: zip_code
+        description: USPS ZIP code as 5-character text.
+      - name: geoid_published
+        description: The published code.
+      - name: usps_state
+        description: The published USPS state in upper case; null when blank.
+      - name: hold_reason
+        description: Why the row is not typed.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_hud_zip_county_hold
@@ -505,6 +675,40 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: file_control
+        description: "The control the file name carries; null for C258.01's earlier captures."
+      - name: condition_label
+        description: The published condition label, trimmed.
+      - name: data_year
+        description: The published year as an integer; null when it is not one.
+      - name: geography_level
+        description: county or state.
+      - name: county_fips
+        description: County code as 5-character text for a county row; null for a state row.
+      - name: state_fips
+        description: "2-character state code: the county code's first 2 digits, or the published state code left-padded."
+      - name: county_name
+        description: The published county name; null when blank.
+      - name: urban
+        description: The published urban value; null when blank.
+      - name: denominator_band
+        description: The published primary denominator band, trimmed.
+      - name: value_published
+        description: The analysis value as published.
+      - name: value_unit
+        description: percent, or per_100000 for C258.78, from the mmd_condition_units seed by the published label; assert_mmd_labels_have_unit fails a label without one.
+      - name: is_possible_suppression
+        description: The published value is zero, which MMD may use for a suppressed small numerator.
+      - name: is_unknown_county
+        description: A county row without a county name (codes ending 990).
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (state code 09).
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_mmd_prevalence
@@ -581,6 +785,56 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: capture_date
+        description: The capture date from geography_file_periods; status and dates are as of this day.
+      - name: mua_id
+        description: MUA or MUP ID; one ID can hold designations of two types or dates.
+      - name: designation_type_code
+        description: MUA or MUP, as published.
+      - name: designation_type
+        description: The published designation type; null when blank.
+      - name: mua_status
+        description: The published MUA or MUP status description; null when blank.
+      - name: population_type
+        description: The published population type; null when blank.
+      - name: imu_score_published
+        description: The IMU score as published.
+      - name: designation_date_published
+        description: The designation date as published.
+      - name: designation_date
+        description: The designation date, read from YYYY-MM-DD; null for any other value.
+      - name: update_date_published
+        description: The MUA or MUP update date as published.
+      - name: update_date
+        description: The MUA or MUP update date, read from YYYY-MM-DD; null for any other value.
+      - name: withdrawal_date_published
+        description: The MUA or MUP withdrawal date as published.
+      - name: withdrawal_date
+        description: The MUA or MUP withdrawal date, read from YYYY-MM-DD; null for any other value.
+      - name: component_type
+        description: The published component geographic type description; null when blank.
+      - name: component_name
+        description: The published component geographic name, the tract number for a tract component; null when blank.
+      - name: county_code_published
+        description: The state and county FIPS code as published, XXXXX included.
+      - name: county_fips
+        description: County code as 5-character text; null where the publisher prints XXXXX.
+      - name: county_token
+        description: The published XXXXX mark where there is no county code.
+      - name: county_subdivision_code
+        description: The published county subdivision FIPS code; null when blank.
+      - name: rural_status
+        description: The published rural status description; null when blank.
+      - name: hold_reason
+        description: exact_repeat for a row identical to an earlier row of the same file; null otherwise.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (state code 09).
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_mua_component
@@ -712,6 +966,32 @@ models:
         meta:
           additivity: semi_additive
           additive_across: [county]
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: edition
+        description: PLACES release year from the capture receipt.
+      - name: measureid
+        description: The published PLACES measure ID, trimmed.
+      - name: datavaluetypeid
+        description: CrdPrv (crude) or AgeAdjPrv (age-adjusted).
+      - name: data_value_published
+        description: The value as published.
+      - name: footnote_symbol
+        description: The published data value footnote symbol; null when blank.
+      - name: data_year
+        description: The published year as an integer; null when it is not one.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: county_source
+        description: published, or places_name_crosswalk for the 2020 release.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
+      - name: is_all_states
+        description: "The release's county rows for this measure, value type and data year cover all 50 states and DC."
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_places_county_value
@@ -787,6 +1067,38 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: sheet_name
+        description: The workbook sheet of the 2010 tracts; null for the CSV files.
+      - name: vintage
+        description: Reviewed reference year of the file.
+      - name: geography_type
+        description: tract or zip.
+      - name: geography_id
+        description: 11-digit tract code or 5-character ZIP code.
+      - name: geography_published
+        description: The tract or ZIP code as published.
+      - name: county_fips
+        description: "The tract's county in its vintage's geography; null for ZIP codes."
+      - name: county_fips_2023
+        description: "The 2020 tract's county in 2023 geography (Connecticut planning regions)."
+      - name: usps_state
+        description: The published state of a ZIP code in upper case; null for tracts.
+      - name: zip_type
+        description: The published ZIP code type; null for tracts.
+      - name: primary_published
+        description: The primary code as published.
+      - name: secondary_published
+        description: The secondary code as published.
+      - name: primary_ruca
+        description: Primary code 1 to 10 as text; null for 99 (not coded) or blank.
+      - name: secondary_ruca
+        description: Secondary code label, for example 10.3; null for 99 or blank.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_ruca_code
@@ -878,6 +1190,30 @@ models:
         meta:
           additivity: semi_additive
           additive_across: [county]
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: vintage
+        description: Reviewed reference year of the file.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: county_published
+        description: The county code as published.
+      - name: state
+        description: The published state; null when blank.
+      - name: county_name
+        description: The published county name; null when blank.
+      - name: rucc_published
+        description: The code as published, for example 2.0 in the 2013 workbook.
+      - name: description
+        description: "The published description of the county's code; null when blank."
+      - name: population_published
+        description: The county population as published.
+      - name: county_scope
+        description: state, territory or not_county.
+      - name: rucc_code
+        description: Code 1 to 9 as text; null when the county has no code.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_rucc_county
@@ -1016,6 +1352,30 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: file_year
+        description: "The file's year from the geography_file_periods seed."
+      - name: release_version
+        description: The published version; null when blank.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: agecat
+        description: Age Category code as published.
+      - name: racecat
+        description: Race Category code as published.
+      - name: sexcat
+        description: Sex Category code as published.
+      - name: iprcat
+        description: Income Poverty Ratio Category code as published.
+      - name: missing_fields
+        description: "Fields published as '.'."
+      - name: is_all_groups
+        description: "Code 0 of every category, defined in each file's preamble as under 65, all races, both sexes and all incomes."
+      - name: is_connecticut
+        description: True for Connecticut (state code 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_sahie_county_value
@@ -1187,6 +1547,20 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: county_name
+        description: The published county name.
+      - name: missing_fields
+        description: "Fields published as '.'."
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_saipe_county_estimate
@@ -1269,6 +1643,24 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: edition
+        description: SVI edition year from the capture receipt.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: field
+        description: The published field name, lowercase.
+      - name: value_published
+        description: The value as published.
+      - name: missing_token
+        description: The published mark when the value is -999; null otherwise.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_svi_county_value
@@ -1363,6 +1755,34 @@ models:
           additivity: semi_additive
           additive_across: [county]
           additivity_note: sum across counties only within one database, excluding repeated-export and held rows
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: wonder_database
+        description: The WONDER database, as the capture receipt names it.
+      - name: period_start
+        description: "First day of the export's catalog coverage."
+      - name: period_end
+        description: "Last day of the export's catalog coverage."
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: data_year
+        description: Year from year_code.
+      - name: deaths_published
+        description: The deaths as published.
+      - name: deaths_token
+        description: The published mark (Suppressed, Unreliable, Missing or Not Available) when the deaths are not given; null otherwise.
+      - name: crude_rate_published
+        description: The crude rate as published.
+      - name: crude_rate_token
+        description: The published mark (Suppressed, Unreliable, Missing or Not Available) when the crude rate is not given; null otherwise.
+      - name: hold_reason
+        description: repeated_in_wider_export for an identical repeat; null otherwise.
+      - name: county_scope
+        description: state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equality:
           name: equal_content_fct_wonder_county_deaths

@@ -11,6 +11,36 @@ models:
         data_tests:
           - unique
           - not_null
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: vintage
+        description: Reviewed reference year of the file.
+      - name: county_fips
+        description: "County code as 5-character text; a 2010 continuation line takes its lead line's county."
+      - name: county_name
+        description: The county name as published, quotes removed; in the 2010 text file, the name on the lead line.
+      - name: county_published
+        description: The county code as published; in the 2010 text file, the code on the lead line.
+      - name: neighbor_fips
+        description: Neighbor county code; null for an island with no neighbor.
+      - name: neighbor_name
+        description: The neighbor county name as published, quotes removed.
+      - name: neighbor_published
+        description: The neighbor county code as published.
+      - name: shared_border_length_m
+        description: Shared border length in meters, published from 2025; 0 for counties that touch at a point.
+      - name: length_published
+        description: The shared border length as published; null in the 2010 text file.
+      - name: county_scope
+        description: state, territory or not_county.
+      - name: is_self_link
+        description: The county is listed as its own neighbor (2010, 2023 and 2024 files).
+      - name: is_isolated
+        description: The row lists no neighbor.
+      - name: is_connecticut
+        description: True for Connecticut (county code starting 09), which stays out of county-level joins.
     data_tests:
       - dbt_utils.equal_rowcount:
           arguments:
@@ -128,6 +158,40 @@ models:
         data_tests:
           - unique
           - not_null
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: quarter_label
+        description: USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.
+      - name: quarter_start_date
+        description: "First day of the file's USPS quarter, from the geography_file_periods seed."
+      - name: quarter_end_date
+        description: "Last day of the file's USPS quarter, from the geography_file_periods seed."
+      - name: zip_code
+        description: USPS ZIP code as 5-character text.
+      - name: county_fips
+        description: County code as 5-character text.
+      - name: county_scope
+        description: state for the 50 states and DC, territory for the island areas.
+      - name: usps_state
+        description: The published USPS state in upper case; null when blank.
+      - name: city
+        description: The published USPS city; null when blank.
+      - name: res_ratio
+        description: "Share of the ZIP code's residential addresses in the county; scientific notation is read as a number."
+      - name: bus_ratio
+        description: Share of the ZIP code's business addresses in the county, as a number; null when blank or not a number.
+      - name: oth_ratio
+        description: Share of the ZIP code's other addresses in the county, as a number; null when blank or not a number.
+      - name: tot_ratio
+        description: The published total ratio (tot_ratio) as a number; null when blank or not a number.
+      - name: zip_residential_ratio_sum
+        description: "Sum of the ZIP code's residential ratios in the file, held rows included."
+      - name: is_connecticut
+        description: True for Connecticut, which stays out of county-level joins.
+      - name: has_residential_addresses
+        description: False when every residential ratio of the ZIP code is 0, so no residential county is assigned.
     data_tests:
       - dbt_utils.equal_rowcount:
           arguments:

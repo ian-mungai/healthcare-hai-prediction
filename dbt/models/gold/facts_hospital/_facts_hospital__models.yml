@@ -51,6 +51,34 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: bronze_table
+        description: Bronze text-line or worksheet-row table that supplies the source row.
+      - name: member_sha256
+        description: SHA-256 of the file.
+      - name: sheet_name
+        description: Worksheet name, or an empty string for a text file.
+      - name: line_number
+        description: Line or sheet row number.
+      - name: rule_fiscal_year
+        description: The payment-rule fiscal year the file was published with.
+      - name: data_fiscal_year
+        description: The discharge fiscal year of the CMI data, when the file name states it.
+      - name: rule_stage
+        description: correction, final, proposed or unspecified, from the generated label.
+      - name: ccn
+        description: The CCN, 6 characters; a 5-digit workbook value is left-padded.
+      - name: cmi_source_value
+        description: The published CMI text, quotes and separators removed.
+      - name: has_header
+        description: True when the file or sheet has a header row.
+      - name: cases_text
+        description: The published cases text, quotes and separators removed, that cases is cast from.
+      - name: relative_weights_text
+        description: The published relative weights text that relative_weights is cast from.
+      - name: transfer_adjusted_cmi_text
+        description: The published transfer-adjusted CMI text that transfer_adjusted_cmi is cast from.
+      - name: transfer_adjusted_cases_text
+        description: The published transfer-adjusted cases text that transfer_adjusted_cases is cast from.
     data_tests:
       - dbt_utils.equality:
           name: fct_cmi_observation_values_equal_silver
@@ -623,6 +651,50 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: object_key
+        description: Hash of the S3 key, version ID and member path; identifies one loaded object.
+      - name: is_label_held
+        description: "True when the file's labels are held (staging_label_holds)."
+      - name: provider_ccn_raw
+        description: The published provider CCN, trimmed; null when blank.
+      - name: hospital_name
+        description: The published hospital name, trimmed; null when blank.
+      - name: state_code
+        description: The published state code in upper case; null when blank.
+      - name: county
+        description: The published county, trimmed; null when blank.
+      - name: medicare_cbsa_number
+        description: The published Medicare CBSA number, as text; null when blank.
+      - name: ccn_facility_type
+        description: The published CCN facility type; null when blank.
+      - name: provider_type
+        description: The published provider type; null when blank.
+      - name: type_of_control
+        description: The published type of control; null when blank.
+      - name: zip_code_raw
+        description: The published ZIP code, trimmed; null when blank.
+      - name: rural_versus_urban_raw
+        description: The published rural versus urban value, trimmed; null when blank.
+      - name: file_fiscal_year
+        description: The 4-digit year in the file name, as an integer; null when the name holds none.
+      - name: period_begin
+        description: The published fiscal year begin date, read from mm/dd/yyyy; null for any other value.
+      - name: period_end
+        description: The published fiscal year end date, read from mm/dd/yyyy; null for any other value.
+      - name: ccn
+        description: provider_ccn when it is 6 characters, else null.
+      - name: zip_code
+        description: The first 5 digits of a 5-digit ZIP code, a ZIP code with one trailing hyphen or a hyphenated ZIP+4; null otherwise.
+      - name: rural_urban
+        description: urban when the published rural versus urban value is U, rural when it is R; null otherwise.
+      - name: fiscal_year
+        description: The federal fiscal year in which the period starts (October to December count toward the next year); the test assert_cost_report_fiscal_years fails when it differs from the year in the file name.
+      - name: is_full_year
+        description: The period ends the day before the anniversary of its start (1 March for a 29 February start).
+      - name: reports_in_fiscal_year
+        description: The number of reports of this CCN in this fiscal year.
     data_tests:
       - dbt_utils.equality:
           name: fct_cost_report_values_equal_silver
@@ -715,6 +787,102 @@ models:
               arguments:
                 to: ref('dim_zip')
                 field: zip_sk
+      - name: member_sha256
+        description: SHA-256 of the enrollment file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: enrollment_id
+        description: "The hospital's published enrollment ID; null when blank."
+      - name: enrollment_state
+        description: The published enrollment state in upper case; null when blank.
+      - name: provider_type_code
+        description: The published provider type code; null when blank.
+      - name: provider_type_text
+        description: The published provider type text; null when blank.
+      - name: npi
+        description: "The hospital's published National Provider Identifier (NPI); null when blank."
+      - name: ccn_published
+        description: The published CCN in upper case; null when blank.
+      - name: associate_id
+        description: "The hospital's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published."
+      - name: associate_ids_padded
+        description: True when the associate ID lost leading zeros in the published file and was padded to 10 digits.
+      - name: organization_name
+        description: The published organization name; null when blank.
+      - name: doing_business_as_name
+        description: The published doing-business-as name; null when blank.
+      - name: incorporation_date
+        description: The published incorporation date, read from M/D/YYYY; null for any other value.
+      - name: incorporation_state
+        description: The published incorporation state in upper case; null when blank.
+      - name: organization_type_structure
+        description: The published organization type structure; null when blank.
+      - name: organization_other_type_text
+        description: The published organization other type text; null when blank.
+      - name: proprietary_nonprofit
+        description: The published proprietary or nonprofit value in upper case; null when blank.
+      - name: address_line_1
+        description: The published address line 1; null when blank.
+      - name: address_line_2
+        description: The published address line 2; null when blank.
+      - name: city
+        description: The published city; null when blank.
+      - name: state
+        description: The published state of the address in upper case; null when blank.
+      - name: zip_code
+        description: The published ZIP code, trimmed; null when blank.
+      - name: practice_location_type
+        description: The published practice location type; null when blank.
+      - name: location_other_type_text
+        description: The published location other type text; null when blank.
+      - name: multiple_npi_flag
+        description: True when the published multiple NPI flag is Y, false when it is N; null otherwise.
+      - name: subgroup_general
+        description: True when the published general subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_acute_care
+        description: True when the published acute care subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_alcohol_drug
+        description: True when the published alcohol and drug subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_childrens
+        description: "True when the published children's subgroup flag is Y, false when it is N; null otherwise."
+      - name: subgroup_long_term
+        description: True when the published long-term subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_psychiatric
+        description: True when the published psychiatric subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_rehabilitation
+        description: True when the published rehabilitation subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_short_term
+        description: True when the published short-term subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_swing_bed_approved
+        description: True when the published swing bed approved subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_psychiatric_unit
+        description: True when the published psychiatric unit subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_rehabilitation_unit
+        description: True when the published rehabilitation unit subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_specialty_hospital
+        description: True when the published specialty hospital subgroup flag is Y, false when it is N; null otherwise.
+      - name: subgroup_other
+        description: True when the published other subgroup flag is Y, false when it is N; null otherwise.
+      - name: reh_conversion_flag
+        description: True when the published Rural Emergency Hospitals conversion flag is Y, false when it is N; null otherwise.
+      - name: subgroup_other_text
+        description: The published other subgroup text; null when blank.
+      - name: reh_conversion_date
+        description: The published Rural Emergency Hospitals conversion date, read from M/D/YYYY; null for any other value.
+      - name: cah_or_hospital_ccn
+        description: The published critical access hospital or hospital CCN, as text; null when blank.
+      - name: release_id
+        description: The release ID of the file from the ownership_release_periods seed.
+      - name: release_label
+        description: The release label of the file from the ownership_release_periods seed.
+      - name: period_start
+        description: "First day of the release's catalog period."
+      - name: period_end
+        description: "Last day of the release's catalog period."
+      - name: ccn
+        description: The CCN, 6 characters; null when the published value is neither a CCN nor a mappable suffixed form.
+      - name: ccn_source
+        description: published, location_suffix, leading_zero or unit_parent; null when the CCN is null.
     data_tests:
       - dbt_utils.equality:
           name: fct_enrollment_release_values_equal_silver
@@ -809,6 +977,36 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: object_key
+        description: Hash of the S3 key, version ID and member path; identifies one loaded object.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: is_label_held
+        description: "True when the file's labels are held (staging_label_holds)."
+      - name: ccn
+        description: facility_id, or provider_id in the older layout.
+      - name: state_code
+        description: The published state in upper case; null when blank.
+      - name: county_name
+        description: The published county name (county_name, or county_parish in other layouts); null when blank.
+      - name: zip_code
+        description: The first 5 digits of the published ZIP code; null unless the value is 5 digits or a ZIP+4, with or without its hyphen.
+      - name: hospital_type
+        description: The published hospital type; null when blank.
+      - name: hospital_ownership
+        description: The published hospital ownership; null when blank.
+      - name: has_emergency_services
+        description: True when the published emergency services value is yes, false when it is no; null otherwise.
+      - name: overall_rating_text
+        description: The hospital overall rating as published; null when blank.
+      - name: overall_rating_footnote
+        description: The published footnote of the hospital overall rating; null when blank.
+      - name: release_date
+        description: "The file's latest publication date."
+      - name: release_file_count
+        description: Number of stored files with the same release date.
     data_tests:
       - dbt_utils.equality:
           name: fct_hgi_release_values_equal_silver
@@ -1398,6 +1596,46 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: hospital_pk
+        description: The published HHS hospital key (hospital_pk); null when blank.
+      - name: collection_week
+        description: First day of the collection week.
+      - name: state
+        description: The published state in upper case; null when blank.
+      - name: ccn_published
+        description: The published CCN in upper case; null when blank.
+      - name: hospital_name
+        description: The published hospital name; null when blank.
+      - name: address
+        description: The published street address; null when blank.
+      - name: city
+        description: The published city; null when blank.
+      - name: zip
+        description: The published ZIP code, trimmed; null when blank.
+      - name: hospital_subtype
+        description: The published hospital subtype; null when blank.
+      - name: fips_code
+        description: The published FIPS code, as text; null when blank.
+      - name: is_metro_micro
+        description: "The published is_metro_micro value: true or false in any case; null otherwise."
+      - name: is_corrected
+        description: "The published is_corrected value: true or false in any case; null otherwise."
+      - name: hhs_ids
+        description: The published hhs_ids text; null when blank.
+      - name: suppressed_fields
+        description: The numeric columns published as -999999 or -999,999 (a count of 1 to 3) in this row, sorted.
+      - name: negative_fields
+        description: The numeric columns published with another negative value in this row, sorted; their values are null.
+      - name: ccn
+        description: The published CCN of 6 characters or a 5-digit CCN padded to 6, else the CCN of the hospital_pk in hhs_reviewed_ccn_matches; null otherwise.
+      - name: ccn_source
+        description: published, or reviewed_match for a facility in hhs_reviewed_ccn_matches; null without a CCN.
+      - name: nulled_values_published
+        description: "JSON object from field name to the published text of every value hhs_number made null other than the -999999 or -999,999 suppression mark (for example -9 or 12,34); '{}' when none."
     data_tests:
       - dbt_utils.equality:
           name: fct_hhs_capacity_week_values_equal_silver
@@ -1474,6 +1712,80 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the owner file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: enrollment_id
+        description: "The hospital's enrollment ID, which links the owner to its enrollment row."
+      - name: associate_id
+        description: "The hospital's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published."
+      - name: organization_name
+        description: "The hospital's published organization name; null when blank."
+      - name: associate_id_owner
+        description: "The owner's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published."
+      - name: associate_ids_padded
+        description: "True when the enrollment's or the owner's associate ID lost leading zeros in the published file and was padded to 10 digits."
+      - name: type_owner
+        description: The published owner type; null when blank.
+      - name: role_code
+        description: Publisher owner role code; null when blank.
+      - name: role_text
+        description: Publisher owner role label; null when blank.
+      - name: association_date
+        description: "The owner's published association date, read from M/D/YYYY; null for any other value."
+      - name: organization_name_owner
+        description: "The owner's published organization name; null when blank."
+      - name: doing_business_as_name_owner
+        description: "The owner's published doing-business-as name; null when blank."
+      - name: state_owner
+        description: "The owner's published state in upper case; null when blank."
+      - name: flags_published
+        description: True when the file has the private-equity column (the April 2025 layout and later).
+      - name: created_for_acquisition_owner
+        description: "True when the owner's published created for acquisition flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: corporation_owner
+        description: "True when the owner's published corporation flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: llc_owner
+        description: "True when the owner's published LLC (limited liability company) flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: medical_provider_supplier_owner
+        description: "True when the owner's published medical provider or supplier flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: management_services_company_owner
+        description: "True when the owner's published management services company flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: medical_staffing_company_owner
+        description: "True when the owner's published medical staffing company flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: holding_company_owner
+        description: "True when the owner's published holding company flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: investment_firm_owner
+        description: "True when the owner's published investment firm flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: financial_institution_owner
+        description: "True when the owner's published financial institution flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: consulting_firm_owner
+        description: "True when the owner's published consulting firm flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: for_profit_owner
+        description: "True when the owner's published for-profit flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: non_profit_owner
+        description: "True when the owner's published non-profit flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: other_type_owner
+        description: "True when the owner's published other type flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: private_equity_company_owner
+        description: "True when the owner's published private equity company flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: reit_owner
+        description: "True when the owner's published REIT (real estate investment trust) flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: chain_home_office_owner
+        description: "True when the owner's published chain home office flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: owned_by_another_org_or_ind_owner
+        description: "True when the owner's published owned by another organization or individual flag is Y, false when it is N; null when blank and in files of the layout before April 2025."
+      - name: other_type_text_owner
+        description: "The owner's published other type text; null when blank."
+      - name: release_id
+        description: The release ID of the file from the ownership_release_periods seed.
+      - name: release_label
+        description: The release label of the file from the ownership_release_periods seed.
+      - name: period_start
+        description: "First day of the release's catalog period."
+      - name: period_end
+        description: "Last day of the release's catalog period."
     data_tests:
       - dbt_utils.equality:
           name: fct_hospital_owner_release_values_equal_silver
@@ -1536,6 +1848,24 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: bronze_table
+        description: Bronze text-line or worksheet-row table that supplies the source row.
+      - name: member_sha256
+        description: SHA-256 of the source file.
+      - name: sheet_name
+        description: Worksheet name, or an empty string for a text file.
+      - name: family
+        description: "Reviewed impact-file family assigned to this copy's label."
+      - name: rule_fiscal_year
+        description: "Payment-rule fiscal year assigned to this copy's label."
+      - name: rule_stage
+        description: "Payment-rule stage assigned to this copy's label."
+      - name: ccn
+        description: The held CCN, 6 characters.
+      - name: hold_reason
+        description: "Why the rows are held: repeated_in_file, the CCN appears in more than one row of the release."
+      - name: hold_rows
+        description: Number of rows of the release with this CCN, none of which is read.
     data_tests:
       - dbt_utils.equality:
           name: fct_impact_hold_values_equal_silver
@@ -1592,6 +1922,26 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: bronze_table
+        description: Bronze text-line or worksheet-row table that supplies the source row.
+      - name: member_sha256
+        description: SHA-256 of the source file.
+      - name: sheet_name
+        description: Worksheet name, or an empty string for a text file.
+      - name: family
+        description: "Reviewed impact-file family assigned to this copy's label."
+      - name: rule_fiscal_year
+        description: "Payment-rule fiscal year assigned to this copy's label."
+      - name: rule_stage
+        description: "Payment-rule stage assigned to this copy's label."
+      - name: ccn
+        description: The hospital CCN, 6 characters.
+      - name: field
+        description: The mapped field name from the reviewed impact_layout_columns seed.
+      - name: is_numeric_field
+        description: False for the two text fields, urgeo and the geographic labor market area; true for every other field.
+      - name: value_text
+        description: The published value, quotes and spaces removed; a SAS missing dot stays as text; null when blank.
     data_tests:
       - dbt_utils.equality:
           name: fct_ipps_impact_value_values_equal_silver
@@ -1665,6 +2015,20 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: member_path
+        description: "Path of the file inside the stored object; `!` separates nested archives."
+      - name: ccn
+        description: rndrng_prvdr_ccn, 6 characters.
+      - name: drg_cd
+        description: The published DRG code (Diagnosis Related Group), as text; null when blank.
+      - name: drg_desc
+        description: The published DRG description; null when blank.
+      - name: data_year
+        description: "The data year: 2000 plus the 2 digits after dy in the file path; null when the path has none."
+      - name: release_year
+        description: "The release year: 2000 plus the 2 digits after ry in the file path; null when the path has none."
     data_tests:
       - dbt_utils.equality:
           name: fct_medicare_inpatient_drg_values_equal_silver
@@ -1917,6 +2281,26 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: member_path
+        description: "Path of the file inside the stored object; `!` separates nested archives."
+      - name: ccn
+        description: rndrng_prvdr_ccn, 6 characters.
+      - name: provider_name
+        description: The published Rendering Provider Name (rndrng_prvdr_org_name); null when blank.
+      - name: state_code
+        description: The published rendering provider state abbreviation in upper case; null when blank.
+      - name: state_fips
+        description: The published rendering provider state FIPS code, as text; null when blank.
+      - name: zip5
+        description: The published Rendering Provider Zip Code (rndrng_prvdr_zip5), as text; null when blank.
+      - name: ruca
+        description: The published rendering provider RUCA code, as text; null when blank.
+      - name: data_year
+        description: "The data year: 2000 plus the 2 digits after dy in the file path; null when the path has none."
+      - name: release_year
+        description: "The release year: 2000 plus the 2 digits after ry in the file path; null when the path has none."
     data_tests:
       - dbt_utils.equality:
           name: fct_medicare_inpatient_provider_values_equal_silver
@@ -1999,6 +2383,54 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: rnsal_text
+        description: The published RNSAL field, trimmed and without quotes; null when blank.
+      - name: rnhr_text
+        description: The published RNHR field, trimmed and without quotes; null when blank.
+      - name: lpnsthr_text
+        description: The published LPNSTHR field, trimmed and without quotes; null when blank.
+      - name: naorathr_text
+        description: The published NAORATHR field, trimmed and without quotes; null when blank.
+      - name: mahr_text
+        description: The published MAHR field, trimmed and without quotes; null when blank.
+      - name: nursehr_text
+        description: The published NURSEHR field, trimmed and without quotes; null when blank.
+      - name: rnahw_text
+        description: The published RNAHW field, trimmed and without quotes; null when blank.
+      - name: bronze_table
+        description: Bronze occupational mix text-line or worksheet-row table that supplies the row.
+      - name: member_sha256
+        description: SHA-256 of the file.
+      - name: sheet_name
+        description: Worksheet name, or an empty string for a text file.
+      - name: source_row_number
+        description: Line or sheet row number.
+      - name: rule_fiscal_years
+        description: "The sorted, distinct payment-rule fiscal years of the file's labels."
+      - name: rule_stages
+        description: "The sorted, distinct payment-rule stages of the file's labels."
+      - name: is_deleted
+        description: True when the file or sheet is a deletion list or the layout has a delete-list question.
+      - name: field_values
+        description: Published cells retained in source order, including missing tokens.
+      - name: prov_text
+        description: The published PROV field, trimmed and without quotes; null when blank.
+      - name: from_text
+        description: The published text of the from field (FROM and TO define the survey period), trimmed and without quotes; null when blank.
+      - name: to_text
+        description: The published text of the to field (FROM and TO define the survey period), trimmed and without quotes; null when blank.
+      - name: ccn_published
+        description: Published provider identifier before normalization.
+      - name: ccn
+        description: "The PROV field as a CCN: 6 characters as published, or 5 digits padded to 6; null otherwise."
+      - name: survey_start_date
+        description: FROM date, parsed from M/D/YYYY or a workbook ISO midnight timestamp. A missing or invalid value holds the row.
+      - name: survey_end_date
+        description: TO date, parsed from M/D/YYYY or a workbook ISO midnight timestamp. A missing or invalid value holds the row.
+      - name: rows_for_provider_period
+        description: Number of rows of the same file and sheet with this CCN, survey start date and survey end date.
+      - name: hold_reason
+        description: A deletion, invalid key, invalid period or duplicate provider-period row.
     data_tests:
       - dbt_utils.equality:
           name: fct_occupational_mix_survey_values_equal_silver
@@ -2067,6 +2499,58 @@ models:
               arguments:
                 to: ref('dim_zip')
                 field: zip_sk
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: npi
+        description: The published National Provider Identifier (NPI); null when blank.
+      - name: ccn
+        description: The published CCN of 6 characters, or a 5-digit CCN padded to 6; null otherwise.
+      - name: ccn_published
+        description: The published CCN in upper case; null when blank.
+      - name: provider_type
+        description: "The published provider type, always Hospital: the model keeps only hospital rows."
+      - name: business_state_territory
+        description: The published business state or territory in upper case; null when blank.
+      - name: zip
+        description: The published ZIP code, trimmed; null when blank.
+      - name: hospital_type
+        description: The published hospital type; null when blank.
+      - name: program_type
+        description: The published program type; null when blank.
+      - name: program_year
+        description: The published program year as a 4-digit integer; null for any other value.
+      - name: provider_stage_number
+        description: The published provider stage number, as text; null when blank.
+      - name: payment_year
+        description: "The program payment-year number (1, 2, 3 and so on): the integer of any digits-only payment_year_text in the INTEGER range (00003 is 3); a value outside the range is null and fails assert_onc_payment_year_cast."
+      - name: attestation_month
+        description: The published attestation month, 1 to 12; null for any other value.
+      - name: attestation_year
+        description: The published attestation year as a 4-digit integer; null for any other value.
+      - name: mu_definition_year
+        description: The published Meaningful Use definition year, as text; null when blank.
+      - name: stage_2_scheduled_2014
+        description: The published stage 2 scheduled 2014 value, as text; null when blank.
+      - name: ehr_certification_number
+        description: The published EHR certification number; null when blank.
+      - name: ehr_product_chp_id
+        description: The published EHR product CHP ID (ehr_product_chp_id); null when blank.
+      - name: vendor_name
+        description: The published vendor name; null when blank.
+      - name: ehr_product_name
+        description: The published EHR product name; null when blank.
+      - name: ehr_product_version
+        description: The published EHR product version; null when blank.
+      - name: product_classification
+        description: The published product classification; null when blank.
+      - name: product_setting
+        description: The published product setting; null when blank.
+      - name: product_certification_edition_yr
+        description: The published product certification edition year, as text; null when blank.
+      - name: payment_year_text
+        description: The published payment year, trimmed.
     data_tests:
       - dbt_utils.equality:
           name: fct_onc_attestation_values_equal_silver
@@ -2148,6 +2632,42 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: member_sha256
+        description: SHA-256 of the file the row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: facility_id
+        description: The published facility ID; null when blank.
+      - name: ccn
+        description: "The facility ID as a CCN: 6 characters as published, or 5 digits padded to 6; null otherwise."
+      - name: facility_name
+        description: The published facility name; null when blank.
+      - name: address
+        description: The published street address; null when blank.
+      - name: city_town
+        description: The published city or town; null when blank.
+      - name: state
+        description: The published state in upper case; null when blank.
+      - name: zip_code
+        description: The published ZIP code, trimmed; null when blank.
+      - name: county_parish
+        description: The published county or parish; null when blank.
+      - name: meets_criteria_for_promoting_interoperability_of_ehrs
+        description: True when the published flag that the facility meets the criteria for Promoting Interoperability of EHRs is Y, false when it is N; null otherwise.
+      - name: start_date
+        description: The published start date, read from M/D/YYYY; null for any other value.
+      - name: end_date
+        description: The published end date, read from M/D/YYYY; null for any other value.
+      - name: cehrt_id
+        description: The published CEHRT ID; null when blank.
+      - name: chpl_id
+        description: The published CHPL ID; null when blank.
+      - name: product_database_id
+        description: The published product database ID; null when blank.
+      - name: developer_name
+        description: The published developer name; null when blank.
+      - name: product_name
+        description: The published product name; null when blank.
     data_tests:
       - dbt_utils.equality:
           name: fct_onc_ehr_product_values_equal_silver
@@ -2247,6 +2767,78 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: member_sha256
+        description: SHA-256 of the change of ownership file the kept row comes from.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: enrollment_id_buyer
+        description: "The buyer's published enrollment ID; null when blank."
+      - name: enrollment_state_buyer
+        description: "The buyer's published enrollment state in upper case; null when blank."
+      - name: provider_type_code_buyer
+        description: "The buyer's published provider type code; null when blank."
+      - name: provider_type_text_buyer
+        description: "The buyer's published provider type text; null when blank."
+      - name: npi_buyer
+        description: "The buyer's published National Provider Identifier (NPI); null when blank."
+      - name: multiple_npi_flag_buyer
+        description: "True when the buyer's published multiple NPI flag is Y, false when it is N; null otherwise."
+      - name: ccn_buyer_published
+        description: "The buyer's published CCN in upper case; null when blank."
+      - name: associate_id_buyer
+        description: "The buyer's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published."
+      - name: organization_name_buyer
+        description: "The buyer's published organization name; null when blank."
+      - name: doing_business_as_name_buyer
+        description: "The buyer's published doing-business-as name; null when blank."
+      - name: chow_type_code
+        description: The published change of ownership type code in upper case; null when blank.
+      - name: chow_type_text
+        description: The published change of ownership type text; null when blank.
+      - name: effective_date
+        description: The published effective date of the change, read from M/D/YYYY; null for any other value.
+      - name: enrollment_id_seller
+        description: "The seller's published enrollment ID; null when blank."
+      - name: enrollment_state_seller
+        description: "The seller's published enrollment state in upper case; null when blank."
+      - name: provider_type_code_seller
+        description: "The seller's published provider type code; null when blank."
+      - name: provider_type_text_seller
+        description: "The seller's published provider type text; null when blank."
+      - name: npi_seller
+        description: "The seller's published National Provider Identifier (NPI); null when blank."
+      - name: multiple_npi_flag_seller
+        description: "True when the seller's published multiple NPI flag is Y, false when it is N; null otherwise."
+      - name: ccn_seller_published
+        description: "The seller's published CCN in upper case; null when blank."
+      - name: associate_id_seller
+        description: "The seller's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published."
+      - name: associate_ids_padded
+        description: "True when the buyer's or the seller's associate ID lost leading zeros in the published file and was padded to 10 digits."
+      - name: organization_name_seller
+        description: "The seller's published organization name; null when blank."
+      - name: doing_business_as_name_seller
+        description: "The seller's published doing-business-as name; null when blank."
+      - name: release_id
+        description: "The release ID of the kept row's file from the ownership_release_periods seed."
+      - name: release_label
+        description: "The release label of the kept row's file from the ownership_release_periods seed."
+      - name: period_start
+        description: "First day of the release's catalog period."
+      - name: period_end
+        description: "Last day of the release's catalog period."
+      - name: ccn_buyer
+        description: "The buyer's CCN, 6 characters; null when the published value is neither a CCN nor a mappable suffixed form."
+      - name: ccn_buyer_source
+        description: published, location_suffix, leading_zero or unit_parent for the buyer CCN.
+      - name: ccn_seller
+        description: "The seller's CCN, 6 characters; null when the published value is neither a CCN nor a mappable suffixed form."
+      - name: ccn_seller_source
+        description: published, location_suffix, leading_zero or unit_parent for the seller CCN.
+      - name: chow_row_key
+        description: File checksum and source row number.
+      - name: releases_listed
+        description: How many releases list the event.
     data_tests:
       - dbt_utils.equality:
           name: fct_ownership_change_values_equal_silver
@@ -2310,6 +2902,16 @@ models:
         data_tests:
           - unique
           - not_null
+      - name: event_key
+        description: The event, as in int_change_of_ownership_rows.
+      - name: release_id
+        description: The release held.
+      - name: differing_fields
+        description: "The sorted published source columns whose text differs from the kept row's, compared through row lineage (member_sha256, source_row_number) to the staging rows, before any cleansing."
+      - name: hold_reason
+        description: differs_from_latest_release or repeated_in_release.
+      - name: member_sha256s
+        description: "The sorted SHA-256 checksums of the held rows' files."
     data_tests:
       - dbt_utils.equality:
           name: fct_ownership_change_hold_values_equal_silver
@@ -2429,6 +3031,100 @@ models:
         meta:
           additivity: semi_additive
           additive_across: [hospital]
+      - name: member_sha256
+        description: SHA-256 of the POS file.
+      - name: object_key
+        description: Hash of the S3 key, version ID and member path; identifies one loaded object.
+      - name: source_row_number
+        description: Row position within the file, from 1.
+      - name: provider_number
+        description: The provider number as published.
+      - name: facility_name
+        description: The POS Facility Name, trimmed; null when blank.
+      - name: state_code
+        description: The POS state code (includes territories, CN and MX).
+      - name: zip_code
+        description: The first 5 digits of the published ZIP code; null unless the value is 5 digits or a ZIP+4, with or without its hyphen.
+      - name: cbsa_urban_rural_code
+        description: The POS CBSA Urban Rural Indicator in upper case; null when blank.
+      - name: provider_subtype_code
+        description: POS provider subtype, 2 characters (01 short term, 11 critical access, and others).
+      - name: control_type_code
+        description: POS type of control (ownership), 2 characters.
+      - name: termination_code
+        description: POS termination code; 00 is active.
+      - name: fips_state_code
+        description: The POS FIPS state code, padded to 2 digits; null when blank or not digits.
+      - name: fips_county_code
+        description: The POS FIPS County Code, padded to 3 digits; null when blank or not digits.
+      - name: ssa_state_code
+        description: The POS SSA state code, padded to 2 digits; null when blank or not digits.
+      - name: ssa_county_part
+        description: The POS SSA county code within its state, padded to 3 digits; null when blank or not digits.
+      - name: cbsa_code
+        description: The POS CBSA code, padded to 5 digits; null when blank or not digits.
+      - name: medical_school_affiliation_code
+        description: The POS Medical School Affiliation Code, 1 digit; null when blank or not a digit.
+      - name: emergency_service_code
+        description: The POS code for dedicated emergency department services, 1 digit; null when blank or not a digit.
+      - name: icu_service_code
+        description: The POS services code for ICU, 1 digit; null when blank or not a digit.
+      - name: surgical_icu_service_code
+        description: The POS services code for surgical ICU, 1 digit; null when blank or not a digit.
+      - name: neonatal_icu_service_code
+        description: The POS services code for neonatal ICU, 1 digit; null when blank or not a digit.
+      - name: pediatric_icu_service_code
+        description: The POS services code for pediatric ICU, 1 digit; null when blank or not a digit.
+      - name: burn_care_unit_service_code
+        description: The POS services code for a burn care unit, 1 digit; null when blank or not a digit.
+      - name: acute_renal_dialysis_service_code
+        description: The POS services code for acute renal dialysis, 1 digit; null when blank or not a digit.
+      - name: inpatient_surgical_service_code
+        description: The POS services code for inpatient surgical services, 1 digit; null when blank or not a digit.
+      - name: cardiac_thoracic_surgery_service_code
+        description: The POS services code for cardiac thoracic surgery, 1 digit; null when blank or not a digit.
+      - name: has_residency_allopathic
+        description: True when the POS affiliated allopathic resident program switch is Y or true, false when it is N or false; null otherwise.
+      - name: has_residency_dental
+        description: True when the POS affiliated dental resident program switch is Y or true, false when it is N or false; null otherwise.
+      - name: has_residency_osteopathic
+        description: True when the POS affiliated osteopathic resident program switch is Y or true, false when it is N or false; null otherwise.
+      - name: has_residency_other
+        description: True when the POS affiliated other resident program switch is Y or true, false when it is N or false; null otherwise.
+      - name: has_residency_podiatric
+        description: True when the POS affiliated podiatric resident program switch is Y or true, false when it is N or false; null otherwise.
+      - name: original_participation_date
+        description: The POS Original Participation Date, read from 8 digits as year, month and day; null otherwise.
+      - name: certification_date
+        description: The POS Certification Date, read from 8 digits as year, month and day; null otherwise.
+      - name: termination_date
+        description: The POS termination date (trmntn_exprtn_dt), read from 8 digits as year, month and day; null otherwise.
+      - name: ccn
+        description: The CMS Certification Number, 6 characters of digits and capital letters; null when the provider number is not.
+      - name: period_start
+        description: "First day of the snapshot's catalog coverage."
+      - name: period_end
+        description: "Last day of the snapshot's catalog coverage, the snapshot date."
+      - name: county_fips
+        description: "The published county (5-character FIPS from the padded FIPS state and county codes) when its state part is the snapshot's state (a published Connecticut 091xx county is kept), else the single residential county of the snapshot's ZIP under its state in the HUD quarter in force on the period end (Connecticut: 090xx codes only); null with county_fill_reason otherwise."
+      - name: ssa_county_code
+        description: 5-character SSA state and county code.
+      - name: is_active
+        description: True when the termination code is 00.
+      - name: is_state_or_dc
+        description: True for the 50 states and DC, the project universe.
+      - name: is_connecticut
+        description: True for Connecticut, which stays out of county-level joins.
+      - name: is_critical_access_by_ccn
+        description: True when CCN positions 3 and 4 are 13.
+      - name: is_veterans_affairs
+        description: True when the CCN ends in F, a Veterans Health Administration hospital, excluded from the primary model.
+      - name: county_fips_published
+        description: The county as published, from the padded FIPS state and county codes; null when either part is missing.
+      - name: county_source
+        description: pos for a valid published county, hud_zip_crosswalk for a fill; null when county_fips is null.
+      - name: county_fill_reason
+        description: "Why county_fips stayed null: no_zip, no_quarter_in_force, no_residential_county (the quarter does not list the ZIP with a residential ratio above 0), zip_state_mismatch, connecticut_planning_region (only 091xx codes) or ambiguous_zip (two or more counties)."
     data_tests:
       - dbt_utils.equality:
           name: fct_pos_snapshot_values_equal_silver

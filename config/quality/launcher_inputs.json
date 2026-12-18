@@ -620,6 +620,7 @@
     "config/lakehouse/bronze_silver_readers.json",
     "config/lakehouse/bronze_tables.json",
     "config/lakehouse/dbt_package_archive.json",
+    "config/lakehouse/description_sources.json",
     "config/lakehouse/glossary.json",
     "config/lakehouse/glossary_plain_words.txt",
     "config/lakehouse/glossary_publisher_evidence.json",

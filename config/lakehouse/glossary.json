@@ -789,6 +789,16 @@
         "quote": "Many-to-many of a measure identity (with its value column), a vintage range and a registry control: one row per bridge seed"
       }
     },
+    "bus": {
+      "meaning": "business addresses",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.huduser.gov/portal/dataset/uspszip-api.html",
+        "read": "2026-12-17",
+        "quote": "The ratio of business addresses in the ZIP – Tract, County, or CBSA part to the total number of business addresses in the entire ZIP.",
+        "form_in_source": "bus_ratio"
+      }
+    },
     "c03": {
       "meaning": "percent below poverty level",
       "note": "column 03 of a census table",
@@ -2287,6 +2297,16 @@
         "form_in_source": "RSDNT_PGM_OSTPTHC_SW"
       }
     },
+    "oth": {
+      "meaning": "other",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www.huduser.gov/portal/dataset/uspszip-api.html",
+        "read": "2026-12-17",
+        "quote": "The ratio of other addresses in the ZIP – Tract to the total number of other addresses in the entire ZIP.",
+        "form_in_source": "oth_ratio"
+      }
+    },
     "othcd": {
       "meaning": "other conduct disorders",
       "origin": "publisher",
@@ -2347,6 +2367,36 @@
         "read": "2026-12-17",
         "quote": "Percent of beneficiaries meeting the CCW chronic condition",
         "form_in_source": "Bene_CC_PH_CKD_V2_Pct"
+      }
+    },
+    "pctelig": {
+      "meaning": "percent uninsured in demographic group for all income levels",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/programs-surveys/sahie/technical-documentation/file-layouts/sahie-file-layout-2008-2024.pdf",
+        "read": "2026-12-17",
+        "quote": "Percent uninsured in demographic group for all income levels",
+        "form_in_source": "PCTELIG"
+      }
+    },
+    "pctic": {
+      "meaning": "percent insured",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/programs-surveys/sahie/technical-documentation/file-layouts/sahie-file-layout-2008-2024.pdf",
+        "read": "2026-12-17",
+        "quote": "Percent insured in demographic group for <income category>",
+        "form_in_source": "PCTIC"
+      }
+    },
+    "pctliic": {
+      "meaning": "percent insured in demographic group for all income levels",
+      "origin": "publisher",
+      "evidence": {
+        "url": "https://www2.census.gov/programs-surveys/sahie/technical-documentation/file-layouts/sahie-file-layout-2008-2024.pdf",
+        "read": "2026-12-17",
+        "quote": "Percent insured in demographic group for all income levels",
+        "form_in_source": "PCTLIIC"
       }
     },
     "pctui": {
@@ -3450,7 +3500,6 @@
     "aug": "emer_dept_hr_diversion_aug, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
     "bh": "bene_cc_bh columns of the Medicare inpatient provider summary; pages tried: the 2016 and 2024 provider data dictionaries and the 2024 methodology of CMS",
     "brz": "BRZ in model comments and descriptions, such as BRZ-002",
-    "bus": "bus_ratio in the HUD crosswalk: the header is stored, its wording is not",
     "c": "live_births_c_section",
     "c01": "s0101_c01_030e, American Community Survey subject tables; pages tried: the Census variable pages of S0101, S0601, S1701 and S2503, which head this column differently in each table, and the table-based summary file handbook, which states no rule for it",
     "c02": "s0101_c02_030e, American Community Survey subject tables; pages tried: the Census variable pages of S0101, S0601, S1701 and S2503, which head this column differently in each table, and the table-based summary file handbook, which states no rule for it",
@@ -3516,13 +3565,9 @@
     "nursehr": "nursehr and nursehr_text of the occupational mix survey; pages tried: the CMS occupational mix file descriptions of fiscal years 2016 and 2026 and the 2022 survey form, which state the measures without this name",
     "oct": "emer_dept_hr_diversion_oct, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
     "oper": "cardiovascular_surg_oper and inpatient_surg_oper columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
-    "oth": "oth_ratio (HUD) and oth_ columns (HCAI utilization)",
     "outpat": "cardiac_catheterization_adult_outpat_diagnostic_visits, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
     "pats": "acute_psychiatric_pats columns, HCAI utilization; pages tried: the 2018 reporting form, the 2024 reporting instructions, the 2018 header crosswalk and the financial file documentation of HCAI",
     "pci": "pci_with_stent and pci_wo_stent, HCAI utilization",
-    "pctelig": "SAHIE column pctelig",
-    "pctic": "SAHIE column pctic",
-    "pctliic": "SAHIE column pctliic",
     "peds": "hospital_number_of_beds_for_adults_peds, hospital cost reports; pages tried: the CMS hospital cost report data dictionary, which repeats the form",
     "perm": "perm_pacemaker_implant, HCAI utilization",
     "ph": "bene_cc_ph columns of the Medicare inpatient provider summary; pages tried: the 2016 and 2024 provider data dictionaries and the 2024 methodology of CMS",

@@ -25,6 +25,22 @@ models:
               arguments:
                 to: ref('dim_hospital')
                 field: hospital_sk
+      - name: bronze_table
+        description: The bronze Care Compare table the rows come from.
+      - name: hold_reason
+        description: no_key, unparsed_date, label_held, undated_release, same_date_conflict or repeated_in_file.
+      - name: entity_id
+        description: The entity, when the rows have one.
+      - name: measure_id
+        description: The measure ID, when the rows have one.
+      - name: window_start
+        description: The window start, for window-level holds.
+      - name: window_end
+        description: The window end, for window-level holds.
+      - name: row_count
+        description: Rows left out for this reason and key.
+      - name: member_sha256s
+        description: The sorted, distinct SHA-256 checksums of the files whose rows the hold groups.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_cc_window_hold_hospital_sk_matches_dimension
@@ -88,6 +104,38 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
+      - name: measure_id
+        description: "The reviewed measure ID: the published ID, or the reviewed ID of an aliased rename."
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: "The name of measure_id. An aliased row takes the name of its reviewed ID (the latest release of that ID's own rows), so a measure keeps one name; with no row of its own the reviewed ID keeps the published name."
+      - name: compared_to_national
+        description: The national benchmark comparison category as published in the chosen row.
+      - name: denominator
+        description: The published denominator, as text.
+      - name: score
+        description: The published score, as text; score_number holds it as a number.
+      - name: lower_estimate
+        description: The published lower estimate, as text.
+      - name: higher_estimate
+        description: The published higher estimate, as text.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
+      - name: published_measure_id
+        description: The measure ID as published; differs from measure_id only for an aliased rename.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_complications_deaths_window_hospital_sk_matches_dimension
@@ -171,6 +219,58 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: ccn
+        description: The CMS Certification Number of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
+      - name: fiscal_year
+        description: The published fiscal year as an integer.
+      - name: payment_reduction_published
+        description: The published payment reduction value.
+      - name: is_payment_reduced
+        description: True when the published payment reduction is Yes, false when it is No; null otherwise.
+      - name: payment_reduction_footnote
+        description: The published payment reduction footnote.
+      - name: total_hac_score
+        description: The Total HAC Score as published; total_hac_score_number holds it as a number.
+      - name: total_hac_score_footnote
+        description: The published footnote of the Total HAC Score (total_hac_score_footnote, or total_hac_footnote in other layouts).
+      - name: psi_90_value
+        description: The published PSI-90 composite value (psi_90_composite_value, or psi_90_composite in other layouts), as text.
+      - name: psi_90_w_z_score
+        description: The published PSI-90 w z-score (psi_90_w_z_score), as text.
+      - name: clabsi_w_z_score
+        description: The published CLABSI w z-score (clabsi_w_z_score), as text.
+      - name: cauti_w_z_score
+        description: The published CAUTI w z-score (cauti_w_z_score), as text.
+      - name: ssi_w_z_score
+        description: The published SSI w z-score (ssi_w_z_score), as text.
+      - name: cdi_w_z_score
+        description: The published CDI w z-score (cdi_w_z_score), as text.
+      - name: mrsa_w_z_score
+        description: The published MRSA w z-score (mrsa_w_z_score), as text.
+      - name: psi_90_start_date
+        description: The PSI-90 period start as a date; null only when the published text is blank (checked by assert_validation_values_cast).
+      - name: psi_90_end_date
+        description: The PSI-90 period end as a date; null only when the published text is blank (checked by assert_validation_values_cast).
+      - name: hai_measures_start_date
+        description: The HAI measures period start as a date; null only when the published text is blank (checked by assert_validation_values_cast).
+      - name: hai_measures_end_date
+        description: The HAI measures period end as a date; null only when the published text is blank (checked by assert_validation_values_cast).
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the hospital and fiscal year."
+      - name: release_file_count
+        description: Distinct files that carry the hospital and fiscal year in any release.
+      - name: psi_90_start_date_text
+        description: The PSI-90 period start as published.
+      - name: psi_90_end_date_text
+        description: The PSI-90 period end as published.
+      - name: hai_measures_start_date_text
+        description: The HAI measures period start as published.
+      - name: hai_measures_end_date_text
+        description: The HAI measures period end as published.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hac_program_year_hospital_sk_matches_dimension
@@ -265,6 +365,30 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: entity_id
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+      - name: measure_id
+        description: The CMS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The measure name as published in the chosen row.
+      - name: score
+        description: The published score, as text; typing happens in later models.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: compared_to_national
+        description: The national benchmark comparison category as published in the chosen row.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hai_hospital_window_hospital_sk_matches_dimension
@@ -311,6 +435,28 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: entity_id
+        description: Always US.
+      - name: measure_id
+        description: The CMS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The measure name as published in the chosen row.
+      - name: score
+        description: The published score, as text; typing happens in later models.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hai_national_window_release_sk_matches_dimension
@@ -376,6 +522,28 @@ models:
               arguments:
                 to: ref('dim_release')
                 field: release_sk
+      - name: entity_id
+        description: The two-letter state code.
+      - name: measure_id
+        description: The CMS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The measure name as published in the chosen row.
+      - name: score
+        description: The published score, as text; typing happens in later models.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hai_state_window_state_sk_matches_dimension
@@ -438,6 +606,22 @@ models:
               arguments:
                 to: ref('dim_hospital')
                 field: hospital_sk
+      - name: bronze_table
+        description: The bronze HAI table the rows come from.
+      - name: hold_reason
+        description: Why the rows are left out.
+      - name: entity_id
+        description: The entity, when the rows have one.
+      - name: measure_id
+        description: The measure ID, when the rows have one.
+      - name: window_start
+        description: The window start, for window-level holds.
+      - name: window_end
+        description: The window end, for window-level holds.
+      - name: row_count
+        description: Rows left out for this reason and key.
+      - name: member_sha256s
+        description: The sorted, distinct SHA-256 checksums of the files whose rows the hold groups.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hai_window_hold_hospital_sk_matches_dimension
@@ -510,6 +694,44 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+      - name: measure_id
+        description: The HCAHPS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The HCAHPS question as published in the chosen row.
+      - name: hcahps_answer_description
+        description: The published HCAHPS answer description, as text.
+      - name: hcahps_answer_percent
+        description: The published HCAHPS answer percent, as text.
+      - name: hcahps_answer_percent_footnote
+        description: The published HCAHPS answer percent footnote, as text.
+      - name: hcahps_linear_mean_value
+        description: The published HCAHPS linear mean value, as text.
+      - name: patient_survey_star_rating
+        description: The published patient survey star rating, as text.
+      - name: patient_survey_star_rating_footnote
+        description: The published patient survey star rating footnote, as text.
+      - name: number_of_completed_surveys
+        description: The published number of completed surveys, as text.
+      - name: number_of_completed_surveys_footnote
+        description: The published number of completed surveys footnote, as text.
+      - name: survey_response_rate_percent
+        description: The published survey response rate percent, as text.
+      - name: survey_response_rate_percent_footnote
+        description: The published survey response rate percent footnote, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hcahps_window_hospital_sk_matches_dimension
@@ -572,6 +794,36 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
+      - name: measure_id
+        description: "The reviewed condition: the published condition (measure_name), or the reviewed name of an aliased rename."
+      - name: window_start
+        description: First day of the performance window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the performance window.
+      - name: number_of_discharges
+        description: The published number of discharges, as text.
+      - name: excess_readmission_ratio
+        description: The published excess readmission ratio, as text; excess_readmission_ratio_number holds it as a number.
+      - name: predicted_readmission_rate
+        description: The published predicted readmission rate, as text.
+      - name: expected_readmission_rate
+        description: The published expected readmission rate, as text.
+      - name: number_of_readmissions
+        description: The published number of readmissions, as text.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
+      - name: published_measure_id
+        description: The condition as published; differs from measure_id only for an aliased rename.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_hrrp_window_hospital_sk_matches_dimension
@@ -654,6 +906,30 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number (facility_id).
+      - name: measure_id
+        description: The CMS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The measure name as published in the chosen row.
+      - name: score
+        description: The published score, as text; typing happens in later models.
+      - name: sample
+        description: The published sample, as text.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_maternal_health_window_hospital_sk_matches_dimension
@@ -733,6 +1009,32 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+      - name: measure_id
+        description: The CMS measure ID.
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: The measure name as published in the chosen row.
+      - name: condition
+        description: The condition as published in the chosen row.
+      - name: score
+        description: The published score, as text; typing happens in later models.
+      - name: sample
+        description: The published sample, as text.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_timely_effective_care_window_hospital_sk_matches_dimension
@@ -793,6 +1095,42 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: entity_id
+        description: The CMS Certification Number of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
+      - name: measure_id
+        description: "The reviewed measure ID: the published ID, or the reviewed ID of an aliased rename."
+      - name: window_start
+        description: First day of the measurement window, parsed from m/d/yyyy.
+      - name: window_end
+        description: Last day of the measurement window.
+      - name: measure_name
+        description: "The name of measure_id. An aliased row takes the name of its reviewed ID (the latest release of that ID's own rows), so a measure keeps one name; with no row of its own the reviewed ID keeps the published name."
+      - name: compared_to_national
+        description: The national benchmark comparison category as published in the chosen row.
+      - name: denominator
+        description: The published denominator, as text.
+      - name: score
+        description: The published score, as text; score_number holds it as a number.
+      - name: lower_estimate
+        description: The published lower estimate, as text.
+      - name: higher_estimate
+        description: The published higher estimate, as text.
+      - name: number_of_patients
+        description: The published number of patients, as text.
+      - name: number_of_patients_returned
+        description: The published number of patients returned, as text.
+      - name: footnote
+        description: The published footnote code, as text.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the window."
+      - name: release_file_count
+        description: Distinct files that carry the window in any release.
+      - name: published_measure_id
+        description: The measure ID as published; differs from measure_id only for an aliased rename.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_unplanned_visits_window_hospital_sk_matches_dimension
@@ -865,6 +1203,18 @@ models:
               arguments:
                 to: ref('dim_hospital')
                 field: hospital_sk
+      - name: bronze_table
+        description: The bronze HAC Reduction Program or Hospital VBP table the rows come from.
+      - name: hold_reason
+        description: no_key, no_fiscal_year, label_held, undated_release, same_date_conflict or repeated_in_file.
+      - name: ccn
+        description: The hospital CCN, when the rows have one.
+      - name: fiscal_year
+        description: The program fiscal year, when the rows have one.
+      - name: row_count
+        description: Rows left out for this reason and key.
+      - name: member_sha256s
+        description: Sorted checksums of the files that contribute to the hold.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_validation_program_hold_hospital_sk_matches_dimension
@@ -912,6 +1262,22 @@ models:
               arguments:
                 to: ref('dim_hospital')
                 field: hospital_sk
+      - name: bronze_table
+        description: Bronze validation table that supplies the held rows.
+      - name: hold_reason
+        description: no_key, unparsed_date, label_held, undated_release, same_date_conflict or repeated_in_file.
+      - name: entity_id
+        description: Held hospital CCN, or null when the row has no usable entity or measure key.
+      - name: measure_id
+        description: Held measure identifier, or null when the row has no usable entity or measure key.
+      - name: window_start
+        description: Window start for release conflicts and repeated rows. Null for row-level holds.
+      - name: window_end
+        description: Window end for release conflicts and repeated rows. Null for row-level holds.
+      - name: row_count
+        description: Number of source rows represented by this hold.
+      - name: member_sha256s
+        description: Sorted distinct checksums of the source files represented by this hold.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_validation_window_hold_hospital_sk_matches_dimension
@@ -1015,6 +1381,40 @@ models:
         description: The silver column of the same name, unchanged.
         meta:
           additivity: non_additive
+      - name: ccn
+        description: The CMS Certification Number (facility_id, or provider_number in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
+      - name: fiscal_year
+        description: The published fiscal year as an integer, or the reviewed year from vbp_file_fiscal_years for a file that publishes none.
+      - name: unweighted_normalized_clinical_care_domain_score
+        description: The published unweighted normalized clinical care domain score, as text; unweighted_normalized_clinical_care_domain_score_number holds it as a number.
+      - name: weighted_normalized_clinical_care_domain_score
+        description: The published weighted normalized clinical care domain score, as text; weighted_normalized_clinical_care_domain_score_number holds it as a number.
+      - name: unweighted_normalized_clinical_outcomes_domain_score
+        description: The published unweighted normalized clinical outcomes domain score, as text; unweighted_normalized_clinical_outcomes_domain_score_number holds it as a number.
+      - name: weighted_normalized_clinical_outcomes_domain_score
+        description: The published weighted normalized clinical outcomes domain score, as text; weighted_normalized_clinical_outcomes_domain_score_number holds it as a number.
+      - name: unweighted_person_and_community_engagement_domain_score
+        description: The published unweighted person and community engagement domain score, as text; unweighted_person_and_community_engagement_domain_score_number holds it as a number.
+      - name: weighted_person_and_community_engagement_domain_score
+        description: The published weighted person and community engagement domain score, as text; weighted_person_and_community_engagement_domain_score_number holds it as a number.
+      - name: unweighted_normalized_safety_domain_score
+        description: The published unweighted normalized safety domain score, as text; unweighted_normalized_safety_domain_score_number holds it as a number.
+      - name: weighted_safety_domain_score
+        description: The published weighted safety domain score, as text; weighted_safety_domain_score_number holds it as a number.
+      - name: unweighted_normalized_efficiency_and_cost_reduction_domain_score
+        description: The published unweighted normalized efficiency and cost reduction domain score, as text; unweighted_normalized_efficiency_and_cost_reduction_domain_score_number holds it as a number.
+      - name: weighted_efficiency_and_cost_reduction_domain_score
+        description: The published weighted efficiency and cost reduction domain score, as text; weighted_efficiency_and_cost_reduction_domain_score_number holds it as a number.
+      - name: total_performance_score
+        description: The published total performance score, as text; total_performance_score_number holds it as a number.
+      - name: member_sha256
+        description: SHA-256 of the file the chosen row comes from.
+      - name: object_key
+        description: Object key of the loaded copy of that file.
+      - name: release_date
+        description: "The file's latest publication date; the latest across files carrying the hospital and fiscal year."
+      - name: release_file_count
+        description: Distinct files that carry the hospital and fiscal year in any release.
     data_tests:
       - dbt_utils.expression_is_true:
           name: fct_vbp_program_year_hospital_sk_matches_dimension

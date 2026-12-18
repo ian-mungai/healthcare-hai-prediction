@@ -7,7 +7,9 @@ Run both from the repository root. The check fails when
 
 - a bronze table of config/lakehouse/bronze_tables.json, a silver table of the silver publish contract or a gold table of the gold contract has no description
   (a bronze description is in the dbt sources file or, for a table silver does not read, in config/lakehouse/bronze_descriptions.json),
-- a column that a silver or gold model file or a dbt bronze source declares has no description,
+- a column that a dbt bronze source declares, or a silver or gold column that a model file declares or the silver column contract, the gold contract or the
+  bronze consumer contract (through the staging table of its bronze table, with the label hold columns: ``staging_columns``) names, has no description: a
+  contract column needs a declared, non-empty description in the model file of its table,
 - a token that holds a letter, of a table name, of a column name (the declared columns and the columns of the bronze consumer contract
   config/lakehouse/bronze_consumer_columns.json, the silver column contract and the gold contract) or of a description, is neither in
   config/lakehouse/glossary.json nor in config/lakehouse/glossary_plain_words.txt, compared in lower case. A token is a maximal run of letters and digits
@@ -44,9 +46,6 @@ A short form under ``open`` in the glossary counts as listed: no publisher page 
 of the publisher's own dictionary. That second route is what the publisher evidence file is for (owner, Dec 16 2026): the live run finds the row in the bronze
 dictionary tables with ``python -m scripts.lakehouse.glossary_candidates``, the row is recorded in the file, and the short form moves from ``open`` to
 ``short_forms`` with the file as its evidence. The repository then holds only a copy of the row, so the re-read lists the entry as ``no_page_record``.
-
-A column that the silver column contract or the gold contract names and no dbt model file declares has a null description in its layer dictionary until the
-follow-up card that writes those descriptions lands (owner, Dec 16 2026). This check requires a description only of declared columns.
 """
 
 from __future__ import annotations
@@ -105,7 +104,6 @@ APPROVED_OPEN = frozenset(
         "aug",
         "bh",
         "brz",
-        "bus",
         "c",
         "c01",
         "c02",
@@ -171,13 +169,9 @@ APPROVED_OPEN = frozenset(
         "nursehr",
         "oct",
         "oper",
-        "oth",
         "outpat",
         "pats",
         "pci",
-        "pctelig",
-        "pctic",
-        "pctliic",
         "peds",
         "perm",
         "ph",
@@ -324,6 +318,42 @@ def published(root: Path) -> dict[str, list[str]]:
     }
 
 
+LABEL_HOLD_COLUMNS = ("is_label_held", "label_hold_issue")
+
+
+def staging_columns(root: Path) -> dict[str, list[str]]:
+    """The columns of each published staging table that the bronze consumer contract names, and the file's label hold columns: a silver model reads a
+    bronze column through the staging model of its table (``stg_<bronze table>``, which reads one copy of each stored file with
+    ``canonical_rows`` or ``canonical_projection`` and adds ``LABEL_HOLD_COLUMNS``), so the column is a column of that staging table.
+
+    Accepted limit (owner A, Dec 18 2026): a bronze column that no silver model reads passes through ``canonical_rows`` undeclared, and a table the
+    contract declares as ``any`` names no column; neither needs a staging description, so their staging dictionary rows can hold a null description.
+    The bronze dictionary keeps the publisher's definition where the publisher gave one."""
+    published_silver = set(read_json(root, SILVER_CONTRACT)["publish"]["tables"])
+    return {
+        f"stg_{table}": [*(declaration.columns or ()), *LABEL_HOLD_COLUMNS]
+        for table, declaration in bronze_consumer_columns.load(root / bronze_consumer_columns.CONTRACT).items()
+        if f"stg_{table}" in published_silver
+    }
+
+
+def contract_columns(root: Path) -> dict[str, dict[str, list[str]]]:
+    """The columns that the silver column contract, the bronze consumer contract (through the staging tables) and the gold contract name, by layer and
+    table, in contract order."""
+    gold = read_json(root, GOLD_CONTRACT)
+    return {
+        "silver": {
+            **staging_columns(root),
+            **{str(table): [str(column[0]) for column in model["columns"]] for table, model in read_json(root, SILVER_COLUMNS)["models"].items()},
+        },
+        "gold": {
+            str(name): [str(column["name"]) for column in table.get("columns") or []]
+            for section in ("dimensions_and_bridges", "facts")
+            for name, table in gold[section].items()
+        },
+    }
+
+
 def coverage_findings(root: Path, tables: dict[str, list[str]]) -> Iterator[tuple[str, str]]:
     """A file that names no table or no column gives the other findings nothing to judge, which is a failure and not a pass."""
     for layer, file in (("bronze", BRONZE_TABLES), ("silver", SILVER_CONTRACT), ("gold", GOLD_CONTRACT)):
@@ -351,13 +381,17 @@ def description_findings(root: Path, tables: dict[str, list[str]], layers: dict[
         for name in tables[layer]:
             if name not in layers[layer] or not layers[layer][name].description:
                 yield f"dbt/models/{layer}", f"{layer}.{name} has no description"
+    contract = contract_columns(root)
     for layer, entries in layers.items():
-        for name, table in entries.items():
-            if not table.description and (layer == "bronze" and name not in tables["bronze"]):
+        named = contract.get(layer, {})
+        for name in sorted(set(entries) | set(named)):
+            table = entries.get(name)
+            if table and not table.description and (layer == "bronze" and name not in tables["bronze"]):
                 yield table.file, f"{layer}.{name} has no description"
-            for column, description in table.columns.items():
-                if not description:
-                    yield table.file, f"{layer}.{name}.{column} has no description"
+            declared = table.columns if table else {}
+            for column in [*declared, *(column for column in named.get(name, []) if column not in declared)]:
+                if not declared.get(column):
+                    yield table.file if table else f"dbt/models/{layer}", f"{layer}.{name}.{column} has no description"
 
 
 def names_and_descriptions(root: Path, tables: dict[str, list[str]], layers: dict[str, dict[str, Described]]) -> tuple[dict[str, str], dict[str, str]]:
@@ -375,16 +409,11 @@ def names_and_descriptions(root: Path, tables: dict[str, list[str]], layers: dic
         names.setdefault(table, bronze_consumer_columns.CONTRACT)
         for name in declaration.columns or {}:
             names.setdefault(name, bronze_consumer_columns.CONTRACT)
-    for table, model in read_json(root, SILVER_COLUMNS)["models"].items():
-        names.setdefault(str(table), SILVER_COLUMNS)
-        for column in model["columns"]:
-            names.setdefault(str(column[0]), SILVER_COLUMNS)
-    gold = read_json(root, GOLD_CONTRACT)
-    for section in ("dimensions_and_bridges", "facts"):
-        for table_name, table in gold[section].items():
-            names.setdefault(str(table_name), GOLD_CONTRACT)
-            for column in table.get("columns") or []:
-                names.setdefault(str(column["name"]), GOLD_CONTRACT)
+    for layer, file in (("silver", SILVER_COLUMNS), ("gold", GOLD_CONTRACT)):
+        for table, columns in contract_columns(root)[layer].items():
+            names.setdefault(table, file)
+            for column in columns:
+                names.setdefault(column, file)
     for entries in layers.values():
         for name, entry in entries.items():
             names.setdefault(name, entry.file)
