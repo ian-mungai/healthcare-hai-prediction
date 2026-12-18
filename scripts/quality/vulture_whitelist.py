@@ -23,6 +23,7 @@ from scripts.acquisition.tests.test_reviewed_opener import Publisher
 from scripts.acquisition.tests.test_task_keys import no_hosts_file_between_cases
 from scripts.acquisition.transport import Download, PublicHTTPSHandler
 from scripts.infrastructure.secret_store_stand_in import StandInHandler
+from scripts.infrastructure.state_protection import Rule, Scope
 from scripts.lakehouse.layer_acceptance import BoundedStream
 from tests import test_startup_check_jobs, test_startup_check_planted
 from tests.test_bronze_completion_records import record_mode
@@ -32,7 +33,15 @@ from tests.test_startup_check_cleanup_slow import pytestmark
 
 
 def uses(
-    download: Download, member: tarfile.TarInfo, server: ThreadingHTTPServer, bridge_handler: Any, timetables: Any, connection: Any, sender: Any
+    download: Download,
+    member: tarfile.TarInfo,
+    server: ThreadingHTTPServer,
+    bridge_handler: Any,
+    timetables: Any,
+    connection: Any,
+    sender: Any,
+    rule: Rule,
+    scope: Scope,
 ) -> tuple[object, ...]:
     """Name each entry once; vulture counts these names as used."""
     return (
@@ -54,6 +63,12 @@ def uses(
         shards.ShardPlugin.pytest_runtest_logreport,  # pytest calls the registered plugin's hooks by name.
         shards.ShardPlugin.pytest_sessionfinish,  # pytest calls the registered plugin's hooks by name.
         download.requested_url,  # transport.download writes it to the transport metadata through dataclasses.asdict.
+        # check_lifecycle of state_protection.py compares a whole lifecycle rule with the expected one (dataclass equality), so these four fields are read
+        # by the generated __eq__ and never by name. Limit as below: another unused attribute of one of these names would pass.
+        scope.larger_than,  # the object size lower bound of a lifecycle rule's filter.
+        scope.smaller_than,  # the object size upper bound of a lifecycle rule's filter.
+        rule.expire_delete_markers,  # whether the rule removes expired delete markers.
+        rule.abort_days,  # the days after which the rule aborts an incomplete multipart upload.
         member.linkname,  # tarfile reads it when the quality E2E builds its symbolic-link archive.
         stand_in_modes,  # pytest runs it by name: usefixtures("stand_in_modes") in four tests of test_capture_mode.
         isolated_environment,  # pytest runs the autouse fixture of test_publisher_host_run without a reference.

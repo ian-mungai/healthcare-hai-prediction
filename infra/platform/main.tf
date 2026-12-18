@@ -45,9 +45,9 @@ locals {
   data_classification = { DataClassification = "Public" }
 }
 
-# The IAM stack, which an administrator applies first, owns the network, the host launch template, the host Auto Scaling
-# group, the roles and the cost budget. They are looked up here by name and tag; the plan fails until that stack has been
-# applied. The project profile has no permission to create or change any of them.
+# The IAM stack, which the project profile applies first as the project's administrator, owns the network, the host launch
+# template, the host Auto Scaling group, the roles and the cost budget. This stack declares none of them: it looks them up
+# by name and tag, and the plan fails until that stack has been applied.
 data "aws_vpc" "platform" {
   filter {
     name   = "tag:Name"
@@ -105,7 +105,7 @@ data "aws_network_interface" "host_address" {
   }
 }
 
-# The host's group runs the administrator's launch template at a pinned numeric version. It starts with no instance; the
+# The host's group runs the IAM stack's launch template at a pinned numeric version. It starts with no instance; the
 # project profile turns the host on and off with autoscaling:SetDesiredCapacity, which the group's maximum size of 1 limits.
 data "aws_autoscaling_group" "host" {
   name = format(local.name, "host")

@@ -608,13 +608,18 @@ run "state_access_is_per_stack_and_leaves_out_iam_and_storage" {
   }
 
   assert {
-    condition = (
-      strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate") &&
-      strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate") &&
-      strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "iam/terraform.tfstate") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "storage/terraform.tfstate")
-    )
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : jsonencode(statement) if statement.Sid == "ReadStateObjects"
+      ] == [jsonencode({
+        Sid    = "ReadStateObjects"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate"
+        ]
+    })]
     error_message = "CI may read the platform, services and jobs state only, never the IAM or storage state."
   }
 }
@@ -1056,13 +1061,14 @@ run "plan_role_allows_object_reads_on_state_keys_only" {
   }
 
   assert {
-    condition = alltrue(flatten([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : [
-        for resource in tolist(statement.Resource) :
-        startswith(resource, "arn:aws:s3:::example-data-bucket/terraform_state/") && endswith(resource, "/terraform.tfstate")
-      ]
-      if statement.Effect == "Allow" && length([for action in tolist(statement.Action) : action if startswith(action, "s3:GetObject")]) > 0
-    ]))
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : tolist(statement.Resource)
+      if statement.Effect == "Allow" && length(setintersection(toset(flatten([statement.Action])), ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging", "s3:*", "*"])) > 0
+      ])) == toset([
+      "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+      "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+      "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate"
+    ])
     error_message = "An allowed object read may name only a state key under terraform_state/."
   }
 

@@ -16,6 +16,7 @@ import shutil
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,17 @@ from scripts.infrastructure import policy_cases, role_boundary_checks, role_boun
 from scripts.infrastructure.bronze_policy_cases import INVENTORY_COLLECTIONS
 from scripts.infrastructure.phase_timer import PhaseTimer
 from scripts.infrastructure.policy_cases import Case, coverage_requests
-from scripts.infrastructure.policy_evaluator import Decision, Request, allowed_actions, as_list, decide, decide_bounded, load_policies
+from scripts.infrastructure.policy_evaluator import (
+    POLICY_VARIABLE,
+    Decision,
+    Request,
+    allowed_actions,
+    as_list,
+    decide,
+    decide_bounded,
+    glob_match,
+    load_policies,
+)
 from scripts.infrastructure.policy_script_defects import default_workers, run_script_defects
 from scripts.infrastructure.policy_script_defects import passed as script_defects_passed
 from scripts.infrastructure.policy_workspace import temporary_workspace
@@ -284,8 +295,19 @@ PLAN_UNREADABLE = frozenset(
         "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken",
         "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord",
         "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes",
+        "autoscaling:DescribeInstanceRefreshes", "autoscaling:DescribeLifecycleHooks", "autoscaling:DescribeNotificationConfigurations",
+        "autoscaling:DescribePolicies", "autoscaling:DescribeScheduledActions", "autoscaling:DescribeTags", "autoscaling:DescribeTrafficSources",
+        "autoscaling:DescribeWarmPool",
+        "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument",
+        "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags", "iam:ListInstanceProfilesForRole",
+        "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags", "iam:GetInstanceProfile", "iam:ListInstanceProfileTags",
+        "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags",
+        "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls",
+        "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints",
     }
 )  # fmt: skip
+# The policies of the project profile as the project's administrator, which the plan role never mirrors (``github_plan_excluded_policies`` in github_oidc.tf).
+PLAN_EXCLUDED_POLICIES = frozenset({"budgets", "athena", "glue"})
 PLAN_READ_ACTION = re.compile(r"^[a-z0-9]+:(Describe|List|Get|BatchGet)")
 
 
@@ -297,7 +319,7 @@ def plan_read_statements(documents: dict[str, dict[str, Any]]) -> list[dict[str,
     """
     statements = []
     for name, document in sorted(documents.items()):
-        if not (name.startswith("healthcare_hai_prediction_") and name.endswith("_policy")):
+        if not (name.startswith("healthcare_hai_prediction_") and name.endswith("_policy")) or template_service(name) in PLAN_EXCLUDED_POLICIES:
             continue
         for statement in document["Statement"]:
             actions = sorted(
@@ -443,15 +465,17 @@ def check_delivery_roles(stack: Path | None = None) -> list[str]:
 
 
 def exact_wildcard_grant(document: dict[str, Any], action: str) -> bool:
-    """The one wildcard action the policies may hold is sns:*, and only where every resource of its statements is an exact ARN or an exact ARN with ``:*``."""
+    """The one wildcard action the policies may hold is sns:*, and only where every resource of its statements is one of the project's alert topics or that
+    topic's subscriptions (the topic ARN with ``:*``). Another topic, a pattern, a policy variable and a NotResource are each refused."""
     if action != policy_cases.ALERT_WILDCARD_ACTION:
         return False
-    return not any(
-        "*" in resource.removesuffix(":*")
-        for statement in document["Statement"]
-        if statement["Effect"] == "Allow" and action in as_list(statement["Action"])
-        for resource in as_list(statement["Resource"])
-    )
+    known = {f"{topic}{suffix}" for topic in policy_cases.ALERT_TOPICS.values() for suffix in ("", ":*")}
+    granting = [statement for statement in document["Statement"] if statement["Effect"] == "Allow" and action in as_list(statement["Action"])]
+    return all("NotResource" not in statement and set(as_list(statement["Resource"])) <= known for statement in granting)
+
+
+# An ARN of no service, region or account of the project. A resource pattern that matches it holds every resource, however it is written.
+UNRELATED_RESOURCE = "arn:aws:otherservice:other-region-1::other/resource"
 
 
 def check_inventory(documents: dict[str, dict[str, Any]], operations: dict[str, list[Request]]) -> list[str]:
@@ -478,12 +502,121 @@ def check_inventory(documents: dict[str, dict[str, Any]], operations: dict[str, 
         for sid_action in sorted(approved.get(service, set()) - actual):
             problems.append(f"{service}: approved action missing: {sid_action}")
         for statement in document["Statement"]:
-            if statement["Effect"] == "Allow" and "*" in as_list(statement["Resource"]):
+            if statement["Effect"] == "Allow" and any(glob_match(pattern, UNRELATED_RESOURCE) for pattern in as_list(statement["Resource"])):
                 outside = sorted(set(as_list(statement["Action"])) - ANY_RESOURCE)
                 if outside:
                     problems.append(f"{service}: statement {statement['Sid']} allows {outside} on every resource")
                 if "Condition" not in statement and service != "s3":
                     problems.append(f"{service}: statement {statement['Sid']} on every resource has no region condition")
+    return problems
+
+
+def check_path_scope(documents: dict[str, dict[str, Any]]) -> list[str]:
+    """No Allow of the delegated IAM administrator policy reaches an identity under a path.
+
+    IAM ARN wildcards span the slash, so a name pattern of a role also matches a role under a path whose leaf name is no project name. Each wildcard resource
+    of each changing action is sampled with a path in place of the wildcard and every condition value that the statement accepts. The policy must refuse it.
+    """
+    document = documents.get("healthcare_hai_prediction_iam_policy")
+    if document is None:
+        return ["path scope: the iam policy is missing"]
+    problems = []
+    for statement in document["Statement"]:
+        if statement["Effect"] != "Allow":
+            continue
+        for resource in as_list(statement["Resource"]):
+            if "*" not in resource and "?" not in resource:
+                continue
+            sampled = {
+                **statement,
+                "Resource": resource.replace("*", "team/leaf").replace("?", "/"),
+                "Action": [a for a in as_list(statement["Action"]) if not PLAN_READ_ACTION.match(a)],
+            }
+            if not sampled["Action"]:
+                continue
+            for item in policy_cases.coverage_requests(sampled, {"aws:username": (policy_cases.USER,)}):
+                if decide([document], item).allowed:
+                    problems.append(f"path scope: {statement['Sid']} lets {item.action} reach {item.resource}")
+    return problems
+
+
+# Everything an Allow of ssm:StartSession may name: the forward documents, each by its exact ARN, and the instances that the host statement narrows by tag.
+SESSION_RESOURCES = frozenset({*policy_cases.FORWARD_DOCUMENTS, f"arn:aws:ec2:{policy_cases.R}:{policy_cases.A}:instance/*"})
+SESSION_DOCUMENT_CHANGES = (
+    "ssm:AddTagsToResource",
+    "ssm:CreateDocument",
+    "ssm:DeleteDocument",
+    "ssm:ModifyDocumentPermission",
+    "ssm:RemoveTagsFromResource",
+    "ssm:UpdateDocument",
+    "ssm:UpdateDocumentDefaultVersion",
+)
+
+
+def patterns_overlap(left: str, right: str) -> bool:
+    """True when some string matches both IAM wildcard patterns. A policy variable stands for any text."""
+    first, second = POLICY_VARIABLE.sub("*", left), POLICY_VARIABLE.sub("*", right)
+
+    @cache
+    def both(i: int, j: int) -> bool:
+        if i == len(first) and j == len(second):
+            return True
+        if i < len(first) and first[i] == "*":
+            return both(i + 1, j) or (j < len(second) and both(i, j + 1))
+        if j < len(second) and second[j] == "*":
+            return both(i, j + 1) or (i < len(first) and both(i + 1, j))
+        if i == len(first) or j == len(second):
+            return False
+        return (first[i] == second[j] or "?" in (first[i], second[j])) and both(i + 1, j + 1)
+
+    return both(0, 0)
+
+
+def statement_names_action(statement: Mapping[str, Any], action: str) -> bool:
+    if "NotAction" in statement:
+        return not any(glob_match(pattern, action, ignore_case=True) for pattern in as_list(statement["NotAction"]))
+    return any(glob_match(pattern, action, ignore_case=True) for pattern in as_list(statement.get("Action", [])))
+
+
+def statement_reaches(statement: Mapping[str, Any], resource: str) -> bool:
+    """True when the statement's resources can include ``resource``, an exact ARN. Against a pattern in its place the NotResource match would compare text."""
+    if "NotResource" in statement:
+        return not any(glob_match(pattern, resource) for pattern in as_list(statement["NotResource"]))
+    return any(patterns_overlap(pattern, resource) for pattern in as_list(statement.get("Resource", [])))
+
+
+def check_session_documents(documents: dict[str, dict[str, Any]]) -> list[str]:
+    """The project user starts sessions only with known forward documents, and no Allow of its policies reaches a write of one, whatever its condition.
+
+    A forward document fixes the port and the kind of session, so it is what restricts the user's own access to the host. Every Allow that holds
+    ``ssm:StartSession`` must name only values of ``SESSION_RESOURCES``: a wildcard, a policy variable or a NotResource is refused rather than compared, because
+    a pattern stands for a set of documents. The writes are then judged against those exact ARNs. The check is structural: an Allow whose action and resource
+    overlap a write of such a document is refused without evaluating its conditions, because a condition that no sample request meets still holds for some
+    request.
+    """
+    allows = [statement for document in policy_cases.principals(documents)["user"] for statement in document["Statement"] if statement["Effect"] == "Allow"]
+    sessions = [statement for statement in allows if statement_names_action(statement, "ssm:StartSession")]
+    problems = []
+    for statement in sessions:
+        named = [f"every resource but {item}" for item in as_list(statement.get("NotResource", []))]
+        named += [resource for resource in as_list(statement.get("Resource", [])) if resource not in SESSION_RESOURCES]
+        problems += [
+            f"session documents: statement {statement.get('Sid')} allows ssm:StartSession on {item}, which is no exact forward document of the project"
+            for item in named
+        ]
+    started = sorted({resource for statement in sessions for resource in as_list(statement.get("Resource", [])) if resource in policy_cases.FORWARD_DOCUMENTS})
+    if not started:
+        return [*problems, "session documents: no policy of the project user names a document for ssm:StartSession"]
+    for statement in allows:
+        for action in SESSION_DOCUMENT_CHANGES:
+            if not statement_names_action(statement, action):
+                continue
+            reached = [resource for resource in started if statement_reaches(statement, resource)]
+            if reached:
+                name = reached[0].rsplit("/", 1)[-1]
+                problems.append(
+                    f"session documents: statement {statement.get('Sid')} allows {action} on {name}, a document the project user starts sessions with"
+                )
     return problems
 
 
@@ -651,14 +784,14 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
     problems = []
     for key, wanted in expected.items():
         problems += difference(f"{key[0]} {key[1]} against the injected names", statement_resources(documents, key), wanted)
-    public = f"arn:aws:ssm:{policy_cases.R}::parameter/aws/service/ecs/*"
+    public = {f"arn:aws:ssm:{policy_cases.R}::parameter/aws/service/ecs/*", policy_cases.PUBLIC_PARAMETER}
     granted = {
         resource
         for document in documents.values()
         for statement in document["Statement"]
-        for resource in as_list(statement["Resource"])
+        for resource in as_list(statement.get("Resource", []))
         if ":parameter" in resource
-    } - {public}
+    } - public
     allowed = (
         expected[("ssm", "ManageProjectParameters")]
         | expected[("ssm", "ReadAirflowAdminParameter")]
@@ -674,7 +807,7 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
         resource
         for document in documents.values()
         for statement in document["Statement"]
-        for resource in as_list(statement["Resource"])
+        for resource in as_list(statement.get("Resource", []))
         if ":secret:" in resource
     }
     problems += difference("secret resources of all policies against the injected names", named_secrets, expected[("secretsmanager", "ReadSharedApiKeys")])
@@ -1090,6 +1223,193 @@ def check_same_rows_as_baseline(documents: dict[str, dict[str, Any]], baseline: 
     ]
 
 
+BASELINE_IAM = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_iam_policy_before_merge.json"
+BASELINE_IAMADMIN = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_iamadmin_policy_before_merge.json"
+IAM_POLICY = "healthcare_hai_prediction_iam_policy"
+IAMADMIN_POLICY = "healthcare_hai_prediction_iamadmin_policy"
+# Each of these old rows is an explicit PassRole to ECS tasks of one project role (or a few), which the one statement PassProjectRolesToEcsTasks of the merged
+# policy holds for every project role of the environment: the merged policy holds no row for them and every request they allowed is still allowed.
+SUBSUMING_STATEMENT = "PassProjectRolesToEcsTasks"
+
+
+def merge_baseline_documents(
+    documents: dict[str, dict[str, Any]], baseline_iam: Path = BASELINE_IAM, baseline_admin: Path = BASELINE_IAMADMIN
+) -> dict[str, dict[str, Any]]:
+    """The documents with the two IAM policies as they were before the merge (the iam and iamadmin policies of the tree ea02a40) in place of the one."""
+    old = dict(documents)
+    old[IAM_POLICY] = render_template(baseline_iam.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    old[IAMADMIN_POLICY] = render_template(baseline_admin.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    return old
+
+
+def check_same_decisions_as_merge_baseline(
+    documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case], baseline_iam: Path = BASELINE_IAM, baseline_admin: Path = BASELINE_IAMADMIN
+) -> list[str]:
+    """The one IAM policy gives the same effect (allow, explicit deny or implicit deny) as the two policies it replaced, for every project user case and for a
+    request built from each action and resource of every statement of the old pair and of the merged policy."""
+    old = merge_baseline_documents(documents, baseline_iam, baseline_admin)
+    probes = [case for case in cases if case.principal == "user"]
+    for version, statements in (
+        ("new", documents[IAM_POLICY]["Statement"]),
+        ("old iam", old[IAM_POLICY]["Statement"]),
+        ("old iamadmin", old[IAMADMIN_POLICY]["Statement"]),
+    ):
+        for statement in statements:
+            probes += [
+                Case(
+                    f"{version} {statement['Sid']} {item.action} {item.resource}",
+                    Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}),
+                    True,
+                )
+                for item in coverage_requests(statement, {})
+            ]
+    held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
+    return [
+        f"{case.label}: {decide(held_new, case.request).effect} now, {decide(held_old, case.request).effect} before"
+        for case in probes
+        if decide(held_new, case.request).effect != decide(held_old, case.request).effect
+    ]
+
+
+def check_same_rows_as_merge_baseline(
+    documents: dict[str, dict[str, Any]], baseline_iam: Path = BASELINE_IAM, baseline_admin: Path = BASELINE_IAMADMIN
+) -> list[str]:
+    """The merged policy holds no row (effect, action, resource, condition) that the old pair did not hold, and the old pair held no row that the merged policy
+    lacks except an explicit PassRole to ECS tasks that the statement ``PassProjectRolesToEcsTasks`` covers. The request cases cannot see a condition on a key
+    that no case sends; the rows can."""
+    old = merge_baseline_documents(documents, baseline_iam, baseline_admin)
+    now = statement_rows([documents[IAM_POLICY]])
+    before = statement_rows([old[IAM_POLICY], old[IAMADMIN_POLICY]])
+    covering = [
+        json.loads(row)
+        for statement in documents[IAM_POLICY]["Statement"]
+        if statement["Sid"] == SUBSUMING_STATEMENT
+        for row in statement_rows([{"Version": "2012-10-17", "Statement": [statement]}])
+    ]
+    problems = [f"a row only in the merged IAM policy: {row}" for row in sorted(now - before)]
+    for row in sorted(before - now):
+        version, effect, action, resource, condition, _ = json.loads(row)
+        covered = (
+            effect == "Allow"
+            and action == ["Action", "iam:PassRole"]
+            and any(cover[2] == action and cover[4] == condition and glob_match(cover[3][1], resource[1]) for cover in covering)
+        )
+        if not covered:
+            problems.append(f"a row only in the old IAM policies and not covered by {SUBSUMING_STATEMENT}: {row}")
+    return problems
+
+
+BASELINE_EC2 = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_ec2_policy_before_merge.json"
+BASELINE_EC2NETWORK = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_ec2network_policy_before_merge.json"
+EC2_NOT_LISTED = REPO_ROOT / "tests" / "fixtures" / "ec2_merge_not_listed_pairs.json"
+EC2_POLICY = "healthcare_hai_prediction_ec2_policy"
+EC2NETWORK_POLICY = "healthcare_hai_prediction_ec2network_policy"
+# The EC2 resource types that the merged policy and the old pair name, and the contexts that a request for them carries in the project's policies.
+EC2_TYPES = (
+    "vpc", "subnet", "internet-gateway", "route-table", "security-group", "security-group-rule", "vpc-endpoint", "network-interface", "launch-template",
+    "volume", "elastic-ip", "instance", "snapshot",
+)  # fmt: skip
+
+
+def ec2_merge_baseline_documents(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The documents with the two EC2 policies as they were before the merge (the ec2 and ec2network policies of the tree ea02a40) in place of the one."""
+    old = dict(documents)
+    old[EC2_POLICY] = render_template(BASELINE_EC2.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    old[EC2NETWORK_POLICY] = render_template(BASELINE_EC2NETWORK.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    return old
+
+
+def ec2_merge_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[Request]:
+    """Every project user case, a request from each action and resource of each statement of the old pair, and each allowed action of either version on each
+    EC2 resource type with each context that a request for a type can carry (no tag, the project tag on the resource, the project tag in the request, and the
+    project tag in the request while one creating action tags). The wildcard statements of the merged policy are probed by the grid, not by a sampled type."""
+    probes = [case.request for case in cases if case.principal == "user"]
+    users = (("old", old[EC2_POLICY]), ("old", old[EC2NETWORK_POLICY]), ("new", documents[EC2_POLICY]))
+    actions: set[str] = set()
+    for version, document in users:
+        for statement in document["Statement"]:
+            if statement["Effect"] == "Allow":
+                actions |= set(as_list(statement["Action"]))
+            if "Resource" not in statement or (version == "new" and ":*/*" in json.dumps(statement["Resource"])):
+                continue
+            probes += [Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}) for item in coverage_requests(statement, {})]
+    tagged: dict[str, tuple[str, ...]] = {"aws:RequestTag/Project": (policy_cases.P,), "aws:TagKeys": ("Project",)}
+    contexts: list[dict[str, tuple[str, ...]]] = [
+        {},
+        {"aws:ResourceTag/Project": (policy_cases.P,)},
+        {"aws:ResourceTag/Project": ("other_project",)},
+        tagged,
+        {**tagged, "ec2:IsLaunchTemplateResource": ("true",)},
+        {"ec2:IsLaunchTemplateResource": ("true",)},
+        *({**tagged, "ec2:CreateAction": (action,)} for action in json.loads(EC2_NOT_LISTED.read_text(encoding="utf-8"))["create_action_types"]),
+        {**tagged, "ec2:CreateAction": ("RunInstances",)},
+        {**tagged, "ec2:CreateAction": ("CreateKeyPair",)},
+    ]
+    for action in sorted(actions):
+        # AWS sends ec2:CreateAction only with CreateTags and ec2:IsLaunchTemplateResource only with RunInstances.
+        sent = [
+            context
+            for context in contexts
+            if ("ec2:CreateAction" not in context or action == "ec2:CreateTags")
+            and ("ec2:IsLaunchTemplateResource" not in context or action == "ec2:RunInstances")
+        ]
+        for kind in EC2_TYPES:
+            resource = policy_cases.arn("ec2", f"{kind}/x")
+            probes += [Request(action, resource, {**context, "aws:username": (policy_cases.USER,)}) for context in sent]
+    return probes
+
+
+def ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[Request]:
+    """The probes on which the merged EC2 policy and the old pair decide differently (allowed or refused)."""
+    old = ec2_merge_baseline_documents(documents)
+    held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
+    return [probe for probe in ec2_merge_probes(documents, old, cases) if decide(held_new, probe).allowed != decide(held_old, probe).allowed]
+
+
+def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
+    """The one EC2 policy decides like the two it replaced except where a request pairs an action with a resource type that AWS never evaluates for it.
+
+    The allowed differences are pinned in ``tests/fixtures/ec2_merge_not_listed_pairs.json``: the pairs of action and resource type that the AWS Service
+    Authorization Reference does not list for the action (the lead's check of Dec 15 2026), and a CreateTags request on a network type whose
+    ``ec2:CreateAction`` creates another type (the four types in ``closed_tag_types`` are denied, so no exemption covers them). A request that the old pair
+    allowed and the merged policy refuses, or a difference on any other pair, is a problem.
+    """
+
+    pinned = json.loads(EC2_NOT_LISTED.read_text(encoding="utf-8"))
+    pairs = {tuple(pair) for pair in pinned["pairs"]}
+    created = pinned["create_action_types"]
+    old = ec2_merge_baseline_documents(documents)
+    held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
+    problems = []
+    for probe in ec2_merge_probes(documents, old, cases):
+        now, before = decide(held_new, probe).allowed, decide(held_old, probe).allowed
+        if now == before:
+            continue
+        kind = probe.resource.rsplit(":", 1)[-1].split("/", 1)[0]
+        action_of_create = probe.context.get("ec2:CreateAction", ("",))[0]
+        pinned_pair = (probe.action, kind) in pairs
+        impossible_tag = (
+            probe.action == "ec2:CreateTags"
+            and action_of_create in created
+            and kind not in created[action_of_create]
+            and kind not in pinned["closed_tag_types"]
+        )
+        launch_tag = (
+            probe.action == "ec2:CreateTags"
+            and action_of_create == "RunInstances"
+            and kind in pinned["launch_tag_types"]
+            and probe.context.get("aws:RequestTag/Project") == (policy_cases.P,)
+            and "Project" in probe.context.get("aws:TagKeys", ())
+        )
+        if before and not now:
+            problems.append(f"narrowed: {probe.action} on {kind}: allowed before, refused now")
+        elif not (pinned_pair or impossible_tag or launch_tag):
+            problems.append(
+                f"widened: {probe.action} on {kind} with {sorted(probe.context)}: refused before, allowed now, and the pair is not in the pinned list"
+            )
+    return sorted(set(problems))
+
+
 def check_cases_repeat(operations: dict[str, list[Any]]) -> list[str]:
     """A second call of the case generators yields the same cases as the first: a module-level generator is spent after one pass."""
     first = [case.label for case in policy_cases.all_cases(operations)]
@@ -1310,12 +1630,17 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         ("check_cases_repeat", lambda: check_cases_repeat(operations)),
         ("check_same_decisions_as_baseline", lambda: check_same_decisions_as_baseline(documents, cases)),
         ("check_same_rows_as_baseline", lambda: check_same_rows_as_baseline(documents)),
+        ("check_same_decisions_as_merge_baseline", lambda: check_same_decisions_as_merge_baseline(documents, cases)),
+        ("check_same_rows_as_merge_baseline", lambda: check_same_rows_as_merge_baseline(documents)),
+        ("check_ec2_merge_differences", lambda: check_ec2_merge_differences(documents, cases)),
         ("check_boundary_sizes", check_boundary_sizes),
         ("check_precondition_sizes", check_precondition_sizes),
         ("check_ecs_policy_size", check_ecs_policy_size),
         ("check_names", lambda: check_names(documents)),
         ("check_name_source", check_name_source),
         ("check_roles", check_roles),
+        ("check_path_scope", lambda: check_path_scope(documents)),
+        ("check_session_documents", lambda: check_session_documents(documents)),
         ("check_delivery_roles", check_delivery_roles),
     ):
         with timer.phase(label):
@@ -1350,6 +1675,56 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
             changed = copy.deepcopy(documents)
             edit(changed)
             split_defects[description] = bool(check_same_decisions_as_baseline(changed, cases) or check_same_rows_as_baseline(changed))
+    # The comparison with the two IAM policies before the merge must see a lost deny, a lost allow, a widened resource and a changed condition.
+    merge_defects = {}
+    with timer.phase("merge_comparison_defects"):
+        iam = "iam"
+        for description, edit in {
+            "the self-escalation deny is lost": lambda copy_: policy_cases.drop(copy_, iam, "DenySelfEscalation"),
+            "the path denial is lost": lambda copy_: policy_cases.drop(copy_, iam, "DenyPathedIdentities"),
+            "the boundary removal deny is lost": lambda copy_: policy_cases.drop(copy_, iam, "DenyBoundaryRemovalAndReplacement"),
+            "the delegated administrator statement is lost": lambda copy_: policy_cases.drop(copy_, iam, "ManageProjectRolesInsideTheBoundary"),
+            "the snapshot role pass is lost": lambda copy_: policy_cases.drop(copy_, iam, "PassSnapshotRoleToDataLifecycleManager"),
+            "a boundary is lost from the boundary condition": lambda copy_: policy_cases.by_sid(copy_, iam, "ManageProjectRolesInsideTheBoundary")["Condition"][
+                "StringEquals"
+            ]["iam:PermissionsBoundary"].pop(),
+            "the ECS pass loses its service condition": lambda copy_: policy_cases.by_sid(copy_, iam, "PassProjectRolesToEcsTasks").pop("Condition"),
+            "the ECS pass widens to every role": lambda copy_: policy_cases.by_sid(copy_, iam, "PassProjectRolesToEcsTasks").update(
+                Resource=f"arn:aws:iam::{policy_cases.A}:role/*"
+            ),
+            "the simulation widens to every role": lambda copy_: policy_cases.by_sid(copy_, iam, "SimulateProjectPrincipals").update(Resource="*"),
+            "a deny applies only with secure transport": lambda copy_: policy_cases.by_sid(copy_, iam, "DenySelfEscalation").update(
+                Condition={"BoolIfExists": {"aws:SecureTransport": "false"}}
+            ),
+        }.items():
+            changed = copy.deepcopy(documents)
+            edit(changed)
+            merge_defects[description] = bool(check_same_decisions_as_merge_baseline(changed, cases) or check_same_rows_as_merge_baseline(changed))
+    # The comparison of the one EC2 policy with the old pair must see a closed pair opened, a new action and a lost action.
+    ec2_merge_defects = {}
+    with timer.phase("ec2_merge_comparison_defects"):
+
+        def add_change_action(action: str) -> Callable[[dict[str, dict[str, Any]]], None]:
+            def edit(copy_: dict[str, dict[str, Any]]) -> None:
+                statement = policy_cases.by_sid(copy_, "ec2", "Change")
+                statement["Action"] = [*as_list(statement["Action"]), action]
+
+            return edit
+
+        for description, edit in {
+            "tags at a launch reach every resource type": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyLaunchTagsElsewhere"),
+            "the denial of the instance and snapshot pairs is lost": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyOnInstances"),
+            "the denial of network tags on volumes and addresses is lost": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyNetTags"),
+            "the change statement gains RunInstances": add_change_action("ec2:RunInstances"),
+            "the change statement gains DeleteSnapshot": add_change_action("ec2:DeleteSnapshot"),
+            "the create statement gains CreateKeyPair": lambda copy_: policy_cases.by_sid(copy_, "ec2", "CreateAndTag")["Action"].append("ec2:CreateKeyPair"),
+            "the change statement loses ModifyVpcAttribute": lambda copy_: policy_cases.by_sid(copy_, "ec2", "Change").update(
+                Action=[a for a in as_list(policy_cases.by_sid(copy_, "ec2", "Change")["Action"]) if a != "ec2:ModifyVpcAttribute"]
+            ),
+        }.items():
+            changed = copy.deepcopy(documents)
+            edit(changed)
+            ec2_merge_defects[description] = bool(check_ec2_merge_differences(changed, cases))
     defects = []
     with timer.phase("planted_defects"):
         for description, (label_prefix, mutation) in policy_cases.planted_defects().items():
@@ -1370,6 +1745,8 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
     )
     passed = (
         all(split_defects.values())
+        and all(merge_defects.values())
+        and all(ec2_merge_defects.values())
         and not failures
         and not problems
         and all(item["caught"] for item in defects)
@@ -1427,6 +1804,8 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         "planted_defects": defects,
         "planted_name_defects": name_checks,
         "baseline_comparison_defects_caught": split_defects,
+        "merge_comparison_defects_caught": merge_defects,
+        "ec2_merge_comparison_defects_caught": ec2_merge_defects,
         "role_boundary_activation_cases": input_states.get("activation_cases", {}),
         "planted_role_boundary_defects": boundary_source_defects,
         "role_boundary_tests": boundary_report,

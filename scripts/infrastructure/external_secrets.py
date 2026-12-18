@@ -7,9 +7,10 @@ one by hand in Secrets Manager, because several projects share them and no proje
 This step never asks for a value, never creates or writes a secret and never prints one. It asks for six non-secret answers, each with the current
 value (or the committed default) as the answer to keep: the Docker ID and the five secret names.
 
-The order is fixed: 1. record the names in ``.env`` (this step), 2. render the Terraform inputs from ``.env``, 3. the owner applies the IAM stack and
-the policies so that the project user may read all five secrets and the image push role the Docker read token only, 4. run this step again to check
-that each secret exists and can be read. Without rendered inputs, or with rendered inputs that hold other names than ``.env``, the step records the
+The order is fixed: 1. record the names in ``.env`` (this step), 2. render the Terraform inputs from ``.env``, 3. the owner applies the project user's
+policies with the administrator profile and then the IAM stack with the project profile, so that the project user may read all five secrets and the
+image push role the Docker read token only, 4. run this step again to check that each secret exists and can be read.
+Without rendered inputs, or with rendered inputs that hold other names than ``.env``, the step records the
 names, makes no call and says the order.
 
 It writes only the ``.env`` of the checkout that ``--root`` names (default: this repository): there is no option for another file. A ``.env`` that is
@@ -63,7 +64,8 @@ ORDER = (
     "The order is fixed:",
     "  1. Record the names in .env. This step does it, and stops after it when the rendered inputs are missing or hold other names.",
     "  2. Render the Terraform inputs from .env: .venv/bin/python -m scripts.infrastructure.render_project_config --stack both",
-    "  3. The owner applies the IAM stack and the policies. The project user may then read all five secrets, the image push role only the Docker read token.",
+    "  3. The owner applies the project user's policies with the administrator profile, then the IAM stack with the project profile.",
+    "     The project user may then read all five secrets, the image push role only the Docker read token.",
     "  4. Run this step again. It checks that each secret exists and can be read.",
 )
 RENDERED = ("infra/deployment.auto.tfvars.json", "infra/iam/deployment.auto.tfvars.json")

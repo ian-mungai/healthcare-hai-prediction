@@ -3,12 +3,12 @@
 Real Terraform and boto3 talk to it through ``AWS_ENDPOINT_URL_S3`` and ``AWS_ENDPOINT_URL_STS``, so the backend block, the lock file and the copy make the
 same calls they make against AWS. It answers path-style S3 requests (object PUT with ``If-None-Match``, GET, HEAD, DELETE, ListObjectsV2 and the versioning,
 policy, lifecycle and logging reads, and the policy read of other named buckets) and the STS ``GetCallerIdentity`` query. Each access key belongs to a role.
-The stand-in enforces the state prefix rule of the bucket policy by the key's role: the iam stack's objects answer only to the administrator key, every other
-stack's objects only to the project key. Every request is recorded with its role.
+The stand-in enforces the state prefix rule of the bucket policy by the key's role: under the state prefix only the exact state and lock key of each stack
+answers, and only to the project key. Every request is recorded with its role.
 
 Faults the cases switch on: ``drop_put`` (the connection closes before the object is stored), ``corrupt_get`` (a read returns another serial),
 ``corrupt_get_after`` (the reads of a key after the given number of honest ones return another serial), ``race_put`` (another writer creates the key
-just before a write arrives) and ``deny_all``.
+just before a write arrives) and ``deny_all``. ``policy`` is answered as JSON, or as it is when a case sets it to text.
 """
 
 from __future__ import annotations
@@ -26,8 +26,15 @@ BUCKET = "example-project-data-dev"
 ACCOUNT = "".join(["1"] * 12)
 SIGNING_KEY = re.compile(r"Credential=([A-Z0-9]+)/")
 STATE_PREFIX = "terraform_state/"
-IAM_PREFIX = "terraform_state/iam/"
+STATE_OBJECTS = frozenset(
+    f"{STATE_PREFIX}{stack}/terraform.tfstate{suffix}" for stack in ("storage", "iam", "platform", "services", "jobs", "alerts") for suffix in ("", ".tflock")
+)
 STATE_RULE = "expire_replaced_state_versions"
+SAVED_PLANS_RULE = "expire_saved_plans"
+STATE_RULES: dict[str, dict[str, Any]] = {
+    STATE_RULE: {"id": STATE_RULE, "prefix": STATE_PREFIX, "noncurrent_days": 90, "delete_marker": True},
+    SAVED_PLANS_RULE: {"id": SAVED_PLANS_RULE, "prefix": "terraform_plans/", "noncurrent_days": 1, "days": 7},
+}
 XML = "application/xml"
 
 
@@ -75,13 +82,16 @@ def decode_chunked(body: bytes) -> bytes:
 
 
 def lifecycle_rule(rule: str | dict[str, Any]) -> str:
-    """One lifecycle rule as S3 answers it. A name stands for the rule the bucket has: the state rule when it is that name, an empty filter otherwise. A dict
-    sets ``id``, ``status``, ``prefix`` (``None`` for an empty filter), ``tag`` (a ``(key, value)`` pair),
-    ``noncurrent_days``, ``days`` (expiry of the current version) and ``delete_marker``."""
+    """One lifecycle rule as S3 answers it. A name stands for the rule the bucket has: one of the two rules of the state switch when it is that name, an empty
+    filter otherwise. A dict sets ``id``, ``status``, ``prefix`` (``None`` for an empty filter), ``tag`` (a ``(key, value)`` pair),
+    ``noncurrent_days``, ``newer_versions``, ``transition_days``, ``days`` (expiry of the current version) and ``delete_marker``, or ``xml`` alone, the
+    elements of the rule as given."""
+    if isinstance(rule, dict) and "xml" in rule:
+        return f"<Rule>{rule['xml']}</Rule>"
     if isinstance(rule, str):
-        if rule != STATE_RULE:
+        if rule not in STATE_RULES:
             return f"<Rule><ID>{rule}</ID><Status>Enabled</Status><Filter></Filter></Rule>"
-        rule = {"id": STATE_RULE, "prefix": STATE_PREFIX, "noncurrent_days": 90, "delete_marker": True}
+        rule = STATE_RULES[rule]
     prefix = rule.get("prefix")
     parts = [f"<ID>{rule['id']}</ID><Status>{rule.get('status', 'Enabled')}</Status>"]
     tag = rule.get("tag")
@@ -91,7 +101,11 @@ def lifecycle_rule(rule: str | dict[str, Any]) -> str:
     else:
         parts.append(f"<Filter>{tag_xml}</Filter>" if prefix is None else f"<Filter><And><Prefix>{prefix}</Prefix>{tag_xml}</And></Filter>")
     if rule.get("noncurrent_days") is not None:
-        parts.append(f"<NoncurrentVersionExpiration><NoncurrentDays>{rule['noncurrent_days']}</NoncurrentDays></NoncurrentVersionExpiration>")
+        newer = rule.get("newer_versions")
+        kept = "" if newer is None else f"<NewerNoncurrentVersions>{newer}</NewerNoncurrentVersions>"
+        parts.append(f"<NoncurrentVersionExpiration><NoncurrentDays>{rule['noncurrent_days']}</NoncurrentDays>{kept}</NoncurrentVersionExpiration>")
+    if rule.get("transition_days") is not None:
+        parts.append(f"<Transition><Days>{rule['transition_days']}</Days><StorageClass>GLACIER</StorageClass></Transition>")
     expiration = ""
     if rule.get("days") is not None:
         expiration += f"<Days>{rule['days']}</Days>"
@@ -104,9 +118,10 @@ def lifecycle_rule(rule: str | dict[str, Any]) -> str:
 
 def state_policy(bucket: str, user: str, administrator: str, plan_role: str) -> dict[str, Any]:
     """The bucket policy of ``infra/main.tf`` with the state switch on, as the project bucket holds it after the prefix apply (effects, principals, actions,
-    resources and deny conditions of the four state statements, and the transport deny the bucket always has)."""
+    resources and deny conditions of the state statements and the saved plan statements, and the transport deny the bucket always has)."""
     prefix = f"arn:aws:s3:::{bucket}/terraform_state"
-    keys = [f"{prefix}/{stack}/terraform.tfstate" for stack in ("storage", "platform", "services", "jobs", "alerts")]
+    plans = [f"arn:aws:s3:::{bucket}/terraform_plans/*"]
+    keys = [f"{prefix}/{stack}/terraform.tfstate" for stack in ("storage", "iam", "platform", "services", "jobs", "alerts")]
     return {
         "Version": "2012-10-17",
         "Statement": [
@@ -140,7 +155,32 @@ def state_policy(bucket: str, user: str, administrator: str, plan_role: str) -> 
                 "Principal": "*",
                 "Action": "s3:*",
                 "Resource": [f"{prefix}/iam/*"],
-                "Condition": {"ArnLike": {"aws:PrincipalArn": [user, plan_role]}},
+                "Condition": {"ArnLike": {"aws:PrincipalArn": [plan_role]}},
+            },
+            {"Sid": "ProjectUserReadsSavedPlans", "Effect": "Allow", "Principal": {"AWS": user}, "Action": ["s3:GetObject"], "Resource": plans},
+            {
+                "Sid": "DenySavedPlansToEveryoneElse",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:*",
+                "Resource": plans,
+                "Condition": {"ArnNotLike": {"aws:PrincipalArn": [user, plan_role, administrator]}},
+            },
+            {
+                "Sid": "DenySavedPlanWritesExceptThePlanRole",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": ["s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+                "Resource": plans,
+                "Condition": {"ArnNotLike": {"aws:PrincipalArn": [plan_role]}},
+            },
+            {
+                "Sid": "DenyThePlanRoleAnythingButSavingPlans",
+                "Effect": "Deny",
+                "Principal": "*",
+                "NotAction": ["s3:PutObject"],
+                "Resource": plans,
+                "Condition": {"ArnLike": {"aws:PrincipalArn": [plan_role]}},
             },
         ],
     }
@@ -219,10 +259,8 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self, role: str, key: str) -> bool:
         if self.bucket.faults.deny_all or role in ("unknown", "anonymous"):
             return False
-        if key.startswith(IAM_PREFIX):
-            return role == "administrator"
         if key.startswith(STATE_PREFIX):
-            return role == "project"
+            return role == "project" and key in STATE_OBJECTS
         return True
 
     def handle_any(self) -> None:
@@ -313,7 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         if "policy" in query:
             if store.policy is None:
                 return self.error(404, "NoSuchBucketPolicy")
-            return self.reply(200, json.dumps(store.policy).encode(), "application/json")
+            body = store.policy if isinstance(store.policy, str) else json.dumps(store.policy)
+            return self.reply(200, body.encode(), "application/json")
         if "lifecycle" in query:
             rules = "".join(lifecycle_rule(rule) for rule in store.lifecycle)
             return self.reply(200, f'<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{rules}</LifecycleConfiguration>'.encode())
@@ -348,7 +387,7 @@ class StateBucket:
         self.faults = Faults()
         self.reads: dict[str, int] = {}
         self.versioning = "Enabled"
-        self.policy: dict[str, Any] | None = None
+        self.policy: dict[str, Any] | str | None = None
         self.lifecycle: list[str | dict[str, Any]] = []
         self.logging: tuple[str, str] | None = None
         self.other_policies: dict[str, dict[str, Any] | None] = {}

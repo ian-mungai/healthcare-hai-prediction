@@ -1,6 +1,6 @@
 # GitHub Actions delivery roles. The whole file is on by default (var.github_oidc_enabled): with the flag off every resource
-# below has no instance, so the stack plans their removal. The owner applies it with the administrator profile like every other
-# role of this stack, because the project profile may not create roles.
+# below has no instance, so the stack plans their removal. The project profile applies the roles like every other role of this
+# stack, each inside its permissions boundary. A create or change of the OpenID Connect provider is the owner's, with --admin-profile.
 #
 # Five roles, one per purpose. Each trusts exact web identity subjects of the one repository in the ID form of its immutable subject (var.github_oidc_subject_prefix), with no pattern in the subject:
 #   ci_image         environment ci-image-checks      reads the Docker read token for the image build of CI, and only from the reusable workflow image_checks.yml that ci.yml calls (job_workflow_ref, any branch)
@@ -169,12 +169,16 @@ locals {
   # delivery plan role; the project user's ssmcap policy listed them for the host job cap parameter until Nov 11 2026).
   # sns:GetSubscriptionAttributes returns the alert address of a subscription. The project user may read the subscriptions of the project alert topics, and
   # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI).
-  github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes"]
+  github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes", "autoscaling:DescribeInstanceRefreshes", "autoscaling:DescribeLifecycleHooks", "autoscaling:DescribeNotificationConfigurations", "autoscaling:DescribePolicies", "autoscaling:DescribeScheduledActions", "autoscaling:DescribeTags", "autoscaling:DescribeTrafficSources", "autoscaling:DescribeWarmPool", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags", "iam:ListInstanceProfilesForRole", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags", "iam:GetInstanceProfile", "iam:ListInstanceProfileTags", "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags", "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints"]
   # The four API key secrets that the plan role and the delivery boundary describe, as before the Docker read token: the plan role never describes or reads the token, and
   # the boundary names the token on its own (ReadDhiToken) for the one read of the image push role.
   github_policy_shared_secrets = [var.census_secret_name, var.bls_secret_name, var.hud_secret_name, var.jev_secret_name]
   # The Docker read token as IAM names it: Secrets Manager appends six random characters to a secret name as part of its ARN, so the ARN ends in "-??????".
   dhi_token_arn = "arn:aws:secretsmanager:${var.aws_region}:${var.expected_account_id}:secret:${var.dhi_token_secret_name}-??????"
+  # The policies of the project profile as the project's administrator (budgets, athena, glue) are not mirrored: the plan role plans the
+  # platform, services and jobs stacks, never the IAM root, and the delivery boundary refuses their reads. The reads that the auto scaling and forward document
+  # policies gained for that root are not mirrored either.
+  github_plan_excluded_policies = ["budgets", "athena", "glue"]
   github_plan_read_statements = flatten([
     for file in sort(tolist(local.approved_policy_files)) : [
       for statement in jsondecode(
@@ -210,7 +214,7 @@ locals {
         for action in distinct(flatten([statement.Action])) : action
         if can(regex("^[a-z0-9]+:(Describe|List|Get|BatchGet)", action)) && !contains(local.github_plan_unreadable, action) && !startswith(action, "s3:GetObject")
       ]) > 0
-    ]
+    ] if !anytrue([for excluded in local.github_plan_excluded_policies : endswith(file, "_${excluded}_policy.json")])
   ])
   github_plan_actions = sort(distinct(flatten([for statement in local.github_plan_read_statements : statement.Action])))
 

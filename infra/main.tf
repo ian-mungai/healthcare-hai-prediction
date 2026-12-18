@@ -315,15 +315,15 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
 }
 
 # Terraform state sits in this bucket under terraform_state/<stack>/terraform.tfstate, with its lock file beside it. Only the project user
-# (the storage, platform, services, jobs and alerts stacks), the Terraform plan role (through its own role policy) and the named administrator (the iam stack)
-# may touch the prefix. The Deny below names who may, so a lakehouse, job, feature or Athena principal stays out even if a policy of
-# theirs holds a wildcard that reaches the prefix.
+# (the exact state and lock key of each of the six stacks, the iam stack included), the Terraform plan role (through its own role policy, never the iam stack's
+# keys) and the named administrator (recovery) may touch the prefix. The Deny below names who may, so a lakehouse, job, feature or Athena principal stays out
+# even if a policy of theirs holds a wildcard that reaches the prefix.
 locals {
   state_prefix        = "terraform_state"
   state_project_user  = "arn:aws:iam::${var.expected_account_id}:user/${var.aws_profile}"
   state_admin_arns    = [for name in var.terraform_state_admin_principals : "arn:aws:iam::${var.expected_account_id}:${name}"]
   state_ci_roles      = [for name in ["gh_terraform_plan"] : "arn:aws:iam::${var.expected_account_id}:role/${var.project_name}_${name}_${var.environment}"]
-  state_user_stacks   = ["storage", "platform", "services", "jobs", "alerts"]
+  state_user_stacks   = ["storage", "iam", "platform", "services", "jobs", "alerts"]
   state_user_keys     = [for stack in local.state_user_stacks : "${aws_s3_bucket.data.arn}/${local.state_prefix}/${stack}/terraform.tfstate"]
   state_user_lock_key = [for key in local.state_user_keys : "${key}.tflock"]
   # Saved Terraform plans (owner decision D18): the plan job writes each plan and its digest here, and the owner's apply path (the project user) reads them. A
@@ -362,7 +362,7 @@ locals {
       Action    = "s3:*"
       Resource  = ["${aws_s3_bucket.data.arn}/${local.state_prefix}/iam/*"]
       Condition = {
-        ArnLike = { "aws:PrincipalArn" = concat([local.state_project_user], local.state_ci_roles) }
+        ArnLike = { "aws:PrincipalArn" = local.state_ci_roles }
       }
     },
     {
@@ -429,7 +429,7 @@ resource "aws_s3_bucket_policy" "tls" {
   lifecycle {
     precondition {
       condition     = !var.terraform_state_enabled || length(var.terraform_state_admin_principals) > 0
-      error_message = "Name the administrator principal that applies the IAM stack in terraform_state_admin_principals before turning the state prefix on."
+      error_message = "Name the administrator principal that can recover the state in terraform_state_admin_principals before turning the state prefix on."
     }
   }
 }

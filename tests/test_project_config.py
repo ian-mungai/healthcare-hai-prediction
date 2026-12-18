@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -440,6 +441,9 @@ def test_wrapper_rejects_inherited_arguments_before_configuration_checks(
         ["apply", "example.tfplan"],
         ["--iam", "--admin-profile", "example_admin", "plan", "-out=example.tfplan"],
         ["--iam", "--admin-profile", "example_admin", "apply", "example.tfplan"],
+        ["--iam", "plan", "-out=example.tfplan"],
+        ["--iam", "apply", "example.tfplan"],
+        ["--iam", "validate"],
     ],
 )
 def test_wrapper_preserves_explicit_options_without_inherited_arguments(
@@ -458,10 +462,13 @@ def test_wrapper_preserves_explicit_options_without_inherited_arguments(
     output = result.stdout.splitlines()
     terraform_arguments = output[output.index("terraform") + 1 :]
     iam = arguments[0] == "--iam"
-    action, *options = arguments[3:] if iam else arguments
+    administrator = "--admin-profile" in arguments
+    action, *options = arguments[3:] if administrator else arguments[1:] if iam else arguments
     expected = [action, *([] if action == "validate" else ["-input=false"])]
-    if iam and action == "plan":
+    if administrator and action == "plan":
         expected.append("-var=admin_profile=example_admin")
+    # The renderer takes the administrator only when the command names one: without it the iam stack runs as the project profile.
+    check(("--admin-profile" in output[: output.index("terraform")]) == administrator, "the renderer is given an administrator only when the command names one")
     expected.extend(options)
     check(terraform_arguments[1:] == expected, "terraform_arguments[1:] == expected")
     check(terraform_arguments[0].startswith("-chdir="), 'terraform_arguments[0].startswith("-chdir=")')
@@ -469,7 +476,17 @@ def test_wrapper_preserves_explicit_options_without_inherited_arguments(
         check("--check-plan" in output[: output.index("terraform")], '"--check-plan" in output[: output.index("terraform")]')
 
 
-@pytest.mark.parametrize("arguments", [["plan"], ["apply", "example.tfplan"], ["--iam", "--admin-profile", "example_admin", "plan"], ["validate"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["plan"],
+        ["apply", "example.tfplan"],
+        ["--iam", "--admin-profile", "example_admin", "plan"],
+        ["--iam", "plan"],
+        ["--iam", "apply", "example.tfplan"],
+        ["validate"],
+    ],
+)
 def test_wrapper_requests_identity_verification_for_plans_and_applies(arguments: list[str], tmp_path: Path, wrapper_environment: dict[str, str]) -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
     stub = tmp_path / "example_python"
@@ -489,6 +506,28 @@ def test_wrapper_requests_identity_verification_for_plans_and_applies(arguments:
         ("--verify-identity" in result.stdout.splitlines()) == (arguments != ["validate"]),
         '("--verify-identity" in result.stdout.splitlines()) == (arguments != ["validate"])',
     )
+
+
+@pytest.mark.parametrize("stack", ["", "--platform", "--services", "--jobs", "--alerts"])
+@pytest.mark.parametrize("profile", ["example_admin", TEST_PROJECT_PROFILE])
+def test_wrapper_refuses_an_administrator_profile_for_every_stack_but_iam(
+    stack: str, profile: str, tmp_path: Path, wrapper_environment: dict[str, str]
+) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
+    wrapper_environment["PYTHON_BIN"] = str(tmp_path / "must_not_run")
+    arguments = [*([stack] if stack else []), "--admin-profile", profile, "plan"]
+    result = run_command("/bin/bash", [str(script), *arguments], env=wrapper_environment, timeout=60)
+    check(result.returncode == 2, "result.returncode == 2")
+    check("Administrator profiles are allowed only with --iam." in result.stderr, "the refusal names the iam stack as the only one")
+    check(not result.stdout, "not result.stdout")
+
+
+def test_iam_stack_refuses_the_project_profile_named_as_its_administrator(environment: dict[str, Any]) -> None:
+    """Without --admin-profile the iam stack runs as the project profile; naming the project profile as the administrator stays refused."""
+    _, iam = build_configuration(environment)
+    check("admin_profile" not in iam, "the project-profile iam inputs carry no administrator")
+    with pytest.raises(ConfigurationError):
+        build_configuration(environment, TEST_PROJECT_PROFILE)
 
 
 @pytest.mark.parametrize("matches", [True, False])
@@ -858,3 +897,114 @@ def test_cli_saved_plan_check_uses_the_derived_iam_inputs(
             renderer.main()
     else:
         renderer.main()
+
+
+@pytest.mark.parametrize("actions", [["no-op"], ["read"], ["create"], ["update"], ["delete"], ["delete", "create"]])
+@pytest.mark.parametrize("administrator", [False, True])
+def test_the_github_oidc_provider_is_changed_only_by_the_administrator(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actions: list[str], administrator: bool
+) -> None:
+    """The project profile may refresh the GitHub OIDC provider, never create, change or remove it: that stays an owner apply with --admin-profile."""
+    render_iam_cli(environment, tmp_path, monkeypatch)
+    _, iam = build_configuration(environment, "example_admin" if administrator else None)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
+    changes = [
+        {"address": "aws_iam_openid_connect_provider.github[0]", "type": "aws_iam_openid_connect_provider", "change": {"actions": actions}},
+        {"address": "aws_iam_role.job[0]", "type": "aws_iam_role", "change": {"actions": ["update"]}},
+    ]
+    plan = {"complete": True, "variables": variables, "resource_changes": changes}
+    argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **kwargs: CompletedProcess([program, *args], 0, json.dumps(plan), ""))
+    refused = not administrator and actions not in (["no-op"], ["read"])
+    if refused:
+        with pytest.raises(SystemExit):
+            renderer.main()
+    else:
+        renderer.main()
+
+
+# Every Session Manager forward document of the IAM stack. A plan shows a create for a service that is enabled and a delete for a service that is disabled.
+FORWARD_DOCUMENTS = (
+    'aws_ssm_document.web_ui_forward["airflow"]',
+    'aws_ssm_document.web_ui_forward["mlflow"]',
+    'aws_ssm_document.web_ui_forward["streamlit"]',
+    'aws_ssm_document.web_ui_forward["grafana"]',
+    'aws_ssm_document.web_ui_forward["prometheus"]',
+    'aws_ssm_document.web_ui_forward["evidently_ui"]',
+    "aws_ssm_document.catalog_forward[0]",
+    "aws_ssm_document.openmetadata_ui_forward[0]",
+)
+DOCUMENT_ACTIONS = (["no-op"], ["read"], ["create"], ["update"], ["delete"], ["delete", "create"], ["create", "delete"])
+
+
+@pytest.mark.parametrize("actions", DOCUMENT_ACTIONS, ids="_".join)
+@pytest.mark.parametrize("address", FORWARD_DOCUMENTS)
+@pytest.mark.parametrize("administrator", [False, True], ids=["project_profile", "administrator"])
+def test_a_forward_document_is_changed_only_by_the_administrator(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, address: str, actions: list[str], administrator: bool
+) -> None:
+    """The project profile starts sessions with the forward documents, so it may refresh them and never create, change, replace or delete one."""
+    render_iam_cli(environment, tmp_path, monkeypatch)
+    _, iam = build_configuration(environment, "example_admin" if administrator else None)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
+    plan = {"complete": True, "variables": variables, "resource_changes": [{"address": address, "type": "aws_ssm_document", "change": {"actions": actions}}]}
+    argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **kwargs: CompletedProcess([program, *args], 0, json.dumps(plan), ""))
+    if administrator or actions in (["no-op"], ["read"]):
+        renderer.main()
+    else:
+        with pytest.raises(SystemExit):
+            renderer.main()
+
+
+@pytest.mark.parametrize(
+    ("administrator", "actions", "applied"),
+    [(False, ["create"], False), (False, ["delete"], False), (False, ["update"], False), (False, ["no-op"], True), (True, ["create"], True)],
+    ids=["project_profile_create", "project_profile_delete", "project_profile_update", "project_profile_no_change", "administrator_create"],
+)
+def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
+    environment: dict[str, Any], tmp_path: Path, administrator: bool, actions: list[str], applied: bool
+) -> None:
+    """The real wrapper and renderer, in a copy of the scripts, with inert terraform and aws programs: a refused plan never reaches terraform apply."""
+    repository = Path(__file__).resolve().parents[1]
+    root = tmp_path / "workspace"
+    for folder in ("scripts", "config"):
+        shutil.copytree(repository / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "infra" / "iam").mkdir(parents=True)
+    (root / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    _, iam = build_configuration(environment, "example_admin" if administrator else None)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    plan = {
+        "complete": True,
+        "variables": {key: {"value": value} for key, value in {**iam, **reviewed}.items()},
+        "resource_changes": [{"address": FORWARD_DOCUMENTS[0], "type": "aws_ssm_document", "change": {"actions": actions}}],
+    }
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    called = tmp_path / "applied"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    identity = json.dumps({"Account": environment["AWS_ACCOUNT_ID"], "Arn": f"arn:aws:iam::{environment['AWS_ACCOUNT_ID']}:user/{TEST_PROJECT_PROFILE}"})
+    programs = {
+        "terraform": f'''#!/bin/bash\ncase "$2" in\n  show) cat "{tmp_path / "plan.json"}" ;;\n  apply) : > "{called}" ;;\n  *) exit 9 ;;\nesac\n''',
+        "aws": f"#!/bin/bash\nprintf '%s' '{identity}'\n",
+    }
+    for name, body in programs.items():
+        (tools / name).write_text(body, encoding="utf-8")
+        (tools / name).chmod(0o700)
+    profile = ["--admin-profile", "example_admin"] if administrator else []
+    result = run_command(
+        "/bin/bash",
+        [str(root / "scripts" / "infrastructure" / "terraform.sh"), "--iam", *profile, "apply", "reviewed.tfplan"],
+        env={"PATH": f"{tools}{os.pathsep}/usr/bin:/bin", "HOME": str(tmp_path), "PYTHON_BIN": sys.executable},
+        timeout=120,
+    )
+    check(called.exists() == applied, f"terraform apply ran: {called.exists()}, expected {applied}: {result.stderr[-600:]}")
+    if applied:
+        check(result.returncode == 0, result.stderr[-600:])
+    else:
+        check(result.returncode == 2, "a refused plan ends with exit code 2")
+        check("--admin-profile" in result.stderr and "forward document" in result.stderr, f"the refusal names the owner route: {result.stderr[-600:]}")

@@ -66,14 +66,15 @@ Run every command from the repository root in one shell.
     bash "$TF" "${SERVICES_FLAGS[@]}" --keep-launch-hold --jobs-inputs "$JOBS_INPUTS" --jobs-sha256 "$JOBS_SHA" apply host_job_cap.tfplan
     TOKEN="$("$PY" -m scripts.infrastructure.services_apply status | sed -n 's/^apply lock: //p')"
 
-4. For the move only: apply the IAM stack and the project user policies. They drop the grants on the retired parameter, so they come after step 3.
+4. For the move only: update the project user policies, then apply the IAM stack. They drop the grants on the retired parameter, so they come after step 3.
+   Only the policy manager runs as the administrator. The project profile plans and applies the IAM stack itself, inside the permissions boundary.
 
     : "${ADMIN_PROFILE:?export ADMIN_PROFILE, the administrator AWS profile name, first}"
-    bash "$TF" --iam --admin-profile "$ADMIN_PROFILE" plan -out=host_job_cap.tfplan
-    bash "$TF" --iam --admin-profile "$ADMIN_PROFILE" apply host_job_cap.tfplan
     DIGEST="$("$PY" -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" | sed -n 's/^Plan digest: //p')"
     export CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies
     "$PY" -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --digest "$DIGEST"
+    bash "$TF" --iam plan -out=host_job_cap.tfplan
+    bash "$TF" --iam apply host_job_cap.tfplan
 
 5. Plan and apply the jobs stack, so every host revision carries the new cap as its job memory.
 

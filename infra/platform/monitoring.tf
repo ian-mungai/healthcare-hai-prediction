@@ -12,7 +12,7 @@ resource "aws_cloudwatch_log_group" "platform" {
   tags = local.data_classification
 }
 
-# The run-failure alerts topic. The budget has its own topic in the IAM stack, which the project profile cannot change.
+# The run-failure alerts topic. The budget has its own topic, which the IAM stack owns.
 # The alerts carry run names and counts, not data, and a customer-managed key adds cost.
 #trivy:ignore:AWS-0095
 resource "aws_sns_topic" "alerts" {

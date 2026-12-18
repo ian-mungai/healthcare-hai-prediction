@@ -513,6 +513,31 @@ def verify_plan_resources(plan: dict[str, Any]) -> None:
         )
 
 
+# The resource types of the IAM stack that the project profile refreshes and only the owner changes, with the name a refusal gives them. The GitHub OpenID
+# Connect provider is an account-wide trust of GitHub. A Session Manager forward document fixes the port of a session, so it restricts the project user's own
+# access to the host.
+OWNER_ONLY_RESOURCES = {"aws_iam_openid_connect_provider": "the GitHub OIDC provider", "aws_ssm_document": "a Session Manager forward document"}
+
+
+def verify_owner_only_resources(plan: dict[str, Any]) -> None:
+    """Reject a saved plan of the project profile that creates, changes, replaces or removes a resource that only the owner changes.
+
+    The policies of the project profile grant reads on these resources and nothing else. The owner's route is a plan and an apply with ``--admin-profile``: a
+    saved plan names the profile it was made with, so the owner makes a new plan. A service that is enabled creates its forward document and one that is
+    disabled deletes it, so such a change takes the same route.
+    """
+    changed = sorted(
+        f"{OWNER_ONLY_RESOURCES[item['type']]} ({item.get('address') or item['type']})"
+        for item in plan.get("resource_changes", [])
+        if item.get("type") in OWNER_ONLY_RESOURCES and not set(item.get("change", {}).get("actions", [])) <= {"no-op", "read"}
+    )
+    if changed:
+        raise ConfigurationError(
+            f"Saved plan changes {', '.join(changed)}: the owner applies that change. Plan again with terraform.sh --iam --admin-profile <profile> plan, "
+            "review the plan and apply it with the same --admin-profile. The project profile only refreshes these resources. No apply was run."
+        )
+
+
 def main() -> None:
     """Render or check configuration without disclosing private values."""
     parser = argparse.ArgumentParser(description="Render ignored Terraform inputs from .env without printing values.")
@@ -535,7 +560,8 @@ def main() -> None:
         "--state-admin",
         metavar="role/NAME",
         help="Render terraform_state_enabled and terraform_state_admin_principals for the storage stack (the state prefix of the project bucket, with the "
-        "administrator that applies the iam stack); without it the stack keeps its defaults (off).",
+        "administrator that can recover the state; the project profile reads and writes every stack state, the iam stack included); without it the stack "
+        "keeps its defaults (off).",
     )
     parser.add_argument(
         "--access-logging",
@@ -594,6 +620,8 @@ def main() -> None:
                 raise ConfigurationError("The saved plan could not be inspected; no apply was run.")
             plan = json.loads(result.stdout)
             verify_plan_resources(plan)
+            if arguments.stack == "iam" and arguments.admin_profile is None:
+                verify_owner_only_resources(plan)
             verify_plan_variables(plan, values, preparation)
         if arguments.verify_identity:
             verify_project_identity(storage)

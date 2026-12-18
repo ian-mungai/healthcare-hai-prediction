@@ -22,13 +22,18 @@ TAG = {"Project": P}
 # The policy files of the project user, by the service part of their name. ssmcap holds the services apply command's grants on the launch hold and apply lock.
 # s3content holds the single-copy content object statements, apart from s3 to stay under the managed policy limit at a 63 character bucket name.
 # ssmforward holds the Session Manager documents that forward a port, apart from ssm to stay under the managed policy size limit.
+# The iam policy also holds the delegated IAM administrator grants (owner A, Dec 9 2026): the project profile creates and changes project roles, instance
+# profiles and project policies only with a project permissions boundary, and no path of it removes or replaces a boundary or edits a boundary or grant policy.
 SERVICES = (
+    "athena",
     "autoscaling",
+    "budgets",
     "cloudwatch",
     "dlm",
     "ec2",
     "ecr",
     "ecs",
+    "glue",
     "iam",
     "logs",
     "s3",
@@ -387,6 +392,11 @@ def approved_requests() -> dict[str, list[Request]]:
         add("sts", "AssumeRole", target, region=None)
     add("sts", "AssumeRole", role("job_try_writer"), region=None, extra={"sts:RoleSessionName": "hai_try_example"})
     add("s3", "GetObjectVersion", f"{BUCKET}/lakehouse/run_stage/run/inputs/pins.json", region=None)
+    ops["iam"].extend(admin_approved_requests())
+    from scripts.infrastructure import project_infra_cases
+
+    for service, requests in project_infra_cases.approved_requests().items():
+        ops[service].extend(requests)
     return ops
 
 
@@ -1128,7 +1138,19 @@ def parameter_cases() -> Iterator[Case]:
             False,
         )
     yield Case("parameter: batch read of a project name", request("ssm:GetParameters", parameter("postgres_password"), region=None), False)
-    yield Case("parameter: single read of the public ECS parameter", request("ssm:GetParameter", PUBLIC_PARAMETER, region=None), False)
+    yield Case(
+        "parameter: the IAM plan reads the ECS image parameter with a single read",
+        request("ssm:GetParameter", PUBLIC_PARAMETER, region=None),
+        True,
+        "ReadHostImage",
+    )
+    for label, resource in {
+        "another public ECS parameter": PUBLIC_PARAMETER.replace("/arm64/", "/x86_64/"),
+        "the parameter above the image": PUBLIC_PARAMETER.removesuffix("/image_id"),
+        "a name that starts like the image parameter": f"{PUBLIC_PARAMETER}_extra",
+        "the image parameter of another region": PUBLIC_PARAMETER.replace(R, "us-east-1"),
+    }.items():
+        yield Case(f"parameter: no single read of {label}", request("ssm:GetParameter", resource, region=None), False)
     yield Case(
         "parameter: public parameter outside ecs",
         request("ssm:GetParameters", f"arn:aws:ssm:{R}::parameter/aws/service/ami-amazon-linux-latest/x", region=None),
@@ -1187,11 +1209,32 @@ def pass_role_cases() -> Iterator[Case]:
         for service in ("ec2.amazonaws.com", "dlm.amazonaws.com", "ecs.amazonaws.com", "budgets.amazonaws.com"):
             yield Case(f"PassRole {name} to {service}", request("iam:PassRole", role(name), extra={"iam:PassedToService": service}, region=None), False)
         yield Case(f"PassRole {name} without a service", request("iam:PassRole", role(name), region=None), False)
-    for service in ("ecs-tasks.amazonaws.com", "ec2.amazonaws.com", "budgets.amazonaws.com"):
-        yield Case(f"PassRole snapshots to {service}", request("iam:PassRole", role("snapshots"), extra={"iam:PassedToService": service}, region=None), False)
+    # The snapshot role passes to the Data Lifecycle Manager through the one statement that predates the delegated administrator and that the platform stack
+    # uses. It stays exactly that role and that service: no other project role, no other service and no other environment, project or account.
+    dlm = {"iam:PassedToService": "dlm.amazonaws.com"}
     yield Case(
-        "PassRole ecs_host is not the user's", request("iam:PassRole", role("ecs_host"), extra={"iam:PassedToService": "ec2.amazonaws.com"}, region=None), False
+        "dlm pin: PassRole snapshots to dlm.amazonaws.com",
+        request("iam:PassRole", role("snapshots"), extra=dlm, region=None),
+        True,
+        "PassSnapshotRoleToDataLifecycleManager",
     )
+    for name in ("ecs_host", "job_train_task", "athena_reader", "snapshots_extra", "snapshots2"):
+        yield Case(f"dlm pin: PassRole {name} to dlm.amazonaws.com", request("iam:PassRole", role(name), extra=dlm, region=None), False)
+    for label, target in {
+        "another environment": role("snapshots").replace(f"_{E}", "_prod"),
+        "another project": role("snapshots").replace(P, "other_project"),
+        "another account": role("snapshots").replace(A, "222222222222"),
+        "a path": f"arn:aws:iam::{A}:role/{P}_team/snapshots_{E}",
+        "the lakehouse reader": READER,
+    }.items():
+        yield Case(f"dlm pin: PassRole snapshots of {label} to dlm.amazonaws.com", request("iam:PassRole", target, extra=dlm, region=None), False)
+    for service in ("ecs.amazonaws.com", "lambda.amazonaws.com", "glue.amazonaws.com"):
+        yield Case(
+            f"dlm pin: PassRole snapshots to {service}", request("iam:PassRole", role("snapshots"), extra={"iam:PassedToService": service}, region=None), False
+        )
+    yield Case("dlm pin: PassRole snapshots without a service", request("iam:PassRole", role("snapshots"), region=None), False)
+    for service in ("ec2.amazonaws.com", "budgets.amazonaws.com"):
+        yield Case(f"PassRole snapshots to {service}", request("iam:PassRole", role("snapshots"), extra={"iam:PassedToService": service}, region=None), False)
     for target in (READER, WRITER):
         yield Case(
             f"PassRole lakehouse role {target.rsplit('_', 1)[-1]}",
@@ -1246,24 +1289,18 @@ def job_project_cases() -> Iterator[Case]:
             f"job pass: {name} to ECS tasks",
             request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
             True,
-            "PassReadJobRoles",
+            "PassProjectRolesToEcsTasks",
         )
         for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
             yield Case(f"job pass: {name} to {service}", request("iam:PassRole", role(name), extra={"iam:PassedToService": service}, region=None), False)
         yield Case(f"job pass: {name} without a service", request("iam:PassRole", role(name), region=None), False)
-    for name in ("job_try_writer", "job_other_task", "job_write_other_task"):
-        yield Case(
-            f"job pass: refuse {name}",
-            request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
-            False,
-        )
     for layer in ("silver", "gold", "features", "bronze"):
         name = f"job_write_{layer}_task"
         yield Case(
             f"layer pass: {name} to ECS tasks",
             request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
             True,
-            "PassLayerWriterRoles",
+            "PassProjectRolesToEcsTasks",
         )
         for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
             yield Case(f"layer pass: {name} to {service}", request("iam:PassRole", role(name), extra={"iam:PassedToService": service}, region=None), False)
@@ -1284,7 +1321,7 @@ def job_project_cases() -> Iterator[Case]:
             f"training pass: {name} to ECS tasks",
             request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
             True,
-            "PassTrainingRoles",
+            "PassProjectRolesToEcsTasks",
         )
         for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
             yield Case(f"training pass: {name} to {service}", request("iam:PassRole", role(name), extra={"iam:PassedToService": service}, region=None), False)
@@ -1294,7 +1331,7 @@ def job_project_cases() -> Iterator[Case]:
         "airflow launch pass: airflow_launch_task to ECS tasks",
         request("iam:PassRole", role("airflow_launch_task"), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
         True,
-        "PassAirflowLaunchRole",
+        "PassProjectRolesToEcsTasks",
     )
     for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
         yield Case(
@@ -1303,19 +1340,13 @@ def job_project_cases() -> Iterator[Case]:
             False,
         )
     yield Case("airflow launch pass: airflow_launch_task without a service", request("iam:PassRole", role("airflow_launch_task"), region=None), False)
-    for name in ("airflow_launch_task_extra", "airflow_launch", "job_airflow_launch_task"):
-        yield Case(
-            f"airflow launch pass: refuse {name}",
-            request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
-            False,
-        )
     # The jobs apply registers the publisher host task definition with the publisher task role as its task role (infra/jobs). The project user's own policy
     # carries the grant; no separate owner policy does.
     yield Case(
         "publisher pass: job_publisher_task to ECS tasks",
         request("iam:PassRole", role("job_publisher_task"), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
         True,
-        "PassPublisherTaskRole",
+        "PassProjectRolesToEcsTasks",
     )
     for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
         yield Case(
@@ -1324,56 +1355,17 @@ def job_project_cases() -> Iterator[Case]:
             False,
         )
     yield Case("publisher pass: job_publisher_task without a service", request("iam:PassRole", role("job_publisher_task"), region=None), False)
-    for name in ("job_publisher_task_extra", "job_publisher", "job_publisher_execution_task"):
-        yield Case(
-            f"publisher pass: refuse {name}",
-            request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
-            False,
-        )
     # The services apply registers the model API and dashboard task definitions with the serving execution role and each service's task role (infra/services).
     for name in SERVING_ROLE_NAMES:
         yield Case(
             f"serving pass: {name} to ECS tasks",
             request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
             True,
-            "PassServingRoles",
+            "PassProjectRolesToEcsTasks",
         )
         for service in ("ec2.amazonaws.com", "ecs.amazonaws.com", "dlm.amazonaws.com"):
             yield Case(f"serving pass: {name} to {service}", request("iam:PassRole", role(name), extra={"iam:PassedToService": service}, region=None), False)
         yield Case(f"serving pass: {name} without a service", request("iam:PassRole", role(name), region=None), False)
-    for name in ("serving_execution_extra", "model_api_task_extra", "streamlit_task_extra", "serving", "model_api", "streamlit", "model_api_execution"):
-        yield Case(
-            f"serving pass: refuse {name}",
-            request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
-            False,
-        )
-    for name in (
-        "job_train_task_extra",
-        "mlflow_task_extra",
-        "job_train",
-        "mlflow",
-        "host_code_fetch_task_extra",
-        "host_code_fetch",
-        "code_fetch_task",
-        "prometheus_history_task_extra",
-        "prometheus_restore_task_extra",
-        "prometheus_history",
-        "prometheus_restore",
-        "evidently_ui_task_extra",
-        "evidently_ui",
-        "host_catalog_setup_task_extra",
-        "host_catalog_setup",
-        "catalog_setup_task",
-        "postgres_backup_task_extra",
-        "postgres_restore_task_extra",
-        "mlflow_user_task_extra",
-        "postgres_backup",
-    ):
-        yield Case(
-            f"training pass: refuse {name}",
-            request("iam:PassRole", role(name), extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"}, region=None),
-            False,
-        )
     for session in ("hai_try_example", "hai_try_", "unrelated", "hai_try", "other_hai_try_example", None):
         allowed = session in ("hai_try_example", "hai_try_")
         yield Case(
@@ -1759,40 +1751,13 @@ def dhi_delivery_cases() -> Iterator[Case]:
 
 FORBIDDEN = {
     "ec2": (
-        "RunInstances",
         "StartInstances",
         "StopInstances",
         "TerminateInstances",
         "RebootInstances",
         "ModifyInstanceAttribute",
         "ModifyInstanceMetadataOptions",
-        "CreateLaunchTemplate",
-        "CreateLaunchTemplateVersion",
-        "ModifyLaunchTemplate",
-        "DeleteLaunchTemplate",
-        "DeleteLaunchTemplateVersions",
-        "CreateVpc",
-        "DeleteVpc",
-        "ModifyVpcAttribute",
-        "CreateSubnet",
-        "DeleteSubnet",
-        "CreateInternetGateway",
-        "AttachInternetGateway",
-        "DetachInternetGateway",
-        "DeleteInternetGateway",
-        "CreateRouteTable",
-        "DeleteRouteTable",
-        "CreateRoute",
-        "DeleteRoute",
-        "AssociateRouteTable",
-        "CreateSecurityGroup",
-        "DeleteSecurityGroup",
-        "AuthorizeSecurityGroupIngress",
-        "AuthorizeSecurityGroupEgress",
-        "RevokeSecurityGroupIngress",
-        "RevokeSecurityGroupEgress",
         "CreateNatGateway",
-        "CreateVpcEndpoint",
         "CopySnapshot",
         "CreateSnapshot",
         "CreateSnapshots",
@@ -1821,11 +1786,6 @@ FORBIDDEN = {
         "GetPasswordData",
     ),
     "autoscaling": (
-        "CreateAutoScalingGroup",
-        "UpdateAutoScalingGroup",
-        "StartInstanceRefresh",
-        "CancelInstanceRefresh",
-        "DeleteAutoScalingGroup",
         "AttachInstances",
         "DetachInstances",
         "EnterStandby",
@@ -1834,8 +1794,6 @@ FORBIDDEN = {
         "SetInstanceHealth",
         "PutScalingPolicy",
         "PutScheduledUpdateGroupAction",
-        "CreateOrUpdateTags",
-        "DeleteTags",
         "CreateLaunchConfiguration",
         "DeleteLaunchConfiguration",
         "TerminateInstanceInAutoScalingGroup",
@@ -1847,7 +1805,6 @@ FORBIDDEN = {
         "RollbackInstanceRefresh",
     ),
     "budgets": (
-        "ModifyBudget",
         "DeleteBudget",
         "CreateBudget",
         "CreateBudgetAction",
@@ -1860,20 +1817,8 @@ FORBIDDEN = {
         "CreateSubscriber",
         "DeleteSubscriber",
         "UpdateSubscriber",
-        "TagResource",
-        "UntagResource",
     ),
     "iam": (
-        "CreateRole",
-        "DeleteRole",
-        "UpdateAssumeRolePolicy",
-        "PutRolePolicy",
-        "AttachRolePolicy",
-        "DetachRolePolicy",
-        "CreatePolicy",
-        "CreatePolicyVersion",
-        "DeletePolicy",
-        "SetDefaultPolicyVersion",
         "AttachUserPolicy",
         "DetachUserPolicy",
         "PutUserPolicy",
@@ -1884,8 +1829,6 @@ FORBIDDEN = {
         "CreateAccessKey",
         "CreateUser",
         "CreateServiceLinkedRole",
-        "CreateInstanceProfile",
-        "AddRoleToInstanceProfile",
         "PutUserPermissionsBoundary",
         "UpdateLoginProfile",
     ),
@@ -2680,6 +2623,320 @@ def coverage_cases(documents: dict[str, dict[str, Any]]) -> Iterator[Case]:
                 yield Case(f"coverage: {name} {statement.get('Sid')} {item.action} {item.resource}", item, True, None, name)
 
 
+# The delegated IAM administrator (owner A, Dec 9 2026). The boundary policies the project profile may set on a role it creates: the five project family
+# boundaries of the environment and the three delivery boundaries of github_oidc.tf. The administrator creates them at bootstrap.
+ADMIN_FAMILIES = ("role", "host", "launch", "catalog", "ingest")
+ADMIN_DELIVERY = ("delivery", "deploy", "code_staging")
+ADMIN_BOUNDARIES = (
+    *(f"arn:aws:iam::{A}:policy/{P}_{E}_{family}_boundary" for family in ADMIN_FAMILIES),
+    *(f"arn:aws:iam::{A}:policy/{P}_{name}_boundary" for name in ADMIN_DELIVERY),
+)
+ADMIN_ROLE_ACTIONS = ("CreateRole", "PutRolePolicy", "DeleteRolePolicy", "UpdateAssumeRolePolicy", "DeleteRole", "UpdateRole", "UpdateRoleDescription")
+# TagRole and UntagRole do not support iam:PermissionsBoundary (AWS Service Authorization Reference, Dec 15 2026): the project role and its tags scope them.
+ADMIN_TAG_ACTIONS = ("TagRole", "UntagRole")
+ADMIN_TAGS = {"Project": P, "Environment": E, "ManagedBy": "Terraform"}
+ADMIN_ATTACH_ACTIONS = ("AttachRolePolicy", "DetachRolePolicy")
+ADMIN_PROFILE_ACTIONS: tuple[str, ...] = ("CreateInstanceProfile", "DeleteInstanceProfile", "AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile")
+ADMIN_PROFILE_ACTIONS += ("TagInstanceProfile",)
+ADMIN_PROFILE_ACTIONS += ("UntagInstanceProfile",)
+ADMIN_POLICY_ACTIONS = ("CreatePolicy", "CreatePolicyVersion", "DeletePolicyVersion", "SetDefaultPolicyVersion", "TagPolicy", "UntagPolicy", "DeletePolicy")
+ADMIN_READ_ROLE = ("GetRole", "GetRolePolicy", "ListRolePolicies", "ListAttachedRolePolicies", "ListRoleTags", "ListInstanceProfilesForRole")
+ADMIN_READ_POLICY = ("GetPolicy", "GetPolicyVersion", "ListPolicyVersions", "ListPolicyTags")
+ADMIN_READ_PROFILE = ("GetInstanceProfile", "ListInstanceProfileTags")
+ADMIN_READ_PROVIDER = ("GetOpenIDConnectProvider", "ListOpenIDConnectProviderTags")
+ADMIN_SELF_ESCALATION = (
+    "CreateUser",
+    "CreateAccessKey",
+    "CreateLoginProfile",
+    "UpdateLoginProfile",
+    "UpdateAccessKey",
+    "DeleteAccessKey",
+    "UpdateUser",
+    "DeleteUser",
+    "PutUserPolicy",
+    "DeleteUserPolicy",
+    "AttachUserPolicy",
+    "DetachUserPolicy",
+    "PutUserPermissionsBoundary",
+    "DeleteUserPermissionsBoundary",
+    "AddUserToGroup",
+    "RemoveUserFromGroup",
+    "CreateGroup",
+    "DeleteGroup",
+    "PutGroupPolicy",
+    "DeleteGroupPolicy",
+    "AttachGroupPolicy",
+    "DetachGroupPolicy",
+)
+ADMIN_ROLE = role("ecs_host")
+ADMIN_TASK_ROLE = role("job_train_task")
+ADMIN_POLICY = f"arn:aws:iam::{A}:policy/{P}_job_write_bronze_storage_{E}"
+ADMIN_PROFILE = f"arn:aws:iam::{A}:instance-profile/{P}_ecs_host_{E}"
+ADMIN_PROVIDER = f"arn:aws:iam::{A}:oidc-provider/token.actions.githubusercontent.com"
+ADMIN_USER = f"arn:aws:iam::{A}:user/{USER}"
+ADMIN_GROUP = f"arn:aws:iam::{A}:group/{P}_data_{E}"
+ADMIN_GRANT_POLICIES = tuple(f"arn:aws:iam::{A}:policy/{P}_{service}_policy" for service in ("iam", "iam", "s3"))
+ADMIN_BOUNDARY_KEY = "iam:PermissionsBoundary"
+ADMIN_POLICY_KEY = "iam:PolicyARN"
+
+
+def admin_approved_requests() -> list[Request]:
+    """One allowed request for every action of the delegated IAM administrator grants of the iam policy, with the context that they require."""
+    inside = {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]}
+    found = [request(f"iam:{action}", ADMIN_ROLE, extra=inside, region=None) for action in ADMIN_ROLE_ACTIONS]
+    found += [request(f"iam:{action}", ADMIN_ROLE, extra={**inside, ADMIN_POLICY_KEY: ADMIN_POLICY}, region=None) for action in ADMIN_ATTACH_ACTIONS]
+    found.append(request("iam:TagRole", ADMIN_ROLE, tags=ADMIN_TAGS, region=None))
+    found.append(request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Project",)}, region=None))
+    found += [request(f"iam:{action}", ADMIN_PROFILE, region=None) for action in ADMIN_PROFILE_ACTIONS]
+    found += [request(f"iam:{action}", ADMIN_POLICY, region=None) for action in (*ADMIN_POLICY_ACTIONS, *ADMIN_READ_POLICY)]
+    found += [request(f"iam:{action}", ADMIN_ROLE, region=None) for action in ADMIN_READ_ROLE]
+    found += [request(f"iam:{action}", ADMIN_PROFILE, region=None) for action in ADMIN_READ_PROFILE]
+    found += [request(f"iam:{action}", ADMIN_PROVIDER, region=None) for action in ADMIN_READ_PROVIDER]
+    found.append(request("iam:PassRole", ADMIN_TASK_ROLE, extra={"iam:PassedToService": ECS_TASKS}, region=None))
+    found.append(request("iam:PassRole", ADMIN_ROLE, extra={"iam:PassedToService": "ec2.amazonaws.com"}, region=None))
+    return found
+
+
+def admin_case(label: str, action: str, resource: str, allowed: bool, sid: str | None = None, **context: str) -> Case:
+    return Case(f"admin: {label}", request(f"iam:{action}", resource, extra=context or None, region=None), allowed, sid)
+
+
+def admin_role_cases() -> Iterator[Case]:
+    """Create and change a project role only inside a project boundary; never another role, boundary or policy."""
+    roles = {
+        "a role of another project": f"arn:aws:iam::{A}:role/other_project_ecs_host_{E}",
+        "a role of another environment": f"arn:aws:iam::{A}:role/{P}_ecs_host_prod",
+        "a role of another account": f"arn:aws:iam::{A}:role/{P}_ecs_host_{E}".replace(A, "222222222222"),
+        "the administrator role": f"arn:aws:iam::{A}:role/administrator",
+        "a role that only starts with the project name": f"arn:aws:iam::{A}:role/{P}x",
+    }
+    wrong = {
+        "no boundary": {},
+        "the AdministratorAccess policy": {ADMIN_BOUNDARY_KEY: "arn:aws:iam::aws:policy/AdministratorAccess"},
+        "a boundary of another project": {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0].replace(P, "other_project")},
+        "a boundary of another account": {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0].replace(A, "222222222222")},
+        "a boundary of another environment": {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0].replace(f"_{E}_", "_prod_")},
+        "a boundary family that does not exist": {ADMIN_BOUNDARY_KEY: f"arn:aws:iam::{A}:policy/{P}_{E}_admin_boundary"},
+        "a boundary name with a suffix": {ADMIN_BOUNDARY_KEY: f"{ADMIN_BOUNDARIES[0]}_copy"},
+        "a project policy that is no boundary": {ADMIN_BOUNDARY_KEY: ADMIN_POLICY},
+        "a grant policy of the project user": {ADMIN_BOUNDARY_KEY: ADMIN_GRANT_POLICIES[0]},
+    }
+    for boundary in ADMIN_BOUNDARIES:
+        name = boundary.rsplit("/", 1)[-1]
+        for action in ADMIN_ROLE_ACTIONS:
+            yield admin_case(f"{action} with {name}", action, ADMIN_ROLE, True, "ManageProjectRolesInsideTheBoundary", **{ADMIN_BOUNDARY_KEY: boundary})
+        for action in ADMIN_ATTACH_ACTIONS:
+            context = {ADMIN_BOUNDARY_KEY: boundary, ADMIN_POLICY_KEY: ADMIN_POLICY}
+            yield admin_case(f"{action} with {name}", action, ADMIN_ROLE, True, "ManageProjectRolesInsideTheBoundary", **context)
+    for action in (*ADMIN_ROLE_ACTIONS, *ADMIN_ATTACH_ACTIONS):
+        extra = {ADMIN_POLICY_KEY: ADMIN_POLICY} if action in ADMIN_ATTACH_ACTIONS else {}
+        for label, context in wrong.items():
+            yield admin_case(f"{action} with {label}", action, ADMIN_ROLE, False, **{**extra, **context})
+        for label, target in roles.items():
+            yield admin_case(f"{action} on {label}", action, target, False, **{**extra, ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]})
+    for lakehouse in (READER, WRITER, f"arn:aws:iam::{A}:role/{P}_gh_deploy_{E}"):
+        yield admin_case(f"CreateRole {lakehouse.rsplit('/', 1)[-1]}", "CreateRole", lakehouse, True, **{ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]})
+    yield from admin_tag_cases(roles)
+    yield from admin_create_path_cases()
+    for action in ("PutRolePermissionsBoundary", "DeleteRolePermissionsBoundary"):
+        for offered in (None, *ADMIN_BOUNDARIES):
+            context = {ADMIN_BOUNDARY_KEY: offered} if offered else {}
+            label = "no boundary" if offered is None else offered.rsplit("/", 1)[-1]
+            yield admin_case(f"{action} with {label}", action, ADMIN_ROLE, False, "DenyBoundaryRemovalAndReplacement", **context)
+        yield admin_case(f"{action} on another role", action, roles["the administrator role"], False, "DenyBoundaryRemovalAndReplacement")
+    for action in ADMIN_ATTACH_ACTIONS:
+        for label, policy in {
+            "the AdministratorAccess policy": "arn:aws:iam::aws:policy/AdministratorAccess",
+            "a policy of another project": ADMIN_POLICY.replace(P, "other_project"),
+            "a policy of another account": ADMIN_POLICY.replace(A, "222222222222"),
+            "a policy of another environment": ADMIN_POLICY.replace(f"_{E}", "_prod"),
+            "a boundary policy": ADMIN_BOUNDARIES[0],
+            "a grant policy of the project user": ADMIN_GRANT_POLICIES[0],
+        }.items():
+            yield admin_case(f"{action} of {label}", action, ADMIN_ROLE, False, **{ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0], ADMIN_POLICY_KEY: policy})
+
+
+ADMIN_PATH_TEAM = "team/leaf"
+
+
+def admin_path_cases() -> Iterator[Case]:
+    """IAM ARN wildcards span the slash, so a name pattern can match a path while the leaf is no project name: every grant stays at the root path."""
+    boundary = {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]}
+    pathed_roles = {
+        "a role whose path starts with the project name": f"arn:aws:iam::{A}:role/{P}_{ADMIN_PATH_TEAM}_{E}",
+        "a role under a project path with an administrator leaf": f"arn:aws:iam::{A}:role/{P}_team/administrator_{E}",
+        "a role in a deep path": f"arn:aws:iam::{A}:role/{P}_a/b/c_{E}",
+        "a role whose path is the environment suffix": f"arn:aws:iam::{A}:role/{P}_{E}/administrator_{E}",
+    }
+    for label, target in pathed_roles.items():
+        for action in ADMIN_ROLE_ACTIONS:
+            yield admin_case(f"{action} on {label}", action, target, False, "DenyPathedIdentities", **boundary)
+        for action in ADMIN_ATTACH_ACTIONS:
+            yield admin_case(f"{action} on {label}", action, target, False, "DenyPathedIdentities", **boundary, **{ADMIN_POLICY_KEY: ADMIN_POLICY})
+        for action in ADMIN_TAG_ACTIONS:
+            yield Case(
+                f"admin: {action} on {label}",
+                request(f"iam:{action}", target, tags=ADMIN_TAGS, extra={"aws:TagKeys": ("Project",)}, region=None),
+                False,
+                "DenyPathedIdentities",
+            )
+        yield admin_case(f"PassRole of {label} to ECS tasks", "PassRole", target, False, "DenyPathedIdentities", **{"iam:PassedToService": ECS_TASKS})
+    yield admin_case(
+        "PassRole of a pathed host role to EC2",
+        "PassRole",
+        f"arn:aws:iam::{A}:role/{P}_team/ecs_host_{E}",
+        False,
+        **{"iam:PassedToService": "ec2.amazonaws.com"},
+    )
+    for label, target in {
+        "a policy whose path starts with the project name": f"arn:aws:iam::{A}:policy/{P}_team/evil_{E}",
+        "a policy in a deep path": f"arn:aws:iam::{A}:policy/{P}_a/b/c_{E}",
+    }.items():
+        for action in ADMIN_POLICY_ACTIONS:
+            yield admin_case(f"{action} of {label}", action, target, False, "DenyPathedIdentities")
+        for action in ADMIN_ATTACH_ACTIONS:
+            yield admin_case(f"{action} of {label}", action, ADMIN_ROLE, False, "DenyPathedPolicyAttachment", **boundary, **{ADMIN_POLICY_KEY: target})
+    for target in ("arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy", f"arn:aws:iam::{A}:policy/service-role/{P}_x_{E}"):
+        for action in ADMIN_ATTACH_ACTIONS:
+            yield admin_case(f"{action} of the pathed policy {target.rsplit('/', 1)[-1]}", action, ADMIN_ROLE, False, **boundary, **{ADMIN_POLICY_KEY: target})
+    for action in (*ADMIN_PROFILE_ACTIONS, "AddRoleToInstanceProfile"):
+        for label, target in {
+            "a profile whose path starts with the project name": f"arn:aws:iam::{A}:instance-profile/{P}_{ADMIN_PATH_TEAM}_{E}",
+            "a profile in a deep path": f"arn:aws:iam::{A}:instance-profile/{P}_a/b/c_{E}",
+        }.items():
+            yield admin_case(f"{action} on {label}", action, target, False, "DenyPathedIdentities")
+
+
+def admin_tag_cases(roles: dict[str, str]) -> Iterator[Case]:
+    """TagRole and UntagRole reach only a project role, with the project's own tag values and no other tag key."""
+    yield Case(
+        "admin: TagRole of a project role with the project tags",
+        request("iam:TagRole", ADMIN_ROLE, tags=ADMIN_TAGS, region=None),
+        True,
+        "ReadAndTagProjectRoles",
+    )
+    yield Case("admin: TagRole with the Project tag only", request("iam:TagRole", ADMIN_ROLE, tags={"Project": P}, region=None), True, "ReadAndTagProjectRoles")
+    for label, tags in {
+        "the Project tag of another project": {**ADMIN_TAGS, "Project": "other_project"},
+        "the Environment tag of another environment": {**ADMIN_TAGS, "Environment": "prod"},
+        "a tag key that is not a project tag": {**ADMIN_TAGS, "Owner": "someone"},
+        "a lowercase project key beside another value": {"project": "other_project", "Project": "other_project"},
+    }.items():
+        yield Case(f"admin: TagRole with {label}", request("iam:TagRole", ADMIN_ROLE, tags=tags, region=None), False)
+    for label, key in {"a project tag key": "Project", "the ManagedBy key": "ManagedBy"}.items():
+        yield Case(
+            f"admin: UntagRole of {label}", request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": (key,)}, region=None), True, "ReadAndTagProjectRoles"
+        )
+    yield Case(
+        "admin: UntagRole of a key that is not a project tag", request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Owner",)}, region=None), False
+    )
+    yield Case(
+        "admin: UntagRole of a project key and another key",
+        request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Project", "Owner")}, region=None),
+        False,
+    )
+    for action in ADMIN_TAG_ACTIONS:
+        for label, target in roles.items():
+            yield Case(
+                f"admin: {action} on {label}", request(f"iam:{action}", target, tags=ADMIN_TAGS, extra={"aws:TagKeys": ("Project",)}, region=None), False
+            )
+
+
+def admin_create_path_cases() -> Iterator[Case]:
+    """Terraform's create path for a role never calls PutRolePermissionsBoundary: CreateRole carries the boundary and the tags, then the policy calls follow."""
+    boundary = {ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]}
+    tagged = {**boundary, **{f"aws:RequestTag/{key}": value for key, value in ADMIN_TAGS.items()}, "aws:TagKeys": tuple(ADMIN_TAGS)}
+    yield Case("admin: create path CreateRole with the boundary and the project tags", request("iam:CreateRole", ADMIN_ROLE, extra=tagged, region=None), True)
+    yield Case("admin: create path TagRole with the project tags", request("iam:TagRole", ADMIN_ROLE, tags=ADMIN_TAGS, region=None), True)
+    yield admin_case("create path PutRolePolicy", "PutRolePolicy", ADMIN_ROLE, True, **boundary)
+    yield admin_case("create path AttachRolePolicy", "AttachRolePolicy", ADMIN_ROLE, True, **boundary, **{ADMIN_POLICY_KEY: ADMIN_POLICY})
+    yield admin_case("create path CreateInstanceProfile then AddRoleToInstanceProfile", "AddRoleToInstanceProfile", ADMIN_PROFILE, True)
+    yield admin_case(
+        "create path never needs PutRolePermissionsBoundary", "PutRolePermissionsBoundary", ADMIN_ROLE, False, "DenyBoundaryRemovalAndReplacement", **boundary
+    )
+
+
+def admin_policy_cases() -> Iterator[Case]:
+    """Project policies are the project's to manage; a boundary policy and a grant policy of the project user are never edited."""
+    for action in ADMIN_POLICY_ACTIONS:
+        yield admin_case(f"{action} of a project policy", action, ADMIN_POLICY, True, "ManageAndReadProjectPolicies")
+        for label, target in {
+            "a policy of another project": ADMIN_POLICY.replace(P, "other_project"),
+            "a policy of another account": ADMIN_POLICY.replace(A, "222222222222"),
+            "a policy of another environment": ADMIN_POLICY.replace(f"_{E}", "_prod"),
+            "an AWS managed policy": "arn:aws:iam::aws:policy/AdministratorAccess",
+        }.items():
+            yield admin_case(f"{action} of {label}", action, target, False)
+    for action in ("CreatePolicyVersion", "DeletePolicyVersion", "SetDefaultPolicyVersion", "DeletePolicy"):
+        for target in (*ADMIN_BOUNDARIES, *ADMIN_GRANT_POLICIES):
+            yield admin_case(f"{action} of {target.rsplit('/', 1)[-1]}", action, target, False, "DenyBoundaryAndGrantPolicyChanges")
+    for target in (*ADMIN_BOUNDARIES, *ADMIN_GRANT_POLICIES):
+        yield admin_case(f"CreatePolicy named {target.rsplit('/', 1)[-1]}", "CreatePolicy", target, False)
+        yield admin_case(f"TagPolicy of {target.rsplit('/', 1)[-1]}", "TagPolicy", target, False)
+
+
+def admin_pass_role_cases() -> Iterator[Case]:
+    """A project role passes to ECS tasks, and the host role to EC2: no other service, role, environment or project."""
+    passed = "iam:PassedToService"
+    yield admin_case("PassRole of a project role to ECS tasks", "PassRole", ADMIN_TASK_ROLE, True, "PassProjectRolesToEcsTasks", **{passed: ECS_TASKS})
+    yield admin_case("PassRole of the host role to EC2", "PassRole", ADMIN_ROLE, True, "PassHostRoleToEc2", **{passed: "ec2.amazonaws.com"})
+    for service in ("lambda.amazonaws.com", "ecs.amazonaws.com", "glue.amazonaws.com", "budgets.amazonaws.com", "sagemaker.amazonaws.com", "ec2.amazonaws.com"):
+        yield admin_case(f"PassRole of a project role to {service}", "PassRole", ADMIN_TASK_ROLE, False, **{passed: service})
+    for service in ("lambda.amazonaws.com", "ecs.amazonaws.com", "glue.amazonaws.com", "dlm.amazonaws.com"):
+        yield admin_case(f"PassRole of the host role to {service}", "PassRole", ADMIN_ROLE, False, **{passed: service})
+    yield admin_case("PassRole of a project role without a service", "PassRole", ADMIN_TASK_ROLE, False)
+    yield admin_case("PassRole of the host role without a service", "PassRole", ADMIN_ROLE, False)
+    for label, target in {
+        "the administrator role": f"arn:aws:iam::{A}:role/administrator",
+        "a role of another project": ADMIN_TASK_ROLE.replace(P, "other_project"),
+        "a role of another environment": ADMIN_TASK_ROLE.replace(f"_{E}", "_prod"),
+        "a role of another account": ADMIN_TASK_ROLE.replace(A, "222222222222"),
+        "the lakehouse reader": READER,
+    }.items():
+        yield admin_case(f"PassRole of {label} to ECS tasks", "PassRole", target, False, **{passed: ECS_TASKS})
+    yield admin_case(
+        "PassRole of a host role of another environment to EC2", "PassRole", ADMIN_ROLE.replace(f"_{E}", "_prod"), False, **{passed: "ec2.amazonaws.com"}
+    )
+
+
+def admin_other_cases() -> Iterator[Case]:
+    """Instance profiles and reads of the project, the OIDC provider that stays with the administrator, and the denials of self-escalation."""
+    for action in (*ADMIN_PROFILE_ACTIONS, *ADMIN_READ_PROFILE):
+        sid = "ManageAndReadProjectInstanceProfiles"
+        yield admin_case(f"{action} of a project instance profile", action, ADMIN_PROFILE, True, sid)
+        for label, target in {
+            "another project": ADMIN_PROFILE.replace(P, "other_project"),
+            "another environment": ADMIN_PROFILE.replace(f"_{E}", "_prod"),
+            "another account": ADMIN_PROFILE.replace(A, "222222222222"),
+            "a profile with no project name": f"arn:aws:iam::{A}:instance-profile/administrator",
+        }.items():
+            yield admin_case(f"{action} of an instance profile of {label}", action, target, False)
+    for action in (*ADMIN_READ_ROLE, *ADMIN_READ_POLICY):
+        target = ADMIN_ROLE if action in ADMIN_READ_ROLE else ADMIN_POLICY
+        yield admin_case(
+            f"{action} of a project object", action, target, True, "ReadAndTagProjectRoles" if target == ADMIN_ROLE else "ManageAndReadProjectPolicies"
+        )
+        yield admin_case(f"{action} of another project", action, target.replace(P, "other_project"), False)
+        yield admin_case(f"{action} of the administrator role", action, f"arn:aws:iam::{A}:role/administrator", False)
+    for action in ADMIN_READ_PROVIDER:
+        yield admin_case(f"{action} of the GitHub provider", action, ADMIN_PROVIDER, True, "ReadGithubProvider")
+        yield admin_case(f"{action} of another provider", action, ADMIN_PROVIDER.replace("token.actions", "other.issuer"), False)
+    for action in ("CreateOpenIDConnectProvider", "DeleteOpenIDConnectProvider", "UpdateOpenIDConnectProviderThumbprint", "AddClientIDToOpenIDConnectProvider"):
+        yield admin_case(f"{action} stays with the administrator", action, ADMIN_PROVIDER, False)
+    for action in ADMIN_SELF_ESCALATION:
+        target = ADMIN_GROUP if "Group" in action else ADMIN_USER
+        yield admin_case(f"{action} is refused", action, target, False, "DenySelfEscalation", **{ADMIN_BOUNDARY_KEY: ADMIN_BOUNDARIES[0]})
+
+
+def project_admin_cases() -> Iterator[Case]:
+    """Every request of the delegated IAM administrator policy (owner A, Dec 9 2026)."""
+    yield from admin_role_cases()
+    yield from admin_path_cases()
+    yield from admin_policy_cases()
+    yield from admin_pass_role_cases()
+    yield from admin_other_cases()
+
+
 def forbidden_cases() -> Iterator[Case]:
     """Actions that the project profile must never hold, sent with every context key that could satisfy a condition."""
     rich = {
@@ -3061,6 +3318,10 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from console_cases()
     yield from parameter_cases()
     yield from pass_role_cases()
+    yield from project_admin_cases()
+    from scripts.infrastructure import project_infra_cases
+
+    yield from project_infra_cases.cases()
     yield from job_project_cases()
     yield from project_parameter_grid_cases()
     yield from aws_polaris_pair_cases()
@@ -3201,15 +3462,15 @@ APPROVED_OWNER_ACTIONS = {
 
 def planted_defects() -> dict[str, tuple[str, Mutation]]:
     """Named defects planted in rendered copies of the policies; each must fail at least one case."""
+    from scripts.infrastructure import project_infra_cases
 
     def lowercase_key_ecr(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "ecr", "DenyRepositoriesWithoutExactProjectKey")
         del by_sid(documents, "ecr", "CreateTaggedRepositories")["Condition"]["ForAnyValue:StringEquals"]
 
     def lowercase_key_volume(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ec2", "DenyCreatesWithoutExactProjectKey")
-        for sid in ("CreateTaggedDataVolumes", "AllocateTaggedAddresses", "TagVolumesAndAddressesWhileCreating"):
-            del by_sid(documents, "ec2", sid)["Condition"]["ForAnyValue:StringEquals"]
+        drop(documents, "ec2", "DenyTagKey")
+        del by_sid(documents, "ec2", "CreateAndTag")["Condition"]["ForAnyValue:StringEquals"]
 
     def untagged_create_logs(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "logs", "DenyLogGroupsWithoutProjectTagValue", "DenyLogGroupsWithoutExactProjectKey")
@@ -3269,19 +3530,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             {"Sid": "Launch", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "*"}
         )
 
-    def group_update(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "autoscaling", "TurnProjectHostOnAndOff", "autoscaling:UpdateAutoScalingGroup")
-
-    def group_refresh(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "autoscaling", "TurnProjectHostOnAndOff", "autoscaling:StartInstanceRefresh")
-
     def capacity_on_any_group(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "autoscaling", "TurnProjectHostOnAndOff")["Resource"] = "*"
-
-    def budget_access(documents: dict[str, dict[str, Any]]) -> None:
-        documents["healthcare_hai_prediction_iam_policy"]["Statement"].append(
-            {"Sid": "Budget", "Effect": "Allow", "Action": ["budgets:ModifyBudget"], "Resource": "*"}
-        )
 
     def alert_resources(documents: dict[str, dict[str, Any]], resources: Any) -> None:
         by_sid(documents, "sns", ALERT_STATEMENT)["Resource"] = resources
@@ -3474,16 +3724,9 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def tags_after_create(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "ec2", "DenyTaggingAfterCreate")
-        del by_sid(documents, "ec2", "TagVolumesAndAddressesWhileCreating")["Condition"]["StringEquals"]["ec2:CreateAction"]
 
     def pass_role_any_service(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassTaskRolesToEcsTasks")["Condition"]
-
-    def pass_host_role(documents: dict[str, dict[str, Any]]) -> None:
-        condition = {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
-        documents["healthcare_hai_prediction_iam_policy"]["Statement"].append(
-            {"Sid": "Host", "Effect": "Allow", "Action": ["iam:PassRole"], "Resource": role("ecs_host"), "Condition": condition}
-        )
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def session_to_any_instance(documents: dict[str, dict[str, Any]]) -> None:
         del by_sid(documents, "ssm", "PortForwardToProjectHost")["Condition"]["StringEquals"]["ssm:resourceTag/Name"]
@@ -3534,15 +3777,15 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             owner_statement(documents, "snapshots", sid)["Resource"] = "*"
 
     def classification_tag_any_volume(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolumeClassification")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
+        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
 
     def classification_tag_any_key(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolumeClassification")["Condition"]["ForAllValues:StringEquals"]
+        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["ForAllValues:StringEquals"]
         condition = by_sid(documents, "ec2", "DenyTaggingAfterCreate")["Condition"]
         condition["ForAllValues:StringNotEquals"] = condition.pop("ForAnyValue:StringNotEquals")
 
     def classification_tag_any_value(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolumeClassification")["Condition"]["StringEquals"]["aws:RequestTag/DataClassification"]
+        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["StringEquals"]["aws:RequestTag/DataClassification"]
 
     def snapshot_delete_any(documents: dict[str, dict[str, Any]]) -> None:
         del owner_statement(documents, "snapshots", "DeleteScheduledSnapshots")["Condition"]["StringEquals"]["aws:ResourceTag/aws:dlm:lifecycle-schedule-name"]
@@ -3581,61 +3824,22 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         return mutate
 
     def job_pass_without_service_condition(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassReadJobRoles")["Condition"]
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def airflow_launch_pass_without_service_condition(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassAirflowLaunchRole")["Condition"]
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def publisher_pass_without_service_condition(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassPublisherTaskRole")["Condition"]
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def serving_pass_without_service_condition(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassServingRoles")["Condition"]
-
-    def serving_pass_without_streamlit_role(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassServingRoles")
-        statement["Resource"] = [item for item in as_list(statement["Resource"]) if item != role("streamlit_task")]
-
-    def training_pass_without_code_fetch_role(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [item for item in as_list(statement["Resource"]) if item != role("host_code_fetch_task")]
-
-    def training_pass_code_fetch_role_widened(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [role("host_code_fetch_task*") if item == role("host_code_fetch_task") else item for item in as_list(statement["Resource"])]
-
-    def training_pass_without_evidently_ui_role(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [item for item in as_list(statement["Resource"]) if item != role("evidently_ui_task")]
-
-    def training_pass_evidently_ui_role_widened(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [role("evidently_ui_task*") if item == role("evidently_ui_task") else item for item in as_list(statement["Resource"])]
-
-    def training_pass_without_catalog_setup_role(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [item for item in as_list(statement["Resource"]) if item != role("host_catalog_setup_task")]
-
-    def training_pass_catalog_setup_role_widened(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [
-            role("host_catalog_setup_task*") if item == role("host_catalog_setup_task") else item for item in as_list(statement["Resource"])
-        ]
-
-    def training_pass_without_restore_roles(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        gone = {role("postgres_backup_task"), role("postgres_restore_task"), role("mlflow_user_task")}
-        statement["Resource"] = [item for item in as_list(statement["Resource"]) if item not in gone]
-
-    def training_pass_restore_role_widened(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "iam", "PassTrainingRoles")
-        statement["Resource"] = [role("postgres_restore_task*") if item == role("postgres_restore_task") else item for item in as_list(statement["Resource"])]
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def training_pass_without_service_condition(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "iam", "PassTrainingRoles")["Condition"]
+        del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
 
     def job_pass_to_ecs_service(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "iam", "PassReadJobRoles")["Condition"]["StringEquals"]["iam:PassedToService"] = "ecs.amazonaws.com"
+        by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]["StringEquals"]["iam:PassedToService"] = "ecs.amazonaws.com"
 
     def job_assume_without_session_condition(documents: dict[str, dict[str, Any]]) -> None:
         del by_sid(documents, "sts", "AssumeTryOutputRole")["Condition"]
@@ -3796,13 +4000,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "dhi token delete granted": ("dhi token: refuse DeleteSecret", secrets_statement_action("secretsmanager:DeleteSecret")),
         "dhi token read widened to every dhi secret": ("dhi token: refuse GetSecretValue dhi_token_extra", dhi_token_widened),
     }
-    job_defects: dict[str, tuple[str, Mutation]] = {
-        f"job PassRole resource {name} widened": (
-            "job pass: refuse job_try_writer",
-            job_resource("iam", "PassReadJobRoles", index, f"arn:aws:iam::{A}:role/{P}_job_*_{E}"),
-        )
-        for index, name in enumerate(JOB_TASK_ROLES)
-    }
+    job_defects: dict[str, tuple[str, Mutation]] = {}
     job_defects.update(
         {
             f"job reader resource {name} widened": (
@@ -3822,51 +4020,16 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
                 "job stage: refuse lakehouse/silver",
                 job_resource("s3", "ReadCatalogMetadataAndStageVersions", 1, f"{BUCKET}/lakehouse/*"),
             ),
-            "training PassRole resource widened": (
-                "training pass: refuse job_train_task_extra",
-                job_resource("iam", "PassTrainingRoles", 0, role("job_train_task*")),
-            ),
-            "training PassRole lacks the code one-shot task role": ("training pass: host_code_fetch_task to ECS tasks", training_pass_without_code_fetch_role),
-            "training PassRole lacks the Evidently UI task role": ("training pass: evidently_ui_task to ECS tasks", training_pass_without_evidently_ui_role),
-            "Evidently UI PassRole resource widened": ("training pass: refuse evidently_ui_task_extra", training_pass_evidently_ui_role_widened),
-            "training PassRole lacks the restore task roles": ("training pass: postgres_restore_task to ECS tasks", training_pass_without_restore_roles),
-            "restore PassRole resource widened": ("training pass: refuse postgres_restore_task_extra", training_pass_restore_role_widened),
-            "code one-shot PassRole resource widened": (
-                "training pass: refuse host_code_fetch_task_extra",
-                training_pass_code_fetch_role_widened,
-            ),
-            "training PassRole lacks the catalog setup task role": (
-                "training pass: host_catalog_setup_task to ECS tasks",
-                training_pass_without_catalog_setup_role,
-            ),
-            "catalog setup PassRole resource widened": ("training pass: refuse host_catalog_setup_task_extra", training_pass_catalog_setup_role_widened),
-            "airflow launch PassRole resource widened": (
-                "airflow launch pass: refuse airflow_launch_task_extra",
-                job_resource("iam", "PassAirflowLaunchRole", 0, role("airflow_launch_task*")),
-            ),
             "airflow launch PassRole service condition removed": (
                 "airflow launch pass: airflow_launch_task without a service",
                 airflow_launch_pass_without_service_condition,
-            ),
-            "publisher PassRole resource widened": (
-                "publisher pass: refuse job_publisher_task_extra",
-                job_resource("iam", "PassPublisherTaskRole", 0, role("job_publisher_task*")),
             ),
             "publisher PassRole service condition removed": (
                 "publisher pass: job_publisher_task without a service",
                 publisher_pass_without_service_condition,
             ),
-            "serving PassRole resource widened": (
-                "serving pass: refuse serving_execution_extra",
-                job_resource("iam", "PassServingRoles", 0, role("serving_execution*")),
-            ),
-            "serving PassRole lacks the dashboard task role": ("serving pass: streamlit_task to ECS tasks", serving_pass_without_streamlit_role),
             "serving PassRole service condition removed": ("serving pass: serving_execution without a service", serving_pass_without_service_condition),
             "training PassRole service condition removed": ("training pass: job_train_task without a service", training_pass_without_service_condition),
-            "layer PassRole writer-family wildcard": (
-                "job pass: refuse job_write_other_task",
-                job_resource("iam", "PassLayerWriterRoles", 0, role("job_write_*_task")),
-            ),
             "job PassRole service condition removed": ("job pass: job_execution without a service", job_pass_without_service_condition),
             "job PassRole service changed to ECS": ("job pass: job_execution to ecs.amazonaws.com", job_pass_to_ecs_service),
             "job try-writer session condition removed": ("job assume: session 'unrelated'", job_assume_without_session_condition),
@@ -4276,7 +4439,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             delivery_without_action("NameCurrentCodeRun", "ssm:PutParameter", CODE_STAGING_BOUNDARY),
         ),
         "delivery defect: the boundary lacks a plan read": (
-            "delivery allowed: terraform_plan access Readec2DescribeProjectInfrastructure ec2:DescribeVpcs",
+            "delivery allowed: terraform_plan access Readec2Describe ec2:DescribeVpcs",
             delivery_without_action("RegionalReads", "ec2:DescribeVpcs"),
         ),
     }
@@ -4663,7 +4826,183 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
     }
 
+    def admin_statement(documents: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
+        return by_sid(documents, "iam", sid)
+
+    def admin_no_boundary_condition(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Condition"]
+
+    def admin_any_boundary(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Condition"] = {"StringLike": {ADMIN_BOUNDARY_KEY: "*"}}
+
+    def admin_boundary_of_any_project(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Condition"] = {
+            "StringLike": {ADMIN_BOUNDARY_KEY: "arn:aws:iam::*:policy/*_boundary"}
+        }
+
+    def admin_any_role(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Resource"] = f"arn:aws:iam::{A}:role/*"
+
+    def admin_roles_of_every_environment(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Resource"] = f"arn:aws:iam::{A}:role/{P}_*"
+
+    def admin_boundary_replaced(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenyBoundaryRemovalAndReplacement")
+        statement = admin_statement(documents, "ManageProjectRolesInsideTheBoundary")
+        statement["Action"] = [*as_list(statement["Action"]), "iam:PutRolePermissionsBoundary"]
+
+    def admin_boundary_removed(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenyBoundaryRemovalAndReplacement")
+        statement = admin_statement(documents, "ReadAndTagProjectRoles")
+        statement["Action"] = [*as_list(statement["Action"]), "iam:DeleteRolePermissionsBoundary"]
+
+    def admin_boundary_policy_edited(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenyBoundaryAndGrantPolicyChanges")
+        admin_statement(documents, "ManageAndReadProjectPolicies")["Resource"] = f"arn:aws:iam::{A}:policy/{P}_*"
+
+    def admin_grant_policy_edited(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "DenyBoundaryAndGrantPolicyChanges")["Resource"] = [item for item in ADMIN_BOUNDARIES]
+        admin_statement(documents, "ManageAndReadProjectPolicies")["Resource"] = f"arn:aws:iam::{A}:policy/{P}_*"
+
+    def admin_attach_any_policy(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "ManageProjectRolesInsideTheBoundary")["Condition"]["ArnLikeIfExists"]
+
+    def admin_pass_to_any_service(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "PassProjectRolesToEcsTasks")["Condition"]
+
+    def admin_pass_host_to_any_service(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "PassHostRoleToEc2")["Condition"]
+
+    def admin_pass_any_role(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "PassProjectRolesToEcsTasks")["Resource"] = f"arn:aws:iam::{A}:role/*"
+
+    def admin_pass_any_project_role_to_ec2(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "PassHostRoleToEc2")["Resource"] = f"arn:aws:iam::{A}:role/{P}_*_{E}"
+
+    def admin_any_instance_profile(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ManageAndReadProjectInstanceProfiles")["Resource"] = f"arn:aws:iam::{A}:instance-profile/*"
+
+    def admin_user_changes(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenySelfEscalation")
+        statement = admin_statement(documents, "ReadAndTagProjectRoles")
+        statement["Action"] = [*as_list(statement["Action"]), "iam:AttachUserPolicy", "iam:CreateAccessKey", "iam:CreateUser", "iam:AddUserToGroup"]
+        statement["Resource"] = "*"
+
+    def admin_tag_other_project(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "ReadAndTagProjectRoles")["Condition"]["StringEqualsIfExists"]
+
+    def admin_tag_any_key(documents: dict[str, dict[str, Any]]) -> None:
+        del admin_statement(documents, "ReadAndTagProjectRoles")["Condition"]["ForAllValues:StringEquals"]
+
+    def admin_tag_any_role(documents: dict[str, dict[str, Any]]) -> None:
+        admin_statement(documents, "ReadAndTagProjectRoles")["Resource"] = f"arn:aws:iam::{A}:role/*"
+
+    def admin_delete_role_without_boundary(documents: dict[str, dict[str, Any]]) -> None:
+        statement = admin_statement(documents, "ManageProjectRolesInsideTheBoundary")
+        statement["Action"] = [action for action in as_list(statement["Action"]) if action != "iam:DeleteRole"]
+        documents["healthcare_hai_prediction_iam_policy"]["Statement"].append(
+            {"Sid": "DeleteAny", "Effect": "Allow", "Action": "iam:DeleteRole", "Resource": statement["Resource"]}
+        )
+
+    def admin_no_path_deny(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenyPathedIdentities")
+
+    def admin_no_path_deny_for_policies(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "iam", "DenyPathedPolicyAttachment")
+
+    def admin_path_deny_lacks_role_actions(documents: dict[str, dict[str, Any]]) -> None:
+        statement = admin_statement(documents, "DenyPathedIdentities")
+        statement["Action"] = [action for action in as_list(statement["Action"]) if action != "iam:*Role*"]
+
+    def admin_path_deny_lacks_policies(documents: dict[str, dict[str, Any]]) -> None:
+        statement = admin_statement(documents, "DenyPathedIdentities")
+        statement["Resource"] = [resource for resource in as_list(statement["Resource"]) if ":policy/" not in resource]
+
+    def admin_path_deny_lacks_profiles(documents: dict[str, dict[str, Any]]) -> None:
+        statement = admin_statement(documents, "DenyPathedIdentities")
+        statement["Resource"] = [resource for resource in as_list(statement["Resource"]) if ":instance-profile/" not in resource]
+
+    def dlm_pin_widened_to_project_roles(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "iam", "PassSnapshotRoleToDataLifecycleManager")["Resource"] = f"arn:aws:iam::{A}:role/{P}_*_{E}"
+
+    def dlm_pin_widened_to_every_service(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "iam", "PassSnapshotRoleToDataLifecycleManager")["Condition"]
+
+    def dlm_pin_widened_to_every_environment(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "iam", "PassSnapshotRoleToDataLifecycleManager")["Resource"] = f"arn:aws:iam::{A}:role/{P}_snapshots_*"
+
+    def admin_provider_changes(documents: dict[str, dict[str, Any]]) -> None:
+        statement = admin_statement(documents, "ReadGithubProvider")
+        statement["Action"] = [*as_list(statement["Action"]), "iam:CreateOpenIDConnectProvider"]
+
+    admin_defects = {
+        "the delegated administrator creates a role without a boundary": ("admin: CreateRole with no boundary", admin_no_boundary_condition),
+        "the delegated administrator accepts any boundary policy": ("admin: CreateRole with the AdministratorAccess policy", admin_any_boundary),
+        "the delegated administrator accepts a boundary of another account": (
+            "admin: CreateRole with a boundary of another account",
+            admin_boundary_of_any_project,
+        ),
+        "the delegated administrator changes any role": ("admin: CreateRole on the administrator role", admin_any_role),
+        "the delegated administrator changes the roles of every environment": (
+            "admin: CreateRole on a role of another environment",
+            admin_roles_of_every_environment,
+        ),
+        "the delegated administrator replaces a boundary": ("admin: PutRolePermissionsBoundary with", admin_boundary_replaced),
+        "the delegated administrator removes a boundary": ("admin: DeleteRolePermissionsBoundary with", admin_boundary_removed),
+        "the delegated administrator edits a boundary policy": ("admin: CreatePolicyVersion of", admin_boundary_policy_edited),
+        "the delegated administrator edits a grant policy of the project user": (
+            f"admin: CreatePolicyVersion of {P}_iam_policy",
+            admin_grant_policy_edited,
+        ),
+        "the delegated administrator attaches any policy": ("admin: AttachRolePolicy of the AdministratorAccess policy", admin_attach_any_policy),
+        "the delegated administrator passes a role to any service": ("admin: PassRole of a project role to lambda.amazonaws.com", admin_pass_to_any_service),
+        "the delegated administrator passes the host role to any service": (
+            "admin: PassRole of the host role to lambda.amazonaws.com",
+            admin_pass_host_to_any_service,
+        ),
+        "the delegated administrator passes any role": ("admin: PassRole of the administrator role to ECS tasks", admin_pass_any_role),
+        "the delegated administrator passes every project role to EC2": (
+            "admin: PassRole of a project role to ec2.amazonaws.com",
+            admin_pass_any_project_role_to_ec2,
+        ),
+        "the delegated administrator manages any instance profile": (
+            "admin: CreateInstanceProfile of an instance profile of a profile with no project name",
+            admin_any_instance_profile,
+        ),
+        "the delegated administrator changes the project user": ("admin: AttachUserPolicy is refused", admin_user_changes),
+        "the delegated administrator tags a role with another project's tag": (
+            "admin: TagRole with the Project tag of another project",
+            admin_tag_other_project,
+        ),
+        "the delegated administrator tags a role with any key": ("admin: TagRole with a tag key that is not a project tag", admin_tag_any_key),
+        "the delegated administrator tags any role": ("admin: TagRole on the administrator role", admin_tag_any_role),
+        "the delegated administrator deletes a role outside the boundary": ("admin: DeleteRole with no boundary", admin_delete_role_without_boundary),
+        "the delegated administrator reaches a role, policy or profile under a path": (
+            "admin: CreateRole on a role whose path starts with",
+            admin_no_path_deny,
+        ),
+        "the delegated administrator attaches a policy under a path": (
+            "admin: AttachRolePolicy of a policy whose path starts with",
+            admin_no_path_deny_for_policies,
+        ),
+        "the path denial lacks the role actions": ("admin: DeleteRole on a role whose path starts with", admin_path_deny_lacks_role_actions),
+        "the path denial lacks the policy paths": ("admin: CreatePolicyVersion of a policy whose path starts with", admin_path_deny_lacks_policies),
+        "the path denial lacks the instance profile paths": (
+            "admin: CreateInstanceProfile on a profile whose path starts with",
+            admin_path_deny_lacks_profiles,
+        ),
+        "the snapshot role pass to dlm widens to every project role": ("dlm pin: PassRole ecs_host to dlm.amazonaws.com", dlm_pin_widened_to_project_roles),
+        "the snapshot role pass to dlm widens to every service": ("dlm pin: PassRole snapshots to lambda.amazonaws.com", dlm_pin_widened_to_every_service),
+        "the snapshot role pass to dlm widens to every environment": (
+            "dlm pin: PassRole snapshots of another environment to dlm.amazonaws.com",
+            dlm_pin_widened_to_every_environment,
+        ),
+        "the delegated administrator changes the OIDC provider": ("admin: CreateOpenIDConnectProvider stays with the administrator", admin_provider_changes),
+    }
+
     return {
+        **admin_defects,
+        **project_infra_cases.defects(),
         **job_defects,
         **dhi_delivery_defects,
         **serving_execution_defects,
@@ -4730,11 +5069,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "forced service recovery loses UpdateService": ("ecs:UpdateService force deployment on project service", service_recovery_refused),
         "forced service recovery reaches other projects": ("ecs:UpdateService force deployment on another project's service", service_recovery_in_any_project),
         "service update turns propagation off (finding 3)": ("ecs:UpdateService turns propagation off", update_turns_propagation_off),
-        "the project user can launch instances (finding 2)": ("forbidden ec2:RunInstances", instance_launch),
-        "the project user can update the host group or its template version (finding 4)": ("forbidden autoscaling:UpdateAutoScalingGroup", group_update),
-        "the project user can refresh the host group (finding 4)": ("forbidden autoscaling:StartInstanceRefresh", group_refresh),
+        "the project user can launch instances (finding 2)": ("infra refused: RunInstances of an instance outside a launch template", instance_launch),
         "SetDesiredCapacity on any group": ("forbidden autoscaling:SetDesiredCapacity on another group", capacity_on_any_group),
-        "the project user can modify the budget": ("forbidden budgets:ModifyBudget", budget_access),
         "the alert topics statement uses a project name pattern": (
             "alert topics: refuse sns:SetTopicAttributes on a topic that is not an alert topic",
             topic_wildcard,
@@ -4813,7 +5149,6 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the single-copy create loses its header condition": ("single copy: create without the header", create_once_unconditional),
         "tags written to an existing volume": ("ec2:CreateTags later on a volume", tags_after_create),
         "PassRole to any service": ("PassRole task_execution to ec2.amazonaws.com", pass_role_any_service),
-        "PassRole of the host role": ("PassRole ecs_host is not the user's", pass_host_role),
         "port forwarding to any tagged instance": ("session: another host name", session_to_any_instance),
         "the generic port forward document is granted": ("session: generic port forward document", generic_port_forward),
         "a forward document for an internal port is granted": ("session: forward document of an internal port polaris", internal_port_forward),

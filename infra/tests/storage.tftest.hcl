@@ -575,9 +575,10 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
         statement.Effect == "Allow" &&
         statement.Principal.AWS == "arn:aws:iam::111111111111:user/example_project_dev" &&
         toset(statement.Action) == toset(["s3:GetObject", "s3:PutObject"]) &&
-        length(statement.Resource) == 5 &&
+        length(statement.Resource) == 6 &&
         toset(statement.Resource) == toset([
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/alerts/terraform.tfstate",
+          "arn:aws:s3:::example-project-ci-bucket/terraform_state/iam/terraform.tfstate",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/jobs/terraform.tfstate",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/platform/terraform.tfstate",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/services/terraform.tfstate",
@@ -590,7 +591,7 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
         if statement.Effect == "Allow"
       ])
     )
-    error_message = "Exactly one Allow lets the project user get and put the storage, platform, services, jobs and alerts state keys and no other key."
+    error_message = "Exactly one Allow lets the project user get and put the storage, iam, platform, services, jobs and alerts state keys and no other key."
   }
 
   assert {
@@ -601,9 +602,10 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
         if statement.Sid == "ProjectUserHoldsItsStateLocks" &&
         statement.Effect == "Allow" &&
         statement.Principal.AWS == "arn:aws:iam::111111111111:user/example_project_dev" &&
-        length(statement.Resource) == 5 &&
+        length(statement.Resource) == 6 &&
         toset(statement.Resource) == toset([
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/alerts/terraform.tfstate.tflock",
+          "arn:aws:s3:::example-project-ci-bucket/terraform_state/iam/terraform.tfstate.tflock",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/jobs/terraform.tfstate.tflock",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/platform/terraform.tfstate.tflock",
           "arn:aws:s3:::example-project-ci-bucket/terraform_state/services/terraform.tfstate.tflock",
@@ -612,15 +614,85 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
         toset(statement.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject"])
       ]) == 1
     )
-    error_message = "Exactly one Allow lets the project user read, write and delete the lock file of each of its five stacks and nothing else."
+    error_message = "Exactly one Allow lets the project user read, write and delete the lock file of each of the six stacks and nothing else."
   }
 
   assert {
-    condition = (
-      !strcontains(aws_s3_bucket_policy.tls.policy, "terraform_state/iam/terraform.tfstate\"") ||
-      length([for s in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : s if s.Effect == "Allow" && strcontains(jsonencode(s.Resource), "terraform_state/iam/")]) == 0
-    )
-    error_message = "No allow may name the iam stack's state."
+    condition = jsonencode(jsondecode(aws_s3_bucket_policy.tls.policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "DenyInsecureTransport"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket/*"]
+          Condition = { Bool = { "aws:SecureTransport" = "false" } }
+        },
+        {
+          Sid       = "ProjectUserUsesItsStateKeys"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::111111111111:user/example_project_dev" }
+          Action    = ["s3:GetObject", "s3:PutObject"]
+          Resource  = [for stack in ["storage", "iam", "platform", "services", "jobs", "alerts"] : "arn:aws:s3:::example-project-ci-bucket/terraform_state/${stack}/terraform.tfstate"]
+        },
+        {
+          Sid       = "ProjectUserHoldsItsStateLocks"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::111111111111:user/example_project_dev" }
+          Action    = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+          Resource  = [for stack in ["storage", "iam", "platform", "services", "jobs", "alerts"] : "arn:aws:s3:::example-project-ci-bucket/terraform_state/${stack}/terraform.tfstate.tflock"]
+        },
+        {
+          Sid       = "DenyStatePrefixToEveryoneElse"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_state/*"]
+          Condition = { ArnNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:user/example_project_dev", "arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev", "arn:aws:iam::111111111111:role/example_admin"] } }
+        },
+        {
+          Sid       = "DenyIamStateToProjectIdentities"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_state/iam/*"]
+          Condition = { ArnLike = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev"] } }
+        },
+        {
+          Sid       = "ProjectUserReadsSavedPlans"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::111111111111:user/example_project_dev" }
+          Action    = ["s3:GetObject"]
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_plans/*"]
+        },
+        {
+          Sid       = "DenySavedPlansToEveryoneElse"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_plans/*"]
+          Condition = { ArnNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:user/example_project_dev", "arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev", "arn:aws:iam::111111111111:role/example_admin"] } }
+        },
+        {
+          Sid       = "DenySavedPlanWritesExceptThePlanRole"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_plans/*"]
+          Condition = { ArnNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev"] } }
+        },
+        {
+          Sid       = "DenyThePlanRoleAnythingButSavingPlans"
+          Effect    = "Deny"
+          Principal = "*"
+          NotAction = ["s3:PutObject"]
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/terraform_plans/*"]
+          Condition = { ArnLike = { "aws:PrincipalArn" = ["arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev"] } }
+        }
+      ]
+    })
+    error_message = "With the state prefix on, the bucket policy is exactly the transport deny and the eight state and saved plan statements: every resource, action and principal set, and no other statement. state_protection.expected_policy compares the plan and the live bucket with the same policy."
   }
 }
 
@@ -655,9 +727,9 @@ run "every_other_principal_is_denied_the_state_prefix" {
       statement.Sid == "DenyIamStateToProjectIdentities" &&
       statement.Effect == "Deny" &&
       join(",", tolist(statement.Resource)) == "arn:aws:s3:::example-project-ci-bucket/terraform_state/iam/*" &&
-      length(statement.Condition.ArnLike["aws:PrincipalArn"]) == 2
+      join(",", tolist(statement.Condition.ArnLike["aws:PrincipalArn"])) == "arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev"
     ])
-    error_message = "The project user and the plan role must be denied the iam stack's state."
+    error_message = "The plan role, and not the project user, must be denied the iam stack's state."
   }
 }
 
@@ -733,7 +805,7 @@ run "state_admin_with_a_path_and_a_final_name_is_accepted" {
     condition = anytrue([
       for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement :
       statement.Sid == "DenyStatePrefixToEveryoneElse" &&
-      contains(tolist(statement.Condition.ArnNotLike["aws:PrincipalArn"]), "arn:aws:iam::111111111111:role/example_path/example_admin")
+      jsonencode(statement.Condition.ArnNotLike["aws:PrincipalArn"]) == jsonencode(["arn:aws:iam::111111111111:user/example_project_dev", "arn:aws:iam::111111111111:role/example_project_gh_terraform_plan_dev", "arn:aws:iam::111111111111:role/example_path/example_admin"])
     ])
     error_message = "A role or user path that ends in a name must be accepted."
   }
@@ -1049,7 +1121,17 @@ run "saved_plans_are_off_without_the_state_flag" {
   command = plan
 
   assert {
-    condition     = !strcontains(aws_s3_bucket_policy.tls.policy, "terraform_plans")
+    condition = jsonencode(jsondecode(aws_s3_bucket_policy.tls.policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      }]
+    })
     error_message = "With the flag off the bucket policy must name no saved plans prefix."
   }
 }
@@ -1078,10 +1160,9 @@ run "saved_plans_are_read_by_the_project_user_and_nobody_else_allowed" {
   }
 
   assert {
-    condition = length([
-      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement :
-      statement if statement.Effect == "Allow" && strcontains(jsonencode(statement.Resource), "terraform_plans")
-    ]) == 1
+    condition = jsonencode([
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid if statement.Effect == "Allow"
+    ]) == jsonencode(["ProjectUserUsesItsStateKeys", "ProjectUserHoldsItsStateLocks", "ProjectUserReadsSavedPlans"])
     error_message = "No other bucket policy statement may allow an object under terraform_plans/. The plan role gets its write from its own role policy."
   }
 }

@@ -345,14 +345,6 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
             role.replace("_dev", "_prod"),
         ):
             add(f"pass {layer} exact role {candidate}", "project", "iam:PassRole", candidate, False, {"iam:PassedToService": ("ecs-tasks.amazonaws.com",)})
-    add(
-        "pass refuses sibling job_write_other_task",
-        "project",
-        "iam:PassRole",
-        "arn:aws:iam::111111111111:role/example_project_job_write_other_task_dev",
-        False,
-        {"iam:PassedToService": ("ecs-tasks.amazonaws.com",)},
-    )
     prepared_state = f"{BUCKET}/lakehouse/layer_runs/features/run/state/pinned.json"
     add("features before its activation puts its run claim", "features_prepared", "s3:PutObject", prepared_state, True)
     add("features before its activation uploads nothing", "features_prepared", "s3:PutObject", f"{BUCKET}/lakehouse/layer_runs/features/run/commit.json", False)
@@ -515,7 +507,6 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
         if name.startswith(("storage_", "layer_")) or name == "job_writer_execution"
         for statement in document["Statement"]
     ]
-    selected += [("project_iam", statement) for statement in documents["project_iam"]["Statement"] if statement["Sid"] == "PassLayerWriterRoles"]
     for name, statement in selected:
         variants: list[tuple[str, str, Any]] = [("widen_resource", "Resource", "*"), ("remove_grant", "Action", ["example:Unused"])]
         if statement.get("Effect") == "Deny":
@@ -551,8 +542,6 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
                 ("also_e2e_lease", "Resource", [*statement["Resource"], f"{BUCKET}/{PUBLISH_LOCKS}{name.removeprefix('layer_lease_')}_e2e.json"]),
                 ("lease_delete", "Action", [*statement["Action"], "s3:DeleteObject"]),
             ]
-        if name == "project_iam" and statement["Sid"] == "PassLayerWriterRoles":
-            variants.append(("writer_family_wildcard", "Resource", ["arn:aws:iam::111111111111:role/example_project_job_write_*_task_dev"]))
         if name.startswith(f"{MANAGED_PREFIX}source_objects_") and statement["Sid"] == "SourceObjectVersionsOnly":
             variants += [
                 ("missing_collection", "Resource", statement["Resource"][1:]),

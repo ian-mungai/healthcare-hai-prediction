@@ -17,6 +17,17 @@
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_prometheus_forward_${ENVIRONMENT}",
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_evidently_ui_forward_${ENVIRONMENT}"
       ]
+    },
+    {
+      "Sid": "ReadProjectForwardDocuments",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeDocument",
+        "ssm:DescribeDocumentPermission",
+        "ssm:GetDocument",
+        "ssm:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_*_forward_${ENVIRONMENT}"
     }
   ]
 }

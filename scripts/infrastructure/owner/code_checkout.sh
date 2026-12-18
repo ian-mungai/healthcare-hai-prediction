@@ -28,21 +28,23 @@ printf 'Administrator profile: '
 read -r ADMIN_PROFILE
 printf '%s %s %s %s %s\n' "$RECORD_DIR" "$PROJECT_PROFILE" "$REGION" "$DATA_BUCKET" "$ADMIN_PROFILE"
 
-# Step 1: infra/iam (administrator profile). Set host_code_fetch_prepared to true in config/aws/iam_preparation.json first. The committed file holds flags and non-environment
-# values only: the account, the topic ARN and the secret ARNs are built from .env when the inputs are rendered. The plan must add the role host_code_fetch_task and its one
-# policy code_archive_read, which allows s3:GetObject on lakehouse/run_stage/*/inputs/code.tar.gz and nothing else. Stop on any other change. Then the project user's policy: the
-# project user can pass only the roles that its policy lists, and the services apply of step 5 registers the code one-shot task definition with this role, so the policy file
-# now lists host_code_fetch_task. The plan must change the iam policy to add the role. Stop and ask on any other change you did not expect.
-IAM_PLAN="$PWD/$RECORD_DIR/iam.tfplan"
-bash scripts/infrastructure/terraform.sh --iam --admin-profile "$ADMIN_PROFILE" plan -out "$IAM_PLAN"
-confirm "Apply exactly the IAM plan above?"
-bash scripts/infrastructure/terraform.sh --iam --admin-profile "$ADMIN_PROFILE" apply "$IAM_PLAN"
-terraform -chdir=infra/iam output -json host_code_fetch_role > "$RECORD_DIR/host_code_fetch_role.json"
-cat "$RECORD_DIR/host_code_fetch_role.json"
+# Step 1: the grant bootstrap (administrator profile), then infra/iam (project profile). The administrator only applies the project user's policies: they let the project profile
+# create and change the project's roles inside the permissions boundary, and pass them to ECS tasks. The plan of the policy manager must change nothing except the policies that this
+# change adds or updates (the delegated IAM administrator policy and the other policies of the IAM root); stop and ask on any other change you did not expect. Then the project
+# profile applies the role itself: set host_code_fetch_prepared to true in config/aws/iam_preparation.json first. The committed file holds flags and non-environment values only:
+# the account, the topic ARN and the secret ARNs are built from .env when the inputs are rendered. The plan must add the role host_code_fetch_task and its one policy
+# code_archive_read, which allows s3:GetObject on lakehouse/run_stage/*/inputs/code.tar.gz and nothing else. Stop on any other change. The services apply of step 5 registers the code
+# one-shot task definition with this role, which the project user passes to ECS tasks.
 .venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" | tee "$RECORD_DIR/policy_plan.txt"
 confirm "Apply exactly the policy plan above, with the Plan digest it printed?"
 PLAN_DIGEST="$(sed -n 's/^Plan digest: //p' "$RECORD_DIR/policy_plan.txt")"
 CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --digest "$PLAN_DIGEST"
+IAM_PLAN="$PWD/$RECORD_DIR/iam.tfplan"
+bash scripts/infrastructure/terraform.sh --iam plan -out "$IAM_PLAN"
+confirm "Apply exactly the IAM plan above?"
+bash scripts/infrastructure/terraform.sh --iam apply "$IAM_PLAN"
+terraform -chdir=infra/iam output -json host_code_fetch_role > "$RECORD_DIR/host_code_fetch_role.json"
+cat "$RECORD_DIR/host_code_fetch_role.json"
 
 # Step 2: images (project profile). The code one-shot runs the training image, which carries the fetch script of the training task. Its digest must be in the services image
 # digests. When it is not, the first command prints the build and push commands and stops the script: run them, record the digests as the plan says, then run this script again.

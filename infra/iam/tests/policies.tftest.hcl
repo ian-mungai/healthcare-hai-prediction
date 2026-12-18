@@ -1009,6 +1009,44 @@ run "reject_project_profile_for_iam" {
   expect_failures = [var.admin_profile]
 }
 
+# The project profile is the project's administrator (owner A, Dec 9 2026): without an administrator profile the stack runs as the project profile, and an
+# administrator profile that is blank or the project profile itself is refused.
+run "iam_runs_as_the_project_profile_without_an_administrator" {
+  command = plan
+
+  variables {
+    admin_profile = ""
+  }
+
+  assert {
+    condition     = output.apply_profile == var.aws_profile
+    error_message = "Without an administrator profile the stack must run as the project profile."
+  }
+}
+
+run "iam_runs_as_the_named_administrator_for_a_bootstrap_apply" {
+  command = plan
+
+  variables {
+    admin_profile = "example_admin"
+  }
+
+  assert {
+    condition     = output.apply_profile == "example_admin"
+    error_message = "A named administrator profile must be the profile of the apply."
+  }
+}
+
+run "reject_blank_administrator_for_iam" {
+  command = plan
+
+  variables {
+    admin_profile = " "
+  }
+
+  expect_failures = [var.admin_profile]
+}
+
 run "accept_alternate_region" {
   command = plan
 

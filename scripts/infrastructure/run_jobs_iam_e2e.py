@@ -117,8 +117,6 @@ def cases() -> list[Case]:
             {"iam:PassedToService": ("ecs-tasks.amazonaws.com",)},
         )
     )
-    for role in ("try_writer", "unrelated_task"):
-        result.append((f"cannot pass {role}", "project", "iam:PassRole", f"{IAM}job_{role}_dev", False, {"iam:PassedToService": ("ecs-tasks.amazonaws.com",)}))
     for action in ("iam:GetRole", "ec2:CreateVpcEndpoint", "ec2:AuthorizeSecurityGroupEgress"):
         result.append((f"project has no {action}", "project", action, "*", False, {}))
     for session, allowed in (("hai_try_example", True), ("unrelated", False)):
@@ -236,7 +234,6 @@ def main() -> int:
                 "Resource",
                 [PARAMETER + "aws_reader_id", PARAMETER + "aws_reader_secret", PARAMETER + "aws_writer_secret"],
             ),
-            "pass_any_role": ("project_iam", "PassReadJobRoles", "Resource", "arn:aws:iam::111111111111:role/*"),
         }
         for label, (policy, sid, field, value) in mutations.items():
             changed = copy.deepcopy(documents)

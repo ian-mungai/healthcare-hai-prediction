@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# State move of one stack into the project bucket (project profile): storage, jobs, platform, services or alerts. The IAM stack has its own script (state_migration_iam.sh).
+# State move of one stack into the project bucket (project profile): storage, iam, jobs, platform, services or alerts.
 #
 # Nothing in this script has run against AWS. Run state_prefix_apply.sh first (the bucket must hold the state protection), then this script once for each stack, as
 #     scripts/infrastructure/owner/state_migration.sh storage
-# and the same for alerts, jobs, platform and services. Run it from the checkout whose stack folders hold the live terraform.tfstate files and start no apply, host session change
+# and the same for alerts, jobs, platform, services and, last, iam. Run it from the checkout whose stack folders hold the live terraform.tfstate files and start no apply, host session change
 # or other Terraform command of the stack while it runs. When that file is a link (the run tree links to the files of the checkout that applied), Terraform empties the file the
 # link points to: its content stays in the record backup below and in terraform.tfstate.backup beside the link. It makes one folder, plans/state_migration/, with every file it
 # saves, and it prints status words only. Each step stops at the first problem and changes nothing it did not finish:
@@ -33,7 +33,7 @@ confirm() {
 }
 
 # Step 0: the stack this run moves.
-STACK="${1:?Name the stack: storage, alerts, jobs, platform or services}"
+STACK="${1:?Name the stack: storage, alerts, iam, jobs, platform or services}"
 printf 'Stack: %s\n' "$STACK"
 
 # Step 1: read only. Stop on any status that is not ok, present, absent or on. A run that stopped after the switch (its record says copied or switched) prints resume here, and steps 2 to 5 then finish it from the record without copying the state again.

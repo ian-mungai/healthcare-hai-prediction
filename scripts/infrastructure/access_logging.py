@@ -37,7 +37,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, owner_principal
 from scripts.infrastructure.state_migration import keyless, unreviewed_changes
-from scripts.infrastructure.state_protection import NO_POLICY, Deployment, Refused, load_deployment, s3_client
+from scripts.infrastructure.state_protection import NO_POLICY, Deployment, Refused, Unmappable, load_deployment, normal_policy, s3_client
 from scripts.process import TimeoutExpired, run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -180,19 +180,18 @@ def remember(root: Path, plan_path: Path, given: str) -> None:
     write(root / RECORD, given, load_deployment(root).digest, transition.status)
 
 
-def logs_policy(target: Deployment) -> object:
-    """The live bucket policy of the logging bucket. A missing policy or an unreadable one is a refusal."""
+def logs_policy(target: Deployment) -> str:
+    """The live bucket policy of the logging bucket, as S3 answers it. A missing policy or an unreadable one is a refusal."""
     try:
-        document = json.loads(s3_client(target).get_bucket_policy(Bucket=f"{target.bucket}-logs")["Policy"])
+        return str(s3_client(target).get_bucket_policy(Bucket=f"{target.bucket}-logs")["Policy"])
     except ClientError as error:
         raise Refused(
             "the live logging bucket has no policy after the apply"
             if error.response.get("Error", {}).get("Code") in NO_POLICY
             else "the live logging bucket policy could not be read, so the access logging cannot be confirmed"
         ) from None
-    except (BotoCoreError, ValueError, KeyError):
+    except (BotoCoreError, KeyError):
         raise Refused("the live logging bucket policy could not be read, so the access logging cannot be confirmed") from None
-    return document
 
 
 def expected_policy(target: Deployment, reader: str) -> dict[str, Any]:
@@ -229,29 +228,6 @@ def expected_policy(target: Deployment, reader: str) -> dict[str, Any]:
     }
 
 
-def normal(value: object) -> object:
-    """A policy value in a form where one string equals a list of only that string and the order of a list of strings does not count."""
-    if isinstance(value, dict):
-        return {key: normal(item) for key, item in value.items()}
-    if isinstance(value, str):
-        return frozenset([value])
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return frozenset(value)
-    return [normal(item) for item in value] if isinstance(value, list) else value
-
-
-def by_sid(document: object) -> dict[str | None, object] | None:
-    """The statements of a policy keyed by Sid and the rest of the document under None, each whole and normalized. None when a statement is not an object,
-    has no Sid of its own or shares one."""
-    statements = document.get("Statement") if isinstance(document, dict) else None
-    if not isinstance(document, dict) or not isinstance(statements, list) or not all(isinstance(statement, dict) for statement in statements):
-        return None
-    sids = [statement.get("Sid") for statement in statements]
-    if not all(isinstance(sid, str) for sid in sids) or len(set(sids)) != len(sids):
-        return None
-    return {**{str(sid): normal(statement) for sid, statement in zip(sids, statements, strict=True)}, None: normal({**document, "Statement": None})}
-
-
 def read_back(target: Deployment, reader: str) -> None:
     """Refuse unless the live project bucket logs into its logging bucket under the logs prefix and the logging bucket's policy is, statement by statement and
     each statement whole, the one ``infra/logging.tf`` writes for the reader: the log delivery may write, and reading the logs is denied to everyone else."""
@@ -261,8 +237,12 @@ def read_back(target: Deployment, reader: str) -> None:
         raise Refused("the live logging setting of the project bucket could not be read, so the access logging cannot be confirmed") from None
     if not isinstance(enabled, dict) or enabled.get("TargetBucket") != f"{target.bucket}-logs" or enabled.get("TargetPrefix") != LOGS_PREFIX:
         raise Refused(f"the live project bucket does not deliver its access logs to its logging bucket under {LOGS_PREFIX}")
-    live = by_sid(logs_policy(target))
-    if live is None or live != by_sid(expected_policy(target, reader)):
+    text = logs_policy(target)
+    try:
+        exact = normal_policy(text) == normal_policy(json.dumps(expected_policy(target, reader)))
+    except Unmappable:
+        exact = False
+    if not exact:
         raise Refused("the live logging bucket policy is not the policy of infra/logging.tf for the approved reader (each statement is compared whole)")
 
 

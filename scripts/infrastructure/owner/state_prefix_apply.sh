@@ -2,15 +2,15 @@
 # State protection, step 1 of the Terraform state move: turn on the state prefix of the project bucket (project profile, storage stack).
 #
 # Nothing in this script has run against AWS. The apply is the owner's: the script shows the plan and applies it only after you type apply. The apply adds the lifecycle rules
-# expire_replaced_state_versions and expire_saved_plans and the state statements of the bucket policy (infra/main.tf): only the project user may touch terraform_state/ for the
-# storage, platform, services, jobs and alerts stacks, only the administrator you name below may touch terraform_state/iam/, and every other principal is denied. Versioning of
+# expire_replaced_state_versions and expire_saved_plans and the state statements of the bucket policy (infra/main.tf): the project user may touch the state and lock key of each
+# of the six stacks, the Terraform plan role never touches terraform_state/iam/, the administrator you name below can recover the state and every other principal is denied. Versioning of
 # the bucket is already on. The saved plan must hold exactly two changes, an update in place of aws_s3_bucket_lifecycle_configuration.data and of aws_s3_bucket_policy.tls: step 1
 # reads the plan's JSON and stops before the question on any other change, any other action (a destroy or a replacement), a moved or imported resource, an output change, a missing
 # update or a change inside the two resources other than the state statements of the bucket policy and the state lifecycle rules. The question names the first 12 characters of the
 # SHA-256 of the saved plan file and you type them, and the apply runs only if that file still has the same SHA-256. The apply keeps the administrator you name as the approved state
 # input of the storage stack (plans/state_migration/state_protection.json) as pending, and the wrapper marks it verified only after the apply succeeded and the live bucket read back
 # with the protection. Every later storage plan and apply through the wrapper then carries it, and one that would remove the state grants is refused. The last command reads the live
-# bucket and stops unless the protection is there: run the state moves (state_migration.sh, state_migration_iam.sh) after it.
+# bucket and stops unless the protection is there: run the state moves (state_migration.sh, once for each stack) after it.
 # A run that stopped after a partial apply (one of the two updates is live, the record is still pending) is run again the same way: step 1 reads the live bucket for each update that
 # the new plan holds as no change, and checks and prints only the remaining change; you confirm that plan by its SHA-256 and step 2 applies it. When nothing remains (both updates are live
 # and only the read-back failed), the saved plan holds no change: step 2 applies it (it changes nothing) and the wrapper's read-back marks the record verified.
@@ -31,7 +31,7 @@ confirm() {
 # Step 0: the settings that every later step reads.
 RECORD_DIR="plans/state_prefix_$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$RECORD_DIR"
-printf 'State administrator, as role/NAME or user/NAME (the principal that applies the IAM stack): '
+printf 'State administrator, as role/NAME or user/NAME (the principal that can recover the state): '
 read -r STATE_ADMIN
 printf '%s %s\n' "$RECORD_DIR" "$STATE_ADMIN"
 

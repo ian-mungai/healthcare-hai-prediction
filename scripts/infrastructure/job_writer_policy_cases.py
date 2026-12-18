@@ -103,7 +103,6 @@ def cases() -> list[Case]:
         add(f"pass test role {service}", "project", "iam:PassRole", ROLE, expected, {"iam:PassedToService": (service,)})
     add("pass test role needs service", "project", "iam:PassRole", ROLE, False)
     for resource in (
-        ROLE.replace("write_e2e_task", "unrelated_task"),
         ROLE.replace("111111111111", "222222222222"),
         ROLE.replace("_dev", "_prod"),
     ):
@@ -170,7 +169,7 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
     checks = evaluate(documents)
     defects = []
     selected = [(name, statement) for name in POLICIES for statement in documents[name]["Statement"]]
-    selected += [("project_iam", statement) for statement in documents["project_iam"]["Statement"] if statement["Sid"] == "PassE2eWriterRole"]
+    selected += [("project_iam", statement) for statement in documents["project_iam"]["Statement"] if statement["Sid"] == "PassProjectRolesToEcsTasks"]
     selected += [("project_s3", statement) for statement in documents["project_s3"]["Statement"] if statement["Sid"] == "ReadCatalogMetadataAndStageVersions"]
     for name, statement in selected:
         variants: list[tuple[str, str, Any]] = [("widen_resource", "Resource", "*")]

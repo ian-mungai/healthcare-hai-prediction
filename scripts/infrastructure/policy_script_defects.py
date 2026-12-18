@@ -296,7 +296,7 @@ DEFECTS = (
     ScriptDefect(
         "thirteen policies go into one group",
         MANAGE,
-        '"platform": ("autoscaling", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),',
+        '"platform": ("autoscaling", "budgets", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),',
         '"platform": (),',
         "test_every_shipped_template_belongs_to_one_group_of_at_most_ten",
     ),

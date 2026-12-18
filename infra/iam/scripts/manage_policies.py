@@ -106,8 +106,8 @@ MAX_POLICY_VERSIONS = 5
 SCOPED_REFUSAL_EXIT = 4
 # The services of each group. Each group holds at most 10 policies. A policy file whose service is in no group stops the run.
 GROUP_SERVICES = {
-    "data": ("iam", "s3", "s3content", "secretsmanager", "ssm", "ssmcap", "ssmforward", "sts"),
-    "platform": ("autoscaling", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),
+    "data": ("athena", "glue", "iam", "s3", "s3content", "secretsmanager", "ssm", "ssmcap", "ssmforward", "sts"),
+    "platform": ("autoscaling", "budgets", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),
 }
 MAX_GROUP_POLICIES = 10
 # The usage filters of ListEntitiesForPolicy. Without one IAM lists the entities that use the policy as a permissions boundary with the attached ones.

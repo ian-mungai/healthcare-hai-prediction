@@ -75,7 +75,7 @@ variable "athena_retention_enabled" {
 }
 
 variable "terraform_state_admin_principals" {
-  description = "The administrator that applies the IAM stack, which keeps its state under terraform_state/iam/, as role/NAME or user/NAME. The account comes from expected_account_id, so no account ID is written here. Required when terraform_state_enabled is true. The same rule as access_logging_reader_principals: the last part is the IAM name and no part can be empty."
+  description = "The administrator that can recover the state under terraform_state/ (the project user reads and writes the six stacks' own keys), as role/NAME or user/NAME. The account comes from expected_account_id, so no account ID is written here. Required when terraform_state_enabled is true. The same rule as access_logging_reader_principals: the last part is the IAM name and no part can be empty."
   type        = list(string)
   default     = []
   nullable    = false

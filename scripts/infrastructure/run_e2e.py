@@ -24,7 +24,7 @@ from typing import Any
 
 from scripts.infrastructure import systemd_model
 from scripts.infrastructure.stack_settings import INFRA, project_parameter_values
-from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULE, StateBucket, logs_policy, state_policy
+from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULES, StateBucket, logs_policy, state_policy
 from scripts.infrastructure.state_protection import deployment_digest
 from scripts.infrastructure.synthetic_workspace import add_repository_files
 from scripts.process import LaunchPool, TimeoutExpired, run_command
@@ -65,7 +65,7 @@ PREPARATION_VARIABLE_FILES = (
     "training_variables.tf",
     "athena_mirror_variables.tf",
 )
-# The resource types the platform stack (the project profile) may declare, and the ones the IAM stack (the administrator) must keep.
+# The resource types the platform stack may declare, and the ones the IAM stack must keep. The project profile applies both.
 PLATFORM_RESOURCE_TYPES = {
     "aws_cloudwatch_log_group",
     "aws_cloudwatch_metric_alarm",
@@ -1515,6 +1515,52 @@ def check_committed_default_plans(evidence: Evidence, workspace: Path, renderer:
             ):
                 step, result = evidence.run(label + f"_{entry}_reject", command, workspace, environment)
                 evidence.check(step, "override_refused_by_saved_plan_guard", result.returncode == 2 and message in result.stderr and not result.stdout)
+        # The project profile is the project's administrator (owner A, Dec 9 2026): the iam stack plans and applies as the project profile without an
+        # administrator, and a saved plan made for one profile is refused on the path of the other.
+        project_wrapper = ["/bin/bash", "scripts/infrastructure/terraform.sh", "--iam"]
+        project_check = [*renderer, "--stack", "iam", "--check"]
+        project_plan = stack / "project_profile.tfplan"
+        identity_called.unlink(missing_ok=True)
+        step, result = evidence.run("project_profile_wrapper_plan", [*project_wrapper, "plan", f"-out={project_plan.name}"], workspace, environment)
+        evidence.check(step, "wrapper_plan_without_an_administrator_succeeded", result.returncode == 0 and project_plan.is_file())
+        evidence.check(step, "synthetic_project_identity_checked", identity_called.is_file() and identity_called.read_text() == "verified")
+        evidence.check(step, "rendered_inputs_name_no_administrator", "admin_profile" not in json.loads((stack / "deployment.auto.tfvars.json").read_text()))
+        step, result = evidence.run("project_profile_show", [*terraform, "show", "-json", str(project_plan)], workspace, environment)
+        document = json.loads(result.stdout)
+        evidence.check(step, "saved_plan_runs_as_the_project_profile", result.returncode == 0 and document["variables"]["admin_profile"]["value"] == "")
+        evidence.check(step, "saved_plan_names_the_project_profile", document["variables"]["aws_profile"]["value"] == PROFILE)
+        step, result = evidence.run("project_profile_accept", [*project_check, "--check-plan", str(project_plan)], workspace, environment)
+        evidence.check(step, "project_profile_plan_accepted", result.returncode == 0 and "Verified .env-derived" in result.stdout)
+        administrator_plan = stack / "administrator.tfplan"
+        step, result = evidence.run(
+            "administrator_plan",
+            [*terraform, "plan", "-input=false", "-lock=false", f"-var=admin_profile={ADMIN}", f"-out={administrator_plan.name}"],
+            workspace,
+            environment,
+        )
+        evidence.check(step, "administrator_plan_succeeded", result.returncode == 0 and administrator_plan.is_file())
+        step, result = evidence.run(
+            "project_profile_refuses_an_administrator_plan", [*project_wrapper, "apply", str(administrator_plan)], workspace, environment
+        )
+        evidence.check(
+            step,
+            "administrator_plan_refused_on_the_project_profile_path",
+            result.returncode == 2 and "Saved plan input admin_profile is not its committed default" in result.stderr and not result.stdout,
+        )
+        step, result = evidence.run(
+            "project_profile_named_as_the_administrator", [*project_wrapper, "--admin-profile", PROFILE, "plan"], workspace, environment
+        )
+        evidence.check(
+            step,
+            "project_profile_refused_as_an_administrator",
+            result.returncode == 2 and "require an explicitly selected administrator profile" in result.stderr and not result.stdout,
+        )
+        step, result = evidence.run("administrator_refuses_a_project_profile_plan", [*wrapper, "apply", str(project_plan)], workspace, environment)
+        evidence.check(
+            step,
+            "project_profile_plan_refused_on_the_administrator_path",
+            result.returncode == 2 and "Saved plan inputs differ from .env" in result.stderr and not result.stdout,
+        )
     finally:
         variable_file.write_text(original, encoding="utf-8")
     evidence.check(step, "fixture_default_restored", variable_file.read_text(encoding="utf-8") == original)
@@ -1636,9 +1682,9 @@ def run_platform_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
         step, "one_iam_validate_call", result.returncode == 0 and calls == [*before_calls, [f"-chdir={(workspace / 'infra/iam').resolve()}", "validate"]]
     )
 
-    # The project user must not own anything a launch or the cost budget is built from: the network, the launch template, the host
-    # group, the budget and every role belong to the administrator-applied IAM stack. The platform stack may declare only what
-    # the approved permissions list gives the project profile, and the IAM stack must declare the moved resources.
+    # Everything a launch or the cost budget is built from (the network, the launch template, the host group, the budget and every
+    # role) belongs to the IAM stack, which the project profile applies as the project's administrator. The platform stack may
+    # declare only the types listed above, and the IAM stack must declare the moved resources.
     declared = re.compile(r'^resource\s+"(aws_[a-z0-9_]+)"\s+"([a-z_]+)"', re.MULTILINE)
 
     def resource_types(stack: str) -> set[str]:
@@ -2478,7 +2524,7 @@ def run_access_logging_record_cases(
             encoding="utf-8",
         )
         bucket.policy = state_policy(bucket_name, user_arn, f"arn:aws:iam::{account}:{reader}", plan_role)
-        bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
+        bucket.lifecycle = ["abort_incomplete_uploads", *STATE_RULES]
         state_record = workspace / "plans" / "state_migration" / "state_protection.json"
         step, result = evidence.run("logging_apply_with_both_options", [*wrapper, *option, "--state-admin", reader, "apply", str(both)], workspace, environment)
         evidence.check(
@@ -2834,7 +2880,7 @@ def run_state_protection_cases(
     user_arn = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:user/{PROFILE}"
     plan_role = f"arn:aws:iam::{FIXTURE['AWS_ACCOUNT_ID']}:role/example_project_gh_terraform_plan_dev"
     with storage_environment(evidence, workspace, stand_in) as (bucket, environment, failing_environment):
-        bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
+        bucket.lifecycle = ["abort_incomplete_uploads", *STATE_RULES]
         protected = state_policy(FIXTURE["S3_BUCKET"], user_arn, admin_arn, plan_role)
 
         def stored() -> dict[str, Any]:
@@ -4485,7 +4531,6 @@ def run_suite(evidence: Evidence) -> None:
 
     isolated = copied_workspace(evidence.temporary, "wrapper_guards", sources, FIXTURE)
     guards: list[tuple[list[str], dict[str, str], str]] = [
-        (["--iam", "plan"], {}, "IAM updates require --admin-profile."),
         (["--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
         (["--platform", "--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
         (["--iam", "--platform", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),

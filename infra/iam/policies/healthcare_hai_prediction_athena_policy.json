@@ -1,0 +1,41 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateTaggedWorkgroups",
+      "Effect": "Allow",
+      "Action": [
+        "athena:CreateWorkGroup"
+      ],
+      "Resource": "arn:aws:athena:${AWS_REGION}:${AWS_ACCOUNT_ID}:workgroup/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}"
+        },
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "Project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ManageProjectWorkgroups",
+      "Effect": "Allow",
+      "Action": [
+        "athena:GetWorkGroup",
+        "athena:UpdateWorkGroup",
+        "athena:DeleteWorkGroup",
+        "athena:ListTagsForResource",
+        "athena:TagResource",
+        "athena:UntagResource"
+      ],
+      "Resource": "arn:aws:athena:${AWS_REGION}:${AWS_ACCOUNT_ID}:workgroup/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
+        }
+      }
+    }
+  ]
+}

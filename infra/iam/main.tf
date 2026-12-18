@@ -1,5 +1,12 @@
+# The stack runs as the project profile, the project's administrator inside the permissions boundary (owner A, Dec 9 2026), unless a bootstrap apply names an
+# administrator profile. The delegated policy of infra/iam/policies/healthcare_hai_prediction_iam_policy.json lets the project profile create and change
+# project roles only with a project boundary.
+locals {
+  apply_profile = var.admin_profile == "" ? var.aws_profile : var.admin_profile
+}
+
 provider "aws" {
-  profile             = var.admin_profile
+  profile             = local.apply_profile
   region              = var.aws_region
   allowed_account_ids = [var.expected_account_id]
 

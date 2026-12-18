@@ -67,6 +67,17 @@ OMITTED_MANAGED_POLICIES = ["arn:aws:iam::111111111111:policy/omitted_managed_po
 STACK_VARIABLES = matrix.STACK_VARIABLES
 # A resource of one of these kinds names something an input of the stack chooses, so a family boundary writes it with a placeholder.
 INPUT_NAMED_RESOURCE = re.compile(r'"(arn:[^"]*:(?:(?:database|table|workgroup)/|parameter|secret:)[^"]*)"')
+# Every resource part that a family boundary may write for those kinds, whole: the input's placeholder and nothing written around it.
+INPUT_NAMED_PARTS = frozenset(
+    {
+        "workgroup/${BOUNDARY_ATHENA_WORKGROUP}",
+        "database/${BOUNDARY_GLUE_DATABASE}",
+        "table/${BOUNDARY_GLUE_DATABASE}/*",
+        "parameter${BOUNDARY_BOT_TOKEN_NAME}",
+        "parameter${BOUNDARY_PARAMETER_PATH}",
+        "parameter${BOUNDARY_PSEUDONYM_KEY_NAME}",
+    }
+)
 PROBLEM_CHARACTERS = 600
 ADMIN_ATTACHMENT = (
     'resource "aws_iam_role_policy_attachment" "extra" {\n  role       = "extra"\n  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"\n}'
@@ -430,7 +441,7 @@ def check_names(workspace: Workspace) -> list[str]:
             continue
         text = path.read_text(encoding="utf-8")
         for resource in INPUT_NAMED_RESOURCE.findall(text):
-            if "${BOUNDARY_" not in resource:
+            if resource.split(":", 5)[5] not in INPUT_NAMED_PARTS:
                 problems.append(f"{family['file']}: {resource}, which must take its name from an input")
         problems += [f"{family['file']}: writes {name}, an input of the stack" for name in moved if name and f"/{name}/" in text]
     return problems
@@ -793,9 +804,9 @@ def defects() -> dict[str, Defect]:
             lambda root: planted(
                 root,
                 "boundary/healthcare_hai_prediction_catalog_boundary_policy.json",
-                lambda text: text.replace("workgroup/${BOUNDARY_ATHENA_WORKGROUP}", "workgroup/hai_mirror", 1),
+                lambda text: text.replace("workgroup/${BOUNDARY_ATHENA_WORKGROUP}", "workgroup/${BOUNDARY_ATHENA_WORKGROUP}_hai_mirror", 1),
             ),
-            "workgroup/hai_mirror, which must take its name from an input",
+            "workgroup/${BOUNDARY_ATHENA_WORKGROUP}_hai_mirror, which must take its name from an input",
             ("names",),
         ),
         "a boundary writes the deployment prefix literally": Defect(

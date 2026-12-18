@@ -1002,7 +1002,8 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
                     "project_name": "example_project",
                     **rendered,
                 }
-                extra = {"admin_profile": ADMIN}
+                # The project profile plans and applies the IAM stack: its saved plan names no administrator.
+                checks[f"{label}: runs as the project profile: {line[:90]}"] = "--admin-profile" not in line
             elif stack == "services":
                 rendered["image_digests"] = workspace.image_digests()
             workspace.plan.write_text(json.dumps(plan_document(rendered, off, extra)))

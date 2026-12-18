@@ -2,15 +2,21 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "DescribeProjectInfrastructure",
+      "Sid": "Describe",
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeAddresses",
         "ec2:DescribeAddressesAttribute",
         "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInstanceTypeOfferings",
         "ec2:DescribeInstances",
         "ec2:DescribeInternetGateways",
+        "ec2:DescribeLaunchTemplateVersions",
+        "ec2:DescribeLaunchTemplates",
+        "ec2:DescribeNetworkAcls",
+        "ec2:DescribeNetworkInterfaceAttribute",
         "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribePrefixLists",
         "ec2:DescribeRouteTables",
         "ec2:DescribeSecurityGroupRules",
         "ec2:DescribeSecurityGroups",
@@ -20,6 +26,8 @@
         "ec2:DescribeVolumes",
         "ec2:DescribeVolumesModifications",
         "ec2:DescribeVpcAttribute",
+        "ec2:DescribeVpcEndpointServices",
+        "ec2:DescribeVpcEndpoints",
         "ec2:DescribeVpcs"
       ],
       "Resource": "*",
@@ -44,68 +52,52 @@
       }
     },
     {
-      "Sid": "CreateTaggedDataVolumes",
+      "Sid": "CreateAndTag",
       "Effect": "Allow",
       "Action": [
-        "ec2:CreateVolume"
-      ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/Project": "${PROJECT_NAME}"
-        },
-        "ForAnyValue:StringEquals": {
-          "aws:TagKeys": [
-            "Project"
-          ]
-        }
-      }
-    },
-    {
-      "Sid": "AllocateTaggedAddresses",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:AllocateAddress"
-      ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:elastic-ip/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/Project": "${PROJECT_NAME}"
-        },
-        "ForAnyValue:StringEquals": {
-          "aws:TagKeys": [
-            "Project"
-          ]
-        }
-      }
-    },
-    {
-      "Sid": "TagVolumesAndAddressesWhileCreating",
-      "Effect": "Allow",
-      "Action": [
+        "ec2:CreateVolume",
+        "ec2:AllocateAddress",
+        "ec2:CreateVpc",
+        "ec2:CreateSubnet",
+        "ec2:CreateInternetGateway",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateLaunchTemplate",
         "ec2:CreateTags"
       ],
-      "Resource": [
-        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
-        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:elastic-ip/*"
-      ],
+      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:*/*",
       "Condition": {
         "StringEquals": {
-          "ec2:CreateAction": [
-            "CreateVolume",
-            "AllocateAddress"
-          ],
           "aws:RequestTag/Project": "${PROJECT_NAME}"
         },
         "ForAnyValue:StringEquals": {
           "aws:TagKeys": [
             "Project"
           ]
+        },
+        "StringEqualsIfExists": {
+          "ec2:CreateAction": [
+            "CreateVolume",
+            "AllocateAddress",
+            "CreateVpc",
+            "CreateSubnet",
+            "CreateInternetGateway",
+            "CreateRouteTable",
+            "CreateSecurityGroup",
+            "CreateVpcEndpoint",
+            "CreateNetworkInterface",
+            "CreateLaunchTemplate",
+            "AuthorizeSecurityGroupIngress",
+            "AuthorizeSecurityGroupEgress",
+            "RunInstances"
+          ]
         }
       }
     },
     {
-      "Sid": "TagDataVolumeClassification",
+      "Sid": "TagDataVolume",
       "Effect": "Allow",
       "Action": [
         "ec2:CreateTags"
@@ -128,12 +120,50 @@
       }
     },
     {
-      "Sid": "DeleteProjectVolumes",
+      "Sid": "Change",
       "Effect": "Allow",
       "Action": [
-        "ec2:DeleteVolume"
+        "ec2:DeleteVolume",
+        "ec2:ReleaseAddress",
+        "ec2:DeleteVpc",
+        "ec2:ModifyVpcAttribute",
+        "ec2:DeleteSubnet",
+        "ec2:ModifySubnetAttribute",
+        "ec2:DeleteInternetGateway",
+        "ec2:AttachInternetGateway",
+        "ec2:DetachInternetGateway",
+        "ec2:DeleteRouteTable",
+        "ec2:CreateRoute",
+        "ec2:DeleteRoute",
+        "ec2:ReplaceRoute",
+        "ec2:AssociateRouteTable",
+        "ec2:DisassociateRouteTable",
+        "ec2:DeleteSecurityGroup",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifySecurityGroupRules",
+        "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+        "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+        "ec2:DeleteVpcEndpoints",
+        "ec2:ModifyVpcEndpoint",
+        "ec2:DeleteNetworkInterface",
+        "ec2:ModifyNetworkInterfaceAttribute",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:DeleteLaunchTemplate",
+        "ec2:DeleteLaunchTemplateVersions",
+        "ec2:CreateSubnet",
+        "ec2:CreateInternetGateway",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateVpc"
       ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
+      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:*/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/Project": "${PROJECT_NAME}"
@@ -141,12 +171,16 @@
       }
     },
     {
-      "Sid": "ReleaseProjectAddresses",
+      "Sid": "LaunchUses",
       "Effect": "Allow",
       "Action": [
-        "ec2:ReleaseAddress"
+        "ec2:RunInstances"
       ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:elastic-ip/*",
+      "Resource": [
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:launch-template/*",
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:subnet/*",
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:security-group/*"
+      ],
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/Project": "${PROJECT_NAME}"
@@ -154,7 +188,40 @@
       }
     },
     {
-      "Sid": "DenyCreatesWithoutProjectTagValue",
+      "Sid": "LaunchFromTemplate",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:network-interface/*"
+      ],
+      "Condition": {
+        "Bool": {
+          "ec2:IsLaunchTemplateResource": "true"
+        },
+        "StringEquals": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchTheEcsImage",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:${AWS_REGION}::image/*",
+      "Condition": {
+        "Bool": {
+          "ec2:IsLaunchTemplateResource": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTagValue",
       "Effect": "Deny",
       "Action": [
         "ec2:CreateVolume",
@@ -168,7 +235,7 @@
       }
     },
     {
-      "Sid": "DenyCreatesWithoutExactProjectKey",
+      "Sid": "DenyTagKey",
       "Effect": "Deny",
       "Action": [
         "ec2:CreateVolume",
@@ -208,6 +275,62 @@
         "ec2:DeleteTags"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyOnInstances",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:CreateVolume",
+        "ec2:ModifyNetworkInterfaceAttribute"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:instance/*",
+        "arn:aws:ec2:*:*:snapshot/*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "DenyNetTags",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:volume/*",
+        "arn:aws:ec2:*:*:elastic-ip/*"
+      ],
+      "Condition": {
+        "Null": {
+          "ec2:CreateAction": "false"
+        },
+        "StringNotEquals": {
+          "ec2:CreateAction": [
+            "CreateVolume",
+            "AllocateAddress",
+            "RunInstances"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyLaunchTagsElsewhere",
+      "Effect": "Deny",
+      "Action": "ec2:CreateTags",
+      "NotResource": [
+        "arn:aws:ec2:*:*:instance/*",
+        "arn:aws:ec2:*:*:volume/*",
+        "arn:aws:ec2:*:*:network-interface/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
     }
   ]
 }

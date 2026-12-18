@@ -1,5 +1,5 @@
-# The network belongs to the administrator: the project user has no network permission, so it cannot open a port, add a
-# route or move the host. Public subnets only, with no NAT gateway: the host and the run tasks reach AWS services and image
+# The project profile manages this network, limited to resources that carry the Project tag (the ec2 policy in policies/).
+# Public subnets only, with no NAT gateway: the host and the run tasks reach AWS services and image
 # registries through the internet gateway. The platform stack finds the VPC, the subnets and both security groups by their
 # Name and Project tags.
 data "aws_ec2_instance_type_offerings" "host" {

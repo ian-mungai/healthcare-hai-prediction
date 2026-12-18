@@ -1,11 +1,12 @@
 variable "admin_profile" {
-  description = "Explicit IAM permission-update operator; never stored as the project profile."
+  description = "Administrator profile of a bootstrap apply, never stored as the project profile. Empty (the default) runs the stack as the project profile, the project's administrator inside the permissions boundary."
   type        = string
+  default     = ""
   nullable    = false
 
   validation {
-    condition     = length(trimspace(var.admin_profile)) > 0 && var.admin_profile != var.aws_profile
-    error_message = "Supply the approved administrator profile explicitly; the project user must not manage its own permissions."
+    condition     = var.admin_profile == "" || (length(trimspace(var.admin_profile)) > 0 && var.admin_profile != var.aws_profile)
+    error_message = "Name an administrator profile that is not the project profile, or leave admin_profile empty to run as the project profile."
   }
 }
 

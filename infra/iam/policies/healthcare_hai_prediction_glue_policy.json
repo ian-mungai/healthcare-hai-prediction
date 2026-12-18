@@ -1,0 +1,52 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UseTheCatalog",
+      "Effect": "Allow",
+      "Action": [
+        "glue:CreateDatabase",
+        "glue:GetDatabase",
+        "glue:UpdateDatabase",
+        "glue:DeleteDatabase"
+      ],
+      "Resource": "arn:aws:glue:${AWS_REGION}:${AWS_ACCOUNT_ID}:catalog"
+    },
+    {
+      "Sid": "CreateTaggedMirrorDatabases",
+      "Effect": "Allow",
+      "Action": [
+        "glue:CreateDatabase"
+      ],
+      "Resource": "arn:aws:glue:${AWS_REGION}:${AWS_ACCOUNT_ID}:database/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}"
+        },
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "Project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ManageProjectMirrorDatabases",
+      "Effect": "Allow",
+      "Action": [
+        "glue:GetDatabase",
+        "glue:UpdateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetTags",
+        "glue:TagResource",
+        "glue:UntagResource"
+      ],
+      "Resource": "arn:aws:glue:${AWS_REGION}:${AWS_ACCOUNT_ID}:database/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
+        }
+      }
+    }
+  ]
+}

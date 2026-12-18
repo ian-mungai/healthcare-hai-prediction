@@ -4,24 +4,39 @@
 
 Each case builds a synthetic repository root with the six stacks (storage, iam, platform, services, jobs, alerts). Every stack holds one or more built-in
 ``terraform_data`` resources and a real local state that Terraform wrote. The stand-in answers S3 and STS on the loopback address
-(``state_migration_s3_stand_in``): it tells the administrator key from the project key and answers the iam stack's objects to the administrator key only and
-every other stack's objects to the project key only, as the bucket policy does. Nothing leaves the machine, no real AWS file is read and no state of the
+(``state_migration_s3_stand_in``): it tells the administrator key from the project key and answers the state and lock keys of all six stacks to the project key
+only and any other key under the state prefix to neither. Nothing leaves the machine, no real AWS file is read and no state of the
 project is touched. The cases are:
 
 - a full run of all six stacks: the written backend, the preflight, the plan before, the copy, the switch, the plan after and the verification, with the lock
-  file written next to the state and every request signed by the key of the profile that applies the stack (the iam stack's by the administrator only);
+  file written next to the state and every request signed by the key of the project profile, the iam stack's included;
 - the second run of a finished stack refused, also after its record is lost, and no second write;
 - a copy that is interrupted (the connection drops) and a copy that reads back wrong (the stack stops, writes no backend and a retry then adopts the
   identical copy);
 - a remote object that differs, a lock held, a suspended version history, a missing state statement, a missing lifecycle rule, a missing, empty or invalid
   local state and a wrong account, each refused with nothing changed;
-- the profile split: the iam stack refuses a missing administrator profile and the project profile, every other stack refuses an administrator profile;
+- one profile for all six stacks: no command takes an administrator profile, a sign-in as another principal is refused and the iam stack is refused while the
+  bucket policy denies the project user its keys, denies them to nobody or allows the project user another key;
 - a local state file that is a symbolic link (the run tree links to the state of another checkout);
 - the backend text: valid, no bucket, account, region or profile in it, and the same state keys as the bucket policy of ``infra/main.tf``;
 - the state protection of the storage stack fails closed: no record and a protected live bucket refuse a render unless the disable flag is given, a pending
   record is no approval until the read-back marks it verified, and a record of another bucket or account is refused;
 - a lifecycle rule that can expire the state or lock object of any stack is refused (prefix and tag filters), and one that cannot is accepted;
+- another lifecycle rule that can match a state or lock key and expires replaced versions sooner than the 90 days of the state rule (bucket wide, a parent
+  prefix, an And with one) is refused on every path, and one for an unrelated prefix is accepted;
+- another lifecycle rule that can match a state or lock key and moves current or replaced versions to another storage class is refused on every path (an
+  archived state object cannot be read), and one for an unrelated prefix is accepted;
+- the check before a state move, the sheet's final check and the move accept the bucket policy only for the administrator of the verified state protection
+  record: a policy that is whole for another role, a missing or pending record and a record of another deployment are refused;
+- one canonical form of the bucket policy and of the lifecycle rules on every path (plan approval of an update, plan approval of a retry that holds the
+  resource as no change, the read-back, the live read of a retry, the check before a state move and the sheet's final check): each form that the AWS
+  documentation gives for the same document is accepted by all six, and each changed grant, rule or unmappable element is refused by all six;
 - the shape check of the prefix plan: moves, imports, output changes and any change inside the two resources besides the state statements and rules;
+- plan approval compares each of the two state lifecycle rules whole with the rule that Terraform wrote for ``infra/main.tf``: an expiry of the current state,
+  another version window, another prefix, any other field, a missing rule or a value not known yet is refused (in an update, and in a retry that holds the
+  rules as no change) and the pending record stays pending;
+- the read-back compares each of the two live state lifecycle rules whole with the same expected rule: a changed expiration, version window, filter, status
+  or transition of either rule, a missing rule and a repeated one are refused and the pending record stays pending;
 - a stop after the switch resumes from the sheet's first step, and a failed restore ends with its own exit code and no success line;
 - the record says ``switched`` after the move and ``done`` only after the verification, so a stop between them resumes at the plan after in both move sheets
   (the project profile sheet and the iam sheet, run as delivered) without copying the state again;
@@ -46,14 +61,14 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
-from scripts.infrastructure import state_migration
+from scripts.infrastructure import state_migration, state_protection
 from scripts.infrastructure.state_migration import RECORD_FOLDER, STACKS, backend_text, plan_shape_problems
-from scripts.infrastructure.state_migration_s3_stand_in import ACCOUNT, BUCKET, STATE_RULE, StateBucket, state_policy
+from scripts.infrastructure.state_migration_s3_stand_in import ACCOUNT, BUCKET, SAVED_PLANS_RULE, STATE_RULE, STATE_RULES, StateBucket, state_policy
 from scripts.infrastructure.state_protection import PENDING, VERIFIED, deployment_digest, load_deployment
 from scripts.infrastructure.state_protection import RECORD as STATE_PROTECTION_RECORD
 from scripts.process import run_command
@@ -75,19 +90,16 @@ WRAPPER = """#!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 stack=infra
-admin=""
 state_admin=""
 log="$PWD/wrapper_calls.log"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --iam | --platform | --services | --jobs | --alerts) stack="infra/${1#--}"; shift ;;
-    --admin-profile) admin="$2"; shift 2 ;;
     --state-admin) state_admin="$2"; shift 2 ;;
     *) break ;;
   esac
 done
-[[ "$stack" != infra/iam || -n "$admin" ]] || { echo "IAM updates require --admin-profile." >&2; exit 2; }
-printf '%s admin=%s state_admin=%s\\n' "$stack" "${admin:-none}" "${state_admin:-none}" >> "$log"
+printf '%s state_admin=%s\\n' "$stack" "${state_admin:-none}" >> "$log"
 if [[ "$stack" == infra ]]; then
   if [[ -n "$state_admin" ]]; then
     printf '{"terraform_state_enabled": true, "terraform_state_admin_principals": ["%s"]}\\n' "$state_admin" > "$stack/deployment.auto.tfvars.json"
@@ -182,9 +194,6 @@ class Scene:
         result = run_command(sys.executable, arguments, cwd=ROOT, env={**self.environment(), **(environment or {})}, timeout=STEP_SECONDS)
         return result.returncode, result.stdout + result.stderr
 
-    def admin(self, stack: str) -> list[str]:
-        return ["--admin-profile", ADMIN_PROFILE] if stack == "iam" else []
-
     def state_file(self, stack: str) -> Path:
         return self.root / FOLDERS[stack] / "terraform.tfstate"
 
@@ -207,11 +216,14 @@ class Scene:
         result = run_command(sys.executable, arguments, cwd=ROOT, env=self.environment(), timeout=STEP_SECONDS)
         return result.returncode, result.stdout + result.stderr
 
-    def protect(self) -> None:
+    def protect(self, record: bool = True) -> None:
         """Give the stand-in bucket the state protection the migration requires: the version history, the lifecycle rule and the state statements of the bucket
-        policy of ``infra/main.tf`` (effects, principals, actions, resources and deny conditions)."""
+        policy of ``infra/main.tf`` (effects, principals, actions, resources and deny conditions). With ``record`` the checkout also holds the verified record
+        of that policy's administrator, as the prefix sheet leaves it."""
+        if record:
+            self.approve_state_admin(STATE_ADMIN)
         self.bucket.versioning = "Enabled"
-        self.bucket.lifecycle = ["abort_incomplete_uploads", STATE_RULE]
+        self.bucket.lifecycle = ["abort_incomplete_uploads", *STATE_RULES]
         self.bucket.policy = state_policy(
             BUCKET,
             f"arn:aws:iam::{ACCOUNT}:user/{PROJECT_PROFILE}",
@@ -221,7 +233,7 @@ class Scene:
 
     def statements(self) -> list[dict[str, Any]]:
         """The statements of the stand-in's policy, for a case to change in place."""
-        if self.bucket.policy is None:
+        if not isinstance(self.bucket.policy, dict):
             raise RuntimeError("the case has not protected its bucket")
         return cast(list[dict[str, Any]], self.bucket.policy["Statement"])
 
@@ -248,20 +260,19 @@ def fresh(template: Path, work: Path, name: str) -> Scene:
 def full_run(scene: Scene, problems: list[str], report: dict[str, object]) -> None:
     """All six stacks, in the order of the owner sheet."""
     originals = {stack: scene.state_file(stack).read_bytes() for stack in ORDER}
-    scene.approve_state_admin()
     for stack in ORDER:
         label = f"[{stack}]"
-        code, output = scene.run("backend", stack, *scene.admin(stack))
+        code, output = scene.run("backend", stack)
         expect(problems, code == 0 and text_of(scene.root / FOLDERS[stack] / "backend.tf") == backend_text(stack), f"{label} backend: exit {code}: {output}")
         scene.root.joinpath(FOLDERS[stack], "backend.tf").unlink(missing_ok=True)
-        code, output = scene.run("check", stack, *scene.admin(stack))
+        code, output = scene.run("check", stack)
         expect(problems, code == 0 and "remote key: absent" in output, f"{label} check: exit {code}: {output}")
-        code, output = scene.run("migrate", stack, *scene.admin(stack))
+        code, output = scene.run("migrate", stack)
         expect(problems, code == 1 and "plan before: missing" in output, f"{label} migrate without a plan before must stop: exit {code}: {output}")
         expect(problems, scene.key(stack) not in scene.bucket.objects, f"{label} migrate without a plan before wrote the remote state")
-        code, output = scene.run("plan", stack, "--phase", "before", *scene.admin(stack))
+        code, output = scene.run("plan", stack, "--phase", "before")
         expect(problems, code == 0 and "plan before: no change" in output, f"{label} plan before: exit {code}: {output}")
-        code, output = scene.run("migrate", stack, *scene.admin(stack))
+        code, output = scene.run("migrate", stack)
         expect(
             problems,
             code == 0 and "copy: done" in output and "backend: switched" in output and "migration: done" in output,
@@ -271,17 +282,14 @@ def full_run(scene: Scene, problems: list[str], report: dict[str, object]) -> No
         backup = scene.root / RECORD_FOLDER / f"{stack}.local_state.json"
         expect(problems, backup.is_file() and backup.read_bytes() == originals[stack], f"{label} the local backup in the record folder is missing or differs")
         expect(problems, text_of(scene.root / FOLDERS[stack] / "backend.tf") == backend_text(stack), f"{label} backend.tf is not the generated text")
-        code, output = scene.run("plan", stack, "--phase", "after", *scene.admin(stack))
+        code, output = scene.run("plan", stack, "--phase", "after")
         expect(problems, code == 0 and "plan after: no change" in output, f"{label} plan after: exit {code}: {output}")
-        code, output = scene.run("verify", stack, *scene.admin(stack))
+        code, output = scene.run("verify", stack)
         expect(problems, code == 0 and "verify: equal" in output and "plans: equal" in output, f"{label} verify: exit {code}: {output}")
         expect(problems, scene.record(stack).is_file() and json.loads(scene.record(stack).read_text())["stage"] == "done", f"{label} no done record")
-    expected_role = {stack: "administrator" if stack == "iam" else "project" for stack in ORDER}
     for stack in ORDER:
         roles = {seen.role for seen in scene.bucket.requests() if seen.key.startswith(f"terraform_state/{stack}/")}
-        expect(
-            problems, roles == {expected_role[stack]}, f"{stack}: the state objects were reached by {sorted(roles)}, not by the {expected_role[stack]} key only"
-        )
+        expect(problems, roles == {"project"}, f"{stack}: the state objects were reached by {sorted(roles)}, not by the project key only")
     puts = [seen.key for seen in scene.bucket.requests("PUT")]
     expect(problems, any(key.endswith(".tflock") for key in puts), "no lock file was written next to a state: use_lockfile did not take effect")
     expect(
@@ -403,7 +411,7 @@ POLICY_MUTATIONS = {
     "duplicate_sid": duplicate_sid,
     "other_deny": other_deny,
 }
-STATE_RULE_FIELDS = {"id": STATE_RULE, "prefix": "terraform_state/", "noncurrent_days": 90, "delete_marker": True}
+STATE_RULE_FIELDS = STATE_RULES[STATE_RULE]
 LIFECYCLE_MUTATIONS: dict[str, list[str | dict[str, object]]] = {
     "lifecycle_off": [{**STATE_RULE_FIELDS, "status": "Disabled"}],
     "lifecycle_prefix": [{**STATE_RULE_FIELDS, "prefix": "lakehouse/"}],
@@ -424,7 +432,7 @@ def refusals(template: Path, work: Path, problems: list[str]) -> None:
         "a lock held": ("remote key: locked", "locked"),
         "a suspended version history": ("bucket versioning: not enabled", "versioning"),
         "no state statements in the bucket policy": ("bucket policy: state statements missing", "policy"),
-        "no lifecycle rule for replaced state versions": ("lifecycle: rule for replaced state versions missing", "lifecycle"),
+        "no lifecycle rule for replaced state versions": (f"lifecycle: state rule {STATE_RULE} is missing", "lifecycle"),
         "no local state": ("local state: missing", "no_local"),
         "an empty local state": ("local state: empty", "empty_local"),
         "a local state that is not state": ("local state: invalid", "bad_local"),
@@ -438,10 +446,10 @@ def refusals(template: Path, work: Path, problems: list[str]) -> None:
         "a deny that does not except the project user": ("bucket policy: state statements invalid", "deny_exception"),
         "a second statement with a state Sid": ("bucket policy: state statements invalid", "duplicate_sid"),
         "a deny of this stack's key without a condition": ("bucket policy: state statements invalid", "other_deny"),
-        "a lifecycle rule that is disabled": ("lifecycle: rule for replaced state versions invalid", "lifecycle_off"),
-        "a lifecycle rule on another prefix": ("lifecycle: rule for replaced state versions invalid", "lifecycle_prefix"),
-        "a lifecycle rule without version expiry": ("lifecycle: rule for replaced state versions invalid", "lifecycle_no_expiry"),
-        "a lifecycle rule that expires the current state": ("lifecycle: rule for replaced state versions invalid", "lifecycle_current"),
+        "a lifecycle rule that is disabled": (f"lifecycle: state rule {STATE_RULE} differs from the rule of infra/main.tf", "lifecycle_off"),
+        "a lifecycle rule on another prefix": (f"lifecycle: state rule {STATE_RULE} differs from the rule of infra/main.tf", "lifecycle_prefix"),
+        "a lifecycle rule without version expiry": (f"lifecycle: state rule {STATE_RULE} differs from the rule of infra/main.tf", "lifecycle_no_expiry"),
+        "a lifecycle rule that expires the current state": (f"lifecycle: state rule {STATE_RULE} differs from the rule of infra/main.tf", "lifecycle_current"),
         "another rule that expires current objects of the whole bucket": ("lifecycle: another rule can expire", "lifecycle_other"),
         "another rule that expires the objects of one other stack": ("lifecycle: another rule can expire", "lifecycle_stack"),
         "another rule that expires the lock object of this stack": ("lifecycle: another rule can expire", "lifecycle_lock"),
@@ -479,7 +487,7 @@ def refusals(template: Path, work: Path, problems: list[str]) -> None:
             elif tag in POLICY_MUTATIONS:
                 POLICY_MUTATIONS[tag](scene)
             elif tag.startswith("lifecycle_"):
-                bucket.lifecycle = ["abort_incomplete_uploads", *LIFECYCLE_MUTATIONS[tag]]
+                bucket.lifecycle = ["abort_incomplete_uploads", SAVED_PLANS_RULE, *LIFECYCLE_MUTATIONS[tag]]
             elif tag.startswith("workspace_"):
                 folder = scene.root / FOLDERS[stack]
                 terraform = [f"-chdir={folder}", "workspace"]
@@ -508,24 +516,20 @@ def profile_split(template: Path, work: Path, problems: list[str]) -> None:
     with StateBucket(KEYS, IDENTITIES) as bucket:
         scene.bucket = bucket
         scene.protect()
-        checks = [
-            ("iam", [], "administrator profile"),
-            ("iam", ["--admin-profile", PROJECT_PROFILE], "administrator profile"),
-            ("platform", ["--admin-profile", ADMIN_PROFILE], "administrator profile"),
-            ("storage", ["--admin-profile", ADMIN_PROFILE], "administrator profile"),
-        ]
-        for stack, extra, status in checks:
+        for stack in ("iam", "platform", "storage"):
             for command in ("check", "plan", "migrate", "verify"):
-                arguments = [*extra, "--phase", "before"] if command == "plan" else extra
-                code, output = scene.run(command, stack, *arguments)
-                expect(problems, code in (1, 2) and status in output, f"profile split {stack} {command} {extra}: exit {code}: {output}")
+                arguments = ["--phase", "before"] if command == "plan" else []
+                code, output = scene.run(command, stack, *arguments, "--admin-profile", ADMIN_PROFILE)
+                expect(
+                    problems,
+                    code == 2 and "unrecognized arguments: --admin-profile" in output,
+                    f"{stack} {command} with an administrator: exit {code}: {output}",
+                )
         expect(problems, not bucket.requests("PUT") and not bucket.objects, "a refused profile choice reached the bucket")
-        bucket.identities = {"administrator": IDENTITIES["project"], "project": IDENTITIES["project"]}
-        code, output = scene.run("check", "iam", *scene.admin("iam"))
+        bucket.identities = {"administrator": IDENTITIES["administrator"], "project": IDENTITIES["administrator"]}
+        code, output = scene.run("check", "iam")
         expect(
-            problems,
-            code == 1 and "identity: refused" in output,
-            f"the administrator profile signing in as the project user must be refused: exit {code}: {output}",
+            problems, code == 1 and "identity: refused" in output, f"a sign-in as another principal must be refused for the iam stack: exit {code}: {output}"
         )
 
 
@@ -578,11 +582,10 @@ def backend_contract(template: Path, work: Path, problems: list[str]) -> None:
     main = (ROOT / "infra/main.tf").read_text()
     allowed = re.search(r"state_user_stacks\s*=\s*\[([^\]]*)\]", main)
     reach = re.search(r"reach_stacks\s*=\s*\[([^\]]*)\]", (ROOT / "infra/iam/state_prefix_reach.tf").read_text())
-    names = {name for name in STACKS if name != "iam"}
     expect(
         problems,
-        allowed is not None and set(re.findall(r'"(\w+)"', allowed.group(1))) == names,
-        "state_user_stacks in infra/main.tf is not the five stacks the project user applies",
+        allowed is not None and set(re.findall(r'"(\w+)"', allowed.group(1))) == set(STACKS),
+        "state_user_stacks in infra/main.tf is not the six stacks the project user applies",
     )
     expect(
         problems,
@@ -600,7 +603,7 @@ def migrate_fully(scene: Scene, stack: str, problems: list[str]) -> None:
         ("migrate", [], "migration: done"),
         ("plan", ["--phase", "after"], "plan after"),
     ):
-        code, output = scene.run(command, stack, *extra, *scene.admin(stack))
+        code, output = scene.run(command, stack, *extra)
         expect(problems, code == 0 and text in output, f"[{stack}] {command} {extra}: exit {code}: {output}")
 
 
@@ -718,7 +721,7 @@ def storage_protection(template: Path, work: Path, problems: list[str]) -> None:
     scene = fresh(template, work, "storage_inputs")
     with StateBucket(KEYS, IDENTITIES) as bucket:
         scene.bucket = bucket
-        scene.protect()
+        scene.protect(record=False)
         code, output = scene.run("plan", stack, "--phase", "before")
         expect(problems, code == 1 and "state protection inputs are not recorded" in output, f"no approved inputs on record: exit {code}: {output}")
         expect(problems, not (scene.root / RECORD_FOLDER / "storage_before.changes.txt").exists(), "a refused plan wrote its change list")
@@ -789,11 +792,11 @@ def approved_plan_shape(template: Path, work: Path, problems: list[str]) -> None
     write({"r0": "a", "r1": "b", "r2": "value2"})
     saved = plan()
     original = dict(state_migration.DELTAS)
-    state_migration.DELTAS.update({"terraform_data.r0": lambda _: None, "terraform_data.r1": lambda _: None})
+    state_migration.DELTAS.update({"terraform_data.r0": lambda *_: None, "terraform_data.r1": lambda *_: None})
     buffer = io.StringIO()
     try:
         with contextlib.redirect_stdout(buffer):
-            state_migration.command_approve_plan(state_migration.load_settings(scene.root, "storage", None), saved, ["terraform_data.r0", "terraform_data.r1"])
+            state_migration.command_approve_plan(state_migration.load_settings(scene.root, "storage"), saved, ["terraform_data.r0", "terraform_data.r1"])
     finally:
         state_migration.DELTAS.clear()
         state_migration.DELTAS.update(original)
@@ -806,29 +809,909 @@ def approved_plan_shape(template: Path, work: Path, problems: list[str]) -> None
     saved.unlink(missing_ok=True)
     prefix_plan_shape(problems)
     native_prefix_plans(problems)
+    planned_empty_prefixes(problems)
 
 
-def iam_deny_exception(template: Path, work: Path, problems: list[str]) -> None:
-    """The iam stack needs the administrator among the principals that the prefix deny excepts."""
+def iam_state_keys(template: Path, work: Path, problems: list[str]) -> None:
+    """The iam stack moves only when the bucket policy gives the project user exactly its state and lock keys and keeps them closed to the plan role."""
     stack = "iam"
-    scene = fresh(template, work, "refuse_iam_deny")
+    scene = fresh(template, work, "iam_state_keys")
+    prefix = f"arn:aws:s3:::{BUCKET}/terraform_state"
+    user = f"arn:aws:iam::{ACCOUNT}:user/{PROJECT_PROFILE}"
+    plan_role = f"arn:aws:iam::{ACCOUNT}:role/example_project_gh_terraform_plan_dev"
+
+    def denied(*names: str) -> None:
+        scene.statement("DenyIamStateToProjectIdentities")["Condition"]["ArnLike"]["aws:PrincipalArn"] = list(names)
+
+    def allowed(sid: str, change: Callable[[list[str]], list[str]]) -> None:
+        statement = scene.statement(sid)
+        statement["Resource"] = change(list(statement["Resource"]))
+
+    def without_iam(resources: list[str]) -> list[str]:
+        return [resource for resource in resources if "/iam/" not in resource]
+
+    invalid = "bucket policy: state statements invalid"
+    cases: tuple[tuple[str, str, Callable[[], None]], ...] = (
+        ("a deny that still names the project user", invalid, lambda: denied(user, plan_role)),
+        ("a deny that reaches the project user by a wildcard", invalid, lambda: denied(f"arn:aws:iam::{ACCOUNT}:user/*", plan_role)),
+        ("a deny that does not name the plan role", invalid, lambda: denied(f"arn:aws:iam::{ACCOUNT}:role/someone_else")),
+        ("no allow of the iam state key", "the state key of this stack is not allowed", lambda: allowed("ProjectUserUsesItsStateKeys", without_iam)),
+        ("no allow of the iam lock key", "the state key of this stack is not allowed", lambda: allowed("ProjectUserHoldsItsStateLocks", without_iam)),
+        ("an allow of another iam key", invalid, lambda: allowed("ProjectUserUsesItsStateKeys", lambda keys: [*keys, f"{prefix}/iam/other.tfstate"])),
+        (
+            "an allow with a one character wildcard",
+            invalid,
+            lambda: allowed("ProjectUserHoldsItsStateLocks", lambda keys: [*keys, f"{prefix}/ia?/other.tfstate"]),
+        ),
+        (
+            "an allow of a policy variable",
+            invalid,
+            lambda: allowed("ProjectUserUsesItsStateKeys", lambda keys: [*keys, f"{prefix}/${{aws:username}}/terraform.tfstate"]),
+        ),
+    )
     with StateBucket(KEYS, IDENTITIES) as bucket:
         scene.bucket = bucket
         scene.protect()
-        names = scene.statement("DenyStatePrefixToEveryoneElse")["Condition"]["ArnNotLike"]
-        names["aws:PrincipalArn"] = [value for value in names["aws:PrincipalArn"] if ADMIN_PROFILE not in value]
-        code, output = scene.run("check", stack, *scene.admin(stack))
-        expect(
-            problems,
-            code == 1 and "bucket policy: state statements invalid" in output,
-            f"the iam stack must refuse a deny that does not except the administrator: exit {code}: {output}",
-        )
-        names["aws:PrincipalArn"].append(f"arn:aws:iam::{ACCOUNT}:user/{ADMIN_PROFILE}")
-        code, output = scene.run("check", stack, *scene.admin(stack))
-        expect(problems, code == 0, f"the iam stack must accept the policy with the administrator excepted: exit {code}: {output}")
+        code, output = scene.run("check", stack)
+        expect(problems, code == 0 and "check: ok" in output, f"the iam stack must pass with the protection of infra/main.tf: exit {code}: {output}")
+        for label, words, damage in cases:
+            scene.protect()
+            damage()
+            code, output = scene.run("check", stack)
+            expect(problems, code == 1 and words in output, f"the iam stack must refuse {label} with {words!r}: exit {code}: {output}")
 
 
 STATE_ADMIN = f"user/{ADMIN_PROFILE}"
+SHOWN_PLAN_TERRAFORM = """#!/bin/bash
+# Stand-in of terraform for plan approval: it answers ``show -json <plan>`` with the plan JSON beside it, so a case chooses the planned bucket policy.
+[[ "$2" == show && "$3" == -json ]] || { echo "unexpected command: $*" >&2; exit 99; }
+exec cat "$4"
+"""
+
+
+def statement_of(document: dict[str, Any], sid: str) -> dict[str, Any]:
+    return cast(dict[str, Any], next(statement for statement in document["Statement"] if statement["Sid"] == sid))
+
+
+def bound(change: Callable[..., object], *values: object) -> Callable[[dict[str, Any]], object]:
+    """``change`` with ``values`` fixed now, so a change made in a loop keeps the values of its own turn."""
+    return lambda document: change(document, *values)
+
+
+def policy_defects(good: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every way the bucket policy of the state protection can differ from ``infra/main.tf`` that the cases try, by description, each as a whole policy."""
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(label: str, change: Callable[[dict[str, Any]], object]) -> None:
+        document = copy.deepcopy(good)
+        change(document)
+        if document == good or label in found:
+            raise RuntimeError(f"the policy defect {label!r} changes nothing or is listed twice")
+        found[label] = document
+
+    def on(sid: str, label: str, change: Callable[[dict[str, Any]], object]) -> None:
+        add(label, lambda document: change(statement_of(document, sid)))
+
+    allows = ("ProjectUserUsesItsStateKeys", "ProjectUserHoldsItsStateLocks")
+    prefix = f"arn:aws:s3:::{BUCKET}/terraform_state"
+    on(allows[1], "a bucket-wide wildcard appended to the lock grant", lambda s: s["Resource"].append(f"arn:aws:s3:::{BUCKET}/*"))
+
+    def without_iam_keys(document: dict[str, Any]) -> None:
+        for sid in allows:
+            statement = statement_of(document, sid)
+            statement["Resource"] = [resource for resource in statement["Resource"] if not resource.startswith(f"{prefix}/iam/")]
+
+    add("both IAM keys removed", without_iam_keys)
+    exceptions = "DenyStatePrefixToEveryoneElse"
+    on(exceptions, "* in the prefix deny's principal exceptions", lambda s: s["Condition"]["ArnNotLike"]["aws:PrincipalArn"].append("*"))
+    on(
+        exceptions,
+        "the administrator replaced by a role wildcard",
+        lambda s: s["Condition"]["ArnNotLike"]["aws:PrincipalArn"].__setitem__(2, f"arn:aws:iam::{ACCOUNT}:role/*"),
+    )
+
+    def in_both_exception_lists(document: dict[str, Any], change: Callable[[list[str]], object]) -> None:
+        for sid in (exceptions, "DenySavedPlansToEveryoneElse"):
+            change(statement_of(document, sid)["Condition"]["ArnNotLike"]["aws:PrincipalArn"])
+
+    add(
+        "a role wildcard as the administrator of both denies",
+        lambda document: in_both_exception_lists(document, lambda names: names.__setitem__(2, f"arn:aws:iam::{ACCOUNT}:role/*")),
+    )
+    add(
+        "another role excepted by both denies",
+        lambda document: in_both_exception_lists(document, lambda names: names.append(f"arn:aws:iam::{ACCOUNT}:role/someone_else")),
+    )
+    add("no administrator excepted by either deny", lambda document: in_both_exception_lists(document, lambda names: names.pop(2)))
+    for sid in allows:
+        for index, key in enumerate(statement_of(good, sid)["Resource"]):
+            name = key.removeprefix(f"{prefix}/")
+            on(sid, f"{name} dropped from {sid}", bound(lambda s, index: s["Resource"].pop(index), index))
+            on(
+                sid,
+                f"{name} widened to its stack prefix in {sid}",
+                bound(lambda s, index, key: s["Resource"].__setitem__(index, f"{key.rsplit('/', 1)[0]}/*"), index, key),
+            )
+            on(sid, f"{name} with a trailing wildcard in {sid}", bound(lambda s, index, key: s["Resource"].__setitem__(index, f"{key}*"), index, key))
+            on(sid, f"{name} with a wildcard added beside it in {sid}", bound(lambda s, key: s["Resource"].append(f"{key}?"), key))
+        on(sid, f"a bucket-wide resource as the string of {sid}", lambda s: s.__setitem__("Resource", f"arn:aws:s3:::{BUCKET}/*"))
+        on(sid, f"a key of another prefix added to {sid}", lambda s: s["Resource"].append(f"arn:aws:s3:::{BUCKET}/lakehouse/other"))
+        on(sid, f"a resource that is no string in {sid}", lambda s: s["Resource"].append(7))
+        on(
+            sid,
+            f"another principal added to {sid}",
+            lambda s: s.__setitem__("Principal", {"AWS": [s["Principal"]["AWS"], f"arn:aws:iam::{ACCOUNT}:role/someone_else"]}),
+        )
+        on(sid, f"a service principal added to {sid}", lambda s: s["Principal"].__setitem__("Service", "athena.amazonaws.com"))
+        on(sid, f"everyone as the principal of {sid}", lambda s: s.__setitem__("Principal", "*"))
+    for statement in good["Statement"]:
+        sid = statement["Sid"]
+        element = "NotAction" if "NotAction" in statement else "Action"
+        on(sid, f"the action swapped in {sid}", bound(lambda s, element: s.__setitem__(element, ["s3:GetObjectAcl"]), element))
+        on(
+            sid,
+            f"a wildcard action added to {sid}",
+            bound(lambda s, element: s.__setitem__(element, [*(s[element] if isinstance(s[element], list) else [s[element]]), "s3:Put*"]), element),
+        )
+        on(sid, f"the effect swapped in {sid}", lambda s: s.__setitem__("Effect", "Deny" if s["Effect"] == "Allow" else "Allow"))
+        if sid != "DenyInsecureTransport":
+            add(f"{sid} removed", bound(lambda document, sid: document["Statement"].remove(statement_of(document, sid)), sid))
+            on(sid, f"the resources of {sid} widened to the bucket", lambda s: s.__setitem__("Resource", [*s["Resource"], f"arn:aws:s3:::{BUCKET}/*"]))
+        for operator, keys in statement.get("Condition", {}).items():
+            if "aws:PrincipalArn" not in keys:
+                continue
+            for label, value in (
+                ("another role added to", f"arn:aws:iam::{ACCOUNT}:role/someone_else"),
+                ("a role wildcard added to", f"arn:aws:iam::{ACCOUNT}:role/*"),
+                ("a one character wildcard added to", f"arn:aws:iam::{ACCOUNT}:user/example_admi?"),
+                ("* added to", "*"),
+            ):
+                if label == "* added to" and sid == exceptions:
+                    continue
+                on(
+                    sid,
+                    f"{label} the principals of {sid}",
+                    bound(lambda s, operator, value: s["Condition"][operator]["aws:PrincipalArn"].append(value), operator, value),
+                )
+            on(sid, f"the first principal dropped from {sid}", bound(lambda s, operator: s["Condition"][operator]["aws:PrincipalArn"].pop(0), operator))
+            on(
+                sid,
+                f"the condition operator of {sid} changed",
+                bound(lambda s, operator: s.__setitem__("Condition", {f"{operator}IfExists": s["Condition"][operator]}), operator),
+            )
+            on(sid, f"a second condition added to {sid}", lambda s: s["Condition"].__setitem__("Bool", {"aws:SecureTransport": "true"}))
+    on(allows[0], "a condition on the state allow", lambda s: s.__setitem__("Condition", {"Bool": {"aws:SecureTransport": "true"}}))
+    opened = {
+        "Effect": "Allow",
+        "Principal": {"AWS": statement_of(good, allows[0])["Principal"]["AWS"]},
+        "Action": "s3:*",
+        "Resource": f"arn:aws:s3:::{BUCKET}/*",
+    }
+    add("another allow with a Sid of its own", lambda document: document["Statement"].append({"Sid": "OneMoreAllow", **opened}))
+    add("another allow without a Sid", lambda document: document["Statement"].append(opened))
+    add("a second statement with a state Sid", lambda document: document["Statement"].append(copy.deepcopy(statement_of(document, allows[0]))))
+    add(
+        "another deny",
+        lambda document: document["Statement"].append({"Sid": "OneMoreDeny", "Effect": "Deny", "Principal": "*", "Action": "s3:*", "Resource": "*"}),
+    )
+    add("another policy version", lambda document: document.__setitem__("Version", "2008-10-17"))
+    return found
+
+
+def exact_state_statements(template: Path, work: Path, problems: list[str]) -> None:
+    """Plan approval and the read-back accept the bucket policy only as ``infra/main.tf`` writes it, each statement whole. Every defect is refused by both, and
+    the record stays pending. The order of statements and of values, and one string in place of a list of it, do not count."""
+    scene = fresh(template, work, "exact_statements")
+    record = scene.root / STATE_PROTECTION_RECORD
+    shim = scene.root / "shim"
+    shim.mkdir()
+    (shim / "terraform").write_text(SHOWN_PLAN_TERRAFORM, encoding="utf-8")
+    (shim / "terraform").chmod(0o755)
+    saved = scene.root / "shown.json"
+
+    def called(run: Callable[[], int]) -> tuple[int, str]:
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        buffer = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {**names, "PATH": f"{shim}:{os.environ['PATH']}"}),
+            contextlib.redirect_stdout(buffer),
+            contextlib.redirect_stderr(buffer),
+        ):
+            code = run()
+        return code, buffer.getvalue()
+
+    def approve(policy: dict[str, Any], administrator: str = RECOVERY_ADMIN) -> tuple[int, str]:
+        plan = prefix_plan()
+        native = plan["resource_changes"][0]["change"]
+        native["before"]["policy"] = json.dumps({"Version": policy["Version"], "Statement": [statement_of(good, "DenyInsecureTransport")]})
+        kept = [item for item in policy["Statement"] if item.get("Sid") != "DenyInsecureTransport"]
+        transport = [item for item in policy["Statement"] if item.get("Sid") == "DenyInsecureTransport"]
+        native["after"]["policy"] = json.dumps({**policy, "Statement": [*transport, *kept]})
+        saved.write_text(json.dumps(plan), encoding="utf-8")
+        arguments = ["--root", str(scene.root), "approve-plan", "--stack", "storage", "--plan", str(saved), "--state-admin", administrator]
+        arguments += [part for address in PLAN_UPDATES for part in ("--update", address)]
+        return called(lambda: state_migration.run(arguments))
+
+    def read_back(policy: dict[str, Any]) -> tuple[int, str, str]:
+        bucket.policy = policy
+        scene.approve_state_admin(RECOVERY_ADMIN, status=PENDING)
+        code, output = called(lambda: state_protection.main(["verify", "--root", str(scene.root), "--state-admin", RECOVERY_ADMIN]))
+        return code, output, str(json.loads(record.read_text(encoding="utf-8"))["status"])
+
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        good = cast(dict[str, Any], copy.deepcopy(bucket.policy))
+        reordered = copy.deepcopy(good)
+        statement_of(reordered, "ProjectUserUsesItsStateKeys")["Resource"].reverse()
+        statement_of(reordered, "ProjectUserReadsSavedPlans")["Action"] = "s3:GetObject"
+        statement_of(reordered, "DenyStatePrefixToEveryoneElse")["Condition"]["ArnNotLike"]["aws:PrincipalArn"].reverse()
+        for label, policy in (("the policy of infra/main.tf", good), ("the same policy in another order", reordered)):
+            code, output = approve(policy)
+            expect(problems, code == 0 and "plan shape: ok" in output, f"{label} must pass plan approval: exit {code}: {output}")
+            code, output, status = read_back(policy)
+            expect(problems, code == 0 and status == VERIFIED, f"{label} must pass the read-back: exit {code}, record {status}: {output}")
+        for label, policy in policy_defects(good).items():
+            scene.approve_state_admin(RECOVERY_ADMIN, status=PENDING)
+            code, output = approve(policy)
+            status = json.loads(record.read_text(encoding="utf-8"))["status"]
+            expect(
+                problems,
+                code == 1 and "plan shape: refused" in output and "plan sha256" not in output and status == PENDING,
+                f"plan approval must refuse {label} and leave the record pending: exit {code}, record {status}: {output}",
+            )
+            code, output, status = read_back(policy)
+            expect(
+                problems,
+                code == 2 and status == PENDING,
+                f"the read-back must refuse {label} and leave the record pending: exit {code}, record {status}: {output}",
+            )
+        wildcard = policy_defects(good)["the administrator replaced by a role wildcard"]
+        code, output = approve(wildcard, "role/*")
+        expect(
+            problems,
+            code == 1 and "--state-admin takes" in output and "plan sha256" not in output,
+            f"plan approval must refuse a wildcard --state-admin: exit {code}: {output}",
+        )
+        scene.approve_state_admin(RECOVERY_ADMIN)
+        for label in (
+            "* in the prefix deny's principal exceptions",
+            "a role wildcard added to the principals of DenyStatePrefixToEveryoneElse",
+            "a role wildcard as the administrator of both denies",
+            "another role excepted by both denies",
+            "no administrator excepted by either deny",
+            "both IAM keys removed",
+        ):
+            bucket.policy = policy_defects(good)[label]
+            code, output = scene.run("check", "services")
+            expect(problems, code == 1 and "bucket policy: state statements" in output, f"the check before a move must refuse {label}: exit {code}: {output}")
+
+
+EVERY_PATH = (
+    "plan approval of the update",
+    "plan approval of a retry that holds it as no change",
+    "the read-back",
+    "the live read of a retry",
+    "the check before a state move",
+    "the sheet's final check",
+)
+PLAN_PATHS = EVERY_PATH[:2]
+
+
+def rewritten(good: dict[str, Any], change: Callable[[dict[str, Any]], object]) -> str:
+    """The text of ``good`` after ``change`` was made to every one of its statements."""
+    document = copy.deepcopy(good)
+    for statement in document["Statement"]:
+        change(statement)
+    return json.dumps(document)
+
+
+def condition_values(statement: dict[str, Any], change: Callable[[Any], Any]) -> None:
+    for keys in statement.get("Condition", {}).values():
+        for key, value in keys.items():
+            keys[key] = change(value)
+
+
+def as_arrays(statement: dict[str, Any]) -> None:
+    for element in ("Action", "NotAction", "Resource"):
+        if isinstance(statement.get(element), str):
+            statement[element] = [statement[element]]
+    if isinstance(statement["Principal"], dict):
+        statement["Principal"] = {kind: [value] if isinstance(value, str) else value for kind, value in statement["Principal"].items()}
+    condition_values(statement, lambda value: [value] if isinstance(value, str) else value)
+
+
+def as_strings(statement: dict[str, Any]) -> None:
+    def single(value: Any) -> Any:
+        return value[0] if isinstance(value, list) and len(value) == 1 else value
+
+    for element in ("Action", "NotAction", "Resource"):
+        if element in statement:
+            statement[element] = single(statement[element])
+    condition_values(statement, single)
+
+
+def other_action_case(statement: dict[str, Any]) -> None:
+    for element in ("Action", "NotAction"):
+        if element in statement:
+            value = statement[element]
+            statement[element] = value.swapcase() if isinstance(value, str) else [item.swapcase() for item in value]
+
+
+def other_key_case(statement: dict[str, Any]) -> None:
+    if "Condition" in statement:
+        statement["Condition"] = {operator: {key.swapcase(): value for key, value in keys.items()} for operator, keys in statement["Condition"].items()}
+
+
+def other_arn_operator(statement: dict[str, Any]) -> None:
+    names = {"ArnLike": "ArnEquals", "ArnNotLike": "ArnNotEquals"}
+    if "Condition" in statement:
+        statement["Condition"] = {names.get(operator, operator): keys for operator, keys in statement["Condition"].items()}
+
+
+def unquoted_boolean(statement: dict[str, Any]) -> None:
+    if "Bool" in statement.get("Condition", {}):
+        statement["Condition"]["Bool"] = {"aws:SecureTransport": False}
+
+
+def everyone_as(value: object) -> Callable[[dict[str, Any]], None]:
+    def change(statement: dict[str, Any]) -> None:
+        if statement["Principal"] == "*":
+            statement["Principal"] = {"AWS": copy.deepcopy(value)}
+
+    return change
+
+
+def documented_policy_forms(good: dict[str, Any]) -> dict[str, str]:
+    """The bucket policy of ``infra/main.tf`` in each other form that the IAM documentation gives for the same policy, by the page that gives it."""
+    reordered = {"Statement": [dict(reversed(list(statement.items()))) for statement in reversed(good["Statement"])], "Version": good["Version"]}
+    return {
+        "as infra/main.tf writes it": json.dumps(good),
+        "statements and elements in another order (grammar: blocks can appear in any order)": json.dumps(reordered),
+        "one value as an array of it (Action, Resource, Principal, conditions)": rewritten(good, as_arrays),
+        "an array of one value as the value (Action, Resource, conditions)": rewritten(good, as_strings),
+        "everyone as {AWS: *} (Principal: equivalent for anonymous users)": rewritten(good, everyone_as("*")),
+        "everyone as {AWS: [*]} (Principal: arrays take one or more values)": rewritten(good, everyone_as(["*"])),
+        "action names in another case (Action: prefix and name are case insensitive)": rewritten(good, other_action_case),
+        "condition key names in another case (Condition: key names are not case-sensitive)": rewritten(good, other_key_case),
+        "ArnEquals and ArnNotEquals (condition operators: they behave identically)": rewritten(good, other_arn_operator),
+        "an unquoted Boolean (grammar: quotation marks are optional for Boolean values)": rewritten(good, unquoted_boolean),
+    }
+
+
+def refused_policies(good: dict[str, Any]) -> dict[str, str]:
+    """Bucket policies that are not the one of ``infra/main.tf``, or that cannot be mapped to it exactly."""
+    defects = policy_defects(good)
+    found = {
+        label: json.dumps(defects[label])
+        for label in ("a bucket-wide wildcard appended to the lock grant", "both IAM keys removed", "* in the prefix deny's principal exceptions")
+    }
+    found["an empty document"] = "{}"
+    found["an unknown element in a statement"] = rewritten(good, lambda statement: statement.update({"Unexpected": "x"}))
+    found["an unknown element in the document"] = json.dumps({**good, "Unexpected": "x"})
+    lock = json.dumps("ProjectUserHoldsItsStateLocks")
+    found["a repeated Resource key, the first one bucket wide"] = json.dumps(good).replace(
+        f'"Sid": {lock}, "Effect": "Allow"', f'"Sid": {lock}, "Resource": "arn:aws:s3:::{BUCKET}/*", "Effect": "Allow"'
+    )
+    found["a condition key twice in two cases"] = rewritten(
+        good,
+        lambda statement: statement["Condition"]["ArnNotLike"].update({"AWS:PRINCIPALARN": ["*"]}) if "ArnNotLike" in statement.get("Condition", {}) else None,
+    )
+    found["an effect in another case (Effect: the value is case sensitive)"] = rewritten(
+        good, lambda statement: statement.update({"Effect": statement["Effect"].lower()})
+    )
+    return found
+
+
+def state_rule_xml(rule_id: str, scope: str, actions: str, status: str = "Enabled") -> dict[str, Any]:
+    return {"xml": f"<ID>{rule_id}</ID>{scope}<Status>{status}</Status>{actions}"}
+
+
+def filtered(prefix: str) -> str:
+    return f"<Filter><Prefix>{prefix}</Prefix></Filter>"
+
+
+def top_level(prefix: str) -> str:
+    return f"<Prefix>{prefix}</Prefix>"
+
+
+def noncurrent(days: int) -> str:
+    return f"<NoncurrentVersionExpiration><NoncurrentDays>{days}</NoncurrentDays></NoncurrentVersionExpiration>"
+
+
+def expiry(days: int, more: str = "") -> str:
+    return f"<Expiration><Days>{days}</Days>{more}</Expiration>"
+
+
+MARKERS = "<Expiration><ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker></Expiration>"
+
+
+def live_state_rules(
+    state_scope: str | None = None,
+    plans_scope: str | None = None,
+    state_actions: str | None = None,
+    plans_actions: str | None = None,
+) -> list[str | dict[str, Any]]:
+    """The two state rules as S3 answers them, each part as ``infra/main.tf`` sets it unless given."""
+    return [
+        state_rule_xml(
+            STATE_RULE,
+            filtered("terraform_state/") if state_scope is None else state_scope,
+            noncurrent(90) + MARKERS if state_actions is None else state_actions,
+        ),
+        state_rule_xml(
+            SAVED_PLANS_RULE,
+            filtered("terraform_plans/") if plans_scope is None else plans_scope,
+            expiry(7) + noncurrent(1) if plans_actions is None else plans_actions,
+        ),
+    ]
+
+
+def plan_rule_as_top_level_prefix(rule: dict[str, Any]) -> dict[str, Any]:
+    """A rule of a Terraform plan with its prefix in the deprecated rule-level ``prefix`` attribute instead of the filter."""
+    return {**rule, "filter": [], "prefix": rule["filter"][0]["prefix"]}
+
+
+def documented_lifecycle_forms() -> dict[str, tuple[list[dict[str, Any]], list[str | dict[str, Any]]]]:
+    """The two state rules in each form that the S3 documentation gives for the same rules, each as planned rules and as the rules S3 answers."""
+    planned = copy.deepcopy(PLAN_STATE_RULES)
+    legacy = [plan_rule_as_top_level_prefix(rule) for rule in planned]
+    sample = (
+        "<ID>Archive and then delete rule</ID><Prefix>projectdocs/</Prefix><Status>Enabled</Status>"
+        "<Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition>"
+        "<Transition><Days>365</Days><StorageClass>GLACIER</StorageClass></Transition><Expiration><Days>3650</Days></Expiration>"
+    )
+    sized = (
+        "<ID>Lifecycle expiration rule</ID><Filter><And><Prefix>myprefix/</Prefix><ObjectSizeGreaterThan>500</ObjectSizeGreaterThan>"
+        "<ObjectSizeLessThan>64000</ObjectSizeLessThan></And></Filter><Status>Enabled</Status><Expiration><Days>7</Days></Expiration>"
+    )
+    abort = (
+        "<ID>MPU Rule</ID><Filter><Prefix>another_prefix/</Prefix></Filter><Status>Enabled</Status>"
+        "<AbortIncompleteMultipartUpload><DaysAfterInitiation>3</DaysAfterInitiation></AbortIncompleteMultipartUpload>"
+    )
+    versions = (
+        "<ID>TransitionAfterBecomingNonCurrent</ID><Filter><Prefix>documents/</Prefix></Filter><Status>Enabled</Status>"
+        "<NoncurrentVersionTransition><NoncurrentDays>30</NoncurrentDays><StorageClass>GLACIER</StorageClass></NoncurrentVersionTransition>"
+    )
+    others: list[str | dict[str, Any]] = [{"xml": rule} for rule in (sample, sized, abort, versions)]
+    return {
+        "Filter.Prefix (GetBucketLifecycleConfiguration response syntax)": (planned, live_state_rules()),
+        "top-level Prefix (GetBucketLifecycleConfiguration sample response)": (
+            legacy,
+            live_state_rules(top_level("terraform_state/"), top_level("terraform_plans/")),
+        ),
+        "top-level Prefix on one rule and Filter.Prefix on the other (LifecycleRule.Prefix)": (
+            [legacy[0], planned[1]],
+            live_state_rules(state_scope=top_level("terraform_state/")),
+        ),
+        "a false delete-marker flag beside Days (LifecycleExpiration: false takes no action)": (
+            planned,
+            live_state_rules(plans_actions=expiry(7, "<ExpiredObjectDeleteMarker>false</ExpiredObjectDeleteMarker>") + noncurrent(1)),
+        ),
+        "rules and their elements in another order": (
+            list(reversed(planned)),
+            [
+                {"xml": f"<Status>Enabled</Status>{noncurrent(1)}{expiry(7)}{filtered('terraform_plans/')}<ID>{SAVED_PLANS_RULE}</ID>"},
+                {"xml": f"{MARKERS}<Status>Enabled</Status>{filtered('terraform_state/')}{noncurrent(90)}<ID>{STATE_RULE}</ID>"},
+            ],
+        ),
+        "beside the other rules of the AWS examples, none of which reaches state": (planned, [*others, *live_state_rules()]),
+    }
+
+
+def refused_lifecycles() -> dict[str, tuple[list[dict[str, Any]] | None, list[str | dict[str, Any]] | None]]:
+    """Lifecycle configurations that are not safe for the state or cannot be mapped, each as planned rules and as the rules S3 answers (None where the form
+    cannot occur)."""
+
+    def planned(index: int, change: Callable[[dict[str, Any]], object]) -> list[dict[str, Any]]:
+        rules = copy.deepcopy(PLAN_STATE_RULES)
+        change(rules[index])
+        return rules
+
+    def in_block(block: str, **fields: object) -> Callable[[dict[str, Any]], object]:
+        return lambda rule: rule[block][0].update(fields)
+
+    def beside(scope: dict[str, Any], status: str = "Enabled") -> list[dict[str, Any]]:
+        other = {"id": "expire_more", "status": status, "filter": [scope], "expiration": [{"date": None, "days": 365, "expired_object_delete_marker": False}]}
+        return [*copy.deepcopy(PLAN_STATE_RULES), other]
+
+    def next_to(scope: str, status: str = "Enabled") -> list[str | dict[str, Any]]:
+        return [*live_state_rules(), state_rule_xml("expire_more", scope, expiry(365), status)]
+
+    tag = "<Tag><Key>keep</Key><Value>no</Value></Tag>"
+    second = "<Tag><Key>kind</Key><Value>old</Value></Tag>"
+    tagged = {"and": [{"prefix": "terraform_state/", "tags": {"keep": "no"}, "object_size_greater_than": None, "object_size_less_than": None}]}
+    return {
+        "the current state expiring after 1 day": (
+            planned(0, in_block("expiration", days=1, expired_object_delete_marker=False)),
+            live_state_rules(state_actions=noncurrent(90) + expiry(1)),
+        ),
+        "a changed noncurrent window": (
+            planned(0, in_block("noncurrent_version_expiration", noncurrent_days=1)),
+            live_state_rules(state_actions=noncurrent(1) + MARKERS),
+        ),
+        "a changed filter": (planned(0, in_block("filter", prefix="terraform_state/other/")), live_state_rules(state_scope=filtered("terraform_state/other/"))),
+        "a changed filter in the top-level form": (
+            planned(0, lambda rule: rule.update({"filter": [], "prefix": "terraform_state/other/"})),
+            live_state_rules(state_scope=top_level("terraform_state/other/")),
+        ),
+        "a tag added to the filter with And": (
+            planned(0, lambda rule: rule.update({"filter": [tagged]})),
+            live_state_rules(state_scope=f"<Filter><And><Prefix>terraform_state/</Prefix>{tag}</And></Filter>"),
+        ),
+        "a size bound added to the filter with And": (
+            planned(0, lambda rule: rule.update({"filter": [{"and": [{"prefix": "terraform_state/", "object_size_greater_than": 500}]}]})),
+            live_state_rules(state_scope="<Filter><And><Prefix>terraform_state/</Prefix><ObjectSizeGreaterThan>500</ObjectSizeGreaterThan></And></Filter>"),
+        ),
+        "a changed expire_saved_plans": (planned(1, in_block("expiration", days=1)), live_state_rules(plans_actions=expiry(1) + noncurrent(1))),
+        "a Filter and a top-level Prefix on one rule": (
+            planned(0, lambda rule: rule.update({"prefix": "terraform_state/"})),
+            live_state_rules(state_scope=top_level("terraform_state/") + filtered("terraform_state/")),
+        ),
+        "a prefix and a tag without And": (
+            planned(0, lambda rule: rule["filter"][0].update({"tag": [{"key": "keep", "value": "no"}]})),
+            live_state_rules(state_scope=f"<Filter><Prefix>terraform_state/</Prefix>{tag}</Filter>"),
+        ),
+        "an unknown field": (planned(0, lambda rule: rule.update({"unexpected_action": [{"days": 1}]})), None),
+        "an unknown field in the filter": (planned(0, lambda rule: rule["filter"][0].update({"unexpected_predicate": "x"})), None),
+        "another rule with an empty filter": (beside({"prefix": ""}), next_to("<Filter></Filter>")),
+        "another rule with an empty top-level Prefix": (None, next_to(top_level(""))),
+        "another rule with only a tag": (beside({"tag": [{"key": "keep", "value": "no"}]}), next_to(f"<Filter>{tag}</Filter>")),
+        "another rule with two tags in And": (
+            beside({"and": [{"tags": {"keep": "no", "kind": "old"}}]}),
+            next_to(f"<Filter><And>{tag}{second}</And></Filter>"),
+        ),
+        "another rule with only a size": (
+            beside({"object_size_greater_than": 500}),
+            next_to("<Filter><ObjectSizeGreaterThan>500</ObjectSizeGreaterThan></Filter>"),
+        ),
+        "another rule with neither a Filter nor a Prefix": (None, next_to("")),
+        "another rule whose status is in another case": (beside({"prefix": ""}, "enabled"), next_to("<Filter></Filter>", "enabled")),
+        "another rule with a status that S3 does not have": (beside({"prefix": "lakehouse/"}, "Sometimes"), next_to(filtered("lakehouse/"), "Sometimes")),
+    }
+
+
+class Paths:
+    """Every place that judges the bucket policy or the lifecycle rules, run through its real entry point against one scene and its stand-in bucket."""
+
+    def __init__(self, scene: Scene) -> None:
+        self.scene = scene
+        self.record = scene.root / STATE_PROTECTION_RECORD
+        self.saved = scene.root / "prefix.tfplan"
+        self.saved.write_bytes(b"a saved plan")
+
+    def state(self, arguments: list[str], plan: dict[str, Any] | None = None) -> tuple[int, str]:
+        buffer = io.StringIO()
+        environment = {name: value for name, value in os.environ.items() if not name.startswith("TF_CLI_ARGS")}
+        with (
+            mock.patch.dict(os.environ, environment, clear=True),
+            mock.patch.object(state_migration.Terraform, "call", return_value=(0, json.dumps(plan))),
+            contextlib.redirect_stdout(buffer),
+            contextlib.redirect_stderr(buffer),
+        ):
+            code = state_migration.run(["--root", str(self.scene.root), *arguments])
+        return code, buffer.getvalue()
+
+    def approve(self, plan: dict[str, Any]) -> tuple[bool, bool, str]:
+        arguments = ["approve-plan", "--stack", "storage", "--plan", str(self.saved), "--state-admin", RECOVERY_ADMIN]
+        code, output = self.state([*arguments, *(word for address in PLAN_UPDATES for word in ("--update", address))], plan)
+        return code == 0 and "plan sha256" in output, code == 1 and "plan shape: refused" in output and "plan sha256" not in output, output
+
+    def check(self, stack: str) -> tuple[bool, bool, str]:
+        code, output = self.state(["check", "--stack", stack])
+        return code == 0 and "check: ok" in output, code == 1 and ("bucket policy:" in output or "lifecycle:" in output) and "check: ok" not in output, output
+
+    def read_back(self) -> tuple[bool, bool, str]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = state_protection.main(["verify", "--root", str(self.scene.root), "--state-admin", RECOVERY_ADMIN])
+        status = json.loads(self.record.read_text(encoding="utf-8"))["status"]
+        return code == 0 and status == VERIFIED, code == 2 and status == PENDING, f"exit {code}, record {status}: {buffer.getvalue()}"
+
+    def judge(self, path: str, index: int, held: dict[str, Any], live: Callable[[object], None], value: object) -> tuple[bool, bool, str]:
+        """Whether ``path`` accepted, whether it refused as it must and what it printed. ``held`` is what the plan holds for the resource at ``index``;
+        ``live`` puts ``value`` into the stand-in bucket."""
+        self.scene.protect()
+        moving = path in ("the check before a state move", "the sheet's final check")
+        self.scene.approve_state_admin(RECOVERY_ADMIN, status=VERIFIED if moving else PENDING)
+        plan = prefix_plan()
+        change = plan["resource_changes"][index]["change"]
+        if path == "plan approval of the update":
+            change["after"].update(held)
+            if "rule" in held:
+                change["before"]["rule"] += [
+                    copy.deepcopy(rule) for rule in held["rule"] if rule["id"] not in state_migration.PREFIX_RULES and rule not in PLAN_BASE_RULES
+                ]
+                change["after_unknown"]["rule"] = [{} for _ in change["after"]["rule"]]
+            return self.approve(plan)
+        if path == "plan approval of a retry that holds it as no change":
+            change["after"].update(held)
+            change.update({"actions": ["no-op"], "before": copy.deepcopy(change["after"]), "after_unknown": {}})
+            return self.approve(plan)
+        live(value)
+        if path == "the read-back":
+            return self.read_back()
+        if path == "the live read of a retry":
+            change.update({"actions": ["no-op"], "before": copy.deepcopy(change["after"]), "after_unknown": {}})
+            return self.approve(plan)
+        return self.check("storage" if path == "the sheet's final check" else "services")
+
+    def policy(self, path: str, text: str) -> tuple[bool, bool, str]:
+        def live(value: object) -> None:
+            self.scene.bucket.policy = str(value)
+
+        return self.judge(path, 0, {"policy": text}, live, text)
+
+    def lifecycle(self, path: str, planned: list[dict[str, Any]] | None, served: list[str | dict[str, Any]] | None) -> tuple[bool, bool, str]:
+        def live(value: object) -> None:
+            self.scene.bucket.lifecycle = ["abort_incomplete_uploads", *cast(list[str | dict[str, Any]], value)]
+
+        return self.judge(path, 1, {"rule": [*copy.deepcopy(PLAN_BASE_RULES), *copy.deepcopy(planned or [])]}, live, served)
+
+
+def canonical_documents(template: Path, work: Path, problems: list[str]) -> None:
+    """Every path compares the same canonical bucket policy and lifecycle rules: each documented form of the same document is accepted by all of them and each
+    document that differs, or cannot be mapped exactly, is refused by all of them."""
+    scene = fresh(template, work, "canonical")
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        good = cast(dict[str, Any], copy.deepcopy(bucket.policy))
+        paths = Paths(scene)
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        with mock.patch.dict(os.environ, names):
+            for label, text in documented_policy_forms(good).items():
+                for path in EVERY_PATH:
+                    accepted, _, output = paths.policy(path, text)
+                    expect(problems, accepted, f"{path} must accept the bucket policy {label}: {output}")
+            for label, text in refused_policies(good).items():
+                for path in EVERY_PATH:
+                    _, refused, output = paths.policy(path, text)
+                    expect(problems, refused, f"{path} must refuse the bucket policy with {label}: {output}")
+            for label, (planned, served) in documented_lifecycle_forms().items():
+                for path in EVERY_PATH:
+                    accepted, _, output = paths.lifecycle(path, planned, served)
+                    expect(problems, accepted, f"{path} must accept the lifecycle rules {label}: {output}")
+            for label, (bad_plan, bad_answer) in refused_lifecycles().items():
+                for path in EVERY_PATH:
+                    if (bad_plan if path in PLAN_PATHS else bad_answer) is None:
+                        continue
+                    _, refused, output = paths.lifecycle(path, bad_plan, bad_answer)
+                    expect(problems, refused, f"{path} must refuse {label}: {output}")
+
+
+def noncurrent_rules_beside_the_state() -> tuple[dict[str, tuple[Any, Any]], dict[str, tuple[Any, Any]]]:
+    """Other lifecycle rules that expire replaced versions, each beside the two state rules as a planned rule and as the rule S3 answers (None where the form
+    cannot occur): first those that can cut the history of a state or lock object short of the state rule's window, then those that cannot."""
+
+    def rule(scope: dict[str, Any] | None, served: str, days: int | None = 1, newer: int | None = None, status: str = "Enabled") -> tuple[Any, Any]:
+        block = {"noncurrent_days": days, "newer_noncurrent_versions": newer}
+        planned = (
+            None
+            if scope is None
+            else [*copy.deepcopy(PLAN_STATE_RULES), {"id": "expire_more", "status": status, "filter": [scope], "noncurrent_version_expiration": [block]}]
+        )
+        counted = ("" if days is None else f"<NoncurrentDays>{days}</NoncurrentDays>") + (
+            "" if newer is None else f"<NewerNoncurrentVersions>{newer}</NewerNoncurrentVersions>"
+        )
+        actions = f"<NoncurrentVersionExpiration>{counted}</NoncurrentVersionExpiration>"
+        return planned, [*live_state_rules(), state_rule_xml("expire_more", served, actions, status)]
+
+    tag = "<Tag><Key>keep</Key><Value>no</Value></Tag>"
+    whole, empty = {"prefix": ""}, "<Filter></Filter>"
+    lock = "terraform_state/services/terraform.tfstate.tflock"
+    cutting = {
+        "a bucket-wide rule expiring replaced versions after 1 day": rule(whole, empty),
+        "a bucket-wide rule in the top-level Prefix form": rule(None, top_level("")),
+        "a rule on a parent of the state prefix": rule({"prefix": "terraform_"}, filtered("terraform_")),
+        "a rule with a parent prefix and a tag in And": rule(
+            {"and": [{"prefix": "terraform_", "tags": {"keep": "no"}}]}, f"<Filter><And><Prefix>terraform_</Prefix>{tag}</And></Filter>"
+        ),
+        "a rule with a parent prefix and a size bound in And": rule(
+            {"and": [{"prefix": "terraform_", "object_size_greater_than": 500}]},
+            "<Filter><And><Prefix>terraform_</Prefix><ObjectSizeGreaterThan>500</ObjectSizeGreaterThan></And></Filter>",
+        ),
+        "a rule with only a tag": rule({"tag": [{"key": "keep", "value": "no"}]}, f"<Filter>{tag}</Filter>"),
+        "a rule on the prefix of one stack": rule({"prefix": "terraform_state/jobs/"}, filtered("terraform_state/jobs/")),
+        "a rule on one lock key": rule({"prefix": lock}, filtered(lock)),
+        "a bucket-wide rule one day short of the window": rule(whole, empty, days=89),
+        "a bucket-wide rule that keeps a number of versions and names no days": rule(whole, empty, days=None, newer=5),
+    }
+    harmless = {
+        "a rule for an unrelated prefix": rule({"prefix": "lakehouse/"}, filtered("lakehouse/")),
+        "a rule with an unrelated prefix and a tag in And": rule(
+            {"and": [{"prefix": "lakehouse/", "tags": {"keep": "no"}}]}, f"<Filter><And><Prefix>lakehouse/</Prefix>{tag}</And></Filter>"
+        ),
+        "a rule under the state prefix that no state or lock key has": rule({"prefix": "terraform_state/other/"}, filtered("terraform_state/other/")),
+        "a bucket-wide rule with the window of the state rule": rule(whole, empty, days=90),
+        "a bucket-wide rule with a longer window": rule(whole, empty, days=365),
+        "a bucket-wide rule that is disabled": rule(whole, empty, status="Disabled"),
+    }
+    return cutting, harmless
+
+
+def other_rules_keep_the_state_history(template: Path, work: Path, problems: list[str]) -> None:
+    """No other enabled lifecycle rule that can match a state or lock key may expire its replaced versions sooner than the state rule does, on any path that
+    judges the lifecycle rules. A rule that cannot match, one that waits at least as long and a disabled one are accepted by all of them."""
+    words = "lifecycle: another rule can expire replaced state or lock versions sooner than 90 days (expire_more)"
+    scene = fresh(template, work, "state_history")
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        paths = Paths(scene)
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        cutting, harmless = noncurrent_rules_beside_the_state()
+        with mock.patch.dict(os.environ, names):
+            for label, (planned, served) in cutting.items():
+                for path in EVERY_PATH:
+                    if (planned if path in PLAN_PATHS else served) is None:
+                        continue
+                    accepted, _, output = paths.lifecycle(path, planned, served)
+                    expect(problems, not accepted and words in output, f"{path} must refuse {label}: {output}")
+            for label, (planned, served) in harmless.items():
+                for path in EVERY_PATH:
+                    accepted, _, output = paths.lifecycle(path, planned, served)
+                    expect(problems, accepted, f"{path} must accept {label}: {output}")
+
+
+def transition_rules_beside_the_state() -> tuple[dict[str, tuple[Any, Any]], dict[str, tuple[Any, Any]]]:
+    """Other lifecycle rules that move objects to another storage class, each beside the two state rules as a planned rule and as the rule S3 answers: first
+    those that can move a state or lock object, then those that cannot."""
+
+    def rule(prefix: str, storage: str, replaced: bool = False, status: str = "Enabled") -> tuple[Any, Any]:
+        if replaced:
+            block, moved = "noncurrent_version_transition", {"noncurrent_days": 365, "newer_noncurrent_versions": None, "storage_class": storage}
+            actions = f"<NoncurrentVersionTransition><NoncurrentDays>365</NoncurrentDays><StorageClass>{storage}</StorageClass></NoncurrentVersionTransition>"
+        else:
+            block, moved = "transition", {"date": None, "days": 365, "storage_class": storage}
+            actions = f"<Transition><Days>365</Days><StorageClass>{storage}</StorageClass></Transition>"
+        planned = [*copy.deepcopy(PLAN_STATE_RULES), {"id": "move_more", "status": status, "filter": [{"prefix": prefix}], block: [moved]}]
+        served = filtered(prefix) if prefix else "<Filter></Filter>"
+        return planned, [*live_state_rules(), state_rule_xml("move_more", served, actions, status)]
+
+    moving = {
+        "a bucket-wide rule moving current objects to GLACIER": rule("", "GLACIER"),
+        "a rule on a parent of the state prefix moving replaced versions to DEEP_ARCHIVE": rule("terraform_", "DEEP_ARCHIVE", replaced=True),
+    }
+    harmless = {
+        "a rule moving current objects of an unrelated prefix to GLACIER": rule("lakehouse/", "GLACIER"),
+        "a rule moving replaced versions of an unrelated prefix to DEEP_ARCHIVE": rule("lakehouse/", "DEEP_ARCHIVE", replaced=True),
+        "a bucket-wide rule moving current objects that is disabled": rule("", "GLACIER", status="Disabled"),
+    }
+    return moving, harmless
+
+
+def other_rules_keep_the_state_readable(template: Path, work: Path, problems: list[str]) -> None:
+    """No other enabled lifecycle rule that can match a state or lock key may move its current or replaced versions to another storage class, on any path that
+    judges the lifecycle rules: Terraform cannot read an archived state object. A rule that cannot match and a disabled one are accepted by all of them."""
+    words = "lifecycle: another rule can move state or lock objects or their replaced versions to another storage class (move_more)"
+    scene = fresh(template, work, "state_readable")
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        paths = Paths(scene)
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        moving, harmless = transition_rules_beside_the_state()
+        with mock.patch.dict(os.environ, names):
+            for label, (planned, served) in moving.items():
+                for path in EVERY_PATH:
+                    accepted, _, output = paths.lifecycle(path, planned, served)
+                    expect(problems, not accepted and words in output, f"{path} must refuse {label}: {output}")
+            for label, (planned, served) in harmless.items():
+                for path in EVERY_PATH:
+                    accepted, _, output = paths.lifecycle(path, planned, served)
+                    expect(problems, accepted, f"{path} must accept {label}: {output}")
+
+
+def check_compares_the_recorded_administrator(template: Path, work: Path, problems: list[str]) -> None:
+    """The check before a state move, the sheet's final check and the move itself accept the live bucket policy only for the administrator of the verified state
+    protection record. A policy that is whole for another single role is refused, and so is a checkout with no verified record of this deployment."""
+    stack = "jobs"
+    user = f"arn:aws:iam::{ACCOUNT}:user/{PROJECT_PROFILE}"
+    plan_role = f"arn:aws:iam::{ACCOUNT}:role/example_project_gh_terraform_plan_dev"
+    other = state_policy(BUCKET, user, f"arn:aws:iam::{ACCOUNT}:role/another_admin", plan_role)
+    differs = "bucket policy: state statements invalid (DenyStatePrefixToEveryoneElse: it differs from the statement of infra/main.tf)"
+    unrecorded = "bucket policy: no verified state administrator is on record"
+    invalid = "bucket policy: the approved state protection inputs are not valid"
+    scene = fresh(template, work, "recorded_admin")
+    record = scene.root / STATE_PROTECTION_RECORD
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        own = copy.deepcopy(bucket.policy)
+        code, output = scene.run("plan", stack, "--phase", "before")
+        expect(problems, code == 0, f"recorded administrator: plan before: exit {code}: {output}")
+        cases: tuple[tuple[str, str, Any, Callable[[], object]], ...] = (
+            ("a policy whose administrator is another single role", differs, other, lambda: scene.approve_state_admin(STATE_ADMIN)),
+            ("a record of another administrator than the policy's", differs, own, lambda: scene.approve_state_admin("role/another_admin")),
+            ("no record", unrecorded, own, lambda: record.unlink(missing_ok=True)),
+            ("a pending record", unrecorded, own, lambda: scene.approve_state_admin(STATE_ADMIN, status=PENDING)),
+            (
+                "a record of another deployment",
+                invalid,
+                own,
+                lambda: scene.approve_state_admin(STATE_ADMIN, digest=deployment_digest("another-bucket", ACCOUNT)),
+            ),
+        )
+        for label, words, policy, prepare in cases:
+            for name, command, target in (
+                ("the check before a state move", "check", "services"),
+                ("the sheet's final check", "check", "storage"),
+                ("the move", "migrate", stack),
+            ):
+                bucket.policy = copy.deepcopy(policy)
+                prepare()
+                code, output = scene.run(command, target)
+                expect(problems, code == 1 and words in output, f"{name} must refuse {label}: exit {code}: {output}")
+                expect(problems, scene.key(stack) not in bucket.objects, f"{name} with {label} wrote the remote state")
+                bucket.objects.pop(scene.key(stack), None)
+        bucket.policy = copy.deepcopy(other)
+        scene.approve_state_admin("role/another_admin")
+        code, output = scene.run("check", "services")
+        expect(problems, code == 0 and "check: ok" in output, f"the policy of the recorded administrator must pass, whoever that is: exit {code}: {output}")
+
+
+def live_state_rule_defects() -> dict[str, tuple[list[str | dict[str, object]], str]]:
+    """Each way the live bucket can hold a state lifecycle rule that is not the one of ``infra/main.tf``, with the words the refusal must hold."""
+
+    def changed(name: str, **fields: object) -> list[str | dict[str, object]]:
+        return [{**rule, **fields} if key == name else key for key, rule in STATE_RULES.items()]
+
+    edits: dict[str, tuple[str, dict[str, object]]] = {
+        "the current state expiring after 1 day": (STATE_RULE, {"days": 1, "delete_marker": False}),
+        "the state rule without the delete-marker cleanup": (STATE_RULE, {"delete_marker": False}),
+        "replaced state versions expiring after 1 day": (STATE_RULE, {"noncurrent_days": 1}),
+        "the state rule keeping a number of versions": (STATE_RULE, {"newer_versions": 5}),
+        "the state rule on another prefix": (STATE_RULE, {"prefix": "terraform_state/other/"}),
+        "the state rule with a tag in its filter": (STATE_RULE, {"tag": ("keep", "no")}),
+        "the state rule disabled": (STATE_RULE, {"status": "Disabled"}),
+        "the state rule with a transition": (STATE_RULE, {"transition_days": 1}),
+        "saved plans expiring after 1 day": (SAVED_PLANS_RULE, {"days": 1}),
+        "saved plans never expiring": (SAVED_PLANS_RULE, {"days": None}),
+        "replaced saved plans expiring after 90 days": (SAVED_PLANS_RULE, {"noncurrent_days": 90}),
+        "replaced saved plans never expiring": (SAVED_PLANS_RULE, {"noncurrent_days": None}),
+        "the saved plans rule on another prefix": (SAVED_PLANS_RULE, {"prefix": "terraform_plans/other/"}),
+        "the saved plans rule with a tag in its filter": (SAVED_PLANS_RULE, {"tag": ("keep", "no")}),
+        "the saved plans rule disabled": (SAVED_PLANS_RULE, {"status": "Disabled"}),
+        "the saved plans rule with a transition": (SAVED_PLANS_RULE, {"transition_days": 1}),
+    }
+    defects = {label: (changed(name, **fields), f"state rule {name} differs from the rule of infra/main.tf") for label, (name, fields) in edits.items()}
+    defects["no saved plans rule"] = ([STATE_RULE], f"state rule {SAVED_PLANS_RULE} is missing")
+    defects["no state rule"] = ([SAVED_PLANS_RULE], f"state rule {STATE_RULE} is missing")
+    defects["the saved plans rule twice"] = ([*STATE_RULES, SAVED_PLANS_RULE], f"state rule {SAVED_PLANS_RULE} appears more than once")
+    defects["the state rule twice"] = ([*STATE_RULES, STATE_RULE], f"state rule {STATE_RULE} appears more than once")
+    return defects
+
+
+def state_rules_at_read_back(template: Path, work: Path, problems: list[str]) -> None:
+    """The read-back marks the record verified only when the live bucket holds both state lifecycle rules whole, as ``infra/main.tf`` writes them, in any
+    order. Every other live rule is refused and the record stays pending."""
+    scene = fresh(template, work, "read_back_rules")
+    record = scene.root / STATE_PROTECTION_RECORD
+
+    def read_back(rules: list[str | dict[str, object]]) -> tuple[int, str, str]:
+        bucket.lifecycle = ["abort_incomplete_uploads", *rules]
+        scene.approve_state_admin(RECOVERY_ADMIN, status=PENDING)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = state_protection.main(["verify", "--root", str(scene.root), "--state-admin", RECOVERY_ADMIN])
+        return code, buffer.getvalue(), str(json.loads(record.read_text(encoding="utf-8"))["status"])
+
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        scene.protect()
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        with mock.patch.dict(os.environ, names):
+            for label, names_in_order in (("the rules of infra/main.tf", [*STATE_RULES]), ("the same rules in another order", [*reversed(STATE_RULES)])):
+                code, output, status = read_back([*names_in_order])
+                expect(problems, code == 0 and status == VERIFIED, f"{label} must pass the read-back: exit {code}, record {status}: {output}")
+            for label, (rules, words) in live_state_rule_defects().items():
+                code, output, status = read_back(rules)
+                expect(
+                    problems,
+                    code == 2 and words in output and status == PENDING,
+                    f"the read-back must refuse {label} and leave the record pending: exit {code}, record {status}: {output}",
+                )
 
 
 def protection_fails_closed(template: Path, work: Path, problems: list[str]) -> None:
@@ -837,7 +1720,7 @@ def protection_fails_closed(template: Path, work: Path, problems: list[str]) -> 
     record = scene.root / STATE_PROTECTION_RECORD
     with StateBucket(KEYS, IDENTITIES) as bucket:
         scene.bucket = bucket
-        scene.protect()
+        scene.protect(record=False)
         code, output = scene.protection("resolve", "--live")
         expect(
             problems,
@@ -879,7 +1762,7 @@ def protection_fails_closed(template: Path, work: Path, problems: list[str]) -> 
             code == 2 and "lifecycle" in output and json.loads(record.read_text())["status"] == "pending",
             f"no lifecycle rule must stay pending: {code}: {output}",
         )
-        scene.protect()
+        scene.protect(record=False)
         code, output = scene.protection("verify", "--state-admin", STATE_ADMIN)
         expect(
             problems,
@@ -920,8 +1803,7 @@ def lifecycle_other_prefixes_accepted(template: Path, work: Path, problems: list
         scene.protect()
         bucket.lifecycle = [
             "abort_incomplete_uploads",
-            STATE_RULE,
-            {"id": "expire_saved_plans", "prefix": "terraform_plans/", "days": 7},
+            *STATE_RULES,
             {"id": "expire_other_state", "prefix": "terraform_state/other/", "days": 30},
         ]
         code, output = scene.run("check", "services")
@@ -929,17 +1811,29 @@ def lifecycle_other_prefixes_accepted(template: Path, work: Path, problems: list
 
 
 PLAN_BASE_RULES: list[dict[str, Any]] = [{"id": "abort_incomplete_uploads", "status": "Enabled", "filter": [{"prefix": ""}]}]
-PLAN_STATE_RULES: list[dict[str, Any]] = [{"id": rule, "status": "Enabled", "filter": [{"prefix": "x"}]} for rule in state_migration.PREFIX_RULES]
-PLAN_TRANSPORT: dict[str, Any] = {"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "s3:*", "Resource": "*"}
+NATIVE_PLANS = Path(__file__).with_name("state_migration_native_plans.json")
+PLAN_STATE_RULES: list[dict[str, Any]] = [
+    rule
+    for entry in json.loads(NATIVE_PLANS.read_text(encoding="utf-8"))["enable"]
+    if entry["address"] == state_migration.PREFIX_LIFECYCLE
+    for rule in entry["change"]["after"]["rule"]
+    if rule["id"] in state_migration.PREFIX_RULES
+]
+PLAN_POLICY = state_policy(
+    BUCKET,
+    f"arn:aws:iam::{ACCOUNT}:user/{PROJECT_PROFILE}",
+    f"arn:aws:iam::{ACCOUNT}:user/{ADMIN_PROFILE}",
+    f"arn:aws:iam::{ACCOUNT}:role/example_project_gh_terraform_plan_dev",
+)
+PREFIX_APPROVAL = state_migration.Approval(BUCKET, f"arn:aws:iam::{ACCOUNT}:user/{PROJECT_PROFILE}", f"arn:aws:iam::{ACCOUNT}:user/{ADMIN_PROFILE}")
 PLAN_UPDATES = [state_migration.PREFIX_LIFECYCLE, state_migration.PREFIX_POLICY]
 
 
 def prefix_plan() -> dict[str, Any]:
     """A saved plan as ``terraform show -json`` writes it for the prefix change: the bucket policy gains the state statements and the lifecycle configuration
-    gains the two state rules, which carry values that are not known yet."""
-    sids = (*state_migration.STATE_SIDS, *state_migration.SAVED_PLAN_STATEMENTS)
-    before = json.dumps({"Version": "2012-10-17", "Statement": [PLAN_TRANSPORT]})
-    after = json.dumps({"Version": "2012-10-17", "Statement": [PLAN_TRANSPORT, *({"Sid": sid, "Effect": "Allow"} for sid in sids)]})
+    gains the two state rules, each as Terraform wrote it for ``infra/main.tf``."""
+    before = json.dumps({"Version": "2012-10-17", "Statement": PLAN_POLICY["Statement"][:1]})
+    after = json.dumps(PLAN_POLICY)
     rules = copy.deepcopy([*PLAN_BASE_RULES, *PLAN_STATE_RULES])
     return {
         "resource_changes": [
@@ -953,7 +1847,7 @@ def prefix_plan() -> dict[str, Any]:
                     "actions": ["update"],
                     "before": {"bucket": "b", "rule": copy.deepcopy(PLAN_BASE_RULES)},
                     "after": {"bucket": "b", "rule": rules},
-                    "after_unknown": {"rule": [{}, {"filter": [{"object_size_greater_than": True}]}, {"filter": [{"and": True}]}]},
+                    "after_unknown": {"rule": [{}, {}, {}]},
                 },
             },
             {"address": "aws_s3_bucket.data", "change": {"actions": ["no-op"]}},
@@ -975,7 +1869,7 @@ def edit_change(plan: dict[str, Any], index: int, edit: Any) -> None:
 
 def prefix_plan_mutants() -> dict[str, tuple[Any, str]]:
     """Each way a plan can carry more than the prefix change, with the words the refusal must hold."""
-    state_statement = {"Sid": "ProjectUserUsesItsStateKeys", "Effect": "Allow"}
+    state_statement = copy.deepcopy(PLAN_POLICY["Statement"][1])
     return {
         "a moved resource": (
             lambda plan: plan["resource_changes"].append(
@@ -997,7 +1891,12 @@ def prefix_plan_mutants() -> dict[str, tuple[Any, str]]:
             "a statement other than the state statements",
         ),
         "a statement of another Sid": (
-            lambda plan: edit_policy(plan, lambda document: document["Statement"].append({"Sid": "OpenToEveryone", "Effect": "Allow"})),
+            lambda plan: edit_policy(
+                plan,
+                lambda document: document["Statement"].append(
+                    {"Sid": "OpenToEveryone", "Effect": "Allow", "Principal": "*", "Action": "s3:*", "Resource": "*"}
+                ),
+            ),
             "a statement other than the state statements changes",
         ),
         "a policy version change": (
@@ -1014,7 +1913,7 @@ def prefix_plan_mutants() -> dict[str, tuple[Any, str]]:
         ),
         "a state statement twice": (
             lambda plan: edit_policy(plan, lambda document: document["Statement"].append(state_statement)),
-            "a state statement appears more than once",
+            "two statements share a Sid",
         ),
         "an existing rule that changed": (
             lambda plan: edit_change(plan, 1, lambda change: change["after"]["rule"][0].update({"status": "Disabled"})),
@@ -1034,18 +1933,110 @@ def prefix_plan_mutants() -> dict[str, tuple[Any, str]]:
         ),
         "a state rule twice": (
             lambda plan: edit_change(plan, 1, lambda change: (change["after"]["rule"].append(PLAN_STATE_RULES[0]), change["after_unknown"]["rule"].append({}))),
-            "a state rule appears more than once",
+            f"state rule {state_migration.PREFIX_RULES[0]} appears more than once",
         ),
     }
 
 
+def state_rule_defects() -> dict[str, tuple[Any, str]]:
+    """Each way a plan can carry a state lifecycle rule that is not the one of ``infra/main.tf``, with the words the refusal must hold."""
+    state_rule, plans_rule = state_migration.PREFIX_RULES
+
+    def rule_edit(name: str, edit: Any) -> Any:
+        return lambda plan: edit_change(plan, 1, lambda change: edit(next(rule for rule in change["after"]["rule"] if rule["id"] == name)))
+
+    def expire_after_one_day(rule: dict[str, Any]) -> None:
+        rule["expiration"][0].update({"days": 1, "expired_object_delete_marker": False})
+
+    def field(block: str, key: str, value: object) -> Any:
+        return lambda rule: rule[block][0].update({key: value})
+
+    def drop_plans_rule(change: dict[str, Any]) -> None:
+        index = next(index for index, rule in enumerate(change["after"]["rule"]) if rule["id"] == plans_rule)
+        change["after"]["rule"].pop(index)
+        change["after_unknown"]["rule"].pop(index)
+
+    edits: dict[str, tuple[str, Any]] = {
+        "the current state expiring after 1 day": (state_rule, expire_after_one_day),
+        "replaced state versions expiring after 1 day": (state_rule, field("noncurrent_version_expiration", "noncurrent_days", 1)),
+        "the state rule on another prefix": (state_rule, field("filter", "prefix", "terraform_state/other/")),
+        "the state rule on the whole bucket": (state_rule, field("filter", "prefix", "")),
+        "the state rule disabled": (state_rule, lambda rule: rule.update({"status": "Disabled"})),
+        "the state rule with an expiry date": (state_rule, field("expiration", "date", "2030-01-01T00:00:00Z")),
+        "the state rule without the delete-marker cleanup": (state_rule, field("expiration", "expired_object_delete_marker", False)),
+        "the state rule keeping a number of versions": (state_rule, field("noncurrent_version_expiration", "newer_noncurrent_versions", 1)),
+        "the state rule with a tag in its filter": (state_rule, field("filter", "tag", [{"key": "keep", "value": "no"}])),
+        "the state rule with a size in its filter": (state_rule, field("filter", "object_size_greater_than", 1)),
+        "the state rule with a version transition": (
+            state_rule,
+            lambda rule: rule.update({"noncurrent_version_transition": [{"noncurrent_days": 1, "storage_class": "GLACIER"}]}),
+        ),
+        "the state rule with a transition": (state_rule, lambda rule: rule.update({"transition": [{"days": 1, "storage_class": "GLACIER"}]})),
+        "the state rule with an upload abort": (state_rule, lambda rule: rule.update({"abort_incomplete_multipart_upload": [{"days_after_initiation": 1}]})),
+        "the state rule with a top-level prefix": (state_rule, lambda rule: rule.update({"prefix": "lakehouse/"})),
+        "saved plans expiring after 1 day": (plans_rule, field("expiration", "days", 1)),
+        "replaced saved plans expiring after 90 days": (plans_rule, field("noncurrent_version_expiration", "noncurrent_days", 90)),
+        "the saved plans rule on the state prefix": (plans_rule, field("filter", "prefix", "terraform_state/")),
+    }
+    defects = {label: (rule_edit(name, edit), f"state rule {name} differs from the rule of infra/main.tf") for label, (name, edit) in edits.items()}
+    defects["no saved plans rule"] = (lambda plan: edit_change(plan, 1, drop_plans_rule), f"state rule {plans_rule} is missing")
+    defects["a state rule with a value not known yet"] = (
+        lambda plan: edit_change(plan, 1, lambda change: change["after_unknown"]["rule"][1].update({"filter": [{"prefix": True}]})),
+        f"state rule {state_rule} has values not known yet",
+    )
+    return defects
+
+
+def state_rules_at_approval(template: Path, work: Path, problems: list[str]) -> None:
+    """``approve-plan`` as the prefix sheet runs it, with only the output of ``terraform show`` supplied: a state lifecycle rule that is not the one of
+    ``infra/main.tf`` is refused with no digest to confirm, and the pending record stays pending."""
+    scene = fresh(template, work, "state_rules")
+    scene.approve_state_admin(RECOVERY_ADMIN, status=PENDING)
+    record = scene.root / STATE_PROTECTION_RECORD
+    saved = scene.root / "prefix.tfplan"
+    saved.write_bytes(b"a saved plan")
+    arguments = ["--root", str(scene.root), "approve-plan", "--stack", "storage", "--plan", str(saved), "--state-admin", RECOVERY_ADMIN]
+    arguments += [word for address in PLAN_UPDATES for word in ("--update", address)]
+
+    def approve(plan: dict[str, Any]) -> tuple[int, str]:
+        buffer = io.StringIO()
+        with (
+            mock.patch.object(state_migration.Terraform, "call", return_value=(0, json.dumps(plan))),
+            contextlib.redirect_stdout(buffer),
+            contextlib.redirect_stderr(buffer),
+        ):
+            code = state_migration.run(arguments)
+        return code, buffer.getvalue()
+
+    with StateBucket(KEYS, IDENTITIES) as bucket:
+        scene.bucket = bucket
+        names = {name: value for name, value in scene.environment().items() if name.startswith("AWS_")}
+        with mock.patch.dict(os.environ, names):
+            code, output = approve(prefix_plan())
+            expect(problems, code == 0 and "plan sha256" in output, f"the plan with both state rules of infra/main.tf must be approved: exit {code}: {output}")
+            for label, (mutate_plan, words) in state_rule_defects().items():
+                plan = prefix_plan()
+                mutate_plan(plan)
+                code, output = approve(plan)
+                status = json.loads(record.read_text(encoding="utf-8"))["status"]
+                expect(
+                    problems,
+                    code == 1 and words in output and "plan sha256" not in output and status == PENDING,
+                    f"plan approval must refuse {label} and leave the record pending: exit {code}, record {status}: {output}",
+                )
+
+
 def prefix_plan_shape(problems: list[str]) -> None:
     """The prefix plan passes only as the exact change: the delta of each of the two resources is checked, not only their actions."""
-    expect(problems, plan_shape_problems(prefix_plan(), PLAN_UPDATES) == [], f"the prefix plan must pass: {plan_shape_problems(prefix_plan(), PLAN_UPDATES)}")
+    expect(
+        problems,
+        plan_shape_problems(prefix_plan(), PLAN_UPDATES, PREFIX_APPROVAL) == [],
+        f"the prefix plan must pass: {plan_shape_problems(prefix_plan(), PLAN_UPDATES, PREFIX_APPROVAL)}",
+    )
     for label, (mutate_plan, words) in prefix_plan_mutants().items():
         plan = prefix_plan()
         mutate_plan(plan)
-        found = "; ".join(plan_shape_problems(plan, PLAN_UPDATES))
+        found = "; ".join(plan_shape_problems(plan, PLAN_UPDATES, PREFIX_APPROVAL))
         expect(problems, words in found, f"{label} must be refused with {words!r}: {found!r}")
     main_tf_text = (ROOT / "infra/main.tf").read_text(encoding="utf-8")
     statements = main_tf_text[main_tf_text.index("state_statements = ") : main_tf_text.index('resource "aws_s3_bucket_policy" "tls"')]
@@ -1057,7 +2048,10 @@ def prefix_plan_shape(problems: list[str]) -> None:
         )
 
 
-NATIVE_PLANS = Path(__file__).with_name("state_migration_native_plans.json")
+NATIVE_ACCOUNT = "".join(["1"] * 12)
+NATIVE_APPROVAL = state_migration.Approval(
+    "example-data-bucket", f"arn:aws:iam::{NATIVE_ACCOUNT}:user/example_project_dev", f"arn:aws:iam::{NATIVE_ACCOUNT}:role/example_admin"
+)
 RECOVERY_ADMIN = f"user/{ADMIN_PROFILE}"
 SHEET_PYTHON = """#!/bin/bash
 # Stand-in of .venv/bin/python for the owner sheets: the state tool of this checkout, run against the scratch root.
@@ -1077,11 +2071,40 @@ def native_change(plan: dict[str, Any], address: str) -> dict[str, Any]:
     return cast(dict[str, Any], next(entry["change"] for entry in plan["resource_changes"] if entry["address"] == address))
 
 
+def planned_empty_prefixes(problems: list[str]) -> None:
+    """A plan rule with an empty rule-level prefix and no filter block, and one whose ``and`` holds an empty prefix and one tag, normalize to the same rule as
+    their S3 answers (API_LifecycleRule.html, intro-lifecycle-filters.html), so a correct plan is not refused."""
+    abort = {"abort_incomplete_multipart_upload": [{"days_after_initiation": 7}]}
+    # S3 refuses AbortIncompleteMultipartUpload in a rule whose filter has tags (lifecycle-configuration-examples.html).
+    noncurrent = {"noncurrent_version_expiration": [{"noncurrent_days": 100}]}
+    pairs = {
+        "an empty rule-level prefix with no filter": (
+            {"id": "uploads", "status": "Enabled", "prefix": "", "filter": [], **abort},
+            {"ID": "uploads", "Status": "Enabled", "Prefix": "", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}},
+        ),
+        "an and filter with an empty prefix and one tag": (
+            {"id": "tagged", "status": "Enabled", "prefix": "", "filter": [{"and": [{"prefix": "", "tags": {"kind": "scratch"}}]}], **noncurrent},
+            {
+                "ID": "tagged",
+                "Status": "Enabled",
+                "Filter": {"And": {"Prefix": "", "Tags": [{"Key": "kind", "Value": "scratch"}]}},
+                "NoncurrentVersionExpiration": {"NoncurrentDays": 100},
+            },
+        ),
+    }
+    for label, (planned, answered) in pairs.items():
+        try:
+            same = state_protection.normal_rules([planned], planned=True) == state_protection.normal_rules([answered], planned=False)
+        except state_protection.Refused as refusal:
+            same, label = False, f"{label} ({refusal})"
+        expect(problems, same, f"the plan form and the S3 answer of {label} must normalize to the same rule")
+
+
 def native_prefix_plans(problems: list[str]) -> None:
     """The plans that Terraform writes for the prefix change pass the shape check: a first apply (after_unknown has no ``rule`` key: all rule values are
     known), a retry after the policy was applied and a retry after both were. Values that are not known yet in another rule or attribute are still refused."""
     first = native_plan("enable")
-    found = plan_shape_problems(first, PLAN_UPDATES)
+    found = plan_shape_problems(first, PLAN_UPDATES, NATIVE_APPROVAL)
     expect(problems, found == [], f"the plan of a first prefix apply, as Terraform writes it, must pass: {found}")
     rules = native_change(first, state_migration.PREFIX_LIFECYCLE)["after"]["rule"]
     other = next(index for index, rule in enumerate(rules) if rule["id"] not in state_migration.PREFIX_RULES)
@@ -1089,31 +2112,51 @@ def native_prefix_plans(problems: list[str]) -> None:
     marks: list[dict[str, bool]] = [{} for _ in rules]
     marks[other] = {"status": True}
     native_change(unknown_rule, state_migration.PREFIX_LIFECYCLE)["after_unknown"] = {"rule": marks}
-    text = "; ".join(plan_shape_problems(unknown_rule, PLAN_UPDATES))
+    text = "; ".join(plan_shape_problems(unknown_rule, PLAN_UPDATES, NATIVE_APPROVAL))
     expect(problems, "values not known yet" in text, f"a rule other than the state rules with values not known yet must be refused: {text!r}")
     unknown_attribute = native_plan("enable")
     native_change(unknown_attribute, state_migration.PREFIX_LIFECYCLE)["after_unknown"] = {"expected_bucket_owner": True}
-    text = "; ".join(plan_shape_problems(unknown_attribute, PLAN_UPDATES))
+    text = "; ".join(plan_shape_problems(unknown_attribute, PLAN_UPDATES, NATIVE_APPROVAL))
     expect(problems, "an attribute other than the rules is not known yet" in text, f"another attribute not known yet must be refused: {text!r}")
     policy, lifecycle = frozenset({state_migration.PREFIX_POLICY}), frozenset({state_migration.PREFIX_LIFECYCLE})
     partial = native_plan("policy_applied")
-    found = plan_shape_problems(partial, PLAN_UPDATES)
+    found = plan_shape_problems(partial, PLAN_UPDATES, NATIVE_APPROVAL)
     expect(
         problems, found == [f"{state_migration.PREFIX_POLICY}: missing"], f"a retry after the policy update, with no live read, must still be refused: {found}"
     )
-    found = plan_shape_problems(partial, PLAN_UPDATES, policy)
+    found = plan_shape_problems(partial, PLAN_UPDATES, NATIVE_APPROVAL, policy)
     expect(problems, found == [], f"a retry after the policy update must pass when the policy is live: {found}")
-    text = "; ".join(plan_shape_problems(partial, PLAN_UPDATES, policy | lifecycle))
+    text = "; ".join(plan_shape_problems(partial, PLAN_UPDATES, NATIVE_APPROVAL, policy | lifecycle))
     expect(
         problems,
         "aws_s3_bucket_lifecycle_configuration.data: not in the plan as a no-op" in text,
         f"an update that the plan still holds cannot be declared live: {text!r}",
     )
     complete = native_plan("both_applied")
-    found = plan_shape_problems(complete, PLAN_UPDATES, policy | lifecycle)
+    found = plan_shape_problems(complete, PLAN_UPDATES, NATIVE_APPROVAL, policy | lifecycle)
     expect(problems, found == [], f"a retry after both updates must pass when both are live: {found}")
-    found = plan_shape_problems(complete, PLAN_UPDATES)
+    found = plan_shape_problems(complete, PLAN_UPDATES, NATIVE_APPROVAL)
     expect(problems, len(found) == 2 and all(line.endswith(": missing") for line in found), f"no live read, no recovery: {found}")
+    empty_policy = native_plan("policy_applied")
+    native_change(empty_policy, state_migration.PREFIX_POLICY)["before"]["policy"] = "{}"
+    native_change(empty_policy, state_migration.PREFIX_POLICY)["after"]["policy"] = "{}"
+    text = "; ".join(plan_shape_problems(empty_policy, [state_migration.PREFIX_LIFECYCLE], NATIVE_APPROVAL))
+    expect(problems, state_migration.PREFIX_POLICY in text, f"an unnamed protected policy held as no change must still be checked: {text!r}")
+    empty_rules = native_plan("enable")
+    unnamed = native_change(empty_rules, state_migration.PREFIX_LIFECYCLE)
+    unnamed["actions"], unnamed["before"]["rule"], unnamed["after"]["rule"] = ["no-op"], [], []
+    text = "; ".join(plan_shape_problems(empty_rules, [state_migration.PREFIX_POLICY], NATIVE_APPROVAL))
+    expect(problems, state_migration.PREFIX_LIFECYCLE in text, f"an unnamed protected lifecycle held as no change must still be checked: {text!r}")
+    widened = native_plan("both_applied")
+    held = native_change(widened, state_migration.PREFIX_LIFECYCLE)["after"]["rule"]
+    plans_rule = next(rule for rule in held if rule["id"] == state_migration.PREFIX_RULES[1])
+    plans_rule["noncurrent_version_expiration"][0]["noncurrent_days"] = 90
+    text = "; ".join(plan_shape_problems(widened, PLAN_UPDATES, NATIVE_APPROVAL, policy | lifecycle))
+    expect(
+        problems,
+        f"state rule {state_migration.PREFIX_RULES[1]} differs from the rule of infra/main.tf" in text,
+        f"a retry that holds a changed state rule as no change must be refused: {text!r}",
+    )
 
 
 def storage_shape_folder(scene: Scene, inputs: dict[str, str], problems: list[str]) -> Path:
@@ -1157,7 +2200,7 @@ def stand_in_updates() -> Iterator[None]:
     """Let the two stand-in resources of the recovery folder take the place of the policy and the lifecycle configuration: the same shape check and the same
     live read of the real update."""
     original = (dict(state_migration.DELTAS), dict(state_migration.LIVE_PARTS))
-    state_migration.DELTAS.update({"terraform_data.r0": lambda _: None, "terraform_data.r1": lambda _: None})
+    state_migration.DELTAS.update({"terraform_data.r0": lambda *_: None, "terraform_data.r1": lambda *_: None})
     state_migration.LIVE_PARTS.update(
         {"terraform_data.r0": original[1][state_migration.PREFIX_POLICY], "terraform_data.r1": original[1][state_migration.PREFIX_LIFECYCLE]}
     )
@@ -1177,7 +2220,7 @@ def approve_plan_recovery(template: Path, work: Path, problems: list[str]) -> No
     admin = ["--state-admin", RECOVERY_ADMIN]
     with stand_in_updates(), StateBucket(KEYS, IDENTITIES) as bucket:
         scene.bucket = bucket
-        scene.protect()
+        scene.protect(record=False)
         folder = storage_shape_folder(scene, {"r0": "value0", "r1": "value1", "r2": "value2"}, problems)
         write_storage_shape(folder, {"r0": "value0", "r1": "b", "r2": "value2"})
         one_left = save_storage_plan(scene, folder, "one_left")
@@ -1229,7 +2272,7 @@ def approve_plan_recovery(template: Path, work: Path, problems: list[str]) -> No
             code == 1 and "terraform_data.r1" in output and "does not show it" in output,
             f"a lifecycle update that is not live must not be skipped: exit {code}: {output}",
         )
-        scene.protect()
+        scene.protect(record=False)
         code, output = approve_recovery(scene, other_left, *admin)
         expect(problems, code == 0 and "plan changes: 1\n" in output, f"the policy update left, with the lifecycle rule live, must pass: exit {code}: {output}")
         write_storage_shape(folder, {"r0": "value0", "r1": "value1", "r2": "value2"})
@@ -1300,9 +2343,13 @@ def retry_checks_the_live_protection(template: Path, work: Path, problems: list[
             (
                 "a state rule that expires the current state",
                 nothing_left,
-                lambda scene: setattr(scene.bucket, "lifecycle", LIFECYCLE_MUTATIONS["lifecycle_current"]),
+                lambda scene: setattr(scene.bucket, "lifecycle", [SAVED_PLANS_RULE, *LIFECYCLE_MUTATIONS["lifecycle_current"]]),
             ),
-            ("another rule that expires every object", nothing_left, lambda scene: setattr(scene.bucket, "lifecycle", LIFECYCLE_MUTATIONS["lifecycle_other"])),
+            (
+                "another rule that expires every object",
+                nothing_left,
+                lambda scene: setattr(scene.bucket, "lifecycle", [SAVED_PLANS_RULE, *LIFECYCLE_MUTATIONS["lifecycle_other"]]),
+            ),
         ):
             scene.protect()
             damage(scene)
@@ -1326,19 +2373,19 @@ def switched_resume_needs_the_saved_list(template: Path, work: Path, problems: l
     ``switched`` and no second copy is made."""
     for sheet, stack, arguments, answers in (
         ("state_migration.sh", "jobs", ["jobs"], "migrate\n"),
-        ("state_migration_iam.sh", "iam", [], f"{ADMIN_PROFILE}\nmigrate\n"),
+        ("state_migration.sh", "iam", ["iam"], "migrate\n"),
     ):
-        label = f"{sheet} with the saved list missing"
+        label = f"{sheet} {stack} with the saved list missing"
         scene = fresh(template, work, f"missing_list_{stack}")
         with StateBucket(KEYS, IDENTITIES) as bucket:
             scene.bucket = bucket
             scene.protect()
             for command, extra in (("plan", ["--phase", "before"]), ("migrate", [])):
-                code, output = scene.run(command, stack, *extra, *scene.admin(stack))
+                code, output = scene.run(command, stack, *extra)
                 expect(problems, code == 0, f"{label}: {command}: exit {code}: {output}")
             (scene.root / RECORD_FOLDER / f"{stack}_before.changes.txt").unlink()
             state_puts = len([seen for seen in bucket.requests("PUT") if seen.key == scene.key(stack)])
-            code, output = scene.run("plan", stack, "--phase", "before", *scene.admin(stack))
+            code, output = scene.run("plan", stack, "--phase", "before")
             expect(problems, code == 1 and "saved list from before the move is missing" in output, f"{label}: the plan step must stop: exit {code}: {output}")
             code, output = run_move_sheet(scene, sheet, arguments, answers)
             expect(
@@ -1383,15 +2430,15 @@ def resumed_move_sheets(template: Path, work: Path, problems: list[str]) -> None
     copy, and only the verification marks the stack done. A second run of a finished stack is still refused at the first step."""
     for sheet, stack, arguments, answers in (
         ("state_migration.sh", "jobs", ["jobs"], "migrate\n"),
-        ("state_migration_iam.sh", "iam", [], f"{ADMIN_PROFILE}\nmigrate\n"),
+        ("state_migration.sh", "iam", ["iam"], "migrate\n"),
     ):
-        label = f"{sheet} after a stop at the switch"
+        label = f"{sheet} {stack} after a stop at the switch"
         scene = fresh(template, work, f"sheet_{stack}")
         with StateBucket(KEYS, IDENTITIES) as bucket:
             scene.bucket = bucket
             scene.protect()
             for command, extra in (("plan", ["--phase", "before"]), ("migrate", [])):
-                code, output = scene.run(command, stack, *extra, *scene.admin(stack))
+                code, output = scene.run(command, stack, *extra)
                 expect(problems, code == 0, f"{label}: {command}: exit {code}: {output}")
             expect(problems, json.loads(scene.record(stack).read_text())["stage"] == "switched", f"{label}: the move was not recorded as switched only")
             state_puts = len([seen for seen in bucket.requests("PUT") if seen.key == scene.key(stack)])
@@ -1469,17 +2516,24 @@ def main() -> int:
         cases = (
             interrupted_and_mismatch,
             refusals,
-            iam_deny_exception,
+            iam_state_keys,
+            exact_state_statements,
+            canonical_documents,
             tampered_verification,
             output_only_plan,
             resumed_runs,
             storage_protection,
             approved_plan_shape,
+            state_rules_at_approval,
+            state_rules_at_read_back,
             profile_split,
             symlinked_state,
             backend_contract,
             protection_fails_closed,
             lifecycle_other_prefixes_accepted,
+            other_rules_keep_the_state_history,
+            other_rules_keep_the_state_readable,
+            check_compares_the_recorded_administrator,
             failed_restore,
             approve_plan_recovery,
             first_prefix_apply_needs_no_record,

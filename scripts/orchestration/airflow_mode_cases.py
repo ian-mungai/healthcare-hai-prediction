@@ -1459,11 +1459,13 @@ def migration_states_launch_nothing_and_the_procedure_is_written() -> None:
         "services_apply status",
         "plan -out=host_job_cap.tfplan",
         '--keep-launch-hold --jobs-inputs "$JOBS_INPUTS" --jobs-sha256 "$JOBS_SHA" apply',
-        '--iam --admin-profile "$ADMIN_PROFILE" apply',
         "manage_policies apply",
+        '"$TF" --iam plan',
+        '"$TF" --iam apply',
         '"${JOBS_FLAGS[@]}" apply',
         "services_apply finish",
     )
+    require("--iam --admin-profile" not in text, "the procedure applies the IAM stack with the administrator: the project profile plans and applies it")
     where = [text.find(part) for part in order]
     require(all(position >= 0 for position in where) and where == sorted(where), f"the owner procedure is incomplete or out of order: {where}")
     require("--preparation-inputs" in text and "--preparation-sha256" in text, "the procedure leaves out the preparation inputs of the reviewed plan")

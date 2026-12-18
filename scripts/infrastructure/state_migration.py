@@ -2,24 +2,24 @@
 
 The owner runs one stack at a time (sheet: ``scripts/infrastructure/owner/state_migration.sh``). The state of a stack ends up at
 ``terraform_state/<stack>/terraform.tfstate`` in the project bucket with its lock file beside it (the S3 backend's own ``use_lockfile``, no DynamoDB
-table). The bucket policy of the storage stack (``infra/main.tf``, switch ``terraform_state_enabled``) lets only the project user touch the state of
-the storage, platform, services, jobs and alerts stacks, and only the administrator touch the state of the iam stack. This script keeps that split:
-the iam stack uses the administrator profile (``--admin-profile``, required there and refused anywhere else), every other stack the project profile of
-``.env``. Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.state_migration <command> --stack <stack> [--admin-profile
-NAME]``.
+table). The bucket policy of the storage stack (``infra/main.tf``, switch ``terraform_state_enabled``) lets the project user touch the exact state and lock
+key of each of the six stacks and keeps the iam stack's keys closed to the Terraform plan role. Every stack, the iam stack included, is moved with the project
+profile of ``.env``. Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.state_migration <command> --stack <stack>``.
 
 Commands, in the order the sheet runs them:
 
 - ``backend`` writes ``infra/<stack>/backend.tf`` (partial: the key, the lock file and encryption; the bucket, the region and the profile come from
   the init options, so nothing account-specific is committed). A different file already there is refused, never overwritten.
 - ``check`` reads only: the identity of the profile, the local state (only the default workspace moves: a named local workspace is refused), the
-  version history of the bucket, each state statement of its policy (effect, principal, actions, resources and deny conditions), the lifecycle rule of
-  replaced state versions (enabled, state prefix, version expiry, no expiry of the current state) and the remote key and its lock.
+  version history of the bucket, its policy (each statement whole, as ``infra/main.tf`` writes it with the state prefix on for the administrator of the
+  verified state protection record), the two state lifecycle rules (replaced state versions and saved plans, each whole as ``infra/main.tf`` writes it, and no
+  other rule that expires state or its replaced versions sooner) and the remote key and its lock.
 - ``plan --phase before|after`` runs the project wrapper's plan, keeps the sorted change list (resources and outputs) in the record folder and deletes the
   plan file (it holds values). The storage plan carries the approved state administrator (``plans/state_migration/state_protection.json``, kept by the
   prefix apply) and is refused when it does not. A run that stopped after the copy keeps its plan before.
 - ``approve-plan`` reads a saved plan's JSON and passes only when its resource changes are exactly the named ``--update`` addresses, each as an update in
-  place (the prefix sheet runs it before its question). With ``--state-admin`` and a pending record of that administrator, an update that a partial apply
+  place, and the planned bucket policy is exactly the one of ``infra/main.tf`` for the administrator that ``--state-admin`` names (the prefix sheet runs it
+  before its question). With a pending record of that administrator, an update that a partial apply
   already made may be missing from the plan when the live bucket shows it; ``plan changes: N`` tells the owner how many changes remain (0 when only the
   read-back failed).
 - ``migrate`` needs the plan before, runs the check, backs up the local state, copies it with a write that refuses an existing key, reads it back and
@@ -44,32 +44,39 @@ import hashlib
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, ConfigurationError, load_configuration, owner_principal
 from scripts.infrastructure.state_protection import (
     LIFECYCLE_RULE,
     PENDING,
+    SAVED_PLANS_RULE,
     STATE_PREFIX,
     STATE_SIDS,
     STATE_STACKS,
     Deployment,
     Refused,
+    Unmappable,
     check_lifecycle,
     check_policy,
     deployment_digest,
     lifecycle_back,
+    live_rules,
     load_deployment,
+    normal_policy,
+    normal_rules,
     policy_back,
+    policy_text,
     state_key,
 )
 from scripts.infrastructure.state_protection import RECORD as STATE_PROTECTION_RECORD
@@ -85,10 +92,9 @@ SCRUBBED = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECR
 ENDPOINT_VARIABLES = ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_STS")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 EXIT_STOPPED = 1
-EXIT_USAGE = 2
 EXIT_NOT_RESTORED = 3
 WRAPPER_SCRIPT = (
-    'options=(); [ -z "$WRAPPER_STACK" ] || options+=("$WRAPPER_STACK"); [ -z "$WRAPPER_ADMIN" ] || options+=(--admin-profile "$WRAPPER_ADMIN"); '
+    'options=(); [ -z "$WRAPPER_STACK" ] || options+=("$WRAPPER_STACK"); '
     '[ -z "$WRAPPER_STATE_ADMIN" ] || options+=(--state-admin "$WRAPPER_STATE_ADMIN"); '
     'exec bash scripts/infrastructure/terraform.sh "${options[@]}" plan -detailed-exitcode -out "$WRAPPER_PLAN"'
 )
@@ -100,7 +106,8 @@ SAVED_PLAN_STATEMENTS = (
 )
 PREFIX_POLICY = "aws_s3_bucket_policy.tls"
 PREFIX_LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.data"
-PREFIX_RULES = (LIFECYCLE_RULE, "expire_saved_plans")
+PREFIX_PROTECTED = frozenset({PREFIX_POLICY, PREFIX_LIFECYCLE})
+PREFIX_RULES = (LIFECYCLE_RULE, SAVED_PLANS_RULE)
 PHASES = ("before", "after")
 COPIED, SWITCHED, DONE = "copied", "switched", "done"
 MOVED = (COPIED, SWITCHED)
@@ -110,16 +117,15 @@ LOOPBACK_CONFIG = Config(retries={"max_attempts": 2, "mode": "standard"}, connec
 
 @dataclass(frozen=True)
 class Stack:
-    """One Terraform root: its folder, the options of the project wrapper that select it, and whether the administrator profile applies it."""
+    """One Terraform root: its folder and the options of the project wrapper that select it."""
 
     folder: str
     wrapper: tuple[str, ...]
-    administrator: bool = False
 
 
 STACKS = {
     "storage": Stack("infra", ()),
-    "iam": Stack("infra/iam", ("--iam",), administrator=True),
+    "iam": Stack("infra/iam", ("--iam",)),
     "platform": Stack("infra/platform", ("--platform",)),
     "services": Stack("infra/services", ("--services",)),
     "jobs": Stack("infra/jobs", ("--jobs",)),
@@ -225,21 +231,15 @@ class Settings:
         return self.record_dir / f"{self.stack}_{phase}.changes.txt"
 
 
-def load_settings(root: Path, stack: str, admin_profile: str | None) -> Settings:
-    """Read ``.env`` and choose the profile: the administrator for the iam stack only, the project profile for every other stack."""
-    if STACKS[stack].administrator and not admin_profile:
-        raise Stopped("administrator profile: the iam stack needs --admin-profile", EXIT_USAGE)
-    if not STACKS[stack].administrator and admin_profile:
-        raise Stopped("administrator profile: only the iam stack takes --admin-profile", EXIT_USAGE)
+def load_settings(root: Path, stack: str) -> Settings:
+    """Read ``.env``: every stack is moved with the project profile it names."""
     try:
-        storage, iam = load_configuration(root / ".env", admin_profile if STACKS[stack].administrator else None)
+        storage, _ = load_configuration(root / ".env", None)
     except ConfigurationError as error:
-        text = str(error)
-        raise Stopped(f"administrator profile: {text}" if "administrator" in text else f"settings: {text}") from None
-    profile = iam["admin_profile"] if STACKS[stack].administrator else storage["aws_profile"]
+        raise Stopped(f"settings: {error}") from None
     return Settings(
         stack=stack,
-        profile=profile,
+        profile=storage["aws_profile"],
         region=storage["aws_region"],
         bucket=storage["data_bucket_name"],
         account=storage["expected_account_id"],
@@ -297,14 +297,6 @@ class Terraform:
         return output.encode() if code == 0 else None
 
 
-def principal_of(arn: str, account: str) -> str:
-    """The ARN that ``aws:PrincipalArn`` shows for a caller: the role for an assumed-role session, the caller itself otherwise."""
-    parts = arn.split(":", 5)
-    if len(parts) == 6 and parts[2] == "sts" and parts[5].startswith("assumed-role/"):
-        return f"arn:aws:iam::{account}:role/{parts[5].split('/')[1]}"
-    return arn
-
-
 class Bucket:
     """The S3 and STS calls of one stack, signed by its profile. A failed call raises Stopped with a status word and never prints the AWS answer."""
 
@@ -312,7 +304,6 @@ class Bucket:
         self.settings = settings
         self.loopback = loopback
         session = boto3.Session(profile_name=settings.profile, region_name=settings.region)
-        self.principal = settings.project_user
         self.s3 = session.client("s3", config=LOOPBACK_CONFIG if loopback else CLIENT_CONFIG)
         self.sts = session.client("sts", config=CLIENT_CONFIG)
 
@@ -323,13 +314,8 @@ class Bucket:
             raise Stopped("identity: refused (the profile could not sign in)") from None
         arn = answer.get("Arn", "")
         settings = self.settings
-        if STACKS[settings.stack].administrator:
-            fits = arn.startswith((f"arn:aws:iam::{settings.account}:", f"arn:aws:sts::{settings.account}:")) and arn != settings.project_user
-        else:
-            fits = arn == settings.project_user
-        if answer.get("Account") != settings.account or not fits:
+        if answer.get("Account") != settings.account or arn != settings.project_user:
             raise Stopped("identity: refused (not the expected principal of this stack in the configured account)")
-        self.principal = principal_of(arn, settings.account)
         say("identity", "ok")
 
     def versioning(self) -> None:
@@ -342,30 +328,33 @@ class Bucket:
         say("bucket versioning", "on")
 
     def policy(self) -> None:
-        """Read the bucket policy and check each state statement for what it does: its effect, principal, actions, resources and deny conditions."""
+        """Read the bucket policy and refuse unless it is the one ``infra/main.tf`` writes with the state prefix on for the administrator of the verified state
+        protection record (the comparator of plan approval). The administrator is never taken from the live policy."""
         settings = self.settings
         try:
-            document = json.loads(self.s3.get_bucket_policy(Bucket=settings.bucket)["Policy"])
-        except (BotoCoreError, ClientError, ValueError, KeyError):
-            raise Stopped("bucket policy: state statements missing (the policy could not be read)") from None
-        raw = document.get("Statement", []) if isinstance(document, dict) else []
-        statements = [statement for statement in raw if isinstance(statement, dict)] if isinstance(raw, list) else []
+            text = policy_text(self.s3, settings.bucket)
+        except Refused:
+            text = None
+        if text is None:
+            raise Stopped("bucket policy: state statements missing (the policy could not be read)")
         try:
-            check_policy(statements, settings.bucket, settings.stack, STACKS[settings.stack].administrator, settings.project_user, self.principal)
+            principal = read_state_protection(settings.root / STATE_PROTECTION_RECORD, deployment_digest(settings.bucket, settings.account))
+        except Refused:
+            raise Stopped(f"bucket policy: the approved state protection inputs are not valid (repair {STATE_PROTECTION_RECORD})") from None
+        if principal is None:
+            raise Stopped("bucket policy: no verified state administrator is on record (run state_prefix_apply.sh first)")
+        try:
+            check_policy(text, settings.bucket, settings.stack, settings.project_user, f"arn:aws:iam::{settings.account}:{principal}")
         except Refused as refusal:
             raise Stopped(str(refusal)) from None
         say("bucket policy", "state statements present")
 
     def lifecycle(self) -> None:
         try:
-            rules = [rule for rule in self.s3.get_bucket_lifecycle_configuration(Bucket=self.settings.bucket).get("Rules", []) if isinstance(rule, dict)]
-        except (BotoCoreError, ClientError):
-            raise Stopped("lifecycle: rule for replaced state versions missing (the rules could not be read)") from None
-        try:
-            check_lifecycle(rules)
+            check_lifecycle(live_rules(self.s3, self.settings.bucket))
         except Refused as refusal:
             raise Stopped(str(refusal)) from None
-        say("lifecycle", "replaced state versions expire")
+        say("lifecycle", "state rules present")
 
     def exists(self, key: str) -> bool:
         try:
@@ -566,7 +555,6 @@ def command_plan(settings: Settings, phase: str) -> None:
     environment = {
         **os.environ,
         "WRAPPER_STACK": next(iter(STACKS[settings.stack].wrapper), ""),
-        "WRAPPER_ADMIN": settings.profile if STACKS[settings.stack].administrator else "",
         "WRAPPER_STATE_ADMIN": principal,
         "WRAPPER_PLAN": str(plan_file),
     }
@@ -604,55 +592,89 @@ def has_unknown(value: object) -> bool:
     return value is True
 
 
-def delta_policy(change: dict[str, Any]) -> str | None:
-    """Why the bucket policy update is more than the state statements, or None: every statement but those of the state switch and every other attribute stay."""
+class Approval(NamedTuple):
+    """What a plan of the prefix change is compared with: the bucket, the project user and the ARN of the state administrator (None when none was named)."""
+
+    bucket: str
+    user: str
+    administrator: str | None
+
+
+def delta_policy(change: dict[str, Any], approval: Approval) -> str | None:
+    """Why the plan's entry for the bucket policy is not the prefix change, or None. An update and an entry held as no change alike must plan exactly the policy
+    of ``infra/main.tf`` for the administrator; an update must also leave every statement but those of the state switch, and every other attribute, as it was.
+    Both policies are compared in canonical form."""
     before, after = change.get("before"), change.get("after")
     if not isinstance(before, dict) or not isinstance(after, dict) or has_unknown(change.get("after_unknown")):
         return "its before and after cannot be compared"
-    try:
-        old, new = json.loads(before["policy"]), json.loads(after["policy"])
-        old_rest, new_rest = old["Statement"], new["Statement"]
-        ids = [statement.get("Sid") for statement in new_rest]
-    except (KeyError, TypeError, ValueError, AttributeError):
+    text = after.get("policy")
+    if not isinstance(text, str):
         return "its policy cannot be read"
-    allowed = (*STATE_SIDS, *SAVED_PLAN_STATEMENTS)
-    kept_old = [statement for statement in old_rest if statement.get("Sid") not in allowed]
-    kept_new = [statement for statement in new_rest if statement.get("Sid") not in allowed]
-    if kept_old != kept_new or {**old, "Statement": 0} != {**new, "Statement": 0}:
-        return "a statement other than the state statements changes"
-    if len({sid for sid in ids if sid in allowed}) != len([sid for sid in ids if sid in allowed]):
-        return "a state statement appears more than once"
-    if {key: value for key, value in before.items() if key != "policy"} != {key: value for key, value in after.items() if key != "policy"}:
-        return "an attribute other than the policy changes"
+    if change.get("actions") != ["no-op"]:
+        held = before.get("policy")
+        if not isinstance(held, str):
+            return "its policy cannot be read"
+        try:
+            old, new = normal_policy(held), normal_policy(text)
+        except Unmappable as problem:
+            return f"its policy cannot be mapped exactly: {problem}"
+        allowed = (*STATE_SIDS, *SAVED_PLAN_STATEMENTS)
+        kept_old = {sid: statement for sid, statement in old.statements.items() if sid not in allowed}
+        kept_new = {sid: statement for sid, statement in new.statements.items() if sid not in allowed}
+        if (old.version, old.identifier, kept_old) != (new.version, new.identifier, kept_new):
+            return "a statement other than the state statements changes"
+        if {key: value for key, value in before.items() if key != "policy"} != {key: value for key, value in after.items() if key != "policy"}:
+            return "an attribute other than the policy changes"
+    if approval.administrator is None:
+        return "its state statements cannot be compared without --state-admin"
+    try:
+        check_policy(text, approval.bucket, "storage", approval.user, approval.administrator)
+    except Refused as refusal:
+        return str(refusal)
     return None
 
 
-def delta_lifecycle(change: dict[str, Any]) -> str | None:
-    """Why the lifecycle update is more than the rules of the state switch, or None: every other rule and every other attribute stay."""
+def delta_lifecycle(change: dict[str, Any], approval: Approval) -> str | None:
+    """Why the plan's entry for the lifecycle configuration is not the prefix change, or None. An update and an entry held as no change alike must plan rules
+    that pass ``check_lifecycle``; an update must also leave every other rule, in canonical form, and every other attribute as it was."""
     before, after, unknown = change.get("before"), change.get("after"), change.get("after_unknown")
     if not isinstance(before, dict) or not isinstance(after, dict) or not isinstance(unknown, dict):
         return "its before and after cannot be compared"
-    old, new = before.get("rule"), after.get("rule")
+    new = after.get("rule")
     # Terraform leaves "rule" out of after_unknown when every rule value is known (a plan made with the state inputs set): an absent key means all known.
     marks = unknown.get("rule", [{} for _ in new] if isinstance(new, list) else None)
-    if not isinstance(old, list) or not isinstance(new, list) or not isinstance(marks, list) or len(marks) != len(new):
+    if not isinstance(new, list) or not isinstance(marks, list) or len(marks) != len(new) or any(not isinstance(rule, dict) for rule in new):
         return "its rules cannot be read"
-    if any(not isinstance(rule, dict) for rule in (*old, *new)):
-        return "its rules cannot be read"
-    kept_old = [rule for rule in old if rule.get("id") not in PREFIX_RULES]
-    if kept_old != [rule for rule in new if rule.get("id") not in PREFIX_RULES]:
-        return "a rule other than the state rules changes"
-    if any(has_unknown(mark) for rule, mark in zip(new, marks, strict=True) if rule.get("id") not in PREFIX_RULES):
-        return "a rule other than the state rules has values not known yet"
-    if has_unknown({key: value for key, value in unknown.items() if key != "rule"}):
-        return "an attribute other than the rules is not known yet"
-    if {key: value for key, value in before.items() if key != "rule"} != {key: value for key, value in after.items() if key != "rule"}:
-        return "an attribute other than the rules changes"
-    ids = [rule.get("id") for rule in new if rule.get("id") in PREFIX_RULES]
-    return "a state rule appears more than once" if len(set(ids)) != len(ids) else None
+    try:
+        if change.get("actions") != ["no-op"]:
+            old = before.get("rule")
+            if not isinstance(old, list) or any(not isinstance(rule, dict) for rule in old):
+                return "its rules cannot be read"
+            kept_old, kept_new = (normal_rules([rule for rule in rules if rule.get("id") not in PREFIX_RULES], planned=True) for rules in (old, new))
+            if Counter(kept_old) != Counter(kept_new):
+                return "a rule other than the state rules changes"
+            if {key: value for key, value in before.items() if key != "rule"} != {key: value for key, value in after.items() if key != "rule"}:
+                return "an attribute other than the rules changes"
+        if any(has_unknown(mark) for rule, mark in zip(new, marks, strict=True) if rule.get("id") not in PREFIX_RULES):
+            return "a rule other than the state rules has values not known yet"
+        if has_unknown({key: value for key, value in unknown.items() if key != "rule"}):
+            return "an attribute other than the rules is not known yet"
+        for rule, mark in zip(new, marks, strict=True):
+            if rule.get("id") in PREFIX_RULES and has_unknown(mark):
+                return f"lifecycle: state rule {rule['id']} has values not known yet"
+        check_lifecycle(normal_rules(new, planned=True))
+    except Refused as refusal:
+        return str(refusal)
+    return None
 
 
-DELTAS: dict[str, Callable[[dict[str, Any]], str | None]] = {PREFIX_POLICY: delta_policy, PREFIX_LIFECYCLE: delta_lifecycle}
+DELTAS: dict[str, Callable[[dict[str, Any], Approval], str | None]] = {PREFIX_POLICY: delta_policy, PREFIX_LIFECYCLE: delta_lifecycle}
+
+
+def entry_problem(address: str, change: dict[str, Any], approval: Approval) -> str | None:
+    """Why the plan's entry for one address of the prefix change, an update or an entry held as no change, is refused, or None."""
+    rule = DELTAS.get(address)
+    return rule(change, approval) if rule is not None else "no rule says what may change in it"
 
 
 def keyless(address: str) -> str:
@@ -675,22 +697,27 @@ def unreviewed_changes(plan: dict[str, Any]) -> list[str]:
     return problems
 
 
-def plan_shape_problems(plan: dict[str, Any], updates: list[str], live: frozenset[str] = frozenset()) -> list[str]:
+def plan_shape_problems(plan: dict[str, Any], updates: list[str], approval: Approval, live: frozenset[str] = frozenset()) -> list[str]:
     """Why a saved plan is not the prefix change, or an empty list: only the named updates in place, no move, no import, no output change, and for each
     update only the state statements of the bucket policy and the state rules of the lifecycle configuration differ. An address in ``live`` is one that an
-    earlier apply already made: the plan must hold it as a no-op instead of an update."""
+    earlier apply already made: the plan must hold it as a no-op instead of an update. The bucket policy and lifecycle configuration are checked whenever the
+    plan holds them as no change, whether or not the caller names them."""
     found: dict[str, dict[str, Any]] = {}
-    unchanged = set()
+    unchanged: dict[str, dict[str, Any]] = {}
     for entry in plan.get("resource_changes", []):
         address = str(entry.get("address", "?"))
         body = entry.get("change", {})
         if body.get("actions") == ["no-op"]:
-            unchanged.add(address)
+            unchanged[address] = body
         if body.get("actions", []) not in (["no-op"], ["read"]):
             found[address] = body
     problems = unreviewed_changes(plan)
     wanted = set(updates)
-    problems += [f"{address}: not in the plan as a no-op" for address in sorted(live - unchanged)]
+    problems += [f"{address}: not in the plan as a no-op" for address in sorted(live - unchanged.keys())]
+    for address in sorted((live | (PREFIX_PROTECTED - set(updates))) & unchanged.keys()):
+        reason = entry_problem(address, unchanged[address], approval)
+        if reason:
+            problems.append(f"{address}: {reason}")
     wanted -= live
     problems += [
         f"{keyless(address)}: {'+'.join(body.get('actions', []))}"
@@ -701,8 +728,7 @@ def plan_shape_problems(plan: dict[str, Any], updates: list[str], live: frozense
     for address in sorted(wanted & found.keys()):
         if found[address].get("actions") != ["update"]:
             continue
-        rule = DELTAS.get(address)
-        reason = rule(found[address]) if rule is not None else "no rule says what may change in it"
+        reason = entry_problem(address, found[address], approval)
         if reason:
             problems.append(f"{address}: {reason}")
     return problems
@@ -755,6 +781,9 @@ def applied_already(settings: Settings, plan: dict[str, Any], updates: list[str]
 def command_approve_plan(settings: Settings, plan_file: Path, updates: list[str], administrator: str | None = None) -> None:
     """Accept a saved plan only when it is the prefix change and nothing else, and print the SHA-256 of that file for the sheet to bind its confirmation to.
     With ``administrator`` the plan may omit an update that an earlier, partial apply already made (see ``applied_already``)."""
+    if administrator is not None and not owner_principal(administrator):
+        raise Stopped(f"plan shape: refused (--state-admin takes {OWNER_PRINCIPAL_RULE})")
+    approval = Approval(settings.bucket, settings.project_user, f"arn:aws:iam::{settings.account}:{administrator}" if administrator is not None else None)
     path = plan_file.resolve()
     digest = file_sha256(path)
     code, output = Terraform(settings).call(["show", "-json", str(path)])
@@ -765,7 +794,7 @@ def command_approve_plan(settings: Settings, plan_file: Path, updates: list[str]
     if not isinstance(plan, dict) or plan.get("errored") or file_sha256(path) != digest:
         raise Stopped("plan shape: the plan could not be read")
     live = applied_already(settings, plan, updates, administrator) if administrator is not None else frozenset()
-    problems = plan_shape_problems(plan, updates, live)
+    problems = plan_shape_problems(plan, updates, approval, live)
     if problems:
         raise Stopped(f"plan shape: refused ({'; '.join(problems)})")
     remaining = len(set(updates) - live)
@@ -910,7 +939,6 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     for name in ("backend", "check", "plan", "migrate", "verify", "approve-plan"):
         command = commands.add_parser(name)
         command.add_argument("--stack", choices=sorted(STACKS), required=True)
-        command.add_argument("--admin-profile", help="The administrator profile; required for the iam stack and refused for every other stack.")
         if name == "plan":
             command.add_argument("--phase", choices=PHASES, required=True)
         if name == "approve-plan":
@@ -928,7 +956,7 @@ def parse(arguments: list[str]) -> argparse.Namespace:
 def run(arguments: list[str]) -> int:
     parsed = parse(arguments)
     try:
-        settings = load_settings(parsed.root.resolve(), parsed.stack, parsed.admin_profile)
+        settings = load_settings(parsed.root.resolve(), parsed.stack)
         loopback = endpoint_override(os.environ)
         if parsed.command == "backend":
             command_backend(settings)

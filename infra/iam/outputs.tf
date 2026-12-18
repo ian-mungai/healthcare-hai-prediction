@@ -86,3 +86,8 @@ output "host_private_ip" {
   description = "Persistent private address of the container host: the address of its tagged network interface, which boot attaches. The platform stack finds the interface by tag and exports the same address."
   value       = aws_network_interface.host_address.private_ip
 }
+
+output "apply_profile" {
+  description = "The AWS profile this stack runs as: the project profile, the project's administrator inside the permissions boundary, unless a bootstrap apply names an administrator profile."
+  value       = local.apply_profile
+}

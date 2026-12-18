@@ -207,9 +207,13 @@ if [[ "$stack" == jobs ]]; then
   fi
 fi
 if [[ "$stack" == iam ]]; then
-  [[ -n "$admin_profile" ]] || { printf 'IAM updates require --admin-profile.\n' >&2; exit 2; }
+  # The project profile is the project's administrator (owner A, Dec 9 2026): without --admin-profile the iam stack plans and applies as the project profile,
+  # inside the permissions boundary that its delegated IAM policy requires. --admin-profile names an administrator for the bootstrap only, and the project
+  # profile cannot be named as one.
   directory="$directory/iam"
-  render_args+=(--admin-profile "$admin_profile")
+  if [[ -n "$admin_profile" ]]; then
+    render_args+=(--admin-profile "$admin_profile")
+  fi
 elif [[ -n "$admin_profile" ]]; then
   printf 'Administrator profiles are allowed only with --iam.\n' >&2
   exit 2
@@ -307,7 +311,7 @@ fi
 if [[ "$action" == validate ]]; then
   exec terraform -chdir="$directory" validate "$@"
 fi
-if [[ "$stack" == iam && "$action" == plan ]]; then
+if [[ "$stack" == iam && "$action" == plan && -n "$admin_profile" ]]; then
   exec terraform -chdir="$directory" plan -input=false "-var=admin_profile=$admin_profile" "$@"
 fi
 if [[ "$stack" == services && "$action" == apply ]]; then

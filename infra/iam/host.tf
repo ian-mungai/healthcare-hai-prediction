@@ -1,10 +1,10 @@
-# The container host belongs to the administrator: its launch template, the Auto Scaling group that runs the template at a
-# pinned numeric version, and the network it needs. The project user cannot launch an instance, create or change the
-# group, change the template or refresh the group. It can only set the group's desired capacity to 0 or 1 (the group's
-# maximum size is 1), which turns the host off and on. The platform stack looks up the VPC, the subnets, the security
-# groups and the group by tag and name.
+# The container host belongs to this stack: its launch template, the Auto Scaling group that runs the template at a pinned
+# numeric version, and the network it needs. The project profile changes them only by planning and applying this stack as the
+# project's administrator. Outside an apply it sets the group's desired capacity to 0 or 1 (the group's maximum size is 1),
+# which turns the host off and on. The platform stack looks up the VPC, the subnets, the security groups and the group by tag
+# and name.
 locals {
-  # Resizing the host is an administrator change: edit these, then plan and apply this stack; the Auto Scaling group below
+  # Resizing the host is a change of this stack: edit these, then plan and apply it; the Auto Scaling group below
   # takes the new template version through an instance refresh. Graviton only: the images are arm64.
   host_instance_type = "r7g.xlarge"
   # The root volume holds every service and job image and cannot grow without a new instance, so it is sized for the images.
@@ -158,7 +158,7 @@ resource "aws_launch_template" "host" {
 # host started now could not find them. After the platform apply the project user turns the host on with
 # autoscaling:SetDesiredCapacity, which the group's maximum size of 1 limits to one instance, and off again the same way.
 # Terraform ignores the desired capacity afterwards. A new template version (instance type, image or boot script) is a new
-# number in this block, applied by the administrator, and replaces a running host through an instance refresh.
+# number in this block, applied by the project profile like the rest of this stack, and replaces a running host through an instance refresh.
 resource "aws_autoscaling_group" "host" {
   name                  = local.host_name
   min_size              = 0

@@ -33,12 +33,115 @@
       "Action": [
         "autoscaling:DescribeAutoScalingGroups",
         "autoscaling:DescribeAutoScalingInstances",
-        "autoscaling:DescribeScalingActivities"
+        "autoscaling:DescribeInstanceRefreshes",
+        "autoscaling:DescribeLifecycleHooks",
+        "autoscaling:DescribeNotificationConfigurations",
+        "autoscaling:DescribePolicies",
+        "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeScheduledActions",
+        "autoscaling:DescribeTags",
+        "autoscaling:DescribeTrafficSources",
+        "autoscaling:DescribeWarmPool"
       ],
       "Resource": "*",
       "Condition": {
         "StringEquals": {
           "aws:RequestedRegion": "${AWS_REGION}"
+        }
+      }
+    },
+    {
+      "Sid": "CreateProjectHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:CreateAutoScalingGroup"
+      ],
+      "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}"
+        },
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "Project"
+          ]
+        },
+        "Bool": {
+          "autoscaling:LaunchTemplateVersionSpecified": "true"
+        }
+      }
+    },
+    {
+      "Sid": "UpdateProjectHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:UpdateAutoScalingGroup"
+      ],
+      "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}",
+      "Condition": {
+        "BoolIfExists": {
+          "autoscaling:LaunchTemplateVersionSpecified": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOrRefreshProjectHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:DeleteAutoScalingGroup",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:CancelInstanceRefresh"
+      ],
+      "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}"
+    },
+    {
+      "Sid": "TagProjectHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:CreateOrUpdateTags"
+      ],
+      "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}",
+      "Condition": {
+        "StringEqualsIfExists": {
+          "aws:RequestTag/Project": "${PROJECT_NAME}",
+          "aws:RequestTag/Environment": "${ENVIRONMENT}",
+          "aws:RequestTag/ManagedBy": "Terraform",
+          "aws:RequestTag/Name": "${PROJECT_NAME}_host_${ENVIRONMENT}",
+          "aws:RequestTag/AmazonECSManaged": ""
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Project",
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "AmazonECSManaged"
+          ]
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "UntagProjectHostGroup",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:DeleteTags"
+      ],
+      "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Project",
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "AmazonECSManaged"
+          ]
+        },
+        "Null": {
+          "aws:TagKeys": "false"
         }
       }
     }

@@ -51,8 +51,7 @@ ALERT_FILES = (
 )
 STATE_PREFIX = "state_prefix_apply.sh"
 STATE_PROJECT = "state_migration.sh"
-STATE_IAM = "state_migration_iam.sh"
-STATE_FILES = (STATE_PREFIX, STATE_PROJECT, STATE_IAM)
+STATE_FILES = (STATE_PREFIX, STATE_PROJECT)
 EXPECTED_SCRIPTS = frozenset({CODE, RESOLVE, STAGING, *ALERT_FILES, *STATE_FILES})
 CODE_STEPS = tuple(range(7))
 IAM_FLAGS = {"host_code_fetch_prepared": True}
@@ -359,6 +358,14 @@ def command_checks(code_body: str, resolve_body: str, folder: Path) -> dict[str,
         and "CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies" in code_body
         and "host_code_fetch_task" in code_body
     )
+    iam_lines = [line.strip() for line in code_body.splitlines() if line.strip().startswith("bash scripts/infrastructure/terraform.sh --iam")]
+    iam_plan, iam_apply = code_body.find("terraform.sh --iam"), code_body.rfind("terraform.sh --iam")
+    checks["the code checkout applies the grant bootstrap under the administrator profile before the IAM plan and apply"] = (
+        0 <= code_body.find("manage_policies plan --admin-profile") < code_body.find("manage_policies apply --admin-profile") < iam_plan <= iam_apply
+    )
+    checks["the code checkout plans and applies the IAM stack as the project profile: no wrapper command of it names the administrator"] = len(
+        iam_lines
+    ) == 2 and all("--admin-profile" not in line for line in iam_lines)
     # The services stack is applied only while the host runs: with no instance the ECS deployment circuit breaker rolls every service back
     # (project guide, Services apply). So in the code checkout every services apply comes after the host start, and the code is staged before it.
     commands = [(index, line.strip()) for index, line in enumerate(code_body.splitlines())]
@@ -612,8 +619,8 @@ def sequence_checks(folder: Path) -> dict[str, bool]:
     checks["the missing run prints the image commands"] = "docker push" in runs["missing"][1]
     code, text, calls = runs["present"]
     order = [
-        position(calls, "wrapper --iam", "apply"),
         position(calls, "manage_policies", "apply"),
+        position(calls, "wrapper --iam", "apply"),
         position(calls, "push_images", "require"),
         position(calls, "image_digest_check"),
         position(calls, "code_archive", "build"),
@@ -623,7 +630,7 @@ def sequence_checks(folder: Path) -> dict[str, bool]:
         position(calls, "wrapper --services", "apply"),
     ]
     checks[f"the rerun ends with exit status 0 ({code}): {text[-200:]}"] = code == 0
-    checks[f"the rerun goes through the IAM apply, the digest checks, the code stage, the host start and the services plan and apply in order ({order})"] = all(
+    checks[f"the rerun goes through the grant bootstrap, the IAM apply, the checks, the code stage, the host start and the services in order ({order})"] = all(
         index >= 0 for index in order
     ) and order == sorted(order)
     checks[f"the runs generated code folders and none is left ({len(generated)} generated)"] = bool(generated) and not any(
@@ -819,16 +826,15 @@ def move_sheet_checks(project: str, folder: Path) -> dict[str, bool]:
 
 
 def state_sheet_checks(folder: Path) -> dict[str, bool]:
-    """The three sheets of the Terraform state move: each parses as delivered, every command goes through its real parser, the steps come in the safe
-    order, the project stacks never name the administrator profile, the IAM stack always does, and no sheet applies or moves anything before its
-    typed confirmation."""
+    """The two sheets of the Terraform state move, the prefix sheet with its recovery administrator and the move sheet of the project-profile IAM migration
+    and of every other stack: each parses as delivered, every command goes through its real parser, the steps come in the safe order, no stack is moved with
+    an administrator profile and no sheet applies or moves anything before its typed confirmation."""
     workspace = Workspace(folder / "state_workspace")
     wrapper = make_wrapper(workspace, {})
     bodies = {name: script_text(name) for name in STATE_FILES}
     overrides = {
         STATE_PREFIX: {"STATE_ADMIN": "role/example_admin", "STORAGE_PLAN": "/work/storage.tfplan", "PLAN_SHA": "c" * 64},
         STATE_PROJECT: {"STACK": "platform"},
-        STATE_IAM: {"ADMIN_PROFILE": ADMIN},
     }
     checks: dict[str, bool] = {}
     for name, body in bodies.items():
@@ -839,7 +845,7 @@ def state_sheet_checks(folder: Path) -> dict[str, bool]:
         checks[f"{name}: {len(problems)} printed commands were found"] = len(problems) >= 4
         for number, (line, found) in enumerate(problems.items(), 1):
             checks[f"{name}: command {number} parses: {line[:110]}" + (f" -> {found[0][:150]}" if found else "")] = not found
-    prefix, project, iam = bodies[STATE_PREFIX], bodies[STATE_PROJECT], bodies[STATE_IAM]
+    prefix, project = bodies[STATE_PREFIX], bodies[STATE_PROJECT]
     checks["the prefix sheet applies the saved plan only after its typed confirmation and checks the live bucket last"] = (
         prefix.find('confirm "') < prefix.find('terraform.sh --state-admin "$STATE_ADMIN" apply') < prefix.find("state_migration check --stack storage")
     )
@@ -851,15 +857,12 @@ def state_sheet_checks(folder: Path) -> dict[str, bool]:
     )
     checks["the prefix sheet plans without color codes, so its change lines are readable"] = "plan -no-color -out" in prefix
     checks["the project sheet runs the steps in the safe order"] = state_order(project)
-    checks["the iam sheet runs the steps in the safe order"] = state_order(iam)
     checks["the project sheet never names the administrator profile in a command"] = "--admin-profile" not in project
-    checks["the iam sheet gives the administrator profile to every command"] = all(
-        "--admin-profile" in line for line in iam.splitlines() if line.startswith(".venv/bin/python -m scripts.infrastructure.state_migration")
-    )
+    checks["the project sheet also moves the iam stack"] = "storage, iam, jobs, platform, services or alerts" in project
     checks["the project sheet moves nothing before its confirmation and refuses a second typed word"] = (
         project.find('confirm "') < project.find("state_migration migrate") and '[ "$CONFIRMATION" = migrate ]' in project
     )
-    checks["all three sheets point to the rollback note"] = all("docs/terraform_state_migration.md" in body for body in (project, iam, prefix))
+    checks["both sheets point to the rollback note"] = all("docs/terraform_state_migration.md" in body for body in (project, prefix))
     mutants = {
         "a move sheet that migrates before its plan": project.replace("state_migration plan --phase before", "state_migration plan --phase after", 1),
         "a move sheet without its verification": project.replace("state_migration verify", "state_migration check", 1),
