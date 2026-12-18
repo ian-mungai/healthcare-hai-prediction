@@ -32,6 +32,7 @@ from botocore.exceptions import ClientError
 
 from scripts.infrastructure import render_project_config, secret_store
 from scripts.infrastructure.mlflow_auth_stand_in import MlflowAuthStandIn
+from scripts.infrastructure.secret_metadata_structure import reviewed_structure
 from scripts.infrastructure.secret_store_stand_in import StandIn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -427,15 +428,22 @@ def regular_text(path: Path) -> str | None:
         return None
 
 
-def source_offenders(root: Path) -> list[str]:
-    """The Terraform files that declare a secret or a parameter; only a data source of a public AWS parameter (``/aws/service/...``) is no offender."""
-    found = []
+def source_offenders(root: Path, partial: bool = False) -> list[str]:
+    """The Terraform files that declare a secret or a parameter; only a data source of a public AWS parameter (``/aws/service/...``) and the secret metadata
+    module and root, each exactly as reviewed (``secret_metadata_structure``), are no offender. The reviewed files must all be there, except in a fixture tree
+    that asks for ``partial``."""
+    exact, structural = reviewed_structure(root, partial)
+    found = sorted(structural)
+    if (root / "infra").is_symlink():
+        return found
     for path in sorted((root / "infra").rglob("*.tf")):
         if ".terraform" in path.parts:
             continue
         text = regular_text(path)
         if text is None:
             found.append(f"{path.relative_to(root)} (not a regular file)")
+            continue
+        if path.relative_to(root).as_posix() in exact:
             continue
         for match in SECRET_RESOURCE.finditer(text):
             body = text[match.end() : text.find("\n}", match.end())]
@@ -458,7 +466,233 @@ def a_parameter_resource_is_always_an_offender() -> bool:
         root = Path(folder)
         (root / "infra/services").mkdir(parents=True)
         (root / "infra/services/main.tf").write_text(block)
-        return source_offenders(root) == ["infra/services/main.tf"]
+        return source_offenders(root, partial=True) == ["infra/services/main.tf"]
+
+
+REVIEWED_FILES = (
+    "infra/modules/secret_metadata/main.tf",
+    "infra/modules/secret_metadata/variables.tf",
+    "infra/modules/secret_metadata/versions.tf",
+    "infra/secrets/main.tf",
+    "infra/secrets/variables.tf",
+    "infra/secrets/versions.tf",
+    "infra/secrets/outputs.tf",
+)
+
+
+def metadata_module_cases() -> dict[str, bool]:
+    """The secret metadata module and its one root are the only declarers the source check accepts, each exactly as reviewed: any other token, block, file or
+    call of the module is an offender, however it is written (a comment before an argument, a variable copied through a local, a second module call)."""
+    reviewed = {name: (REPO_ROOT / name).read_text() for name in REVIEWED_FILES}
+    module = "infra/modules/secret_metadata/main.tf"
+    root_main = "infra/secrets/main.tf"
+
+    def offenders_of(changes: dict[str, str | None]) -> set[str]:
+        """The offenders of the reviewed tree after the changes (a path with ``None`` is removed)."""
+        files = {**reviewed, **changes}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in files.items():
+                if text is not None:
+                    target = Path(folder) / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text)
+            return set(source_offenders(Path(folder)))
+
+    def linked_offenders(link: str) -> set[str]:
+        """The offenders of the reviewed tree after ``link`` is made a symbolic link to a file outside the tree."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in reviewed.items():
+                target = Path(folder) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            outside = Path(folder) / "outside.txt"
+            outside.write_text('{"resource": {}}')
+            path = Path(folder) / link
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.unlink(missing_ok=True)
+            path.symlink_to(outside)
+            return {item.removesuffix(" (not a regular file)") for item in source_offenders(Path(folder))}
+
+    def linked_directory_offenders(directory: str) -> set[str]:
+        """The offenders of the reviewed tree after ``directory`` is made a symbolic link to a copy of itself that holds one more Terraform file."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in reviewed.items():
+                target = Path(folder) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            copy = Path(folder) / "elsewhere" / directory.replace("/", "_")
+            shutil.copytree(Path(folder) / directory, copy)
+            (copy / "extra.tf").write_text('resource "terraform_data" "x" {\n  input = "y"\n}\n')
+            shutil.rmtree(Path(folder) / directory)
+            (Path(folder) / directory).symlink_to(copy, target_is_directory=True)
+            return {item.removesuffix(" (not a regular file)") for item in source_offenders(Path(folder))}
+
+    def opened_behind_a_linked_infra() -> tuple[set[str], list[str]]:
+        """The offenders of a tree whose ``infra`` is a symbolic link, and every file behind the link that either checker pass opened."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "tree"
+            root.mkdir()
+            outside = Path(folder).resolve() / "elsewhere"
+            for name, text in {**reviewed, "infra/services/outside.tf.json": '{"locals": {}}', "infra/services/outside.tf": "locals {}\n"}.items():
+                target = outside / name.removeprefix("infra/")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            (root / "infra").symlink_to(outside, target_is_directory=True)
+            opened: list[str] = []
+            real_read_text, real_open = Path.read_text, os.open
+
+            def note(path: object) -> None:
+                resolved = Path(str(path)).resolve()
+                if resolved.is_relative_to(outside) and resolved.is_file():
+                    opened.append(resolved.name)
+
+            def recording_read_text(path: Path, *arguments: Any, **options: Any) -> str:
+                note(path)
+                return real_read_text(path, *arguments, **options)
+
+            def recording_open(path: Any, *arguments: Any, **options: Any) -> int:
+                note(path)
+                return real_open(path, *arguments, **options)
+
+            with mock.patch.object(Path, "read_text", recording_read_text), mock.patch.object(os, "open", recording_open):
+                offenders = set(source_offenders(root))
+            return offenders, opened
+
+    behind_offenders, behind_opened = opened_behind_a_linked_infra()
+    extra_call = reviewed[root_main] + (
+        '\nmodule "other" {\n  source = "../modules/secret_metadata"\n  secret_names = { x = "/healthcare_hai_prediction/x" }\n'
+        '  project_name = "healthcare_hai_prediction"\n  aws_region = "us-west-2"\n  expected_account_id = "111111111111"\n}\n'
+    )
+    return {
+        "a linked infra folder is the offender": behind_offenders == {"infra"},
+        "no file behind a linked infra folder is opened by either checker pass": behind_opened == [],
+        "the reviewed tree is no offender": offenders_of({}) == set(),
+        "a tree with neither the module nor the root names every reviewed file": offenders_of(dict.fromkeys(REVIEWED_FILES)) == set(REVIEWED_FILES),
+        "a tree without the root names every file of the root": offenders_of({name: None for name in REVIEWED_FILES if name.startswith("infra/secrets/")})
+        == {name for name in REVIEWED_FILES if name.startswith("infra/secrets/")},
+        "a tree without the module names every file of the module": offenders_of({name: None for name in REVIEWED_FILES if name.startswith("infra/modules/")})
+        == {name for name in REVIEWED_FILES if name.startswith("infra/modules/")},
+        "the same module in another folder is an offender": offenders_of({"infra/services/secret_metadata.tf": reviewed[module]})
+        == {"infra/services/secret_metadata.tf"},
+        "the module with a value argument is an offender": offenders_of(
+            {module: reviewed[module].replace("value_wo_version = 1", 'value_wo_version = 1\n  value = "x"')}
+        )
+        == {module},
+        "the module with an insecure value argument is an offender": offenders_of(
+            {module: reviewed[module].replace("value_wo_version = 1", 'value_wo_version = 1\n  insecure_value = "x"')}
+        )
+        == {module},
+        "an argument behind a block comment on the same line is an offender": offenders_of(
+            {module: reviewed[module].replace("value_wo_version = 1", 'value_wo_version = 1\n  /* reviewed */ insecure_value = "x"')}
+        )
+        == {module},
+        "an argument after a hash comment line is an offender": offenders_of(
+            {module: reviewed[module].replace("value_wo_version = 1", 'value_wo_version = 1\n  # reviewed\n  value = "x"')}
+        )
+        == {module},
+        "a variable copied through a local into another resource is an offender": offenders_of(
+            {module: reviewed[module] + '\nlocals {\n  copy = var.secret_names\n}\n\nresource "terraform_data" "copy" {\n  input = local.copy\n}\n'}
+        )
+        == {module},
+        "the module with a secret data source added is an offender": offenders_of(
+            {module: reviewed[module] + '\ndata "aws_secretsmanager_secret_version" "x" {}\n'}
+        )
+        == {module},
+        "the module without the ephemeral read is an offender": offenders_of(
+            {module: reviewed[module].replace("ephemeral.aws_ssm_parameter.secret[each.key].value", '"literal"')}
+        )
+        == {module},
+        "another file in the module folder is an offender": offenders_of(
+            {"infra/modules/secret_metadata/extra.tf": 'resource "terraform_data" "x" {\n  input = "y"\n}\n'}
+        )
+        == {"infra/modules/secret_metadata/extra.tf"},
+        "a changed variable file of the module is an offender": offenders_of(
+            {"infra/modules/secret_metadata/variables.tf": reviewed["infra/modules/secret_metadata/variables.tf"] + 'variable "extra" {\n  type = string\n}\n'}
+        )
+        == {"infra/modules/secret_metadata/variables.tf"},
+        "a second call of the module in its root is an offender": offenders_of({root_main: extra_call}) == {root_main},
+        "a call of the module from another root is an offender": offenders_of({"infra/services/leak.tf": reviewed[root_main]}) == {"infra/services/leak.tf"},
+        "a call of the module from another root with a variable is an offender": offenders_of(
+            {"infra/services/leak.tf": 'module "m" {\n  source = "../modules/secret_metadata"\n}\n'}
+        )
+        == {"infra/services/leak.tf"},
+        "a JSON file with a duplicated member is an offender": offenders_of(
+            {"infra/services/leak.tf.json": '{"output": {"a": {"value": 1}}, "output": {"leak": {"value": 2}}}'}
+        )
+        == {"infra/services/leak.tf.json"},
+        "a JSON file with a duplicated nested member is an offender": offenders_of({"infra/services/leak.tf.json": '{"locals": {"x": 1, "x": 2}}'})
+        == {"infra/services/leak.tf.json"},
+        "the root folder replaced by a link to a copy with an extra file is an offender": bool(linked_directory_offenders("infra/secrets")),
+        "the module folder replaced by a link to a copy with an extra file is an offender": bool(linked_directory_offenders("infra/modules/secret_metadata")),
+        "a root without its output file is an offender": offenders_of({"infra/secrets/outputs.tf": None}) == {"infra/secrets/outputs.tf"},
+        "a module without its variable file is an offender": offenders_of({"infra/modules/secret_metadata/variables.tf": None})
+        == {"infra/modules/secret_metadata/variables.tf"},
+        "a JSON file that escapes the parameter kind is an offender": offenders_of(
+            {"infra/services/leak.tf.json": '{"data": {"aws\\u005fssm\\u005fparameter": {"x": {"name": "/healthcare_hai_prediction/postgres_password"}}}}'}
+        )
+        == {"infra/services/leak.tf.json"},
+        "a JSON file that escapes the module name is an offender": offenders_of(
+            {"infra/services/leak.tf.json": '{"module": {"m": {"source": "../modules/secret\\u005fmetadata"}}}'}
+        )
+        == {"infra/services/leak.tf.json"},
+        "a symbolic link named like a Terraform JSON file is an offender": linked_offenders("infra/services/leak.tf.json") == {"infra/services/leak.tf.json"},
+        "a symbolic link named like a Terraform file is an offender": linked_offenders("infra/services/leak.tf") == {"infra/services/leak.tf"},
+        "a symbolic link in the module folder is an offender": linked_offenders("infra/modules/secret_metadata/extra.tf.json")
+        == {"infra/modules/secret_metadata/extra.tf.json"},
+        "a symbolic link in place of a reviewed file is an offender": linked_offenders("infra/secrets/outputs.tf") == {"infra/secrets/outputs.tf"},
+        "a changed import block of the root is an offender": offenders_of(
+            {root_main: reviewed[root_main].replace("to = module.secret_metadata", "to = module.other")}
+        )
+        == {root_main},
+        "a JSON file in the module folder is an offender": offenders_of(
+            {"infra/modules/secret_metadata/extra.tf.json": '{"resource": {"terraform_data": {"x": {}}}}'}
+        )
+        == {"infra/modules/secret_metadata/extra.tf.json"},
+        "a JSON file that declares a parameter anywhere is an offender": offenders_of(
+            {"infra/services/leak.tf.json": '{"resource": {"aws_ssm_parameter": {"x": {"name": "/a", "type": "String", "value": "y"}}}}'}
+        )
+        == {"infra/services/leak.tf.json"},
+        "a JSON file that calls the module anywhere is an offender": offenders_of(
+            {"infra/services/leak.tf.json": '{"module": {"m": {"source": "../modules/secret_metadata"}}}'}
+        )
+        == {"infra/services/leak.tf.json"},
+        "a JSON file in the root folder is an offender": offenders_of({"infra/secrets/extra.tf.json": '{"output": {"x": {"value": "1"}}}'})
+        == {"infra/secrets/extra.tf.json"},
+        "another file in the root folder is an offender": offenders_of({"infra/secrets/extra.tf": 'resource "terraform_data" "x" {\n  input = "y"\n}\n'})
+        == {"infra/secrets/extra.tf"},
+        "an override file in the root folder is an offender": offenders_of({"infra/secrets/main_override.tf": 'provider "aws" {\n  region = "x"\n}\n'})
+        == {"infra/secrets/main_override.tf"},
+        "an output added to the root is an offender": offenders_of(
+            {root_main: reviewed[root_main] + '\noutput "leak" {\n  value = module.secret_metadata\n}\n'}
+        )
+        == {root_main},
+        "a resource added to the root is an offender": offenders_of({root_main: reviewed[root_main] + '\nresource "terraform_data" "x" {\n  input = "y"\n}\n'})
+        == {root_main},
+        "a data source added to the root is an offender": offenders_of({root_main: reviewed[root_main] + '\ndata "aws_caller_identity" "x" {}\n'})
+        == {root_main},
+        "a second provider of the root is an offender": offenders_of({root_main: reviewed[root_main] + '\nprovider "aws" {\n  alias = "other"\n}\n'})
+        == {root_main},
+        "a changed provider of the root is an offender": offenders_of(
+            {root_main: reviewed[root_main].replace("allowed_account_ids", "insecure = true\n  allowed_account_ids")}
+        )
+        == {root_main},
+        "a local of the root that is not a variable is an offender": offenders_of(
+            {root_main: reviewed[root_main].replace("secret_names = {", 'secret_names = {\n    x = "/healthcare_hai_prediction/x"', 1)}
+        )
+        == {root_main},
+        "a changed output file of the root is an offender": offenders_of(
+            {"infra/secrets/outputs.tf": reviewed["infra/secrets/outputs.tf"] + 'output "leak" {\n  value = 1\n}\n'}
+        )
+        == {"infra/secrets/outputs.tf"},
+        "a changed version file of the root is an offender": offenders_of(
+            {"infra/secrets/versions.tf": reviewed["infra/secrets/versions.tf"] + "terraform {\n  experiments = []\n}\n"}
+        )
+        == {"infra/secrets/versions.tf"},
+        "a resource in the variable file of the root is an offender": offenders_of(
+            {"infra/secrets/variables.tf": reviewed["infra/secrets/variables.tf"] + 'resource "terraform_data" "x" {\n  input = "y"\n}\n'}
+        )
+        == {"infra/secrets/variables.tf"},
+    }
 
 
 def terraform_names(root: Path) -> dict[str, bool]:
@@ -492,6 +726,7 @@ def terraform_names(root: Path) -> dict[str, bool]:
         and not any(name.startswith("/") for name in secret_store.SHARED),
         "no Terraform file declares a secret, a secret version, a parameter or a secret data source": not offenders,
         "a parameter resource in the services stack is an offender, with no exemption by name": a_parameter_resource_is_always_an_offender(),
+        **metadata_module_cases(),
     }
 
 
@@ -1732,7 +1967,7 @@ def scan_coverage(root: Path) -> dict[str, bool]:
         (pipe_tree / "infra").mkdir(parents=True)
         os.mkfifo(pipe_tree / "infra" / "main.tf")
         offenders: list[list[str]] = []
-        reader = threading.Thread(target=lambda: offenders.append(source_offenders(pipe_tree)), name="tf-pipe", daemon=True)
+        reader = threading.Thread(target=lambda: offenders.append(source_offenders(pipe_tree, partial=True)), name="tf-pipe", daemon=True)
         reader.start()
         reader.join(timeout=5)
         reader_ended = not reader.is_alive()
@@ -1778,13 +2013,21 @@ CASES: dict[str, Case] = {
 }
 
 
+def run_case(function: Callable[[Path], dict[str, bool]], root: Path) -> dict[str, bool]:
+    """The checks of one case. An exit that a case raises is a failed check, so it never ends the run with its own status."""
+    try:
+        return function(root)
+    except SystemExit as stopped:
+        return {f"the case ended with an exit of status {stopped.code}": False}
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run every case, print one line per check and write nothing."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="the repository folder to check")
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
     arguments = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    results = {name: function(arguments.root) for name, function in CASES.items()}
+    results = {name: run_case(function, arguments.root) for name, function in CASES.items()}
     if arguments.json:
         sys.stdout.write(json.dumps(results, indent=2, sort_keys=True) + "\n")
     else:

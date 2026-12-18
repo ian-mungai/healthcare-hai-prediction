@@ -22,7 +22,7 @@ from scripts.acquisition.tests.test_publisher_host_run import isolated_environme
 from scripts.acquisition.tests.test_reviewed_opener import Publisher
 from scripts.acquisition.tests.test_task_keys import no_hosts_file_between_cases
 from scripts.acquisition.transport import Download, PublicHTTPSHandler
-from scripts.infrastructure.secret_store_stand_in import StandInHandler
+from scripts.infrastructure.secret_store_stand_in import StandInHandler, StandInServer
 from scripts.infrastructure.state_protection import Rule, Scope
 from scripts.lakehouse.layer_acceptance import BoundedStream
 from tests import test_startup_check_jobs, test_startup_check_planted
@@ -47,6 +47,7 @@ def uses(
     return (
         StandInHandler.log_message,  # http.server calls it to log each request; the stand-in keeps its own call log.
         StandInHandler.do_POST,  # http.server calls it for each POST request.
+        StandInServer.request_queue_size,  # socketserver.TCPServer.server_activate passes it to listen() as the backlog of the secret store stand-in.
         Links.handle_data,  # HTMLParser calls it for the text inside each anchor.
         _Markup.handle_data,  # HTMLParser calls it for workbook XML text.
         _Markup.handle_startendtag,  # HTMLParser calls it for self-closing workbook XML tags.

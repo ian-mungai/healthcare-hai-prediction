@@ -411,7 +411,7 @@
         "orchestration/pipeline_session.py": "sha256:2d3f02af924d814ab3a3987c8bb2be185f9feefd7e4ab5a7aadb8b5df6a11376",
         "orchestration/training_contract.py": "sha256:0e7679e3db0035ed55b8c1ad1e7118dfc65b85d343423b198f2db28abde65b49",
         "scripts/infrastructure/secret_store.py": "sha256:c8230ee2f06c43a9f8e1e7b48ebc883c433f766ed982fae3b7cfcdbb18e51034",
-        "scripts/infrastructure/secret_store_stand_in.py": "sha256:6787d84e9aa77682bfe681dfa620fb85e3fdde9de301e43a4fd877b04f908883",
+        "scripts/infrastructure/secret_store_stand_in.py": "sha256:195f31f56a88321f98375e39fc6e16d81c572812e6802f5301f26a4ee7f67137",
         "scripts/infrastructure/sts_stand_in.py": "sha256:2892a7d92971696bcf4d2c05580d8dfb38de1f92eac66c94d2606561cfb08914",
         "scripts/lakehouse/catalog.py": "sha256:dd57814c9163638b8790e3e5f9f0ffcc980a41d977c442bcfd582a2dc9a7374e",
         "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",

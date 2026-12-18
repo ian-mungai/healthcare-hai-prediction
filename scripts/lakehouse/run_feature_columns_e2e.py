@@ -292,6 +292,9 @@ def main() -> int:
     parser.add_argument("--list-cases", action="store_true", help="print the selected case names as JSON without running them")
     feature_shards.fail_early("columns")
     args = parser.parse_args()
+    unknown = [part for part in args.only or [] if not any(part in name for name in case_names())]
+    if unknown:
+        parser.error(f"no feature case name contains {' or '.join(unknown)}")
     try:
         selected = feature_shards.select(case_names(), args.shard, args.only, "columns")
     except ValueError as error:
@@ -302,7 +305,10 @@ def main() -> int:
     if args.output_directory is None:
         label = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + ("_shard" + args.shard.replace("/", "of") if args.shard else "")
         args.output_directory = columns.REPO_ROOT / "data/e2e/feature_columns" / label
-    report = run(args.output_directory, args.only, args.shard)
+    try:
+        report = run(args.output_directory, args.only, args.shard)
+    except SystemExit as stopped:
+        parser.exit(1, f"feature columns e2e: a case ended with SystemExit({stopped.code})\n")
     failed = [result["case"] for result in report["cases"] if not result["ok"]]
     sys.stdout.write(f"feature columns e2e: {report['status']}; artifact {args.output_directory / 'report.json'}\n")
     if failed:

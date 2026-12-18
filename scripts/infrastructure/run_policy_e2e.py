@@ -648,6 +648,7 @@ HOST_LAUNCH_HOLD_PLACEHOLDER = "HOST_LAUNCH_HOLD_PARAMETER_NAME"
 HOST_LAUNCH_HOLD = ("ssmcap", policy_cases.HOST_LAUNCH_HOLD_STATEMENT)
 SERVICES_APPLY_LOCK_PLACEHOLDER = "SERVICES_APPLY_LOCK_PARAMETER_NAME"
 SERVICES_APPLY_LOCK = ("ssmcap", policy_cases.SERVICES_APPLY_LOCK_STATEMENT)
+SECRET_METADATA = ("ssmcap", policy_cases.OWNED_METADATA_STATEMENT)
 TASK_EXECUTION = "owner_task_execution"
 STS = ("sts", "AssumeLakehouseRolesOnly")
 INJECT = (TASK_EXECUTION, "InjectNamedParameters")
@@ -671,6 +672,7 @@ def expected_grants(names: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
         MLFLOW_READER: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         HOST_LAUNCH_HOLD: {parameter_arn(names[HOST_LAUNCH_HOLD_PLACEHOLDER])},
         SERVICES_APPLY_LOCK: {parameter_arn(names[SERVICES_APPLY_LOCK_PLACEHOLDER])},
+        SECRET_METADATA: {parameter_arn(name) for name in names["MANAGED_PARAMETER_NAME"]} | {parameter_arn(names[key]) for key in AWS_POLARIS_PLACEHOLDERS},
     }
 
 

@@ -100,9 +100,9 @@
     },
     {
       "job": "Core Terraform Replace Proof Checks",
-      "measured_minutes": 15,
-      "timeout_minutes": 30,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s (682 s) plus about 3.5 minutes of setup and gates"
+      "measured_minutes": 53,
+      "timeout_minutes": 116,
+      "basis": "estimate, no hosted run with the secret metadata E2E yet: the E2E took 1,136 s on the Mac (Dec 16 2026, load average 8 to 11), about 2,270 s hosted at 2.0 times the Mac time; hosted run 44930295246 (Nov 21 2026): jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s (682 s); about 3.5 minutes of setup and gates; 2.2 times the 53 minute estimate"
     },
     {
       "job": "Core Configuration Checks",

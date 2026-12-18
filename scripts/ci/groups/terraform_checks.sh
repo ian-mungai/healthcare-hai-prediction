@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The terraform_checks check group of scripts/run_ci.sh (the storage, iam, platform and alerts stacks, the services proofs and the Redis cases; the jobs host-only proof and the replace order proofs are the terraform_replace_proofs group and the services and jobs stacks are the terraform_services_checks group, so the groups run side by side). The dispatcher runs the group in its own shell process (run_group), which loads only
+# The terraform_checks check group of scripts/run_ci.sh (the storage, iam, platform and alerts stacks, the validation of the secrets stack, the services proofs and the Redis cases; the jobs host-only proof and the replace order proofs are the terraform_replace_proofs group and the services and jobs stacks are the terraform_services_checks group, so the groups run side by side). The dispatcher runs the group in its own shell process (run_group), which loads only
 # scripts/quality/timing.sh (timed) and this file, and then calls the entry function. It gets python_bin, repo_root, scratch, quality_output, e2e_output and
 # CI_TIMING_FILE from the dispatcher beside the exported environment. This file defines functions only: the guard scripts/quality/ci_group_files.py checks it.
 # shellcheck disable=SC2154,SC2329
@@ -54,6 +54,16 @@ terraform_checks() {
     timed "terraform_checks: $stack validate" terraform -chdir="$test_dir" validate -no-color
     timed "terraform_checks: $stack test" terraform -chdir="$test_dir" test -no-color
   done
+  # The secrets stack is validated the same way, with the module that it calls from beside its own folder.
+  while IFS= read -r -d '' file; do
+    mkdir -p "$scratch/secrets/$(dirname "$file")"
+    cp "$repo_root/$file" "$scratch/secrets/$file"
+  done < <(git -C "$repo_root" ls-files -z -- infra/secrets/ infra/modules/secret_metadata/)
+  secrets_dir="$scratch/secrets/infra/secrets"
+  printf '\nChecking secrets Terraform configuration\n'
+  timed "terraform_checks: secrets init" terraform -chdir="$secrets_dir" init -backend=false -input=false -lockfile=readonly -no-color
+  timed "terraform_checks: secrets validate" terraform -chdir="$secrets_dir" validate -no-color
+  timed "terraform_checks: secrets test" terraform -chdir="$secrets_dir" test -no-color
   # The services stack proofs run with the real AWS provider offline, from the provider cache and the committed lock file, and read no credential. They need the Terraform
   # binary of the job and a new output folder each: the release check on the definitions the stack really plans and the first apply that gives the serving
   # services their own execution role, which must leave the services on a revision the release check accepts.
@@ -67,6 +77,7 @@ terraform_checks() {
   # The Redis start script runs against a real redis-server: the machine's own in local CI, and the pinned package that .github/actions/setup installs on a hosted runner. A
   # missing server fails the case.
   timed "terraform_checks: redis acl cases" bash .github/scripts/redis_acl_cases.sh
+  # The secrets root is initialized, validated and tested above and has no static scan yet: Checkov CKV_AWS_337 asks for a customer managed key on its parameters.
   static_failed=0
   for stack in storage iam platform alerts; do
     source_dir="$repo_root/infra"

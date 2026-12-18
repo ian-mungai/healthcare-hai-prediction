@@ -655,6 +655,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--only", action="append", default=[], help="restrict to these source IDs (for synthetic checks)")
     args = parser.parse_args()
+    unknown = sorted(set(args.only) - set(SPECS) - {HAI_SOURCE})
+    if unknown:
+        parser.error(f"--only names no source: {', '.join(unknown)}")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     csv.field_size_limit(64 << 20)
     if args.only:

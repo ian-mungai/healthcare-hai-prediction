@@ -2762,7 +2762,7 @@ def run_all(selected: Sequence[str]) -> list[dict[str, Any]]:
             try:
                 case(workspace)
                 outcome, detail = "PASS", ""
-            except Exception as error:
+            except (Exception, SystemExit) as error:
                 outcome, detail = "FAIL", f"{type(error).__name__}: {error}\n{traceback.format_exc(limit=3)}"
         sys.stdout.write(f"{outcome} {name}\n")
         if detail:
@@ -2776,12 +2776,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--only", action="append", default=[], help="run the cases whose name contains this text")
     args = parser.parse_args(argv)
+    unknown = [text for text in args.only if not any(text in name for name in CASES)]
+    if unknown:
+        parser.error(f"no case name contains {' or '.join(unknown)}")
     results = run_all(args.only)
     failed = [item for item in results if item["outcome"] != "PASS"]
     sys.stdout.write(f"{len(results) - len(failed)} of {len(results)} cases passed\n")
-    if not results:
-        sys.stderr.write(f"no case name contains {' or '.join(args.only)}\n")
-        return 1
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps({"at": datetime.now(UTC).isoformat(), "revision": REVISION, "results": results}, indent=2) + "\n")

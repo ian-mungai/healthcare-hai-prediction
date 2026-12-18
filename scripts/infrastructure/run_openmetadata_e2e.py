@@ -1742,16 +1742,20 @@ CASES: list[Callable[[], None]] = [
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", type=Path, default=None)
-    parser.add_argument("--only", default=None, help="run the one case with this name")
+    parser.add_argument("--only", action="append", default=None, help="run the case with this name (repeatable)")
     options = parser.parse_args()
-    selected = [case for case in CASES if options.only in (None, case.__name__)]
+    names = {case.__name__ for case in CASES}
+    unknown = [name for name in options.only or [] if name not in names]
+    if unknown:
+        parser.error(f"no case is named {' or '.join(unknown)}")
+    selected = [case for case in CASES if options.only is None or case.__name__ in options.only]
     records = []
     for case in selected:
         started = time.monotonic()
         try:
             case()
             outcome, detail = "passed", ""
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             outcome, detail = "failed", f"{type(error).__name__}: {error}"[:400]
         records.append({"case": case.__name__, "outcome": outcome, "seconds": round(time.monotonic() - started, 2), "detail": detail})
         sys.stdout.write(f"{outcome:6} {case.__name__} {detail}\n")

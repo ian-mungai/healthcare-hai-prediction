@@ -225,6 +225,13 @@ DHI_SHARED_FORBIDDEN = (
     "ListSecrets",
     "GetResourcePolicy",
 )
+# Terraform owns the metadata of the project's own secrets (owner A, Dec 15 2026): the infra/secrets root reads each parameter's metadata and tags and keeps the
+# Project and Environment tags. Its value reads and the one rewrite use the existing get and put grants. The two statements live in the ssmcap policy.
+DESCRIBE_STATEMENT = "DescribeParameterMetadata"
+OWNED_METADATA_STATEMENT = "ManageSecretParameterMetadata"
+SECRET_METADATA_ACTIONS = ("ListTagsForResource", "AddTagsToResource", "RemoveTagsFromResource")
+SECRET_METADATA_TAGS = {"Project": P, "Environment": E}
+OTHER_TAG = {"Other": "x"}
 OPENMETADATA_NEIGHBORS = (
     "openmetadata_bot_lineage",
     "openmetadata_bot_ingestion",
@@ -378,6 +385,9 @@ def approved_requests() -> dict[str, list[Request]]:
         ops["ssmcap"].append(request(f"ssm:{action}", parameter(HOST_LAUNCH_HOLD), region=None))
     for action in SERVICES_APPLY_LOCK_ACTIONS:
         ops["ssmcap"].append(request(f"ssm:{action}", parameter(SERVICES_APPLY_LOCK), region=None))
+    ops["ssmcap"].append(request("ssm:DescribeParameters", "*"))
+    for action in SECRET_METADATA_ACTIONS:
+        ops["ssmcap"].append(request(f"ssm:{action}", parameter(PARAMETERS[0]), region=None, tags=SECRET_METADATA_TAGS))
     add(
         "ssm",
         "StartSession",
@@ -1420,10 +1430,14 @@ PARAMETER_ACTIONS = (
 
 
 def project_parameter_grid_cases() -> Iterator[Case]:
-    """Every action on every project parameter: a managed or create-once name may be read and put, and no other action reaches any of them. The grid is
-    written out here, so it holds whatever statements carry the grants."""
+    """Every action on every project parameter: a managed name may be read and put and its metadata kept, a create-once name may be read and put but
+    its metadata stays outside Terraform, and no other action reaches any of them. The grid is written out here, so it holds whatever statements carry the
+    grants."""
     for name in dict.fromkeys((*PARAMETERS, *READ_ONLY_PARAMETERS, *CREATE_ONCE_PARAMETERS)):
-        allowed = {"GetParameter", "PutParameter"} if name in (*PARAMETERS, *CREATE_ONCE_PARAMETERS) else {"GetParameter"}
+        if name in PARAMETERS:
+            allowed = {"GetParameter", "PutParameter", *SECRET_METADATA_ACTIONS}
+        else:
+            allowed = {"GetParameter", "PutParameter"} if name in CREATE_ONCE_PARAMETERS else {"GetParameter"}
         for action in PARAMETER_ACTIONS:
             yield Case(f"parameter grid: {action} {name}", request(f"ssm:{action}", parameter(name), region=None), action in allowed)
 
@@ -1436,7 +1450,7 @@ def aws_polaris_pair_cases() -> Iterator[Case]:
         for action in ("GetParameters", "GetParametersByPath", "GetParameterHistory", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
             yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for action in ("AddTagsToResource", "RemoveTagsFromResource"):
-            yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=OTHER_TAG, region=None), False)
         for suffix in ("_extra", "/child"):
             for action in ("PutParameter", "GetParameter"):
                 yield Case(f"aws pair: refuse {action} {name}{suffix}", request(f"ssm:{action}", parameter(name + suffix), region=None), False)
@@ -1460,10 +1474,11 @@ def launch_hold_cases() -> Iterator[Case]:
         yield Case(
             f"retired host job cap: refuse {action} {RETIRED_CAP_PARAMETER}", request(f"ssm:{action}", parameter(RETIRED_CAP_PARAMETER), region=None), False
         )
-    for action in ("DeleteParameter", "AddTagsToResource", "RemoveTagsFromResource", "ListTagsForResource"):
-        for name in ("postgres_password", "redis_password", OPENMETADATA_PASSWORDS[0], "aws_polaris_gold_client_secret"):
-            yield Case(f"parameter grants: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
-    yield Case("parameter grants: no parameter metadata listing", request("ssm:DescribeParameters", "*"), False)
+    for name in ("postgres_password", "redis_password", OPENMETADATA_PASSWORDS[0], "aws_polaris_gold_client_secret"):
+        yield Case(f"parameter grants: refuse DeleteParameter {name}", request("ssm:DeleteParameter", parameter(name), region=None), False)
+        for action in ("AddTagsToResource", "RemoveTagsFromResource"):
+            yield Case(f"parameter grants: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=OTHER_TAG, region=None), False)
+    yield Case("parameter grants: the metadata listing of the project region", request("ssm:DescribeParameters", "*"), True, DESCRIBE_STATEMENT)
     for action in PARAMETER_ACTIONS:
         allowed = action in HOST_LAUNCH_HOLD_ACTIONS
         yield Case(
@@ -1498,6 +1513,53 @@ def launch_hold_cases() -> Iterator[Case]:
     key = arn("kms", "key/00000000-0000-0000-0000-000000000000")
     for action in ("Decrypt", "Encrypt", "GenerateDataKey"):
         yield Case(f"parameter grants: refuse kms:{action}", request(f"kms:{action}", key), False)
+
+
+def secret_metadata_cases() -> Iterator[Case]:
+    """The secret metadata root under the project user: list, add and remove only the Project and Environment tags on exactly the 37 parameters it owns, read
+    the metadata listing in the project region, and nothing else: no other tag key, no delete, no excluded or neighbouring name, region, account or folder."""
+    owned = (*PARAMETERS, *AWS_POLARIS_PARAMETERS)
+    for name in owned:
+        for action in SECRET_METADATA_ACTIONS:
+            yield Case(
+                f"secret metadata: {action} {name}",
+                request(f"ssm:{action}", parameter(name), tags=SECRET_METADATA_TAGS, region=None),
+                True,
+                OWNED_METADATA_STATEMENT,
+            )
+        for action in ("AddTagsToResource", "RemoveTagsFromResource"):
+            for label, tags in (("another tag key", OTHER_TAG), ("a tag set that adds another key", {**SECRET_METADATA_TAGS, **OTHER_TAG})):
+                yield Case(f"secret metadata: refuse {action} {name} with {label}", request(f"ssm:{action}", parameter(name), tags=tags, region=None), False)
+        for action in ("DeleteParameter", "DeleteParameters"):
+            yield Case(f"secret metadata: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+        for suffix in ("_extra", "/child"):
+            yield Case(
+                f"secret metadata: refuse ListTagsForResource {name}{suffix}", request("ssm:ListTagsForResource", parameter(name + suffix), region=None), False
+            )
+        for label, resource in (
+            ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
+            ("another account", parameter(name).replace(f":{A}:", ":222222222222:")),
+            ("another folder", parameter(name).replace(f"/{PARAMETER_FOLDER}/", "/another_project/")),
+        ):
+            yield Case(
+                f"secret metadata: refuse AddTagsToResource {name} in {label}",
+                request("ssm:AddTagsToResource", resource, tags=SECRET_METADATA_TAGS, region=None),
+                False,
+            )
+    excluded = (
+        *READ_ONLY_PARAMETERS,
+        *OPENMETADATA_PASSWORDS,
+        MLFLOW_READER_PARAMETER,
+        *OPENMETADATA_NEIGHBORS,
+        "pseudonym_key_v1",
+        HOST_LAUNCH_HOLD,
+        SERVICES_APPLY_LOCK,
+    )
+    for name in excluded:
+        for action in SECRET_METADATA_ACTIONS:
+            yield Case(f"secret metadata: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=SECRET_METADATA_TAGS, region=None), False)
+    yield Case("secret metadata: refuse the metadata listing in another region", request("ssm:DescribeParameters", "*", region="eu-west-2"), False)
+    yield Case("secret metadata: refuse the metadata listing without a region", request("ssm:DescribeParameters", "*", region=None), False)
 
 
 def alert_subscription_cases() -> Iterator[Case]:
@@ -3332,6 +3394,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from dhi_shared_secret_cases()
     yield from dhi_delivery_cases()
     yield from launch_hold_cases()
+    yield from secret_metadata_cases()
     yield from alert_subscription_cases()
     yield from forbidden_cases()
     yield from snapshot_cases()
@@ -3884,6 +3947,63 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
                 "aws pair: refuse AddTagsToResource aws_polaris_silver_client_id",
                 aws_pair_action("SetUpAwsPolarisPairs", "ssm:AddTagsToResource"),
             ),
+        }
+    )
+
+    def metadata_statement_action(action: str) -> Mutation:
+        def mutate(documents: dict[str, dict[str, Any]]) -> None:
+            add_action(documents, "ssmcap", OWNED_METADATA_STATEMENT, action)
+
+        return mutate
+
+    def metadata_condition_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "ssmcap", OWNED_METADATA_STATEMENT)["Condition"]
+
+    def metadata_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "ssmcap", OWNED_METADATA_STATEMENT)
+
+    def metadata_name_added(name: str) -> Mutation:
+        def mutate(documents: dict[str, dict[str, Any]]) -> None:
+            statement = by_sid(documents, "ssmcap", OWNED_METADATA_STATEMENT)
+            statement["Resource"] = [*as_list(statement["Resource"]), parameter(name)]
+
+        return mutate
+
+    def describe_condition_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "ssmcap", DESCRIBE_STATEMENT)["Condition"]
+
+    def describe_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "ssmcap", DESCRIBE_STATEMENT)
+
+    metadata_defects: dict[str, tuple[str, Mutation]] = {
+        f"secret metadata resource {name} widened": (
+            f"secret metadata: refuse ListTagsForResource {name}_extra",
+            job_resource("ssmcap", OWNED_METADATA_STATEMENT, len(PARAMETERS) + index, parameter(name) + "*"),
+        )
+        for index, name in enumerate(AWS_POLARIS_PARAMETERS)
+    }
+    metadata_defects.update(
+        {
+            "secret metadata statement dropped": (f"secret metadata: AddTagsToResource {PARAMETERS[0]}", metadata_statement_dropped),
+            "secret metadata tag key condition dropped": (
+                f"secret metadata: refuse AddTagsToResource {PARAMETERS[0]} with another tag key",
+                metadata_condition_dropped,
+            ),
+            "secret metadata delete action added": (
+                f"secret metadata: refuse DeleteParameter {PARAMETERS[0]}",
+                metadata_statement_action("ssm:DeleteParameter"),
+            ),
+            "secret metadata openmetadata password added": (
+                f"secret metadata: refuse AddTagsToResource {OPENMETADATA_PASSWORDS[0]}",
+                metadata_name_added(OPENMETADATA_PASSWORDS[0]),
+            ),
+            "secret metadata airflow administrator password added": (
+                f"secret metadata: refuse AddTagsToResource {READ_ONLY_PARAMETERS[0]}",
+                metadata_name_added(READ_ONLY_PARAMETERS[0]),
+            ),
+            "secret metadata pseudonym key added": ("secret metadata: refuse AddTagsToResource pseudonym_key_v1", metadata_name_added("pseudonym_key_v1")),
+            "secret metadata listing statement dropped": ("parameter grants: the metadata listing of the project region", describe_statement_dropped),
+            "secret metadata listing region condition dropped": ("secret metadata: refuse the metadata listing in another region", describe_condition_dropped),
         }
     )
 
@@ -5012,6 +5132,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         **serving_release_defects,
         **plan_delivery_defects,
         **aws_pair_defects,
+        **metadata_defects,
         **openmetadata_defects,
         **dhi_defects,
         "DescribeContainerInstances is granted on the cluster ARN instead of the container-instance ARN (review round 5 finding 6)": (

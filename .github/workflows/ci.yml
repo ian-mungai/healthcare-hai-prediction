@@ -376,7 +376,7 @@ jobs:
             timeout: 55  # wall time 25 min, estimate: the ingestion registry tests took 646 s on the Mac (Nov 27 2026) and ran at 2.0 times that hosted (run 46065260865, about 1,290 s) plus about 3.5 minutes of setup and gates; 2.2 times the estimate
           - part: core_terraform_replace_proofs
             title: Core Terraform Replace Proof Checks
-            timeout: 30  # wall time 15 min, estimate: jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s hosted (Nov 21 2026)
+            timeout: 116  # wall time 53 min, estimate, no hosted run with the secret metadata E2E yet: it took 1,136 s on the Mac (Dec 16 2026, load average 8 to 11), about 2,270 s hosted at 2.0 times the Mac time; jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s hosted (Nov 21 2026); about 3.5 minutes of setup and gates; 2.2 times the 53 minute estimate
           - part: core_ci_tooling
             title: Core CI Tooling Checks
             timeout: 30  # wall time 12 min, estimate: group selection 344 s and process stops 150 s on the Mac (387 s and about 275 s hosted) plus about 4 minutes
