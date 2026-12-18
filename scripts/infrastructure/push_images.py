@@ -25,7 +25,8 @@ Every image that the plan pushes names an ``entry_check``, and ``check`` refuses
 what the user of a Python image must read; ``program``, ``arguments`` and ``expect`` give a program that any other image runs, with the text it must print.
 The plan prints the run after the platform check and before the tag: the image runs as its own user, with no network, under a finite deadline
 (``ENTRY_DEADLINE_SECONDS``), and the plan stops unless the run exits with status 0 and prints what the check expects. The plan stops with an explicit
-``exit`` or ``return``, never through the shell options of the caller, and it removes the container that it names when the deadline passes. Docker 29 gave the
+``exit`` or ``return``, never through the shell options of the caller. It removes only the container whose ID its own create wrote (``--cidfile``), never a
+container by name: when another container holds the name, the create is refused and the plan stops without removing anything. Docker 29 gave the
 folders that ``COPY --chmod=0444`` created the mode 0444, and the model API and page tasks exited 1 at start (Nov 15 2026).
 """
 
@@ -72,6 +73,7 @@ FILE_KEYS = ("modules", "files")
 PROGRAM_KEYS = ("program", "arguments", "expect")
 ENTRY_KEYS = (*FILE_KEYS, *PROGRAM_KEYS)
 ENTRY_DEADLINE_SECONDS = 60
+OWNER_LABEL = "hai.entry.owner"
 # The program of the entry run: it reads the first byte of each named file and of the file of each named module, as the user of the image.
 ENTRY_PROGRAM = (
     'import importlib.util as u, sys; [open(u.find_spec(a[7:]).origin if a.startswith("module:") else a[5:], "rb").read(1) for a in sys.argv[1:]]; print("ok")'
@@ -154,10 +156,17 @@ def entry_problems(name: str, image: dict[str, Any]) -> list[str]:
 def entry_function(name: str, local: str, entry: dict[str, Any]) -> list[str]:
     """The shell function that runs the image as its own user and returns 1 unless the run ended in time with status 0 and the expected output.
 
-    The run is a named background job, so that the function can wait for it with a deadline. When the deadline passes the function removes the container by name
-    and stops the job (TERM, then KILL after 5 s). It then confirms that no container of
-    that name is left. It never relies on ``errexit``: every failure is an explicit ``return 1``.
+    The run is a named background job, so that the function can wait for it with a deadline. ``docker run --cidfile`` writes the ID of the container that this
+    run created, and only after a successful create. The run also carries the label ``hai.entry.owner`` with 32 random hex digits of this run
+    (``ENTRY_OWNER``). When the deadline passes the function stops the job (TERM, then KILL after 5 s). After the run it reads the ID. It never removes a
+    container by name: an empty ID file (a create refused because another container holds the name, or one that has not returned at the deadline), whatever
+    the status of the run, makes the function remove nothing, say so and return 1. An ID file that holds anything but 64 lowercase hex digits is malformed:
+    the function removes nothing and returns 1. When the container of that ID is still there, the function reads its owner label and removes the container
+    and confirms that it is gone only when the label is the value of this run; another or a missing label means that the container is not the one this run
+    created, so the function removes nothing and returns 1. It never relies on ``errexit``: every failure is an explicit ``return 1``.
     """
+    hex_id = "[0-9a-f]" * 64
+    owner = "[0-9a-f]" * 32
     if "program" in entry:
         command = f"--entrypoint {shlex.quote(entry['program'])} {local} {' '.join(shlex.quote(value) for value in entry.get('arguments', []))}".rstrip()
         expected = f'grep -qF -- {shlex.quote(entry["expect"])} "$ENTRY_OUT" "$ENTRY_ERR"'
@@ -169,15 +178,18 @@ def entry_function(name: str, local: str, entry: dict[str, Any]) -> list[str]:
     return [
         f"entry_check_{name}() {{   # the image runs as its own USER with no network; a closed folder or file, a failed run or a hung run stops the plan",
         f'  ENTRY_NAME="hai_entry_{name}_$$"',
-        "  ENTRY_OUT=$(mktemp) && ENTRY_ERR=$(mktemp) || return 1",
-        f'  docker run --rm --name "$ENTRY_NAME" --network none {command} >"$ENTRY_OUT" 2>"$ENTRY_ERR" &',
+        "  ENTRY_OWNER=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')",
+        f'  case "$ENTRY_OWNER" in {owner}) ;; *) echo "{name}: the entry check could not make the owner label of its run" >&2; return 1 ;; esac',
+        "  ENTRY_DIR=$(mktemp -d) || return 1",
+        '  ENTRY_OUT="$ENTRY_DIR/out" ENTRY_ERR="$ENTRY_DIR/err" ENTRY_CID="$ENTRY_DIR/cid"',
+        f'  docker run --rm --cidfile "$ENTRY_CID" --name "$ENTRY_NAME" --label "{OWNER_LABEL}=$ENTRY_OWNER" --network none {command}'
+        ' >"$ENTRY_OUT" 2>"$ENTRY_ERR" &',
         "  ENTRY_PID=$!",
         "  ENTRY_WAITED=0",
         f'  while kill -0 "$ENTRY_PID" 2>/dev/null && [ "$ENTRY_WAITED" -lt {limit} ]; do sleep 1; ENTRY_WAITED=$((ENTRY_WAITED + 1)); done',
         "  ENTRY_STATUS=0",
         '  if kill -0 "$ENTRY_PID" 2>/dev/null; then',
-        f'    echo "{name}: the entry check ran longer than {limit} s; its container is removed" >&2',
-        '    docker rm -f "$ENTRY_NAME" >/dev/null 2>&1',
+        f'    echo "{name}: the entry check ran longer than {limit} s; the run is stopped" >&2',
         '    kill "$ENTRY_PID" 2>/dev/null',
         "    ENTRY_REAPED=0",
         '    while kill -0 "$ENTRY_PID" 2>/dev/null && [ "$ENTRY_REAPED" -lt 25 ]; do sleep 0.2; ENTRY_REAPED=$((ENTRY_REAPED + 1)); done',
@@ -187,21 +199,35 @@ def entry_function(name: str, local: str, entry: dict[str, Any]) -> list[str]:
         "  else",
         '    wait "$ENTRY_PID" || ENTRY_STATUS=$?',
         "  fi",
-        '  if docker container inspect "$ENTRY_NAME" >/dev/null 2>&1; then',
-        '    docker rm -f "$ENTRY_NAME" >/dev/null 2>&1',
-        '    if docker container inspect "$ENTRY_NAME" >/dev/null 2>&1; then',
-        f'      echo "{name}: the container $ENTRY_NAME of the entry check is still there" >&2',
-        '      rm -f "$ENTRY_OUT" "$ENTRY_ERR"',
+        '  ENTRY_ID=$(cat "$ENTRY_CID" 2>/dev/null)',
+        f'  case "$ENTRY_ID" in {hex_id}) ;; "") ENTRY_ID=none ;; *) ENTRY_ID=malformed ;; esac',
+        '  if [ "$ENTRY_ID" = none ] || [ "$ENTRY_ID" = malformed ]; then',
+        f'    echo "{name}: the entry check has no container ID of its own ($ENTRY_ID), so it removes nothing; check for a container named $ENTRY_NAME" >&2',
+        f'    echo "{name}: the entry check failed with status $ENTRY_STATUS" >&2',
+        '    cat "$ENTRY_ERR" >&2',
+        '    rm -rf "$ENTRY_DIR"',
+        "    return 1",
+        "  fi",
+        f'  if ENTRY_LABEL=$(docker container inspect --format \'{{{{index .Config.Labels "{OWNER_LABEL}"}}}}\' "$ENTRY_ID" 2>/dev/null); then',
+        '    if [ "$ENTRY_LABEL" != "$ENTRY_OWNER" ]; then',
+        f'      echo "{name}: the container $ENTRY_ID of the ID file is not the container of this run (another or no owner label), so it removes nothing" >&2',
+        '      rm -rf "$ENTRY_DIR"',
+        "      return 1",
+        "    fi",
+        '    docker rm -f "$ENTRY_ID" >/dev/null 2>&1',
+        '    if docker container inspect "$ENTRY_ID" >/dev/null 2>&1; then',
+        f'      echo "{name}: the container $ENTRY_NAME ($ENTRY_ID) of the entry check is still there" >&2',
+        '      rm -rf "$ENTRY_DIR"',
         "      return 1",
         "    fi",
         "  fi",
         f'  if [ "$ENTRY_STATUS" -eq 0 ] && {expected}; then',
-        '    rm -f "$ENTRY_OUT" "$ENTRY_ERR"',
+        '    rm -rf "$ENTRY_DIR"',
         "    return 0",
         "  fi",
         f'  echo "{name}: the entry check failed with status $ENTRY_STATUS" >&2',
         '  cat "$ENTRY_ERR" >&2',
-        '  rm -f "$ENTRY_OUT" "$ENTRY_ERR"',
+        '  rm -rf "$ENTRY_DIR"',
         "  return 1",
         "}",
     ]

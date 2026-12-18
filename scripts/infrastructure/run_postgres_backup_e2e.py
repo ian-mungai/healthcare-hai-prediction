@@ -4,7 +4,7 @@ Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.run_p
 task definitions (``infra/services/scripts/pg_backup_dump.sh``, ``pg_backup_upload.py``, ``pg_restore_fetch.py`` and ``pg_databases.sh``). The two Python
 scripts run in this process against a stand-in S3 client with write-once keys. The two shell scripts run as the real ``sh`` programs with fake ``pg_dump``,
 ``pg_restore`` and ``psql`` programs first on ``PATH`` (``postgres_backup_fakes``). No AWS service is contacted, no container starts and no Postgres runs.
-The real programs are proved by ``run_postgres_restore_real_e2e`` against a scratch server that the lead starts.
+The real programs are proved by ``run_postgres_restore_real_e2e`` against a disposable server that it starts itself.
 """
 
 from __future__ import annotations

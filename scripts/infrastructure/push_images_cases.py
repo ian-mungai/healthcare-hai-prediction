@@ -656,6 +656,9 @@ class PlanRun(NamedTuple):
     containers: list[str]
     seconds: float
     errors: str
+    ids: list[str]
+    created: list[str]
+    foreign: list[str]
 
 
 @contextlib.contextmanager
@@ -700,8 +703,10 @@ def run_plan(
         seconds = time.monotonic() - started
         commands = (folder / "commands.log").read_text(encoding="utf-8").splitlines()
         registry = json.loads((folder / "ecr.json").read_text(encoding="utf-8"))
-        left = sorted(item.name for item in (folder / "containers").iterdir()) if (folder / "containers").exists() else []
-    return PlanRun(result.returncode, commands, registry, left, seconds, result.stderr)
+        live = sorted((folder / "containers").iterdir()) if (folder / "containers").exists() else []
+        left = sorted(item.read_text(encoding="utf-8").strip() for item in live)
+        created, foreign = (sorted((folder / name).read_text(encoding="utf-8").split()) if (folder / name).exists() else [] for name in ("created", "foreign"))
+    return PlanRun(result.returncode, commands, registry, left, seconds, result.stderr, [item.name for item in live], created, foreign)
 
 
 def held(name: str, tag: str, digest: str | None = None) -> dict[str, str]:
@@ -1148,13 +1153,86 @@ def entry_deadline() -> dict[str, bool]:
         and push_images.ENTRY_DEADLINE_SECONDS > 0,
         "a hanging run stops the plan before the tag and the push": stopped_before_push(hung),
         "the stop comes within a bound of the deadline": hung.seconds < 30,
-        "the plan removed the container by name": docker_ran(hung.commands, "rm"),
+        "the plan removed the container by the ID that its create returned": len(hung.created) == 1
+        and [line for line in hung.commands if line.startswith(("docker rm", "docker kill"))] == [f"docker rm -f {hung.created[0]}"],
         "no container of the plan is left": hung.containers == [],
         "a run that ignores the stop signal and cannot be removed still stops the plan before the tag and the push": stopped_before_push(stuck),
         "the plan names the container that it could not remove": len(stuck.containers) == 1
         and stuck.containers[0] in stuck.errors
         and "still there" in stuck.errors,
         "the plan kills the run that ignores the stop signal, so the stop stays within a bound": stuck.seconds < 30,
+    }
+
+
+def entry_name_taken() -> dict[str, bool]:
+    """A container that the entry run did not create keeps its name: the plan stops, and no docker command removes, kills or stops anything.
+
+    ``taken``: another container holds the name, so the create is refused at once. ``pending``: another container holds the name and the create has not
+    returned when the deadline passes, so the plan has no ID of its own."""
+    runs = {errexit: run_plan([], OTHER, "model_api", run="taken", errexit=errexit) for errexit in (True, False)}
+    pending = run_plan([], OTHER, "model_api", run="pending", errexit=False, deadline=2)
+    malformed = {mode: run_plan([], OTHER, "model_api", run=mode, errexit=False) for mode in ("badname", "badprefix")}
+
+    def untouched(result: PlanRun) -> bool:
+        return len(result.foreign) == 1 and result.ids == result.foreign and result.created == []
+
+    return {
+        "a create refused for a taken name stops the plan before the tag and the push under sh -e": stopped_before_push(runs[True]),
+        "a create refused for a taken name stops the plan before the tag and the push under plain sh": stopped_before_push(runs[False]),
+        "the plan names the refused create and its status": all("Conflict" in r.errors and "status 125" in r.errors for r in runs.values()),
+        "the container that holds the name is still there and no container of the plan was made": all(untouched(r) for r in runs.values()),
+        "no docker command removes, kills or stops a container after a refused create": not any(
+            docker_ran(r.commands, "rm", "kill", "stop", "container rm", "container kill", "container stop") for r in runs.values()
+        ),
+        "a create that has not returned at the deadline stops the plan before the tag and the push": stopped_before_push(pending),
+        "the plan says that it has no container ID and removes nothing": "no container ID" in pending.errors
+        and untouched(pending)
+        and not docker_ran(pending.commands, "rm", "kill", "stop", "container rm", "container kill", "container stop"),
+        "that stop stays within a bound": pending.seconds < 30,
+        "an ID file that holds a name or the start of another ID stops the plan before the tag and the push": all(
+            stopped_before_push(r) for r in malformed.values()
+        ),
+        "the plan calls that ID file malformed and the container it names is still there": all(
+            "malformed" in r.errors and len(r.foreign) == 1 and r.foreign[0] in r.ids for r in malformed.values()
+        ),
+        "no docker command removes, kills or stops a container after a malformed ID file": not any(
+            docker_ran(r.commands, "rm", "kill", "stop", "container rm", "container kill", "container stop") for r in malformed.values()
+        ),
+    }
+
+
+def entry_owner_label() -> dict[str, bool]:
+    """The plan removes a container only when it carries the owner label of this run, and an empty ID file never passes.
+
+    ``refusedforeign``: the create is refused with exit 125 but the ID file names another container that carries no owner label. ``stalelabel``: the run
+    ends with status 0 but the ID file names another container whose owner label holds another run's value. ``emptycid``: the run ends with status 0 and
+    the ID file is empty."""
+    refused = {errexit: run_plan([], OTHER, "model_api", run="refusedforeign", errexit=errexit) for errexit in (True, False)}
+    stale = run_plan([], OTHER, "model_api", run="stalelabel", errexit=False)
+    empty = run_plan([], OTHER, "model_api", run="emptycid", errexit=False)
+    removing = ("rm", "kill", "stop", "container rm", "container kill", "container stop")
+
+    def owner(result: PlanRun) -> list[str]:
+        return [found for line in result.commands if line.startswith("docker run ") for found in re.findall(r"--label hai\.entry\.owner=(\S*)", line)]
+
+    def kept(result: PlanRun) -> bool:
+        return len(result.foreign) == 1 and result.foreign[0] in result.ids and not docker_ran(result.commands, *removing)
+
+    labels = [owner(result) for result in (*refused.values(), stale, empty)]
+    return {
+        "every entry run carries one owner label of 32 hex digits": all(len(found) == 1 and re.fullmatch(r"[0-9a-f]{32}", found[0]) for found in labels),
+        "each run has an owner value of its own": len({found[0] for found in labels if found}) == len(labels),
+        "a refused create whose ID file names another container stops the plan before the tag and the push": all(
+            stopped_before_push(result) for result in refused.values()
+        ),
+        "that container is still there and no docker command removes, kills or stops a container": all(kept(result) for result in refused.values()),
+        "the plan says that the container is not the container of this run": all("not the container of this run" in r.errors for r in refused.values()),
+        "a run whose ID file names a container with another run's owner label stops the plan before the tag and the push": stopped_before_push(stale),
+        "that container is still there and nothing is removed": kept(stale) and "not the container of this run" in stale.errors,
+        "a successful run with an empty ID file stops the plan before the tag and the push": stopped_before_push(empty),
+        "the plan says that it has no container ID and removes nothing": "no container ID" in empty.errors
+        and not docker_ran(empty.commands, *removing)
+        and empty.containers == [],
     }
 
 
@@ -1259,6 +1337,8 @@ CASES: dict[str, Case] = {
     "entry_checks": entry_checks,
     "entry_run_status": entry_run_status,
     "entry_deadline": entry_deadline,
+    "entry_name_taken": entry_name_taken,
+    "entry_owner_label": entry_owner_label,
     "entry_required": entry_required,
     "entry_program": entry_program,
     "stand_in_switch_scope": stand_in_switch_scope,

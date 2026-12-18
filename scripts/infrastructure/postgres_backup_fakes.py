@@ -108,7 +108,9 @@ if statement is None:
                 state["roles"].append(role)
         save()
         sys.exit(0)
-    sys.exit("psql: the fake read an unknown script")
+    if "\\\\" in script or len(script.strip().splitlines()) != 1:
+        sys.exit("psql: the fake read an unknown script")
+    statement = script.strip()
 log.write(f"psql {database}: {statement}\\n")
 def name_of(text, pattern):
     return re.search(pattern, text).group(1)

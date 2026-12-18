@@ -6,16 +6,28 @@
 # (one transaction, stop at the first error), checked against the dump's table list and renamed only when every database of the set passed, so a consumer
 # can never connect to half-restored data and a failure leaves each database whole or absent. An empty existing one with a dump is restored in place in
 # one transaction. A missing one with no dump is created empty, as before. Every restore has a deadline (RESTORE_SECONDS). The dumps are removed when done.
+# With PG_REQUIRE_DATA_DIRECTORY set (the real-server proof sets it to the data folder of the server it started), every psql session first checks, in that
+# same session, that the server that answers keeps its data in that folder and runs nothing else when it does not. A pg_restore session cannot run that check.
 : "${PG_DATABASES:?PG_DATABASES is not set}"
 restore_dir=${RESTORE_DIR:-/restore}
 limit=${RESTORE_SECONDS:-1200}
 staged=""
 inplace=""
 
-sql() { psql -X -v ON_ERROR_STOP=1 -At "$@"; }
+guarded() {
+  if [ -z "${PG_REQUIRE_DATA_DIRECTORY:-}" ]; then cat; return; fi
+  printf '%s\n' '\set ON_ERROR_STOP on' "SELECT current_setting('data_directory') = :'required_data' AS on_the_required_server \\gset" '\if :on_the_required_server'
+  cat
+  printf '%s\n' '\else' "DO \$\$BEGIN RAISE EXCEPTION 'the server that answered does not keep its data in PG_REQUIRE_DATA_DIRECTORY; nothing ran'; END\$\$;" '\endif'
+}
+
+sql() {
+  if [ -z "${PG_REQUIRE_DATA_DIRECTORY:-}" ]; then psql -X -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; return; fi
+  printf '%s\n' "$2" | guarded | psql -X -v ON_ERROR_STOP=1 -v required_data="$PG_REQUIRE_DATA_DIRECTORY" -At -d "$1"
+}
 
 drop_staged() {
-  for name in $staged; do sql -d postgres -c "DROP DATABASE IF EXISTS \"${name}__restore\"" >/dev/null || true; done
+  for name in $staged; do sql postgres "DROP DATABASE IF EXISTS \"${name}__restore\"" >/dev/null || true; done
 }
 
 refuse() {
@@ -36,12 +48,12 @@ roles() {
 }
 
 exists() {
-  found=$(sql -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$1'") || refuse "database $1: the server cannot be read"
+  found=$(sql postgres "SELECT 1 FROM pg_database WHERE datname = '$1'") || refuse "database $1: the server cannot be read"
   [ "$found" = 1 ]
 }
 
 filled() {
-  count=$(sql -d "$1" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p','v','m','S','f') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'") || refuse "database $1: its relations cannot be counted"
+  count=$(sql "$1" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p','v','m','S','f') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'") || refuse "database $1: its relations cannot be counted"
   [ "$count" -gt 0 ]
 }
 
@@ -51,11 +63,11 @@ restore_into() {
 
 verify() {
   expected=$(pg_restore --list "$2" | awk '$4 == "TABLE" && $5 != "DATA"' | wc -l | tr -d ' ')
-  found=$(sql -d "$1" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'")
+  found=$(sql "$1" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'")
   if [ "$expected" -lt 1 ] || [ "$expected" != "$found" ]; then refuse "database $3: the restored database has $found tables, the dump lists $expected"; fi
 }
 
-roles | psql -X
+roles | guarded | psql -X -v required_data="${PG_REQUIRE_DATA_DIRECTORY:-}"
 
 for pair in $PG_DATABASES; do
   name=${pair%%:*}
@@ -71,27 +83,27 @@ for pair in $PG_DATABASES; do
     fi
   elif [ -s "$dump" ]; then
     staged="$staged $name"
-    sql -d postgres -c "DROP DATABASE IF EXISTS \"${name}__restore\"" >/dev/null
-    sql -d postgres -c "CREATE DATABASE \"${name}__restore\" OWNER \"$owner\" ENCODING 'UTF8'" >/dev/null
+    sql postgres "DROP DATABASE IF EXISTS \"${name}__restore\"" >/dev/null
+    sql postgres "CREATE DATABASE \"${name}__restore\" OWNER \"$owner\" ENCODING 'UTF8'" >/dev/null
     restore_into "${name}__restore" "$dump" "$name"
     verify "${name}__restore" "$dump" "$name"
   else
-    sql -d postgres -c "CREATE DATABASE \"$name\" OWNER \"$owner\" ENCODING 'UTF8'" >/dev/null
+    sql postgres "CREATE DATABASE \"$name\" OWNER \"$owner\" ENCODING 'UTF8'" >/dev/null
     echo "postgres_databases: database $name created empty, no completed dump"
   fi
 done
 
 for name in $inplace; do
-  for schema in ${RESET_SCHEMAS:-}; do sql -d "$name" -c "DROP SCHEMA IF EXISTS $schema" >/dev/null || refuse "database $name: the empty schema $schema cannot be reset"; done
+  for schema in ${RESET_SCHEMAS:-}; do sql "$name" "DROP SCHEMA IF EXISTS $schema" >/dev/null || refuse "database $name: the empty schema $schema cannot be reset"; done
   restore_into "$name" "$restore_dir/$name.dump" "$name"
   verify "$name" "$restore_dir/$name.dump" "$name"
   echo "postgres_databases: restored database $name in place"
 done
 
 for name in $staged; do
-  sql -d postgres -c "ALTER DATABASE \"${name}__restore\" RENAME TO \"$name\"" >/dev/null || refuse "database $name: the restored database cannot be renamed"
+  sql postgres "ALTER DATABASE \"${name}__restore\" RENAME TO \"$name\"" >/dev/null || refuse "database $name: the restored database cannot be renamed"
   echo "postgres_databases: restored database $name"
 done
 
-sql -d polaris -c "CREATE SCHEMA IF NOT EXISTS polaris_schema" >/dev/null
+sql polaris "CREATE SCHEMA IF NOT EXISTS polaris_schema" >/dev/null
 rm -f "$restore_dir"/*.dump "$restore_dir/RUN"

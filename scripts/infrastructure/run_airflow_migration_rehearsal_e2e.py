@@ -56,6 +56,12 @@ NEW_RUN = "20261216T180000Z"
 NEW = "airflow_new"
 UNTOUCHED = "airflow_untouched"
 START_SECONDS = 30
+# Opens and closes a psql session that changes the disposable server: the statement runs only when the server that answers keeps its data in the folder
+# that the psql variable disposable_data names, checked in that same session.
+GUARD = "SELECT current_setting('data_directory') = :'disposable_data' AS on_the_disposable_server \\gset\n\\if :on_the_disposable_server\n"
+GUARD_END = (
+    "\n\\else\nDO $$BEGIN RAISE EXCEPTION 'the server that answered is not the disposable server of this run; the statement did not run'; END$$;\n\\endif\n"
+)
 DOCKER_STAND_IN = r"""#!/bin/sh
 state=$STAND_IN_STATE
 printf '%s\n' "$*" >> "$state/calls"
@@ -302,6 +308,16 @@ def psql(statement: str, database: str = "postgres") -> str:
     return result.stdout.strip()
 
 
+def guarded(folder: Path, statement: str, database: str = "postgres") -> str:
+    """Run fixed SQL text on the disposable server in one session that first checks that the server keeps its data in ``folder``; a failure or another
+    server ends the case."""
+    arguments = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", f"disposable_data={folder / 'data'}", "-At", "-d", database]
+    result = run_command("psql", arguments, input_text=GUARD + statement + GUARD_END, timeout=60)
+    if result.returncode != 0:
+        raise AssertionError(f"psql failed on {database}: {result.stderr.strip()[:300]}")
+    return result.stdout.strip()
+
+
 def check(*arguments: str) -> tuple[int, str]:
     """Run the check script on the disposable server; returns the exit code and everything it printed."""
     result = run_command("scripts/infrastructure/airflow_migration_rehearsal.sh", ["check", *arguments], timeout=60)
@@ -356,7 +372,7 @@ def server(folder: Path) -> Iterator[None]:
                 raise SystemExit(f"the disposable server did not accept a connection within {START_SECONDS} seconds")
             time.sleep(0.2)
         require_the_disposable_server(folder)
-        psql("CREATE DATABASE polaris")
+        guarded(folder, "CREATE DATABASE polaris;")
         yield
     finally:
         if process.poll() is None:
