@@ -41,6 +41,7 @@ from scripts.lakehouse.gold_publish_record import (
     RUN_ID,
     RUN_ID_PATTERN,
     SHA256,
+    STORED_RUN,
     PublishError,
     accept_consumer,
     read_record,
@@ -1213,13 +1214,16 @@ def mirror_after_commit(ctx: Context, source: Any = None, glue: Any = None, conf
 
     The publish is already committed, so this never raises and never undoes it.
 
-    The set comes from the newest ``publish_runs`` row, not from this run and not from the live main: a retry of an old committed run, or a later
-    publish that failed halfway, cannot move the mirror to a set that was not committed. One absolute deadline starts here, before the first Spark read.
-    It bounds the read of the set, the Glue client setup and every Spark and Glue call, so no step blocks the job past it and no write is issued after
-    it. The report goes to ``mirror.json`` in the publish folder, to standard error when it failed, and into the step's JSON line. Skipped runs write nothing.
+    The set comes from the newest ``publish_runs`` row, not from the live main: a later publish that failed halfway cannot move the mirror to a set that
+    was not committed. Only the run that this row names mirrors: a retry of a run that a later commit superseded is skipped and its record stays as it is,
+    because a record names the registration of its own run. A retry that cannot read that row writes over no record either. One absolute deadline starts
+    here, before the first Spark read. It bounds the read of the set, the Glue client setup and every Spark and Glue call, so no step blocks the job past it
+    and no write is issued after it. The report goes to ``mirror.json`` in the publish folder, to standard error when it failed, and into the step's JSON
+    line. Skipped runs write nothing.
     """
     entered = time.monotonic()
     layer = ctx.plan.namespaces["real"]
+    head_is_this_run = False
     try:
         config = config or glue_mirror.load_config()
         wanted, reason = glue_mirror.tables_to_mirror(config, layer, ctx.mode, list(ctx.plan.tables))
@@ -1229,16 +1233,24 @@ def mirror_after_commit(ctx: Context, source: Any = None, glue: Any = None, conf
         head = budget.run("reading the newest committed set", published_head, ctx)
         if head is None:
             raise glue_mirror.MirrorError("no committed snapshot set exists")
+        head_run = head.get("run_id")
+        if not isinstance(head_run, str) or not STORED_RUN.fullmatch(head_run):
+            raise glue_mirror.MirrorError(f"the newest committed set has no valid run ID ({head_run!r}), so no run can be named as its publisher")
+        if head_run != ctx.run_id:
+            reason = f"run {ctx.run_id} is superseded by the committed run {head_run}, whose publish mirrors the tables"
+            return {"status": "skipped", "reason": reason, "tables": {}}
+        head_is_this_run = True
         if source is None:
             source = glue_mirror.SparkSource(ctx.spark, CATALOG, ctx.namespace)
         if glue is None:
             glue = budget.run("creating the Glue client", glue_mirror.glue_client)
         snapshots = {name: int(snapshot) for name, snapshot in dict(head["snapshot_set"]).items()}
-        report = glue_mirror.mirror(config, layer, ctx.mode, snapshots, source, glue, str(head["run_id"]), budget)
+        report = glue_mirror.mirror(config, layer, ctx.mode, snapshots, source, glue, ctx.run_id, budget)
     except Exception as error:
         report = {"status": "failed", "reason": glue_mirror.explain(error), "tables": {}}
     try:
-        write_record(ctx.path("mirror.json"), {"schema": SCHEMA, "run_id": ctx.run_id, **report})
+        if head_is_this_run or not ctx.path("mirror.json").exists():
+            write_record(ctx.path("mirror.json"), {"schema": SCHEMA, "run_id": ctx.run_id, **report})
     except OSError as error:
         report["record"] = f"mirror.json was not written: {error.__class__.__name__}"
     if report["status"] == "failed":
@@ -1322,8 +1334,11 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
         head = budget.run("reading the newest committed set", published_head, ctx)
         if head is None:
             raise PublishError("no committed snapshot set exists")
-        if str(head["run_id"]) != ctx.run_id:
-            reason = f"run {ctx.run_id} is superseded by the committed run {head['run_id']}, whose publish rebuilds the dictionaries"
+        head_run = head.get("run_id")
+        if not isinstance(head_run, str) or not STORED_RUN.fullmatch(head_run):
+            raise PublishError(f"the newest committed set has no valid run ID ({head_run!r}), so no run can be named as its publisher")
+        if head_run != ctx.run_id:
+            reason = f"run {ctx.run_id} is superseded by the committed run {head_run}, whose publish rebuilds the dictionaries"
             return {"status": "skipped", "reason": reason, "tables": {}}
         head_is_this_run = True
         described, glossary = dictionary.layer_texts(ctx.config_root, layer)
@@ -1367,7 +1382,7 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
         if failed:
             report["reason"] = f"{len(failed)} of {len(outcomes)} dictionaries failed; the first: {next(iter(failed))} {next(iter(failed.values()))}"
         if rebuilt:
-            report["mirror"] = mirror_dictionaries(ctx, space, rebuilt, str(head["run_id"]))
+            report["mirror"] = mirror_dictionaries(ctx, space, rebuilt, head_run)
     except Exception as error:
         report = {"status": "failed", "reason": cause(error), "tables": outcomes}
     report["seconds"] = round(time.monotonic() - started, 1)

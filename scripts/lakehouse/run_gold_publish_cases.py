@@ -648,6 +648,12 @@ def superseded_retry(h: Harness, older: publish.Context, newer: publish.Context,
         unread = publish.dictionaries_after_commit(newer)
     checks["a head that cannot be read is reported failed"] = unread.get("status") == "failed" and "stand-in head failure" in str(unread.get("reason", ""))
     checks["a head that cannot be read leaves the record the run already has"] = stored(newer) == newest
+    for bad in (None, "", "not-a-run-id"):
+        with mock.patch.object(publish, "published_head", return_value={**head, "run_id": bad}):
+            invalid = publish.dictionaries_after_commit(newer)
+        checks[f"a newest run with run ID {bad!r} is reported failed, not superseded, and the record stays"] = (
+            invalid.get("status") == "failed" and "run ID" in str(invalid.get("reason", "")) and stored(newer) == newest
+        )
     return checks
 
 

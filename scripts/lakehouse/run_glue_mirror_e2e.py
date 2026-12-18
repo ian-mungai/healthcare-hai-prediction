@@ -267,6 +267,78 @@ def case_committed_retry_mirrors_the_committed_set() -> Check:
     }
 
 
+OLDER_RUN, NEWER_RUN = "gold_0123abcd", "gold_4567cdef"
+
+
+def at_head(ctx: gold_publish.Context, head_run: str | None, snapshot: int, source: Any, glue: Any) -> dict[str, Any]:
+    """The post-commit hook of ``ctx`` while ``head_run`` with ``snapshot`` for every table is the newest committed set."""
+    head = {"run_id": head_run, "snapshot_set": ids([PILOT, SECOND_TABLE], snapshot)}
+    with mock.patch.object(gold_publish, "published_head", return_value=head):
+        return gold_publish.mirror_after_commit(ctx, source=source, glue=glue, config=enabled())
+
+
+def case_superseded_retry_keeps_its_record_and_the_head_keeps_its_registration() -> Check:
+    """Run A committed and mirrored snapshot 10; run B committed later and mirrored snapshot 20. A retry of A's commit step then reads B as the newest
+    committed run. It skips the mirror and keeps A's record, so no record under A's run ID names B's registration, and B's registration stays recorded under
+    B, in B's record and in Glue. A retry that cannot read the newest run keeps the record the run already has."""
+    source = later_failed_publish_source()
+    glue = FakeGlue()
+
+    def stored(ctx: gold_publish.Context) -> bytes | None:
+        path = ctx.path("mirror.json")
+        return path.read_bytes() if path.is_file() else None
+
+    def registrations() -> dict[str, tuple[str | None, str | None, str | None]]:
+        held = {name: glue.tables.get(("gold", name), {}).get("Parameters", {}) for name in FIRST_OF}
+        return {name: (found.get("metadata_location"), found.get("hai_snapshot_id"), found.get("hai_run_id")) for name, found in held.items()}
+
+    with tempfile.TemporaryDirectory(prefix="glue_mirror_") as first, tempfile.TemporaryDirectory(prefix="glue_mirror_") as second:
+        older, newer = replace(context(Path(first)), run_id=OLDER_RUN), replace(context(Path(second)), run_id=NEWER_RUN)
+        own = at_head(older, OLDER_RUN, 10, source, glue)
+        later = at_head(newer, NEWER_RUN, 20, source, glue)
+        kept, newest, registered = stored(older), stored(newer), registrations()
+        glue.calls.clear()
+        retry = at_head(older, NEWER_RUN, 20, source, glue)
+        newest_record = json.loads(newest or b"{}")
+        checks = {
+            "A mirrored its own set and B then moved the mirror to its set": own.get("status") == "ok"
+            and later.get("tables") == dict.fromkeys(FIRST_OF, "updated")
+            and kept is not None,
+            "the retry of the superseded run is skipped and names the run that superseded it": retry.get("status") == "skipped"
+            and NEWER_RUN in str(retry.get("reason", "")),
+            "the retry of the superseded run makes no Glue call": glue.calls == [],
+            "the superseded run keeps the record it wrote": stored(older) == kept,
+            "the head's registration is recorded under the head's run": stored(newer) == newest
+            and newest_record.get("run_id") == NEWER_RUN
+            and newest_record.get("status") == "ok",
+            "Glue still holds the head's snapshots under the head's run": registered == registrations()
+            and registered == {name: (SECOND_OF[name], "20", NEWER_RUN) for name in FIRST_OF},
+        }
+        older.path("mirror.json").unlink()
+        again = at_head(older, NEWER_RUN, 20, source, glue)
+        checks["a superseded run without a record gets none"] = again.get("status") == "skipped" and stored(older) is None
+        older.path("mirror.json").write_bytes(kept or b"")
+        with mock.patch.object(gold_publish, "published_head", side_effect=OSError("stand-in head failure")):
+            unread = gold_publish.mirror_after_commit(older, source=source, glue=glue, config=enabled())
+        checks["a head that cannot be read is reported failed"] = unread.get("status") == "failed" and "stand-in head failure" in str(unread.get("reason", ""))
+        checks["a head that cannot be read leaves the record the run already has"] = stored(older) == kept
+        older.path("mirror.json").unlink()
+        with mock.patch.object(gold_publish, "published_head", side_effect=OSError("stand-in head failure")):
+            gold_publish.mirror_after_commit(older, source=source, glue=glue, config=enabled())
+        first_record = json.loads(stored(older) or b"{}")
+        checks["a run without a record whose head cannot be read records the failure"] = (
+            first_record.get("run_id") == OLDER_RUN and first_record.get("status") == "failed"
+        )
+        older.path("mirror.json").write_bytes(kept or b"")
+        for bad in (None, "", "not-a-run-id"):
+            invalid = at_head(older, bad, 20, source, glue)
+            checks[f"a newest run with run ID {bad!r} is reported failed, not superseded, and the record stays"] = (
+                invalid.get("status") == "failed" and "run ID" in str(invalid.get("reason", "")) and stored(older) == kept
+            )
+        checks["no Glue call followed the superseded retries"] = glue.calls == []
+    return checks
+
+
 def case_check_is_bound_to_the_committed_set() -> Check:
     source = later_failed_publish_source()
     glue = FakeGlue()
@@ -1828,6 +1900,7 @@ CASES: dict[str, Callable[[], Check]] = {
     "plain_named_database_keeps_a_table_the_mirror_did_not_write": case_plain_named_database_keeps_a_table_the_mirror_did_not_write,
     "other_pointers_are_refused": case_other_pointers_are_refused,
     "committed_retry_mirrors_the_committed_set": case_committed_retry_mirrors_the_committed_set,
+    "superseded_retry_keeps_its_record_and_the_head_keeps_its_registration": case_superseded_retry_keeps_its_record_and_the_head_keeps_its_registration,
     "check_is_bound_to_the_committed_set": case_check_is_bound_to_the_committed_set,
     "missing_committed_snapshot_is_refused": case_missing_committed_snapshot_is_refused,
     "deadline_bounds_a_blocking_read": case_deadline_bounds_a_blocking_read,
