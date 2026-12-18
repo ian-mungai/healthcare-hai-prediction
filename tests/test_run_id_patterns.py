@@ -27,7 +27,7 @@ OLD_FORM_ALLOWED = {
     "orchestration/training_contract.py": "the code run form",
     "infra/services/scripts/code_identify.py": "the code run shape of the host identity one-shot",
     "services/training/fetch_code.py": "the code run shape of the image's code fetch",
-    "infra/jobs/layers.tf": "the code run shape of the layer code fetch",
+    "services/hai/stage_fetch.py": "the code run shape of the job code fetch, which runs from the image before the code is there",
     "scripts/infrastructure/code_installer_before/fetch_code.py.txt": "the fetch script before the code installer, kept as a fixture",
     "data_contracts/training/extract_manifest.schema.json": "the stored runs of a publication (the stored run pattern of the contract)",
     "tests/test_run_id_patterns.py": "this test",
@@ -74,7 +74,7 @@ def test_the_old_form_is_left_only_where_a_code_run_keeps_it() -> None:
 
 
 def test_the_code_run_shape_of_the_standalone_scripts_is_the_contracts_and_takes_every_run_id() -> None:
-    for name in ("infra/services/scripts/code_identify.py", "services/training/fetch_code.py", "infra/jobs/layers.tf"):
+    for name in ("infra/services/scripts/code_identify.py", "services/training/fetch_code.py", "services/hai/stage_fetch.py"):
         check(contract.CODE_RUN_SHAPE in (ROOT / name).read_text(), f"{name} does not carry the contract's code run shape")
     for run in (OLD_RUN, *VALID):
         check(re.fullmatch(contract.CODE_RUN_SHAPE, run) is not None, f"the shape refuses {run}")
