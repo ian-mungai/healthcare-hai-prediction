@@ -137,7 +137,13 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
     def reads_only(run: Run) -> list[str]:
         return [f"call {call['service']} {call['operation']} is not read-only" for call in run.calls if (call["service"], call["operation"]) not in READ_ONLY]
 
-    no_reader_silver = [("roles.tf", '"lakehouse/silver/", "lakehouse/gold/"]', '"lakehouse/gold/"]')]
+    no_reader_silver = [
+        (
+            "roles.tf",
+            '"lakehouse/bronze_dictionary/", "lakehouse/silver/", "lakehouse/silver_dictionary/"',
+            '"lakehouse/bronze_dictionary/", "lakehouse/silver_dictionary/"',
+        )
+    ]
     wrong_action = [("owner_policies/job_execution.json", '"Action": "ssm:GetParameters",', '"Action": "ssm:GetParameter",')]
     no_layer_policy = [("job_writer.tf", "job_writer_layer_storage", "job_writer_layer_removed")]
     input_in_comment = [
@@ -151,28 +157,34 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         )
     ]
     drift_flag_removed = [("drift.tf", "drift_policies = var.drift_prepared ? {", "drift_policies = true ? {")]
-    gold_backup_removed = [("job_writer.tf", 'prefixes        = ["gold", "catalog_backups"]', 'prefixes        = ["gold"]')]
-    silver_pass_removed = [
-        (
-            "policies/healthcare_hai_prediction_iam_policy.json",
-            '        "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_job_write_silver_task_${ENVIRONMENT}",\n',
-            "",
-        )
+    gold_backup_removed = [
+        ("job_writer.tf", 'prefixes        = ["gold", "gold_dictionary", "catalog_backups"]', 'prefixes        = ["gold", "gold_dictionary"]')
     ]
-    publisher_pass_removed = [
-        (
-            "policies/healthcare_hai_prediction_iam_policy.json",
-            "${PROJECT_NAME}_job_publisher_task_${ENVIRONMENT}",
-            "${PROJECT_NAME}_job_publisher_task_removed_${ENVIRONMENT}",
-        )
-    ]
-    serving_pass_removed = [
-        (
-            "policies/healthcare_hai_prediction_iam_policy.json",
-            "${PROJECT_NAME}_serving_execution_${ENVIRONMENT}",
-            "${PROJECT_NAME}_serving_execution_removed_${ENVIRONMENT}",
-        )
-    ]
+
+    def pass_denied(role: str) -> list[tuple[str, str, str]]:
+        """The project user may not pass the one role: its PassRole grant covers every project role, so the defect is a Deny planted before that grant."""
+        return [
+            (
+                "policies/healthcare_hai_prediction_iam_policy.json",
+                '"Sid": "PassProjectRolesToEcsTasks",',
+                '"Sid": "DenyOnePassRole",\n      "Effect": "Deny",\n      "Action": "iam:PassRole",\n'
+                f'      "Resource": "arn:aws:iam::${{AWS_ACCOUNT_ID}}:role/${{PROJECT_NAME}}_{role}_${{ENVIRONMENT}}"\n'
+                '    },\n    {\n      "Sid": "PassProjectRolesToEcsTasks",',
+            )
+        ]
+
+    def pass_refused(role: str) -> Callable[[Run], list[str]]:
+        """The offline check fails, and its FAIL line names the project user's PassRole of the one role as not granted (a second grant is another cause)."""
+
+        def check(run: Run) -> list[str]:
+            named = any(line.startswith("FAIL project_user iam:PassRole") and f"_{role}_" in line and "not granted" in line for line in run.out.splitlines())
+            return expect(run, 1) + ([] if named else [f"PassRole of {role} not named as not granted"])
+
+        return check
+
+    silver_pass_removed = pass_denied("job_write_silver_task")
+    publisher_pass_removed = pass_denied("job_publisher_task")
+    serving_pass_removed = pass_denied("serving_execution")
     quality_pull_removed = [
         ("owner_policies/job_execution.json", '        "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${PROJECT_NAME}_quality_${ENVIRONMENT}",\n', "")
     ]
@@ -242,6 +254,7 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         "publish/backup.json",
         "publish/commit.json",
         "publish/consumer_result.json",
+        "publish/dictionary.json",
         "publish/export/manifest.json",
     )
     key = "arn:aws:s3:::*/lakehouse/layer_runs/silver/*/"
@@ -394,7 +407,7 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         ),
         (
             "live silver scope names a denied PassRole",
-            "the project user may not pass the silver task role",
+            "a Deny stops the project user passing the silver task role",
             live_run(planted(silver_pass_removed), extra=silver_scope),
             lambda r: (
                 expect(r, 1, PASS=silver - 1, FAIL=1)
@@ -589,9 +602,9 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         ),
         (
             "offline project user loses the silver PassRole",
-            "the project user may not pass the silver task role",
+            "a Deny stops the project user passing the silver task role",
             offline_run(planted(silver_pass_removed)),
-            lambda r: expect(r, 1) + ([] if "project_user iam:PassRole" in r.out else ["project user row not named"]),
+            pass_refused("job_write_silver_task"),
         ),
         (
             "live real tree",
@@ -605,7 +618,7 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         ),
         (
             "live full run names a denied publisher PassRole",
-            "the project user policy no longer names the publisher task role",
+            "a Deny stops the project user passing the publisher task role",
             live_run(planted(publisher_pass_removed)),
             lambda r: (
                 expect(r, 1, PASS=rows - 1, FAIL=1)
@@ -618,13 +631,13 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         ),
         (
             "offline project user loses the publisher PassRole",
-            "the project user policy no longer names the publisher task role",
+            "a Deny stops the project user passing the publisher task role",
             offline_run(planted(publisher_pass_removed)),
-            lambda r: expect(r, 1) + ([] if "project_user iam:PassRole" in r.out and "job_publisher_task" in r.out else ["project user row not named"]),
+            pass_refused("job_publisher_task"),
         ),
         (
             "live full run names a denied serving PassRole",
-            "the project user policy no longer names the serving execution role",
+            "a Deny stops the project user passing the serving execution role",
             live_run(planted(serving_pass_removed)),
             lambda r: (
                 expect(r, 1, PASS=rows - 1, FAIL=1)
@@ -637,9 +650,9 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         ),
         (
             "offline project user loses the serving PassRole",
-            "the project user policy no longer names the serving execution role",
+            "a Deny stops the project user passing the serving execution role",
             offline_run(planted(serving_pass_removed)),
-            lambda r: expect(r, 1) + ([] if "project_user iam:PassRole" in r.out and "serving_execution" in r.out else ["project user row not named"]),
+            pass_refused("serving_execution"),
         ),
         (
             "live grant removed",

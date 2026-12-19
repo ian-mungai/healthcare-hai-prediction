@@ -439,6 +439,7 @@ RUN_FILES = {
     "backup.json": "publish/backup.json",
     "commit.json": "publish/commit.json",
     "consumer_result.json": "publish/consumer_result.json",
+    "dictionary.json": "publish/dictionary.json",
     "export/manifest.json": "publish/export/manifest.json",
 }
 NOT_UPLOADED = {
