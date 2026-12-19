@@ -59,6 +59,1065 @@ variables {
   project_name        = "example_project"
   environment         = "dev"
   data_bucket_name    = "example-data-bucket"
+  want_image_push = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "GetRegistryToken"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = ["*"]
+      },
+      {
+        Sid    = "PushProjectImages"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:InitiateLayerUpload",
+          "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload",
+          "ecr:PutImage",
+          "ecr:BatchGetImage",
+          "ecr:DescribeImages",
+          "ecr:DescribeRepositories",
+        ]
+        Resource = ["arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"]
+      },
+      {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"]
+      },
+    ]
+  }
+  want_deploy = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadCluster"
+        Effect   = "Allow"
+        Action   = ["ecs:DescribeClusters", "ecs:DescribeServices", "ecs:DescribeTasks", "ecs:ListTasks"]
+        Resource = ["*"]
+      },
+      {
+        Sid      = "DescribeTaskDefinitions"
+        Effect   = "Allow"
+        Action   = ["ecs:DescribeTaskDefinition"]
+        Resource = ["*"]
+      },
+      {
+        Sid    = "RegisterServingTaskDefinitions"
+        Effect = "Allow"
+        Action = ["ecs:RegisterTaskDefinition"]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+        ]
+        Condition = {
+          "ForAnyValue:StringEquals" = { "aws:TagKeys" = ["Project"] }
+          StringEquals               = { "aws:RequestTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid    = "TagRegisteredTaskDefinitions"
+        Effect = "Allow"
+        Action = ["ecs:TagResource"]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+        ]
+        Condition = { StringEquals = { "ecs:CreateAction" = "RegisterTaskDefinition" } }
+      },
+      {
+        Sid    = "PassServingRoles"
+        Effect = "Allow"
+        Action = ["iam:PassRole"]
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      },
+      {
+        Sid    = "UpdateNamedServices"
+        Effect = "Allow"
+        Action = ["ecs:UpdateService"]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
+        ]
+      },
+    ]
+  }
+  want_code_staging = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "StageCodeFilesOnce"
+        Effect    = "Allow"
+        Action    = ["s3:PutObject"]
+        Resource  = ["arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*"]
+        Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+      },
+      {
+        Sid      = "NameCurrentCodeRun"
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter"]
+        Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run"]
+      },
+    ]
+  }
+  want_terraform_plan = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "NeverReadObjectsExceptStateKeys"
+        Effect = "Deny"
+        Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging"]
+        NotResource = [
+          "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+        ]
+      },
+      {
+        Sid         = "NeverWriteObjectsExceptSavedPlans"
+        Effect      = "Deny"
+        Action      = ["s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        NotResource = ["arn:aws:s3:::example-data-bucket/terraform_plans/*"]
+      },
+      {
+        Sid       = "SaveTerraformPlans"
+        Effect    = "Allow"
+        Action    = ["s3:PutObject"]
+        Resource  = ["arn:aws:s3:::example-data-bucket/terraform_plans/*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadautoscalingDescribeAutoScaling"
+        Effect = "Allow"
+        Action = [
+          "autoscaling:DescribeAutoScalingGroups",
+          "autoscaling:DescribeAutoScalingInstances",
+          "autoscaling:DescribeScalingActivities",
+        ]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadcloudwatchManageProjectAlarms"
+        Effect    = "Allow"
+        Action    = ["cloudwatch:ListTagsForResource"]
+        Resource  = ["arn:aws:cloudwatch:us-west-2:111111111111:alarm:example_project_*_dev"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadcloudwatchDescribeAlarms"
+        Effect    = "Allow"
+        Action    = ["cloudwatch:DescribeAlarms"]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReaddlmManageProjectSnapshotSchedule"
+        Effect    = "Allow"
+        Action    = ["dlm:GetLifecyclePolicy", "dlm:ListTagsForResource"]
+        Resource  = ["arn:aws:dlm:us-west-2:111111111111:policy/*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2", "aws:ResourceTag/Project" = "example_project" } }
+      },
+      {
+        Sid       = "ReaddlmListSnapshotSchedules"
+        Effect    = "Allow"
+        Action    = ["dlm:GetLifecyclePolicies"]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "Readec2Describe"
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeAddresses",
+          "ec2:DescribeAddressesAttribute",
+          "ec2:DescribeAvailabilityZones",
+          "ec2:DescribeInstances",
+          "ec2:DescribeInternetGateways",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeRouteTables",
+          "ec2:DescribeSecurityGroupRules",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSnapshots",
+          "ec2:DescribeSubnets",
+          "ec2:DescribeTags",
+          "ec2:DescribeVolumes",
+          "ec2:DescribeVolumesModifications",
+          "ec2:DescribeVpcAttribute",
+          "ec2:DescribeVpcs",
+        ]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecrPushAndPullProjectImages"
+        Effect    = "Allow"
+        Action    = ["ecr:DescribeImages", "ecr:ListImages"]
+        Resource  = ["arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecrManageProjectRepositories"
+        Effect    = "Allow"
+        Action    = ["ecr:DescribeRepositories", "ecr:GetLifecyclePolicy", "ecr:ListTagsForResource"]
+        Resource  = ["arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadecsRead"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeTaskDefinition",
+          "ecs:ListClusters",
+          "ecs:ListTaskDefinitionFamilies",
+          "ecs:ListTaskDefinitions",
+        ]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecsCluster"
+        Effect    = "Allow"
+        Action    = ["ecs:DescribeClusters", "ecs:ListContainerInstances", "ecs:ListTagsForResource"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecsInstances"
+        Effect    = "Allow"
+        Action    = ["ecs:DescribeContainerInstances"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecsCapacity"
+        Effect    = "Allow"
+        Action    = ["ecs:DescribeCapacityProviders", "ecs:ListTagsForResource"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecsServices"
+        Effect    = "Allow"
+        Action    = ["ecs:DescribeServices", "ecs:ListServices", "ecs:ListTagsForResource"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid      = "ReadecsListSvcTask"
+        Effect   = "Allow"
+        Action   = ["ecs:ListServices", "ecs:ListTasks"]
+        Resource = ["*"]
+        Condition = {
+          ArnEquals    = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" }
+          StringEquals = { "aws:RequestedRegion" = "us-west-2" }
+        }
+      },
+      {
+        Sid    = "ReadecsDeploys"
+        Effect = "Allow"
+        Action = ["ecs:DescribeServiceDeployments", "ecs:ListServiceDeployments"]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+        ]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadecsTasks"
+        Effect    = "Allow"
+        Action    = ["ecs:DescribeTasks"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadlogsManageProjectLogGroups"
+        Effect = "Allow"
+        Action = ["logs:ListTagsForResource", "logs:ListTagsLogGroup"]
+        Resource = [
+          "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
+          "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
+        ]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "ReadlogsDescribeLogGroups"
+        Effect    = "Allow"
+        Action    = ["logs:DescribeLogGroups"]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "Reads3ReadApprovedBucketConfiguration"
+        Effect = "Allow"
+        Action = [
+          "s3:GetAccelerateConfiguration",
+          "s3:GetBucketAcl",
+          "s3:GetBucketCORS",
+          "s3:GetBucketLocation",
+          "s3:GetBucketLogging",
+          "s3:GetBucketNotification",
+          "s3:GetBucketObjectLockConfiguration",
+          "s3:GetBucketOwnershipControls",
+          "s3:GetBucketPolicy",
+          "s3:GetBucketPolicyStatus",
+          "s3:GetBucketPublicAccessBlock",
+          "s3:GetBucketRequestPayment",
+          "s3:GetBucketTagging",
+          "s3:GetBucketVersioning",
+          "s3:GetBucketWebsite",
+          "s3:GetEncryptionConfiguration",
+          "s3:GetLifecycleConfiguration",
+          "s3:GetReplicationConfiguration",
+          "s3:ListBucket",
+        ]
+        Resource  = ["arn:aws:s3:::example-data-bucket", "arn:aws:s3:::example-data-bucket-logs"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid       = "Reads3InspectApprovedAcquisitionBucket"
+        Effect    = "Allow"
+        Action    = ["s3:GetBucketLocation", "s3:ListBucket"]
+        Resource  = ["arn:aws:s3:::example-data-bucket"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadsecretsmanagerReadSharedApiKeys"
+        Effect = "Allow"
+        Action = ["secretsmanager:DescribeSecret"]
+        Resource = [
+          "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+          "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+          "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
+          "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????",
+        ]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadStateObjects"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+        ]
+      },
+      {
+        Sid       = "ListStateKeys"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket"]
+        Resource  = ["arn:aws:s3:::example-data-bucket"]
+        Condition = { StringLike = { "s3:prefix" = ["terraform_state/*"] } }
+      },
+    ]
+  }
+  want_ci_image = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"]
+      },
+    ]
+  }
+  want_trusts = {
+    ci_image = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect    = "Allow"
+          Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+          Action    = "sts:AssumeRoleWithWebIdentity"
+          Condition = {
+            StringEquals = {
+              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+              "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:ci-image-checks"]
+            }
+            StringLike = {
+              "token.actions.githubusercontent.com:job_workflow_ref" = ["ian-mungai/healthcare-hai-prediction/.github/workflows/image_checks.yml@refs/heads/*"]
+            }
+          }
+        },
+      ]
+    }
+    code_staging = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect    = "Allow"
+          Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+          Action    = "sts:AssumeRoleWithWebIdentity"
+          Condition = {
+            StringEquals = {
+              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+              "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:code-staging"]
+            }
+          }
+        },
+      ]
+    }
+    deploy = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect    = "Allow"
+          Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+          Action    = "sts:AssumeRoleWithWebIdentity"
+          Condition = {
+            StringEquals = {
+              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+              "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:model-api-deploy"]
+            }
+          }
+        },
+      ]
+    }
+    image_push = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect    = "Allow"
+          Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+          Action    = "sts:AssumeRoleWithWebIdentity"
+          Condition = {
+            StringEquals = {
+              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+              "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:image-push"]
+            }
+          }
+        },
+      ]
+    }
+    terraform_plan = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect    = "Allow"
+          Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+          Action    = "sts:AssumeRoleWithWebIdentity"
+          Condition = {
+            StringEquals = {
+              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+              "token.actions.githubusercontent.com:sub" = ["repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:environment:terraform-plan"]
+            }
+          }
+        },
+      ]
+    }
+  }
+  want_deploy_boundary = {
+    Statement = [
+      {
+        Sid    = "ReadProjectCluster"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeClusters",
+          "ecs:DescribeTasks",
+        ]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
+          "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+        ]
+      },
+      {
+        Sid    = "ReadProjectServices"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeServices",
+        ]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+        ]
+      },
+      {
+        Sid    = "UpdateProjectServices"
+        Effect = "Allow"
+        Action = "ecs:UpdateService"
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
+        ]
+      },
+      {
+        Sid    = "ListProjectClusterTasks"
+        Effect = "Allow"
+        Action = [
+          "ecs:ListTasks",
+        ]
+        Resource = "*"
+        Condition = {
+          ArnEquals = {
+            "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev"
+          }
+        }
+      },
+      {
+        Sid      = "DescribeTaskDefinitions"
+        Effect   = "Allow"
+        Action   = "ecs:DescribeTaskDefinition"
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "us-west-2"
+          }
+        }
+      },
+      {
+        Sid    = "RegisterServingTaskDefinitions"
+        Effect = "Allow"
+        Action = "ecs:RegisterTaskDefinition"
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+        ]
+        Condition = {
+          "ForAnyValue:StringEquals" = {
+            "aws:TagKeys" = [
+              "Project",
+            ]
+          }
+          StringEquals = {
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      },
+      {
+        Sid    = "TagRegisteredTaskDefinitions"
+        Effect = "Allow"
+        Action = "ecs:TagResource"
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+        ]
+        Condition = {
+          StringEquals = {
+            "ecs:CreateAction" = "RegisterTaskDefinition"
+          }
+        }
+      },
+      {
+        Sid    = "PassServingRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+        ]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "ecs-tasks.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid      = "DenyIam"
+        Effect   = "Deny"
+        Action   = "iam:*"
+        Resource = "*"
+        Condition = {
+          StringNotEquals = {
+            "iam:PassedToService" = "ecs-tasks.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid    = "DenyOrganizationsAccountAndBudgets"
+        Effect = "Deny"
+        Action = [
+          "account:*",
+          "budgets:*",
+          "organizations:*",
+        ]
+        Resource = "*"
+      },
+      {
+        Sid         = "DenyAssumeRoleOutsideProject"
+        Effect      = "Deny"
+        Action      = "sts:AssumeRole"
+        NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+      },
+    ]
+    Version = "2012-10-17"
+  }
+  want_code_staging_boundary = {
+    Statement = [
+      {
+        Sid    = "StageCodeFilesOnce"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+        ]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*",
+        ]
+        Condition = {
+          StringEquals = {
+            "s3:if-none-match" = "*"
+          }
+        }
+      },
+      {
+        Sid    = "NameCurrentCodeRun"
+        Effect = "Allow"
+        Action = [
+          "ssm:PutParameter",
+        ]
+        Resource = [
+          "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run",
+        ]
+      },
+      {
+        Sid      = "DenyIam"
+        Effect   = "Deny"
+        Action   = "iam:*"
+        Resource = "*"
+        Condition = {
+          StringNotEquals = {
+            "iam:PassedToService" = "ecs-tasks.amazonaws.com"
+          }
+        }
+      },
+      {
+        Sid    = "DenyOrganizationsAccountAndBudgets"
+        Effect = "Deny"
+        Action = [
+          "account:*",
+          "budgets:*",
+          "organizations:*",
+        ]
+        Resource = "*"
+      },
+      {
+        Sid         = "DenyAssumeRoleOutsideProject"
+        Effect      = "Deny"
+        Action      = "sts:AssumeRole"
+        NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+      },
+    ]
+    Version = "2012-10-17"
+  }
+  want_delivery_boundary = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "GetRegistryToken"
+        Effect    = "Allow"
+        Action    = "ecr:GetAuthorizationToken"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "PushAndReadProjectImages"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:CompleteLayerUpload",
+          "ecr:DescribeImages",
+          "ecr:DescribeRepositories",
+          "ecr:GetLifecyclePolicy",
+          "ecr:InitiateLayerUpload",
+          "ecr:ListImages",
+          "ecr:ListTagsForResource",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart",
+        ]
+        Resource = "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"
+      },
+      {
+        Sid    = "ReadProjectCluster"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeCapacityProviders",
+          "ecs:DescribeClusters",
+          "ecs:DescribeContainerInstances",
+          "ecs:DescribeTasks",
+          "ecs:ListContainerInstances",
+          "ecs:ListTagsForResource",
+        ]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
+          "arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev",
+          "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
+          "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+        ]
+      },
+      {
+        Sid    = "ReadProjectServices"
+        Effect = "Allow"
+        Action = [
+          "ecs:DescribeServiceDeployments",
+          "ecs:DescribeServices",
+          "ecs:ListServiceDeployments",
+          "ecs:ListServices",
+          "ecs:ListTagsForResource",
+        ]
+        Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+        ]
+      },
+      {
+        Sid       = "ListProjectClusterTasks"
+        Effect    = "Allow"
+        Action    = ["ecs:ListServices", "ecs:ListTasks"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
+      },
+      {
+        Sid       = "DescribeTaskDefinitions"
+        Effect    = "Allow"
+        Action    = "ecs:DescribeTaskDefinition"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "RegionalReads"
+        Effect = "Allow"
+        Action = [
+          "autoscaling:DescribeAutoScalingGroups",
+          "autoscaling:DescribeAutoScalingInstances",
+          "autoscaling:DescribeScalingActivities",
+          "cloudwatch:DescribeAlarms",
+          "dlm:GetLifecyclePolicies",
+          "ec2:DescribeAddresses",
+          "ec2:DescribeAddressesAttribute",
+          "ec2:DescribeAvailabilityZones",
+          "ec2:DescribeInstances",
+          "ec2:DescribeInternetGateways",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeRouteTables",
+          "ec2:DescribeSecurityGroupRules",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSnapshots",
+          "ec2:DescribeSubnets",
+          "ec2:DescribeTags",
+          "ec2:DescribeVolumes",
+          "ec2:DescribeVolumesModifications",
+          "ec2:DescribeVpcAttribute",
+          "ec2:DescribeVpcs",
+          "ecs:ListClusters",
+          "ecs:ListTaskDefinitionFamilies",
+          "ecs:ListTaskDefinitions",
+          "logs:DescribeLogGroups",
+        ]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "ReadProjectMetadata"
+        Effect = "Allow"
+        Action = [
+          "cloudwatch:ListTagsForResource",
+          "logs:ListTagsForResource",
+          "logs:ListTagsLogGroup",
+          "secretsmanager:DescribeSecret",
+          "sns:GetTopicAttributes",
+          "sns:ListTagsForResource",
+        ]
+        Resource = [
+          "arn:aws:cloudwatch:us-west-2:111111111111:alarm:example_project_*_dev",
+          "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
+          "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
+          "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev",
+          "arn:aws:secretsmanager:us-west-2:111111111111:secret:%API_KEY_SECRET_NAME%-??????",
+        ]
+      },
+      {
+        Sid       = "ReadSnapshotSchedules"
+        Effect    = "Allow"
+        Action    = ["dlm:GetLifecyclePolicy", "dlm:ListTagsForResource"]
+        Resource  = "arn:aws:dlm:us-west-2:111111111111:policy/*"
+        Condition = { StringEquals = { "aws:ResourceTag/Project" = "example_project" } }
+      },
+      {
+        Sid    = "ReadProjectBucket"
+        Effect = "Allow"
+        Action = [
+          "s3:GetAccelerateConfiguration",
+          "s3:GetBucket*",
+          "s3:GetEncryptionConfiguration",
+          "s3:GetLifecycleConfiguration",
+          "s3:GetReplicationConfiguration",
+          "s3:ListBucket",
+        ]
+        Resource = ["arn:aws:s3:::example-data-bucket", "arn:aws:s3:::example-data-bucket-logs"]
+      },
+      {
+        Sid    = "ReadProjectTerraformState"
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+          "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+        ]
+      },
+      {
+        Sid      = "SaveTerraformPlans"
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "arn:aws:s3:::example-data-bucket/terraform_plans/*"
+      },
+      {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
+      },
+      {
+        Sid      = "DenyIam"
+        Effect   = "Deny"
+        Action   = "iam:*"
+        Resource = "*"
+      },
+      {
+        Sid      = "DenyOrganizationsAccountAndBudgets"
+        Effect   = "Deny"
+        Action   = ["account:*", "budgets:*", "organizations:*"]
+        Resource = "*"
+      },
+      {
+        Sid         = "DenyAssumeRoleOutsideProject"
+        Effect      = "Deny"
+        Action      = "sts:AssumeRole"
+        NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+      },
+    ]
+  }
+  want_boundary_allowed_actions = [
+    "autoscaling:DescribeAutoScalingGroups",
+    "autoscaling:DescribeAutoScalingInstances",
+    "autoscaling:DescribeScalingActivities",
+    "cloudwatch:DescribeAlarms",
+    "cloudwatch:ListTagsForResource",
+    "dlm:GetLifecyclePolicies",
+    "dlm:GetLifecyclePolicy",
+    "dlm:ListTagsForResource",
+    "ec2:DescribeAddresses",
+    "ec2:DescribeAddressesAttribute",
+    "ec2:DescribeAvailabilityZones",
+    "ec2:DescribeInstances",
+    "ec2:DescribeInternetGateways",
+    "ec2:DescribeNetworkInterfaces",
+    "ec2:DescribeRouteTables",
+    "ec2:DescribeSecurityGroupRules",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSnapshots",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeTags",
+    "ec2:DescribeVolumes",
+    "ec2:DescribeVolumesModifications",
+    "ec2:DescribeVpcAttribute",
+    "ec2:DescribeVpcs",
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:BatchGetImage",
+    "ecr:CompleteLayerUpload",
+    "ecr:DescribeImages",
+    "ecr:DescribeRepositories",
+    "ecr:GetAuthorizationToken",
+    "ecr:GetLifecyclePolicy",
+    "ecr:InitiateLayerUpload",
+    "ecr:ListImages",
+    "ecr:ListTagsForResource",
+    "ecr:PutImage",
+    "ecr:UploadLayerPart",
+    "ecs:DescribeCapacityProviders",
+    "ecs:DescribeClusters",
+    "ecs:DescribeContainerInstances",
+    "ecs:DescribeServiceDeployments",
+    "ecs:DescribeServices",
+    "ecs:DescribeTaskDefinition",
+    "ecs:DescribeTasks",
+    "ecs:ListClusters",
+    "ecs:ListContainerInstances",
+    "ecs:ListServiceDeployments",
+    "ecs:ListServices",
+    "ecs:ListTagsForResource",
+    "ecs:ListTaskDefinitionFamilies",
+    "ecs:ListTaskDefinitions",
+    "ecs:ListTasks",
+    "ecs:RegisterTaskDefinition",
+    "ecs:TagResource",
+    "ecs:UpdateService",
+    "iam:PassRole",
+    "logs:DescribeLogGroups",
+    "logs:ListTagsForResource",
+    "logs:ListTagsLogGroup",
+    "s3:GetAccelerateConfiguration",
+    "s3:GetBucket*",
+    "s3:GetEncryptionConfiguration",
+    "s3:GetLifecycleConfiguration",
+    "s3:GetObject",
+    "s3:GetReplicationConfiguration",
+    "s3:ListBucket",
+    "s3:PutObject",
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:GetSecretValue",
+    "sns:GetTopicAttributes",
+    "sns:ListTagsForResource",
+    "ssm:PutParameter",
+  ]
+  want_boundary_allowed_resources = [
+    "*",
+    "arn:aws:cloudwatch:us-west-2:111111111111:alarm:example_project_*_dev",
+    "arn:aws:dlm:us-west-2:111111111111:policy/*",
+    "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev",
+    "arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev",
+    "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
+    "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
+    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
+    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
+    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+    "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+    "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+    "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+    "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev",
+    "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
+    "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
+    "arn:aws:s3:::example-data-bucket",
+    "arn:aws:s3:::example-data-bucket-logs",
+    "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*",
+    "arn:aws:s3:::example-data-bucket/terraform_plans/*",
+    "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+    "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+    "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????",
+    "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev",
+    "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run",
+  ]
+  want_boundary_actions = {
+    code_staging = ["s3:PutObject", "ssm:PutParameter"]
+    delivery = [
+      "autoscaling:DescribeAutoScalingGroups",
+      "autoscaling:DescribeAutoScalingInstances",
+      "autoscaling:DescribeScalingActivities",
+      "cloudwatch:DescribeAlarms",
+      "cloudwatch:ListTagsForResource",
+      "dlm:GetLifecyclePolicies",
+      "dlm:GetLifecyclePolicy",
+      "dlm:ListTagsForResource",
+      "ec2:DescribeAddresses",
+      "ec2:DescribeAddressesAttribute",
+      "ec2:DescribeAvailabilityZones",
+      "ec2:DescribeInstances",
+      "ec2:DescribeInternetGateways",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeRouteTables",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSnapshots",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeTags",
+      "ec2:DescribeVolumes",
+      "ec2:DescribeVolumesModifications",
+      "ec2:DescribeVpcAttribute",
+      "ec2:DescribeVpcs",
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:CompleteLayerUpload",
+      "ecr:DescribeImages",
+      "ecr:DescribeRepositories",
+      "ecr:GetAuthorizationToken",
+      "ecr:GetLifecyclePolicy",
+      "ecr:InitiateLayerUpload",
+      "ecr:ListImages",
+      "ecr:ListTagsForResource",
+      "ecr:PutImage",
+      "ecr:UploadLayerPart",
+      "ecs:DescribeCapacityProviders",
+      "ecs:DescribeClusters",
+      "ecs:DescribeContainerInstances",
+      "ecs:DescribeServiceDeployments",
+      "ecs:DescribeServices",
+      "ecs:DescribeTaskDefinition",
+      "ecs:DescribeTasks",
+      "ecs:ListClusters",
+      "ecs:ListContainerInstances",
+      "ecs:ListServiceDeployments",
+      "ecs:ListServices",
+      "ecs:ListTagsForResource",
+      "ecs:ListTaskDefinitionFamilies",
+      "ecs:ListTaskDefinitions",
+      "ecs:ListTasks",
+      "logs:DescribeLogGroups",
+      "logs:ListTagsForResource",
+      "logs:ListTagsLogGroup",
+      "s3:GetAccelerateConfiguration",
+      "s3:GetBucket*",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetLifecycleConfiguration",
+      "s3:GetObject",
+      "s3:GetReplicationConfiguration",
+      "s3:ListBucket",
+      "s3:PutObject",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue",
+      "sns:GetTopicAttributes",
+      "sns:ListTagsForResource",
+    ]
+    deploy = [
+      "ecs:DescribeClusters",
+      "ecs:DescribeServices",
+      "ecs:DescribeTaskDefinition",
+      "ecs:DescribeTasks",
+      "ecs:ListTasks",
+      "ecs:RegisterTaskDefinition",
+      "ecs:TagResource",
+      "ecs:UpdateService",
+      "iam:PassRole",
+    ]
+  }
+  want_boundary_write_resources = [
+    "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*",
+    "arn:aws:s3:::example-data-bucket/terraform_plans/*",
+  ]
+  want_boundary_delivery_resources = [
+    "*",
+    "arn:aws:cloudwatch:us-west-2:111111111111:alarm:example_project_*_dev",
+    "arn:aws:dlm:us-west-2:111111111111:policy/*",
+    "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev",
+    "arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev",
+    "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
+    "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
+    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+    "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+    "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
+    "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
+    "arn:aws:s3:::example-data-bucket",
+    "arn:aws:s3:::example-data-bucket-logs",
+    "arn:aws:s3:::example-data-bucket/terraform_plans/*",
+    "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
+    "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
+    "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
+    "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????",
+    "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev",
+  ]
 }
 
 run "delivery_roles_are_off_when_the_flag_is_off" {
@@ -143,7 +1202,7 @@ run "trust_binds_this_repository_and_named_environments" {
       jsondecode(role.assume_role_policy).Statement[0].Principal.Federated == "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" &&
       jsondecode(role.assume_role_policy).Statement[0].Action == "sts:AssumeRoleWithWebIdentity" &&
       jsondecode(role.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com" &&
-      (key == "ci_image" || !contains(keys(jsondecode(role.assume_role_policy).Statement[0].Condition), "StringLike")) &&
+      (key == "ci_image" || join(",", keys(jsondecode(role.assume_role_policy).Statement[0].Condition)) == "StringEquals") &&
       length(jsondecode(role.assume_role_policy).Statement) == 1
     ])
     error_message = "Every trust policy must be one web identity statement for the audience. Only the CI image role holds a pattern match, on the branch of its workflow file (the_ci_image_role_trusts_only_the_image_workflow_in_its_environment)."
@@ -187,12 +1246,8 @@ run "trust_binds_this_repository_and_named_environments" {
   }
 
   assert {
-    condition = alltrue([
-      for key, role in aws_iam_role.github :
-      !strcontains(role.assume_role_policy, "*") && !strcontains(role.assume_role_policy, "pull_request_target") && !strcontains(role.assume_role_policy, "refs/heads")
-      if key != "ci_image"
-    ])
-    error_message = "No trust policy may hold a wildcard, a target-event subject or a branch subject that a fork could not be told apart from."
+    condition     = alltrue([for key in ["code_staging", "deploy", "image_push", "terraform_plan"] : jsondecode(aws_iam_role.github[key].assume_role_policy) == var.want_trusts[key]])
+    error_message = "Each trust policy but the CI image role's is exactly var.want_trusts[key]: no trust policy may hold a wildcard, a target-event subject or a branch subject that a fork could not be told apart from."
   }
 }
 
@@ -235,11 +1290,27 @@ run "the_ci_image_role_trust_follows_the_repository" {
 
   assert {
     condition = (
-      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == ["repo:example-owner@111/example-repository@222:environment:ci-image-checks"] &&
-      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy).Statement[0].Condition.StringLike["token.actions.githubusercontent.com:job_workflow_ref"] == ["example-owner/example-repository/.github/workflows/image_checks.yml@refs/heads/*"] &&
-      !strcontains(aws_iam_role.github["ci_image"].assume_role_policy, "ian-mungai")
+      jsondecode(aws_iam_role.github["ci_image"].assume_role_policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Effect    = "Allow"
+            Principal = { Federated = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+            Action    = "sts:AssumeRoleWithWebIdentity"
+            Condition = {
+              StringEquals = {
+                "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+                "token.actions.githubusercontent.com:sub" = ["repo:example-owner@111/example-repository@222:environment:ci-image-checks"]
+              }
+              StringLike = {
+                "token.actions.githubusercontent.com:job_workflow_ref" = ["example-owner/example-repository/.github/workflows/image_checks.yml@refs/heads/*"]
+              }
+            }
+          },
+        ]
+      }
     )
-    error_message = "The workflow file condition and the subject of the CI image role both name the configured repository."
+    error_message = "The CI image trust is exactly this one statement: the workflow file condition and the subject of the CI image role both name the configured repository."
   }
 }
 
@@ -312,12 +1383,8 @@ run "the_push_and_plan_roles_are_unchanged_by_the_ci_image_role" {
   }
 
   assert {
-    condition = (
-      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Sid] == ["GetRegistryToken", "PushProjectImages", "ReadDhiToken"] &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "secretsmanager:GetSecretValue") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken")
-    )
-    error_message = "The push role keeps its three statements and the plan role still reads no secret value."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The push and plan policies are exactly var.want_image_push and var.want_terraform_plan: the push role keeps its three statements and the plan role still reads no secret value."
   }
 }
 
@@ -335,11 +1402,8 @@ run "delivery_roles_are_on_by_default_without_the_plan_role" {
   }
 
   assert {
-    condition = alltrue([
-      for key, role in aws_iam_role.github :
-      !strcontains(role.assume_role_policy, "terraform-plan")
-    ]) && join(",", sort(keys(output.github_oidc_contract.roles))) == "ci_image,code_staging,deploy,image_push" && join(",", sort(keys(output.github_oidc_contract.subjects))) == "ci_image,code_staging,deploy,image_push"
-    error_message = "Until the plan role is switched on, nothing trusts the terraform-plan environment."
+    condition     = alltrue([for key in ["ci_image", "code_staging", "deploy", "image_push"] : jsondecode(aws_iam_role.github[key].assume_role_policy) == var.want_trusts[key]]) && join(",", sort(keys(output.github_oidc_contract.roles))) == "ci_image,code_staging,deploy,image_push" && join(",", sort(keys(output.github_oidc_contract.subjects))) == "ci_image,code_staging,deploy,image_push"
+    error_message = "Each of the four trusts is exactly var.want_trusts[key]: until the plan role is switched on, nothing trusts the terraform-plan environment."
   }
 
   assert {
@@ -415,11 +1479,8 @@ run "the_trusted_subjects_are_exactly_the_immutable_id_form" {
   }
 
   assert {
-    condition = alltrue([
-      for key, role in aws_iam_role.github :
-      !strcontains(role.assume_role_policy, "repo:ian-mungai/") && !strcontains(role.assume_role_policy, "healthcare-hai-prediction:")
-    ])
-    error_message = "No role may accept the name-form subject, which an immutable-subject token never carries."
+    condition     = alltrue([for key in ["ci_image", "code_staging", "deploy", "image_push", "terraform_plan"] : jsondecode(aws_iam_role.github[key].assume_role_policy) == var.want_trusts[key]])
+    error_message = "Each trust is exactly var.want_trusts[key]: no role may accept the name-form subject, which an immutable-subject token never carries."
   }
 
   assert {
@@ -451,12 +1512,11 @@ run "a_custom_subject_prefix_replaces_the_default_in_every_role" {
   assert {
     condition = alltrue([
       for key, role in aws_iam_role.github :
-      alltrue([
-        for subject in jsondecode(role.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] :
-        startswith(subject, "repo:example-owner@111/example-repository@222:")
-      ])
+      jsondecode(role.assume_role_policy) == jsondecode(replace(replace(jsonencode(var.want_trusts[key]),
+        "repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:", "repo:example-owner@111/example-repository@222:"),
+      "ian-mungai/healthcare-hai-prediction/.github/workflows/", "example-owner/example-repository/.github/workflows/"))
     ])
-    error_message = "The subject prefix variable must reach every trusted subject."
+    error_message = "The subject prefix variable must reach every trusted subject: each trust is the default whole, with the custom prefix in its subjects and the custom repository in its workflow reference."
   }
 }
 
@@ -562,22 +1622,15 @@ run "plan_role_holds_no_write_and_no_secret_read" {
   }
 
   assert {
-    condition = alltrue(flatten([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : [
-        for action in(statement.Effect == "Allow" && statement.Sid != "SaveTerraformPlans" ? tolist(statement.Action) : []) :
-        can(regex("^[a-z0-9]+:(Describe|List|Get|BatchGet)", action)) &&
-        !contains(["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], action)
-      ]
-    ]))
-    error_message = "The plan role may only describe, list or get, and may not read secret values, log events or image layers."
-  }
-
-  assert {
     condition = (
-      !contains(flatten([for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : tolist(statement.Action) if statement.Effect == "Allow"]), "s3:DeleteObject") &&
-      length([for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : statement if statement.Effect == "Allow" && contains(tolist(statement.Action), "s3:PutObject")]) == 1
+      alltrue(flatten([
+        for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : [
+          for action in(statement.Effect == "Allow" && statement.Sid != "SaveTerraformPlans" ? tolist(statement.Action) : []) :
+          can(regex("^[a-z0-9]+:(Describe|List|Get|BatchGet)", action))
+        ]
+      ])) && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
     )
-    error_message = "The plan role reads state and never writes it, so it plans without a lock. Its one write is the saved plan."
+    error_message = "The plan policy is exactly var.want_terraform_plan, which reads no secret value, log event or image layer and deletes nothing; besides, every allowed action but the plan save describes, lists or gets. The plan role reads state and never writes it, so it plans without a lock. Its one write is the saved plan."
   }
 }
 
@@ -591,11 +1644,8 @@ run "plan_role_reads_no_parameter_metadata" {
 
   # Delivery plan role (owner A, Nov 10 2026): the plan role holds no parameter listing or tag read, and the delivery boundary stays unchanged.
   assert {
-    condition = alltrue([
-      for action in ["ssm:DescribeParameters", "ssm:ListTagsForResource", "ssm:GetParameter"] :
-      !contains(flatten([for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : tolist(statement.Action) if statement.Effect == "Allow"]), action)
-    ])
-    error_message = "The plan role holds neither ssm:DescribeParameters nor ssm:ListTagsForResource (nor ssm:GetParameter), so it stays inside the unchanged delivery boundary."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role holds neither ssm:DescribeParameters nor ssm:ListTagsForResource (nor ssm:GetParameter), so it stays inside the unchanged delivery boundary."
   }
 }
 
@@ -608,19 +1658,8 @@ run "state_access_is_per_stack_and_leaves_out_iam_and_storage" {
   }
 
   assert {
-    condition = [
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : jsonencode(statement) if statement.Sid == "ReadStateObjects"
-      ] == [jsonencode({
-        Sid    = "ReadStateObjects"
-        Effect = "Allow"
-        Action = ["s3:GetObject"]
-        Resource = [
-          "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
-          "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate",
-          "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate"
-        ]
-    })]
-    error_message = "CI may read the platform, services and jobs state only, never the IAM or storage state."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: CI may read the platform, services and jobs state only, never the IAM or storage state."
   }
 }
 
@@ -636,16 +1675,12 @@ run "no_delivery_role_can_apply_or_write_state" {
   # D18: GitHub runs Terraform plans with the read-only plan role and the owner applies them. No role may write state or hold a lock.
   assert {
     condition = (
-      !contains(keys(aws_iam_role.github), "terraform_apply") &&
-      !contains(keys(output.github_oidc_contract.roles), "terraform_apply") &&
-      alltrue([
-        for key, role in aws_iam_role_policy.github :
-        !contains(flatten([for statement in jsondecode(role.policy).Statement : tolist(statement.Action) if statement.Effect == "Allow"]), "s3:DeleteObject") &&
-        (key == "terraform_plan" || key == "code_staging" || !contains(flatten([for statement in jsondecode(role.policy).Statement : tolist(statement.Action) if statement.Effect == "Allow"]), "s3:PutObject"))
-      ]) &&
-      !contains(output.github_oidc_boundary_allowed_actions, "s3:DeleteObject")
+      join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
+      join(",", sort(keys(output.github_oidc_contract.roles))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
+      jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan && jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy && jsondecode(aws_iam_role_policy.github["code_staging"].policy) == var.want_code_staging && jsondecode(aws_iam_role_policy.github["ci_image"].policy) == var.want_ci_image &&
+      output.github_oidc_boundary_allowed_actions == tolist(var.want_boundary_allowed_actions)
     )
-    error_message = "GitHub Terraform is plan-only: no apply role exists, no delivery role or boundary deletes an object, and only the plan role (the saved plan) and the code staging role (the code archive, see its runs) write."
+    error_message = "The roles are exactly the five and every delivery policy and the boundary actions are exactly their var.want_ values: gitHub Terraform is plan-only: no apply role exists, no delivery role or boundary deletes an object, and only the plan role (the saved plan) and the code staging role (the code archive, see its runs) write."
   }
 }
 
@@ -656,15 +1691,19 @@ run "deploy_role_is_limited_to_named_services" {
     github_oidc_enabled                = true
     github_oidc_deploy_serving_enabled = false
     github_oidc_deploy_services        = ["example_project_dev_model_api"]
+    deploy_changes = {
+      UpdateNamedServices = {
+        Sid      = "UpdateNamedServices"
+        Effect   = "Allow"
+        Action   = ["ecs:UpdateService"]
+        Resource = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api"]
+      }
+    }
   }
 
   assert {
-    condition = (
-      strcontains(aws_iam_role_policy.github["deploy"].policy, "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api") &&
-      strcontains(aws_iam_role_policy.github["deploy"].policy, "ecs:UpdateService") &&
-      !strcontains(aws_iam_role_policy.github["deploy"].policy, "service/example_project_cluster_dev/example_project_dev_streamlit")
-    )
-    error_message = "Deploy may update only the named services."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_deploy.Statement : try(var.deploy_changes[statement.Sid], statement)] }
+    error_message = "The deploy policy is var.want_deploy with the service update statement of var.deploy_changes, whole: deploy may update only the named services."
   }
 }
 
@@ -672,21 +1711,8 @@ run "the_deploy_policy_names_exactly_the_two_derived_serving_services" {
   command = plan
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : statement if contains(tolist(statement.Action), "ecs:UpdateService")]) == 1 &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement :
-        statement.Effect == "Allow" &&
-        join(",", tolist(statement.Action)) == "ecs:UpdateService" &&
-        join(",", sort(tolist(statement.Resource))) == join(",", sort([
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit"
-        ])) &&
-        !contains(keys(statement), "Condition")
-        if contains(tolist(statement.Action), "ecs:UpdateService")
-      ])
-    )
-    error_message = "By default the deploy role may update exactly the model API and dashboard services of the project cluster, derived from the project and environment names."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy
+    error_message = "The deploy policy is exactly its var.want_ value, statement by statement: by default the deploy role may update exactly the model API and dashboard services of the project cluster, derived from the project and environment names."
   }
 
   assert {
@@ -695,8 +1721,8 @@ run "the_deploy_policy_names_exactly_the_two_derived_serving_services" {
   }
 
   assert {
-    condition     = !anytrue([for key in ["image_push", "code_staging"] : strcontains(aws_iam_role_policy.github[key].policy, "ecs:UpdateService")])
-    error_message = "Only the deploy role updates a service."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["code_staging"].policy) == var.want_code_staging
+    error_message = "The push and code staging policies are exactly their var.want_ values: only the deploy role updates a service."
   }
 }
 
@@ -708,8 +1734,8 @@ run "the_serving_switch_off_removes_the_service_update_statement" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.github["deploy"].policy, "ecs:UpdateService") && !strcontains(aws_iam_role_policy.github["deploy"].policy, "service/")
-    error_message = "With the serving switch off and no extra names the deploy role must hold no service update grant."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_deploy.Statement : statement if statement.Sid != "UpdateNamedServices"] }
+    error_message = "The deploy policy is var.want_deploy without its UpdateNamedServices statement: with the serving switch off and no extra names the deploy role must hold no service update grant."
   }
 }
 
@@ -721,14 +1747,8 @@ run "extra_service_names_join_the_derived_ones_without_a_duplicate" {
   }
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : statement if contains(tolist(statement.Action), "ecs:UpdateService")]) == 1 &&
-      join(",", sort(flatten([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : tolist(statement.Resource) if contains(tolist(statement.Action), "ecs:UpdateService")]))) == join(",", sort([
-        "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-        "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit"
-      ]))
-    )
-    error_message = "A named service equal to a derived one must appear once."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy
+    error_message = "The deploy policy is exactly var.want_deploy: a named service equal to a derived one must appear once."
   }
 }
 
@@ -740,13 +1760,8 @@ run "image_push_is_limited_to_project_repositories" {
   }
 
   assert {
-    condition = (
-      strcontains(aws_iam_role_policy.github["image_push"].policy, "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev") &&
-      strcontains(aws_iam_role_policy.github["image_push"].policy, "ecr:PutImage") &&
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, "ecr:DeleteRepository") &&
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, "ecr:CreateRepository")
-    )
-    error_message = "Image push may push to project repositories and may not create or delete them."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push
+    error_message = "The push policy is exactly its var.want_ value, statement by statement: image push may push to project repositories and may not create or delete them."
   }
 }
 
@@ -763,32 +1778,13 @@ run "the_image_push_role_reads_exactly_the_docker_token_secret" {
   }
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement if strcontains(jsonencode(statement.Action), "secretsmanager:")]) == 1 &&
-      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement if statement.Sid == "ReadDhiToken"] == [{
-        Sid      = "ReadDhiToken"
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue"]
-        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"]
-      }]
-    )
-    error_message = "The image push role holds one Secrets Manager statement: secretsmanager:GetSecretValue on the Docker read token by its exact name, and on no other name."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push
+    error_message = "The push policy is exactly var.want_image_push. The image push role holds one Secrets Manager statement: secretsmanager:GetSecretValue on the Docker read token by its exact name, and on no other name. The image push role may not create, write, change, describe or delete a secret, read a parameter or use a key: the owner creates the token by hand."
   }
 
   assert {
-    condition = alltrue([
-      for action in ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:DeleteSecret", "secretsmanager:DescribeSecret", "secretsmanager:RotateSecret", "secretsmanager:TagResource", "ssm:", "kms:"] :
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, action)
-    ])
-    error_message = "The image push role may not create, write, change, describe or delete a secret, read a parameter or use a key: the owner creates the token by hand."
-  }
-
-  assert {
-    condition = alltrue([
-      for key in ["deploy", "terraform_plan", "code_staging"] :
-      !strcontains(aws_iam_role_policy.github[key].policy, "secretsmanager:GetSecretValue") && !strcontains(aws_iam_role_policy.github[key].policy, "ReadDhiToken")
-    ])
-    error_message = "No other delivery role reads a secret value or holds the Docker read token grant."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan && jsondecode(aws_iam_role_policy.github["code_staging"].policy) == var.want_code_staging
+    error_message = "The deploy, plan and code staging policies are exactly their var.want_ values: no other delivery role reads a secret value or holds the Docker read token grant."
   }
 
   assert {
@@ -797,13 +1793,13 @@ run "the_image_push_role_reads_exactly_the_docker_token_secret" {
       [for statement in local.github_boundary_documents["delivery"].Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
         "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
       ] &&
-      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Action if try(strcontains(jsonencode(statement.Action), "secretsmanager:GetSecretValue"), false)] == ["secretsmanager:GetSecretValue"] &&
+      local.github_boundary_documents["delivery"] == var.want_delivery_boundary &&
       [for action in output.github_oidc_boundary_actions.deploy : action if startswith(action, "secretsmanager:")] == [] &&
       [for action in output.github_oidc_boundary_actions.code_staging : action if startswith(action, "secretsmanager:")] == [] &&
       [for action in output.github_oidc_boundary_actions.delivery : action if startswith(action, "ssm:")] == [] &&
       !anytrue([for action in concat(output.github_oidc_boundary_actions.delivery, output.github_oidc_boundary_actions.deploy, output.github_oidc_boundary_actions.code_staging) : action == "secretsmanager:CreateSecret" || action == "secretsmanager:PutSecretValue"])
     )
-    error_message = "The delivery boundary reads a secret value on the Docker read token only and describes the shared secrets; the deploy and code staging boundaries allow no Secrets Manager action; no boundary allows a create or a put of a secret."
+    error_message = "The delivery boundary is exactly var.want_delivery_boundary: it reads a secret value on the Docker read token only and describes the shared secrets; the deploy and code staging boundaries allow no Secrets Manager action; no boundary allows a create or a put of a secret."
   }
 
   assert {
@@ -844,21 +1840,30 @@ run "the_docker_token_name_is_the_variable_and_nothing_else" {
   variables {
     github_oidc_enabled   = true
     dhi_token_secret_name = "team/docker_read_token"
+    image_push_changes = {
+      ReadDhiToken = {
+        Sid      = "ReadDhiToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = ["arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"]
+      }
+    }
   }
 
   assert {
     condition = (
-      [for statement in jsondecode(aws_iam_role_policy.github["image_push"].policy).Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
-        ["arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"]
+      jsondecode(aws_iam_role_policy.github["image_push"].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_image_push.Statement : try(var.image_push_changes[statement.Sid], statement)] } &&
+      [for statement in local.github_boundary_documents["delivery"].Statement : statement if statement.Sid == "ReadDhiToken"] == [
+        {
+          Sid      = "ReadDhiToken"
+          Effect   = "Allow"
+          Action   = "secretsmanager:GetSecretValue"
+          Resource = "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"
+        },
       ] &&
-      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Resource if statement.Sid == "ReadDhiToken"] == [
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/docker_read_token-??????"
-      ] &&
-      contains(output.project_secret_names.shared_secrets, "team/docker_read_token") &&
-      !contains(output.project_secret_names.shared_secrets, "dhi_token") &&
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, ":secret:dhi_token")
+      output.project_secret_names.shared_secrets == ["census_api_key", "bls_api_key", "hud_api_key", "jev_api_key", "team/docker_read_token"]
     )
-    error_message = "The image push role, the delivery boundary and the reported shared secrets all take the Docker read token's name from var.dhi_token_secret_name."
+    error_message = "The push policy is var.want_image_push with the token read of var.image_push_changes, whole, and the boundary's token read and the shared secret names are exactly these: the image push role, the delivery boundary and the reported shared secrets all take the Docker read token's name from var.dhi_token_secret_name."
   }
 }
 
@@ -895,24 +1900,13 @@ run "the_plan_role_and_the_boundary_describe_only_the_four_api_key_secrets" {
   }
 
   assert {
-    condition = (
-      sort(flatten([for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : statement.Resource if try(strcontains(jsonencode(statement.Action), "secretsmanager:"), false)])) == sort([
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????"
-      ]) &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "dhi_token")
-    )
-    error_message = "The plan role describes the four API key secrets and holds no mention of the Docker read token."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role describes the four API key secrets and holds no mention of the Docker read token."
   }
 
   assert {
-    condition = (
-      [for statement in local.github_boundary_documents["delivery"].Statement : statement.Sid if strcontains(jsonencode(try(statement.Resource, "")), "dhi_token")] == ["ReadDhiToken"] &&
-      length([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, "dhi_token")]) == 1
-    )
-    error_message = "The delivery boundary names the Docker read token once, in its own statement, and describes it nowhere."
+    condition     = local.github_boundary_documents["delivery"] == var.want_delivery_boundary && output.github_oidc_boundary_allowed_resources == tolist(var.want_boundary_allowed_resources)
+    error_message = "The delivery boundary and its allowed resources are exactly var.want_delivery_boundary and var.want_boundary_allowed_resources: the delivery boundary names the Docker read token once, in its own statement, and describes it nowhere."
   }
 }
 
@@ -1010,12 +2004,8 @@ run "the_plan_role_still_reads_no_parameter_value" {
   }
 
   assert {
-    condition = (
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ssm:GetParameter") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "secretsmanager:GetSecretValue") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "ReadDhiToken")
-    )
-    error_message = "The plan role shares the delivery boundary but reads no parameter or secret value: the boundary's token read gives it nothing."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role shares the delivery boundary but reads no parameter or secret value: the boundary's token read gives it nothing."
   }
 }
 
@@ -1028,27 +2018,8 @@ run "plan_role_is_denied_every_object_read_except_its_state_keys" {
   }
 
   assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      statement.Effect == "Deny" &&
-      !contains(keys(statement), "Resource") &&
-      join(",", sort(tolist(statement.Action))) == "s3:GetObject,s3:GetObjectAttributes,s3:GetObjectTagging,s3:GetObjectVersion" &&
-      join(",", sort(tolist(statement.NotResource))) == join(",", sort([
-        "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
-        "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
-        "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate"
-      ]))
-    ])
-    error_message = "The plan role needs an explicit Deny of every object read except its three exact state keys. Any job that reaches the terraform-plan environment can use it."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      !strcontains(jsonencode(statement.NotResource), "*") && !strcontains(jsonencode(statement.NotResource), "?")
-      if statement.Effect == "Deny" && statement.Sid == "NeverReadObjectsExceptStateKeys"
-    ])
-    error_message = "The read deny's exceptions must be exact keys, never a pattern."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role needs an explicit Deny of every object read except its three exact state keys. Any job that reaches the terraform-plan environment can use it. The read deny's exceptions must be exact keys, never a pattern."
   }
 }
 
@@ -1061,14 +2032,7 @@ run "plan_role_allows_object_reads_on_state_keys_only" {
   }
 
   assert {
-    condition = toset(flatten([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : tolist(statement.Resource)
-      if statement.Effect == "Allow" && length(setintersection(toset(flatten([statement.Action])), ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging", "s3:*", "*"])) > 0
-      ])) == toset([
-      "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
-      "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
-      "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate"
-    ])
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
     error_message = "An allowed object read may name only a state key under terraform_state/."
   }
 
@@ -1090,12 +2054,8 @@ run "plan_role_cannot_list_versions_or_uploads" {
   }
 
   assert {
-    condition = (
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "s3:ListBucketVersions") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "s3:ListBucketMultipartUploads") &&
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "s3:ListMultipartUploadParts")
-    )
-    error_message = "A plan refreshes bucket configuration and needs no version, upload or part listing of the data bucket."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: a plan refreshes bucket configuration and needs no version, upload or part listing of the data bucket."
   }
 }
 
@@ -1107,14 +2067,8 @@ run "push_and_deploy_roles_hold_no_s3_action" {
   }
 
   assert {
-    condition = (
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, "s3:") &&
-      !strcontains(aws_iam_role_policy.github["deploy"].policy, "s3:") &&
-      !strcontains(aws_iam_role_policy.github["image_push"].policy, "ssm:") &&
-      !strcontains(aws_iam_role_policy.github["deploy"].policy, "secretsmanager:") &&
-      !strcontains(aws_iam_role_policy.github["deploy"].policy, "ssm:")
-    )
-    error_message = "The push and deploy roles must not reach S3 or the parameter store, and only the push role reads one secret (the_image_push_role_reads_exactly_the_docker_token_secret)."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy
+    error_message = "The push and deploy policies are exactly their var.want_ values: the push and deploy roles must not reach S3 or the parameter store, and only the push role reads one secret (the_image_push_role_reads_exactly_the_docker_token_secret)."
   }
 }
 
@@ -1170,11 +2124,8 @@ run "plan_role_returns_configuration_never_content" {
   }
 
   assert {
-    condition = alltrue([
-      for action in ["ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:GetLogRecord", "logs:GetQueryResults", "secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"] :
-      !strcontains(aws_iam_role_policy.github["terraform_plan"].policy, "\"${action}\"")
-    ])
-    error_message = "The plan role may describe, list and get configuration. It must hold no action that returns console output, logs, passwords, secret values or image layers."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role may describe, list and get configuration. It must hold no action that returns console output, logs, passwords, secret values or image layers."
   }
 }
 
@@ -1198,51 +2149,8 @@ run "plan_role_keeps_the_resources_of_the_approved_statements" {
   }
 
   assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      contains(tolist(statement.Action), "ecr:ListImages") &&
-      join(",", sort(tolist(statement.Resource))) == "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"
-      if statement.Effect == "Allow"
-    ])
-    error_message = "ecr:ListImages must reach only the project repositories (the prefix, any image and the environment) of this account and region."
-  }
-
-  assert {
-    condition = alltrue(flatten([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : [
-        for resource in tolist(statement.Resource) : contains(["arn:aws:s3:::example-data-bucket", "arn:aws:s3:::example-data-bucket-logs"], resource)
-      ]
-      if statement.Effect == "Allow" && contains(tolist(statement.Action), "s3:ListBucket")
-    ]))
-    error_message = "s3:ListBucket may reach only the project data bucket and its logging bucket."
-  }
-
-  assert {
-    condition = alltrue(flatten([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement : [
-        for resource in tolist(statement.Resource) : !strcontains(resource, ":222222222222:") && !strcontains(resource, "other-bucket")
-      ]
-      if statement.Effect == "Allow"
-    ]))
-    error_message = "No allowed resource of the plan role may name another account or a bucket of the project's neighbours."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      statement.Condition.StringEquals["aws:RequestedRegion"] == "us-west-2"
-      if statement.Effect == "Allow" && !contains(["ReadStateObjects", "ListStateKeys"], statement.Sid)
-    ])
-    error_message = "Every derived read of the plan role stays in the project region."
-  }
-
-  assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      contains(tolist(statement.Action), "dlm:GetLifecyclePolicy") && statement.Condition.StringEquals["aws:ResourceTag/Project"] == "example_project"
-      if statement.Effect == "Allow"
-    ])
-    error_message = "A read that the project policy limits by resource tag must keep its tag condition."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: ecr:ListImages must reach only the project repositories (the prefix, any image and the environment) of this account and region. s3:ListBucket may reach only the project data bucket and its logging bucket. No allowed resource of the plan role may name another account or a bucket of the project's neighbours. Every derived read of the plan role stays in the project region. A read that the project policy limits by resource tag must keep its tag condition."
   }
 
   assert {
@@ -1295,6 +2203,11 @@ run "the_deploy_boundary_holds_only_the_deploy_work" {
   }
 
   assert {
+    condition     = local.github_boundary_documents["deploy"] == var.want_deploy_boundary
+    error_message = "The deploy boundary is exactly var.want_deploy_boundary, statement by statement: each action, resource and condition, and the denies."
+  }
+
+  assert {
     condition = join(",", output.github_oidc_boundary_actions.deploy) == join(",", sort([
       "ecs:DescribeClusters", "ecs:DescribeServices", "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:RegisterTaskDefinition",
       "ecs:TagResource", "ecs:UpdateService", "iam:PassRole"
@@ -1335,8 +2248,8 @@ run "the_delivery_boundary_of_push_and_plan_has_no_deploy_or_iam_action" {
   }
 
   assert {
-    condition     = !anytrue([for resource in output.github_oidc_boundary_resources.delivery : strcontains(resource, ":role/") || strcontains(resource, ":task-definition/")])
-    error_message = "The boundary of the push and plan roles names no role and no task definition."
+    condition     = local.github_boundary_documents["delivery"] == var.want_delivery_boundary && output.github_oidc_boundary_resources.delivery == tolist(var.want_boundary_delivery_resources)
+    error_message = "The delivery boundary and its resources are exactly var.want_delivery_boundary and var.want_boundary_delivery_resources: the boundary of the push and plan roles names no role and no task definition."
   }
 }
 
@@ -1406,8 +2319,8 @@ run "the_delivery_boundary_names_one_action_with_a_wildcard" {
   }
 
   assert {
-    condition     = [for action in output.github_oidc_boundary_allowed_actions : action if strcontains(action, "*")] == ["s3:GetBucket*"]
-    error_message = "Only the bucket configuration reads may use a wildcard action, to keep the boundary under 6,144 characters."
+    condition     = output.github_oidc_boundary_allowed_actions == tolist(var.want_boundary_allowed_actions)
+    error_message = "The allowed actions are exactly var.want_boundary_allowed_actions, where only s3:GetBucket* has a wildcard: only the bucket configuration reads may use a wildcard action, to keep the boundary under 6,144 characters."
   }
 }
 
@@ -1529,32 +2442,8 @@ run "the_delivery_boundary_names_the_shared_secrets_and_the_exact_state_keys" {
   }
 
   assert {
-    condition = (
-      join(",", sort([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, ":secret:")])) == join(",", sort([
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:jev_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
-      ]))
-    )
-    error_message = "The boundary may describe the four API key secrets by name, read the Docker read token in its own statement and name no other secret. A pattern such as *_api_key would reach another project's key."
-  }
-
-  assert {
-    condition = (
-      join(",", sort([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, "terraform_state")])) == join(",", sort([
-        "arn:aws:s3:::example-data-bucket/terraform_state/jobs/terraform.tfstate",
-        "arn:aws:s3:::example-data-bucket/terraform_state/platform/terraform.tfstate",
-        "arn:aws:s3:::example-data-bucket/terraform_state/services/terraform.tfstate"
-      ]))
-    )
-    error_message = "The boundary may read the three exact state keys. terraform.tfstate.backup and the lock files stay out of reach."
-  }
-
-  assert {
-    condition     = !anytrue([for resource in output.github_oidc_boundary_allowed_resources : strcontains(resource, "log-group:") && endswith(resource, "*") && !endswith(resource, ":*")])
-    error_message = "A log group pattern must end at the environment name, so a log group with a suffix such as _devops stays out of reach."
+    condition     = output.github_oidc_boundary_allowed_resources == tolist(var.want_boundary_allowed_resources)
+    error_message = "The allowed resources are exactly var.want_boundary_allowed_resources: the boundary may describe the four API key secrets by name, read the Docker read token in its own statement and name no other secret. A pattern such as *_api_key would reach another project's key. The boundary may read the three exact state keys. terraform.tfstate.backup and the lock files stay out of reach. A log group pattern must end at the environment name, so a log group with a suffix such as _devops stays out of reach."
   }
 }
 
@@ -1583,16 +2472,8 @@ run "the_plan_role_writes_saved_plans_to_one_prefix_only" {
   }
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      !contains(tolist(statement.Action), "s3:PutObject") || statement.Sid == "SaveTerraformPlans" || statement.Effect == "Deny"
-    ])
-    error_message = "No other statement of the plan role may allow s3:PutObject."
-  }
-
-  assert {
-    condition     = alltrue([for key, role in aws_iam_role_policy.github : !strcontains(role.policy, "terraform_plans") if key != "terraform_plan"])
-    error_message = "The image push and deploy roles do not touch the saved plans."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan && jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy && jsondecode(aws_iam_role_policy.github["code_staging"].policy) == var.want_code_staging && jsondecode(aws_iam_role_policy.github["ci_image"].policy) == var.want_ci_image
+    error_message = "The plan, push, deploy, code staging and CI image policies are exactly their var.want_ values: no other statement of the plan role allows s3:PutObject. The image push and deploy roles do not touch the saved plans."
   }
 }
 
@@ -1605,20 +2486,8 @@ run "the_plan_role_cannot_read_list_or_delete_saved_plans" {
   }
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      !strcontains(jsonencode(try(statement.Resource, [])), "terraform_plans")
-      if statement.Effect == "Allow" && statement.Sid != "SaveTerraformPlans"
-    ])
-    error_message = "No other Allow of the plan role reaches the saved plans, so the role cannot read or list them."
-  }
-
-  assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_iam_role_policy.github["terraform_plan"].policy).Statement :
-      statement.Sid == "NeverReadObjectsExceptStateKeys" && !strcontains(jsonencode(statement.NotResource), "terraform_plans")
-    ])
-    error_message = "The explicit read Deny must still cover the saved plans, so a plan role cannot read another job's plan."
+    condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The plan policy is exactly its var.want_ value, statement by statement: no other Allow of the plan role reaches the saved plans, so the role cannot read or list them. The explicit read Deny must still cover the saved plans, so a plan role cannot read another job's plan."
   }
 
   assert {
@@ -1642,12 +2511,8 @@ run "the_delivery_boundary_writes_only_saved_plans" {
   }
 
   assert {
-    condition = (
-      contains(output.github_oidc_boundary_allowed_actions, "s3:PutObject") &&
-      join(",", [for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, "terraform_plans")]) == "arn:aws:s3:::example-data-bucket/terraform_plans/*" &&
-      length([for allow in output.github_oidc_boundary_write_resources : allow if !strcontains(allow, "terraform_plans") && !strcontains(allow, "/inputs/code.")]) == 0
-    )
-    error_message = "The delivery boundaries let a delivery role put objects under terraform_plans/ and the code archive names of a run, and nowhere else."
+    condition     = output.github_oidc_boundary_allowed_actions == tolist(var.want_boundary_allowed_actions) && output.github_oidc_boundary_allowed_resources == tolist(var.want_boundary_allowed_resources) && output.github_oidc_boundary_write_resources == tolist(var.want_boundary_write_resources)
+    error_message = "The allowed actions, allowed resources and write resources of the boundaries are exactly their var.want_ values: the delivery boundaries let a delivery role put objects under terraform_plans/ and the code archive names of a run, and nowhere else."
   }
 }
 
@@ -1677,43 +2542,13 @@ run "the_deploy_role_registers_only_the_serving_families" {
   }
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : statement if contains(tolist(statement.Action), "ecs:RegisterTaskDefinition")]) == 1 &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement :
-        statement.Effect == "Allow" &&
-        join(",", sort(tolist(statement.Action))) == "ecs:RegisterTaskDefinition" &&
-        join(",", sort(tolist(statement.Resource))) == join(",", sort([
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*"
-        ])) &&
-        statement.Condition.StringEquals["aws:RequestTag/Project"] == "example_project" &&
-        join(",", tolist(statement.Condition["ForAnyValue:StringEquals"]["aws:TagKeys"])) == "Project"
-        if contains(tolist(statement.Action), "ecs:RegisterTaskDefinition")
-      ])
-    )
-    error_message = "The deploy role registers task definitions of the model API and dashboard families only, and only with the Project tag."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy
+    error_message = "The deploy policy is exactly its var.want_ value, statement by statement: the deploy role registers task definitions of the model API and dashboard families only, and only with the Project tag. Tagging is allowed only on those families and only while registering, so the role cannot re-tag a definition."
   }
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : statement if contains(tolist(statement.Action), "ecs:TagResource")]) == 1 &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement :
-        join(",", sort(tolist(statement.Resource))) == join(",", sort([
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*"
-        ])) &&
-        statement.Condition.StringEquals["ecs:CreateAction"] == "RegisterTaskDefinition"
-        if contains(tolist(statement.Action), "ecs:TagResource")
-      ])
-    )
-    error_message = "Tagging is allowed only on those families and only while registering, so the role cannot re-tag a definition."
-  }
-
-  assert {
-    condition     = !anytrue([for key in ["image_push", "terraform_plan"] : strcontains(aws_iam_role_policy.github[key].policy, "ecs:RegisterTaskDefinition")])
-    error_message = "Only the deploy role registers task definitions."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The push and plan policies are exactly their var.want_ values: only the deploy role registers task definitions."
   }
 }
 
@@ -1727,35 +2562,13 @@ run "the_deploy_role_passes_only_the_serving_roles" {
   }
 
   assert {
-    condition = (
-      length([for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement : statement if contains(tolist(statement.Action), "iam:PassRole")]) == 1 &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.github["deploy"].policy).Statement :
-        statement.Effect == "Allow" &&
-        join(",", tolist(statement.Action)) == "iam:PassRole" &&
-        join(",", sort(tolist(statement.Resource))) == join(",", sort([
-          "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
-          "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
-          "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev"
-        ])) &&
-        statement.Condition.StringEquals["iam:PassedToService"] == "ecs-tasks.amazonaws.com"
-        if contains(tolist(statement.Action), "iam:PassRole")
-      ])
-    )
-    error_message = "The deploy role passes the model API task role, the dashboard task role and the serving execution role to ECS tasks, and no other role."
+    condition     = jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy
+    error_message = "The deploy policy is exactly its var.want_ value, statement by statement: the deploy role passes the model API task role, the dashboard task role and the serving execution role to ECS tasks, and no other role. The deploy role never names the shared execution role, the control-plane task roles, the host role or a delivery role."
   }
 
   assert {
-    condition     = !anytrue([for key in ["image_push", "terraform_plan"] : strcontains(aws_iam_role_policy.github[key].policy, "iam:PassRole")])
-    error_message = "Only the deploy role passes a role."
-  }
-
-  assert {
-    condition = !anytrue([
-      for name in ["task_execution", "polaris_task", "control_plane_task", "ecs_host", "job_execution", "gh_deploy", "gh_terraform_plan", "snapshots"] :
-      strcontains(aws_iam_role_policy.github["deploy"].policy, "example_project_${name}_dev")
-    ])
-    error_message = "The deploy role never names the shared execution role, the control-plane task roles, the host role or a delivery role."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
+    error_message = "The push and plan policies are exactly their var.want_ values: only the deploy role passes a role."
   }
 }
 
@@ -1768,20 +2581,8 @@ run "the_delivery_boundary_allows_registering_and_passing_for_the_serving_tasks_
   }
 
   assert {
-    condition = (
-      contains(output.github_oidc_boundary_allowed_actions, "ecs:RegisterTaskDefinition") &&
-      join(",", sort([for action in output.github_oidc_boundary_allowed_actions : action if startswith(action, "iam:")])) == "iam:PassRole" &&
-      join(",", sort([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, ":role/")])) == join(",", sort([
-        "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
-        "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
-        "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev"
-      ])) &&
-      join(",", sort([for resource in output.github_oidc_boundary_allowed_resources : resource if strcontains(resource, ":task-definition/")])) == join(",", sort([
-        "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-        "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*"
-      ]))
-    )
-    error_message = "The delivery boundary lets a delivery role register the two serving families and pass the three serving roles, and allows no other IAM action."
+    condition     = output.github_oidc_boundary_allowed_actions == tolist(var.want_boundary_allowed_actions) && output.github_oidc_boundary_allowed_resources == tolist(var.want_boundary_allowed_resources)
+    error_message = "The allowed actions and resources of the boundaries are exactly their var.want_ values: the delivery boundary lets a delivery role register the two serving families and pass the three serving roles, and allows no other IAM action."
   }
 
   assert {
@@ -1832,16 +2633,8 @@ run "the_code_staging_role_creates_code_files_once_and_names_one_parameter" {
   }
 
   assert {
-    condition = (
-      alltrue([for statement in jsondecode(aws_iam_role_policy.github["code_staging"].policy).Statement : statement.Effect == "Allow"]) &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "Get") &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "List") &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "Delete") &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "inputs/code_run") &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "iam:") &&
-      !strcontains(aws_iam_role_policy.github["code_staging"].policy, "secretsmanager:")
-    )
-    error_message = "The code staging role holds no read, list, delete, binding record or IAM action."
+    condition     = jsondecode(aws_iam_role_policy.github["code_staging"].policy) == var.want_code_staging
+    error_message = "The code staging policy is exactly its var.want_ value, statement by statement: the code staging role holds no read, list, delete, binding record or IAM action."
   }
 }
 
@@ -1850,6 +2643,11 @@ run "the_code_staging_boundary_allows_exactly_the_role_work" {
 
   variables {
     github_oidc_enabled = true
+  }
+
+  assert {
+    condition     = local.github_boundary_documents["code_staging"] == var.want_code_staging_boundary
+    error_message = "The code staging boundary is exactly var.want_code_staging_boundary, statement by statement: the create-only condition of the code file put, the one parameter put and the denies."
   }
 
   assert {
@@ -1875,11 +2673,8 @@ run "no_other_delivery_role_can_put_a_parameter_or_a_code_file" {
   }
 
   assert {
-    condition = alltrue([
-      for key in ["image_push", "deploy", "terraform_plan"] :
-      !strcontains(aws_iam_role_policy.github[key].policy, "ssm:PutParameter") && !strcontains(aws_iam_role_policy.github[key].policy, "/inputs/code.")
-    ]) && !contains(output.github_oidc_boundary_actions.delivery, "ssm:PutParameter") && !contains(output.github_oidc_boundary_actions.deploy, "ssm:PutParameter")
-    error_message = "Only the code staging role and its own boundary may put the code run parameter or a code file."
+    condition     = jsondecode(aws_iam_role_policy.github["image_push"].policy) == var.want_image_push && jsondecode(aws_iam_role_policy.github["deploy"].policy) == var.want_deploy && jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan && jsonencode(output.github_oidc_boundary_actions) == jsonencode(var.want_boundary_actions)
+    error_message = "The push, deploy and plan policies and the boundary actions are exactly their var.want_ values: only the code staging role and its own boundary may put the code run parameter or a code file."
   }
 }
 
@@ -1905,7 +2700,7 @@ run "the_github_provider_of_this_account_is_trusted" {
   }
 
   assert {
-    condition     = length(aws_iam_openid_connect_provider.github) == 0 && strcontains(aws_iam_role.github["image_push"].assume_role_policy, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")
-    error_message = "An existing provider of this account is trusted and no second provider is created."
+    condition     = length(aws_iam_openid_connect_provider.github) == 0 && alltrue([for key in ["ci_image", "code_staging", "deploy", "image_push"] : jsondecode(aws_iam_role.github[key].assume_role_policy) == var.want_trusts[key]])
+    error_message = "Each trust is exactly var.want_trusts[key], which names the provider of this account: an existing provider of this account is trusted and no second provider is created."
   }
 }

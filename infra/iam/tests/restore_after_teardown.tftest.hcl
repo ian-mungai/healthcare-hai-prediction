@@ -121,15 +121,60 @@ run "no_restore_role_holds_a_wildcard_or_a_delete" {
   }
 
   assert {
-    condition = alltrue([
-      for name in ["postgres_backup", "postgres_restore", "mlflow_user"] :
-      !strcontains(aws_iam_role_policy.restore_after_teardown[name].policy, "\"Resource\":[\"*\"]") && !strcontains(aws_iam_role_policy.restore_after_teardown[name].policy, ":*\"],\"Sid") && !strcontains(aws_iam_role_policy.restore_after_teardown[name].policy, "Delete") && !strcontains(aws_iam_role_policy.restore_after_teardown[name].policy, "s3:*")
-    ])
-    error_message = "No restore role may hold a wildcard action, a wildcard resource or a delete."
+    condition = (
+      { for name, policy in aws_iam_role_policy.restore_after_teardown : name => jsondecode(policy.policy) } == {
+        mlflow_user = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid    = "ReadMlflowUserParameters"
+              Effect = "Allow"
+              Action = ["ssm:GetParameter"]
+              Resource = [
+                "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/mlflow_admin_password",
+                "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_mlflow_user",
+                "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_mlflow_credential",
+              ]
+            },
+          ]
+        }
+        postgres_backup = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid       = "CreateBackupObjectsOnce"
+              Effect    = "Allow"
+              Action    = ["s3:PutObject"]
+              Resource  = ["arn:aws:s3:::example-project-ci-bucket/pg_backups/*"]
+              Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+            },
+          ]
+        }
+        postgres_restore = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid      = "ReadBackupObjects"
+              Effect   = "Allow"
+              Action   = ["s3:GetObject"]
+              Resource = ["arn:aws:s3:::example-project-ci-bucket/pg_backups/*"]
+            },
+            {
+              Sid       = "ListBackupObjects"
+              Effect    = "Allow"
+              Action    = ["s3:ListBucket"]
+              Resource  = ["arn:aws:s3:::example-project-ci-bucket"]
+              Condition = { StringLike = { "s3:prefix" = ["pg_backups/*"] } }
+            },
+          ]
+        }
+      }
+    )
+    error_message = "The three restore policies are exactly these documents, statement by statement: no restore role may hold a wildcard action, a wildcard resource or a delete."
   }
 
   assert {
-    condition     = length(aws_iam_role.restore_after_teardown) == 3 && contains(keys(aws_iam_role.restore_after_teardown), "mlflow_user")
-    error_message = "The roles output names the three roles for the services stack."
+    condition     = toset(keys(aws_iam_role.restore_after_teardown)) == toset(["mlflow_user", "postgres_backup", "postgres_restore"])
+    error_message = "The restore roles are exactly these three: the roles output names the three roles for the services stack."
   }
 }

@@ -39,6 +39,50 @@ variables {
   data_bucket_name    = "example-project-ci-bucket"
   project_name        = "example_project"
   owner_ip_cidrs      = []
+  want_serving_execution = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EcrToken"
+        Effect    = "Allow"
+        Action    = "ecr:GetAuthorizationToken"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid    = "PullServingImages"
+        Effect = "Allow"
+        Action = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = [
+          "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_model_api_dev",
+          "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_streamlit_dev",
+        ]
+      },
+      {
+        Sid    = "WriteServingLogs"
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_airflow_dev:log-stream:model_api/*",
+          "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_airflow_dev:log-stream:streamlit/*",
+        ]
+      },
+      {
+        Sid    = "InjectServingParameters"
+        Effect = "Allow"
+        Action = "ssm:GetParameters"
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_key_hashes",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_serving_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_serving_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_mlflow_user",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_mlflow_credential",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/model_api_redis_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/streamlit_model_api_key",
+        ]
+      },
+    ]
+  }
 }
 
 # D18 model releases: GitHub registers serving task definition revisions, and the revisions name this role as their execution role. It is
@@ -109,19 +153,13 @@ run "the_serving_execution_role_injects_the_serving_parameters_and_nothing_else"
   }
 
   assert {
-    condition = !anytrue([
-      for name in [
-        var.postgres_password_name, var.airflow_db_password_name, var.airflow_fernet_key_name, var.airflow_jwt_secret_name,
-        var.airflow_api_secret_key_name, var.redis_password_name, var.polaris_root_secret_name, var.grafana_admin_password_name, var.mlflow_db_password_name,
-        var.mlflow_admin_password_name
-      ] : strcontains(aws_iam_role_policy.serving_execution[0].policy, name)
-    ])
-    error_message = "The serving execution role can read none of the control-plane secrets."
+    condition     = jsondecode(aws_iam_role_policy.serving_execution[0].policy) == var.want_serving_execution
+    error_message = "The serving execution policy is exactly var.want_serving_execution, statement by statement: the serving execution role can read none of the control-plane secrets."
   }
 
   assert {
-    condition     = !contains(flatten([for statement in jsondecode(aws_iam_role_policy.serving_execution[0].policy).Statement : flatten([statement.Resource])]), "arn:aws:ssm:eu-west-1:111111111111:parameter${var.redis_password_name}")
-    error_message = "The shared Redis password stays control-plane only: only the model API's own Redis user password is injected into the serving tasks."
+    condition     = jsondecode(aws_iam_role_policy.serving_execution[0].policy) == var.want_serving_execution
+    error_message = "The serving execution policy is exactly var.want_serving_execution, statement by statement: the shared Redis password stays control-plane only: only the model API's own Redis user password is injected into the serving tasks."
   }
 
   assert {

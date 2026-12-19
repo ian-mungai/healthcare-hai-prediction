@@ -71,93 +71,132 @@ run "prepared_role_reads_catalog_metadata_only" {
   assert {
     condition = (
       aws_iam_role.openmetadata_task[0].name == "example_project_job_openmetadata_task_dev" &&
-      can(regex("ecs-tasks.amazonaws.com", aws_iam_role.openmetadata_task[0].assume_role_policy)) &&
+      jsondecode(aws_iam_role.openmetadata_task[0].assume_role_policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Effect    = "Allow"
+            Principal = { Service = "ecs-tasks.amazonaws.com" }
+            Action    = "sts:AssumeRole"
+            Condition = {
+              ArnLike      = { "aws:SourceArn" = "arn:aws:ecs:eu-west-1:111111111111:*" }
+              StringEquals = { "aws:SourceAccount" = "111111111111" }
+            }
+          },
+        ]
+      } &&
       contains(keys(output.openmetadata_roles), "openmetadata_task")
     )
-    error_message = "The catalog role is named for the project and trusts ECS tasks only."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-      statement.Effect == "Deny" || alltrue([
-        for action in flatten([statement.Action]) :
-        contains(["s3:GetObject", "s3:ListBucket"], action) || (action == "s3:PutObject" && toset(flatten([statement.Resource])) == toset(["arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*"]))
-      ])
-    ])
-    error_message = "The catalog role may only get and list objects, with no version read, and put the lineage check report under lakehouse/metadata_checks/lineage/. It holds no other write and no stop, run or parameter action."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-      statement.Effect == "Deny" || alltrue([for resource in flatten([statement.Resource]) :
-        contains([
-          "arn:aws:s3:::${var.data_bucket_name}",
-          "arn:aws:s3:::${var.data_bucket_name}/metadata/dbt/*",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/features/*/gold_pins.json",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/gold/*/silver_pins.json",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/bronze_runs/*/check.json",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/silver/*/publish/dictionary.json",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/gold/*/publish/dictionary.json",
-          "arn:aws:s3:::${var.data_bucket_name}/${jsondecode(file("${path.module}/../../config/orchestration/ecs_launch.json")).record_prefix}*/silver/claim.json",
-          "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*",
-          "arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*",
-        ], resource)
-      ])
-    ])
-    error_message = "The catalog role reads the dbt artifacts and six named records and the unit completion records only: the two pin files that record a chain, the silver launch claim that names its bronze run, the bronze run record, the records of the data dictionaries that the chain's silver and gold runs rebuilt and the completion records of the deployed capture root that name the raw files and their receipts. The Glue connector reads the mirror registrations, so no Iceberg metadata file or data file is readable."
+    error_message = "The catalog role is named for the project and trusts ECS tasks only: its trust policy is exactly this one statement."
   }
 
   assert {
     condition = (
-      toset(flatten([for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement : statement.Resource if statement.Effect == "Allow" && contains(flatten([statement.Action]), "s3:GetObject")])) == toset([
-        "arn:aws:s3:::${var.data_bucket_name}/metadata/dbt/*",
-        "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/features/*/gold_pins.json",
-        "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/gold/*/silver_pins.json",
-        "arn:aws:s3:::${var.data_bucket_name}/lakehouse/bronze_runs/*/check.json",
-        "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/silver/*/publish/dictionary.json",
-        "arn:aws:s3:::${var.data_bucket_name}/lakehouse/layer_runs/gold/*/publish/dictionary.json",
-        "arn:aws:s3:::${var.data_bucket_name}/${jsondecode(file("${path.module}/../../config/orchestration/ecs_launch.json")).record_prefix}*/silver/claim.json",
-        "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*",
-      ]) &&
-      toset(flatten([for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement : statement.Condition.StringLike["s3:prefix"] if contains(flatten([statement.Action]), "s3:ListBucket")])) ==
-      toset(["metadata/dbt/", "metadata/dbt/*", "raw/ingestion_units/", "raw/ingestion_units/*"])
+      jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ReadDbtArtifacts"
+            Effect   = "Allow"
+            Action   = "s3:GetObject"
+            Resource = "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/*"
+          },
+          {
+            Sid    = "ReadChainRecords"
+            Effect = "Allow"
+            Action = "s3:GetObject"
+            Resource = [
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/features/*/gold_pins.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/gold/*/silver_pins.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/launch_records/*/silver/claim.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_runs/*/check.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/publish/dictionary.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/gold/*/publish/dictionary.json",
+              "arn:aws:s3:::example-project-ci-bucket/raw/ingestion_units/*",
+            ]
+          },
+          {
+            Sid       = "ListDbtArtifacts"
+            Effect    = "Allow"
+            Action    = "s3:ListBucket"
+            Resource  = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = { StringLike = { "s3:prefix" = ["metadata/dbt/", "metadata/dbt/*"] } }
+          },
+          {
+            Sid       = "ListAcquisitionRecords"
+            Effect    = "Allow"
+            Action    = "s3:ListBucket"
+            Resource  = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = { StringLike = { "s3:prefix" = ["raw/ingestion_units/", "raw/ingestion_units/*"] } }
+          },
+          {
+            Sid      = "WriteLineageCheckReport"
+            Effect   = "Allow"
+            Action   = "s3:PutObject"
+            Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/metadata_checks/lineage/*"
+          },
+          {
+            Sid    = "NoWrites"
+            Effect = "Deny"
+            Action = [
+              "s3:DeleteObject",
+              "s3:DeleteObjectVersion",
+              "s3:PutObjectAcl",
+              "s3:PutObjectTagging",
+              "s3:AbortMultipartUpload",
+            ]
+            Resource = "arn:aws:s3:::example-project-ci-bucket/*"
+          },
+          {
+            Sid         = "NoPutOutsideLineageCheckReport"
+            Effect      = "Deny"
+            Action      = "s3:PutObject"
+            NotResource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/metadata_checks/lineage/*"
+          },
+        ]
+      }
     )
-    error_message = "The catalog role lists only the dbt artifact prefix and the unit completion record folder of the deployed capture root (raw/), nothing at the bucket root and nothing under the lakehouse, and reads under the lakehouse only the six named records. The unit completion records of raw/ are the one read of the raw area, and no raw data object is readable."
+    error_message = "The catalog read policy is exactly this document, statement by statement. The catalog role may only get and list objects, with no version read, and put the lineage check report under lakehouse/metadata_checks/lineage/. It holds no other write and no stop, run or parameter action. The catalog role reads the dbt artifacts and six named records and the unit completion records only: the two pin files that record a chain, the silver launch claim that names its bronze run, the bronze run record, the records of the data dictionaries that the chain's silver and gold runs rebuilt and the completion records of the deployed capture root that name the raw files and their receipts. The Glue connector reads the mirror registrations, so no Iceberg metadata file or data file is readable. The catalog role lists only the dbt artifact prefix and the unit completion record folder of the deployed capture root (raw/), nothing at the bucket root and nothing under the lakehouse, and reads under the lakehouse only the six named records. The unit completion records of raw/ are the one read of the raw area, and no raw data object is readable. The catalog role carries an explicit deny of deletes on every object and of writes outside the lineage check report folder."
   }
 
   assert {
     condition = (
-      anytrue([
-        for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-        statement.Effect == "Deny" && contains(flatten([statement.Action]), "s3:DeleteObject") && contains(flatten([try(statement.Resource, [])]), "arn:aws:s3:::${var.data_bucket_name}/*")
-      ]) &&
-      anytrue([
-        for statement in jsondecode(aws_iam_role_policy.openmetadata_task["catalog_read"].policy).Statement :
-        statement.Effect == "Deny" && contains(flatten([statement.Action]), "s3:PutObject") && toset(flatten([try(statement.NotResource, [])])) == toset(["arn:aws:s3:::${var.data_bucket_name}/lakehouse/metadata_checks/lineage/*"])
-      ])
-    )
-    error_message = "The catalog role carries an explicit deny of deletes on every object and of writes outside the lineage check report folder."
-  }
-
-  assert {
-    condition = (
-      can(regex("openmetadata_server", aws_iam_role_policy.openmetadata_images[0].policy)) &&
-      can(regex("openmetadata_ingestion", aws_iam_role_policy.openmetadata_images[0].policy)) &&
-      can(regex("openmetadata_search", aws_iam_role_policy.openmetadata_images[0].policy)) &&
-      can(regex("openmetadata_database", aws_iam_role_policy.openmetadata_images[0].policy)) &&
+      jsondecode(aws_iam_role_policy.openmetadata_images[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "PullCatalogImages"
+            Effect = "Allow"
+            Action = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"]
+            Resource = [
+              "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_openmetadata_server_dev",
+              "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_openmetadata_ingestion_dev",
+              "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_openmetadata_search_dev",
+              "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_openmetadata_database_dev",
+            ]
+          },
+        ]
+      } &&
       aws_iam_role_policy.openmetadata_images[0].role == aws_iam_role.job["execution"].name
     )
-    error_message = "The execution role may pull exactly the four catalog image repositories."
+    error_message = "The image policy is exactly this document: the execution role may pull exactly the four catalog image repositories."
   }
 
   assert {
     condition = (
-      can(regex("openmetadata_admin_password", aws_iam_role_policy.openmetadata_parameter[0].policy)) &&
-      !can(regex("\\*", join("", [for s in jsondecode(aws_iam_role_policy.openmetadata_parameter[0].policy).Statement : s.Resource])))
+      jsondecode(aws_iam_role_policy.openmetadata_parameter[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "InjectCatalogAdminPassword"
+            Effect   = "Allow"
+            Action   = "ssm:GetParameters"
+            Resource = "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/openmetadata_admin_password"
+          },
+        ]
+      }
     )
-    error_message = "The execution role may inject exactly the one admin password parameter."
+    error_message = "The parameter policy is exactly this document: the execution role may inject exactly the one admin password parameter."
   }
 
 }

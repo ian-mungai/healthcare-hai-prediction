@@ -39,6 +39,68 @@ variables {
   data_bucket_name    = "example-project-ci-bucket"
   project_name        = "example_project"
   owner_ip_cidrs      = []
+  want_model_api_read = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadFeastRegistry"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket/lakehouse/feast/registry.pb"]
+      },
+      {
+        Sid      = "ReadDeploymentRecords"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket/serving/deployments/*"]
+      },
+      {
+        Sid       = "ListDeploymentPrefix"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket"]
+        Resource  = ["arn:aws:s3:::example-project-ci-bucket"]
+        Condition = { StringLike = { "s3:prefix" = ["serving/deployments/*"] } }
+      },
+    ]
+  }
+  want_task_execution = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EcrToken"
+        Effect    = "Allow"
+        Action    = "ecr:GetAuthorizationToken"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid      = "PullProjectImages"
+        Effect   = "Allow"
+        Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_*"
+      },
+      {
+        Sid      = "WriteProjectLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_*:log-stream:*"
+      },
+      {
+        Sid    = "InjectNamedParameters"
+        Effect = "Allow"
+        Action = "ssm:GetParameters"
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/postgres_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_db_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_fernet_key",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_jwt_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_api_secret_key",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/redis_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_root_secret",
+        ]
+      },
+    ]
+  }
 }
 
 
@@ -89,13 +151,8 @@ run "model_api_role_reads_only_without_prediction_writes" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.model_api_read[0].policy, "lakehouse/serving") && strcontains(aws_iam_role_policy.model_api_read[0].policy, "arn:aws:s3:::example-project-ci-bucket/lakehouse/feast/registry.pb")
-    error_message = "The read policy names the registry object and never the prediction table prefix."
-  }
-
-  assert {
-    condition     = strcontains(aws_iam_role_policy.model_api_read[0].policy, "arn:aws:s3:::example-project-ci-bucket/serving/deployments/*") && strcontains(aws_iam_role_policy.model_api_read[0].policy, "s3:ListBucket")
-    error_message = "The role reads the deployment records and may list their prefix, so an absent record reads as absent and not as denied."
+    condition     = jsondecode(aws_iam_role_policy.model_api_read[0].policy) == var.want_model_api_read
+    error_message = "The read policy is exactly var.want_model_api_read, statement by statement: the read policy names the registry object and never the prediction table prefix. The role reads the deployment records and may list their prefix, so an absent record reads as absent and not as denied."
   }
 }
 
@@ -111,40 +168,34 @@ run "model_api_prediction_writes_cover_the_serving_prefix_only" {
 
   assert {
     condition = (
-      length(aws_iam_role_policy.model_api_prediction_writes) == 1 &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.model_api_prediction_writes[0].policy).Statement :
-        alltrue([for resource in tolist(statement.Resource) : resource == "arn:aws:s3:::example-project-ci-bucket" || startswith(resource, "arn:aws:s3:::example-project-ci-bucket/lakehouse/serving/")])
-      ])
+      length(aws_iam_role_policy.model_api_prediction_writes) == 1 && jsondecode(aws_iam_role_policy.model_api_prediction_writes[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "PredictionTableObjects"
+            Effect   = "Allow"
+            Action   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
+            Resource = ["arn:aws:s3:::example-project-ci-bucket/lakehouse/serving/*"]
+          },
+          {
+            Sid       = "ListPredictionTablePrefix"
+            Effect    = "Allow"
+            Action    = ["s3:ListBucket"]
+            Resource  = ["arn:aws:s3:::example-project-ci-bucket"]
+            Condition = { StringLike = { "s3:prefix" = ["lakehouse/serving/", "lakehouse/serving/*"] } }
+          },
+        ]
+      }
     )
-    error_message = "Every resource of the write policy is the bucket (for listing) or an object under lakehouse/serving/."
+    error_message = "The write policy is exactly this document, statement by statement: every resource is the bucket (for listing) or an object under lakehouse/serving/. The write policy puts and aborts uploads but deletes nothing and uses no wildcard action. No other prefix of the bucket may appear in the write policy."
   }
 
   assert {
     condition = (
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.model_api_prediction_writes[0].policy).Statement :
-        statement.Effect == "Allow" && !contains(tolist(statement.Action), "s3:DeleteObject") && !contains(tolist(statement.Action), "s3:*")
-      ]) &&
-      anytrue([for statement in jsondecode(aws_iam_role_policy.model_api_prediction_writes[0].policy).Statement : contains(tolist(statement.Action), "s3:PutObject")])
-    )
-    error_message = "The write policy puts and aborts uploads but deletes nothing and uses no wildcard action."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.model_api_prediction_writes[0].policy).Statement :
-      alltrue([for prefix in ["lakehouse/silver", "lakehouse/gold", "lakehouse/bronze", "lakehouse/feast", "lakehouse/catalog_backups", "serving/deployments", "mlflow", "data_stage"] : !strcontains(jsonencode(statement.Resource), prefix)])
-    ])
-    error_message = "No other prefix of the bucket may appear in the write policy."
-  }
-
-  assert {
-    condition = (
-      alltrue([for statement in jsondecode(aws_iam_role_policy.model_api_read[0].policy).Statement : !contains(tolist(statement.Action), "s3:PutObject")]) &&
+      jsondecode(aws_iam_role_policy.model_api_read[0].policy) == var.want_model_api_read &&
       output.model_api_contract.prediction_writes == true && output.model_api_contract.write_prefix == "lakehouse/serving/"
     )
-    error_message = "The read policy stays read only and the contract names the single write prefix."
+    error_message = "The read policy is exactly var.want_model_api_read: the read policy stays read only and the contract names the single write prefix."
   }
 }
 
@@ -196,8 +247,8 @@ run "execution_role_injects_the_six_serving_parameters_only_while_prepared" {
   command = plan
 
   assert {
-    condition     = length(aws_iam_role_policy.task_execution_model_api) == 0 && !strcontains(aws_iam_role_policy.task_execution.policy, "model_api") && !strcontains(aws_iam_role_policy.task_execution.policy, "streamlit")
-    error_message = "While the model API is not prepared the execution role holds no serving parameter, in the base policy or in a separate one."
+    condition     = length(aws_iam_role_policy.task_execution_model_api) == 0 && jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution
+    error_message = "The base execution policy is exactly var.want_task_execution: while the model API is not prepared the execution role holds no serving parameter, in the base policy or in a separate one."
   }
 }
 
@@ -233,8 +284,8 @@ run "execution_role_names_exactly_the_six_serving_parameters" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.task_execution.policy, "serving") && !strcontains(aws_iam_role_policy.task_execution.policy, "model_api")
-    error_message = "The base execution policy stays unchanged."
+    condition     = jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution
+    error_message = "The base execution policy is exactly var.want_task_execution: the base execution policy stays unchanged."
   }
 }
 
@@ -291,10 +342,25 @@ run "the_four_owner_parameters_are_managed_only_while_the_model_api_is_prepared"
 
   assert {
     condition = (
-      !contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/model_api_key_hashes") &&
-      !contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/streamlit_model_api_key")
+      output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+      ]
     )
-    error_message = "Without model_api_prepared the managed inventory names none of the serving parameters."
+    error_message = "The managed parameters are exactly these: without model_api_prepared the managed inventory names none of the serving parameters."
   }
 }
 
@@ -309,14 +375,53 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
 
   assert {
     condition = (
-      length(output.project_secret_names.managed_parameters) == 20 &&
-      alltrue([
-        for name in ["model_api_key_hashes", "model_api_mlflow_user", "model_api_mlflow_credential", "model_api_redis_password", "streamlit_model_api_key"] :
-        contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/${name}") && contains(output.project_secret_names.read_parameters, "/healthcare_hai_prediction/${name}")
-      ]) &&
-      !contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/aws_polaris_serving_client_id")
+      output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/model_api_key_hashes",
+        "/healthcare_hai_prediction/model_api_mlflow_user",
+        "/healthcare_hai_prediction/model_api_mlflow_credential",
+        "/healthcare_hai_prediction/model_api_redis_password",
+        "/healthcare_hai_prediction/streamlit_model_api_key",
+      ] &&
+      output.project_secret_names.read_parameters == [
+        "/healthcare_hai_prediction/airflow_admin",
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/model_api_key_hashes",
+        "/healthcare_hai_prediction/model_api_mlflow_user",
+        "/healthcare_hai_prediction/model_api_mlflow_credential",
+        "/healthcare_hai_prediction/model_api_redis_password",
+        "/healthcare_hai_prediction/streamlit_model_api_key",
+      ]
     )
-    error_message = "The five serving parameters the project sets are read and put by the project user while the model API is prepared. The serving pair stays with the catalog setup."
+    error_message = "The managed and read parameters are exactly these: the five serving parameters the project sets are read and put by the project user while the model API is prepared. The serving pair stays with the catalog setup."
   }
 }
 
@@ -326,8 +431,26 @@ run "the_redis_task_gets_the_password_of_the_model_api_user_only_while_prepared"
   command = plan
 
   assert {
-    condition     = length(aws_iam_role_policy.task_execution_redis_acl) == 0 && !contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/model_api_redis_password")
-    error_message = "While the model API is not prepared nothing names the password of its Redis user."
+    condition = (
+      length(aws_iam_role_policy.task_execution_redis_acl) == 0 && output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+      ]
+    )
+    error_message = "The managed parameters are exactly these: while the model API is not prepared nothing names the password of its Redis user."
   }
 }
 
@@ -356,8 +479,31 @@ run "the_shared_execution_role_injects_the_model_api_redis_password_and_nothing_
   }
 
   assert {
-    condition     = contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/model_api_redis_password") && var.model_api_redis_password_name != var.redis_password_name
-    error_message = "The project may create and put the password of the model API's Redis user, and it is not the shared Redis password."
+    condition = (
+      output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/model_api_key_hashes",
+        "/healthcare_hai_prediction/model_api_mlflow_user",
+        "/healthcare_hai_prediction/model_api_mlflow_credential",
+        "/healthcare_hai_prediction/model_api_redis_password",
+        "/healthcare_hai_prediction/streamlit_model_api_key",
+      ] && var.model_api_redis_password_name != var.redis_password_name
+    )
+    error_message = "The managed parameters are exactly these: the project may create and put the password of the model API's Redis user, and it is not the shared Redis password."
   }
 }
 

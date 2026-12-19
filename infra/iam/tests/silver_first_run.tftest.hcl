@@ -116,20 +116,36 @@ run "silver_first_run_iam_step_gives_the_task_its_image_pull_path" {
 
   assert {
     condition = (
-      contains(keys(aws_iam_role.job_write_layer_task), "silver") &&
-      contains(keys(output.job_roles), "write_silver_task") && contains(keys(output.job_roles), "execution") &&
+      toset(keys(aws_iam_role.job_write_layer_task)) == toset(["features", "gold", "silver"]) &&
+      toset(keys(output.job_roles)) == toset(["execution", "try_writer", "write_features_task", "write_gold_task", "write_silver_task"]) &&
       length(aws_iam_role_policy.job_writer_layer_input) == 3 && length(aws_iam_role_policy.job_writer_layer_upload) == 2
     )
-    error_message = "The two layer flags create the silver role, its run grants and the execution role that the task definition names."
+    error_message = "The layer roles and the exported job roles are exactly these: the two layer flags create the silver role, its run grants and the execution role that the task definition names."
   }
 
   assert {
     condition = (
-      strcontains(aws_iam_role_policy.job_writer_execution[0].policy, "aws_polaris_silver_client_id") &&
-      strcontains(aws_iam_role_policy.job_writer_execution[0].policy, "aws_polaris_silver_client_secret") &&
+      jsondecode(aws_iam_role_policy.job_writer_execution[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "InjectProductionWriterPairs"
+            Effect = "Allow"
+            Action = ["ssm:GetParameters"]
+            Resource = [
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_silver_client_id",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_silver_client_secret",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_gold_client_id",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_gold_client_secret",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_features_client_id",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_features_client_secret",
+            ]
+          },
+        ]
+      } &&
       output.job_writer_layer_contract.parameter_names.silver == ["/healthcare_hai_prediction/aws_polaris_silver_client_id", "/healthcare_hai_prediction/aws_polaris_silver_client_secret"]
     )
-    error_message = "The execution role injects the silver pair, and the contract output names the two parameters for the jobs file."
+    error_message = "The execution policy is exactly this document: the execution role injects the silver pair, and the contract output names the two parameters for the jobs file."
   }
 }
 

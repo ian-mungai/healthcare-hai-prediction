@@ -121,7 +121,12 @@ run "prepared_as_committed" {
 
 
   assert {
-    condition     = length(output.project_role_boundaries) > 20 && length(aws_iam_role_policy.host_state_read) == 1 && length(aws_iam_policy.bronze_writer) > 0 && anytrue([for policy in output.project_role_policies : strcontains(policy.policy, "PublishOwnerNotices")])
+    condition = length(output.project_role_boundaries) > 20 && length(aws_iam_role_policy.host_state_read) == 1 && length(aws_iam_policy.bronze_writer) > 0 && length([
+      for policy in output.project_role_policies : policy if policy.role == "example_project_job_write_bronze_task_dev" && jsondecode(policy.policy) == {
+        Version   = "2012-10-17"
+        Statement = [{ Sid = "PublishOwnerNotices", Effect = "Allow", Action = "sns:Publish", Resource = "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev" }]
+      }
+    ]) == 1
     error_message = "The committed preparation plans the monitoring reads and the carried-over notice: ${jsonencode(keys(output.project_role_boundaries))}"
   }
 }

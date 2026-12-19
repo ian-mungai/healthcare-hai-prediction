@@ -22,6 +22,629 @@ variables {
   project_name        = "example_project"
   environment         = "dev"
   data_bucket_name    = "example-data-bucket"
+
+  # The five boundaries of the default inputs, whole. A run that changes an input names the statements it changes, whole, in boundary_changes.
+  want_boundaries = {
+    "arn:aws:iam::111111111111:policy/example_project_dev_catalog_boundary" = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid    = "ProjectLakehouseObjects"
+          Effect = "Allow"
+          Action = [
+            "s3:AbortMultipartUpload",
+            "s3:DeleteObject",
+            "s3:GetObject",
+            "s3:ListMultipartUploadParts",
+            "s3:PutObject",
+          ]
+          Resource = "arn:aws:s3:::example-data-bucket/lakehouse/*"
+        },
+        {
+          Sid    = "ReadSourceAndRecordObjects"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/raw/*",
+            "arn:aws:s3:::example-data-bucket/promote/production/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/*",
+          ]
+        },
+        {
+          Sid      = "AthenaQueryResults"
+          Effect   = "Allow"
+          Action   = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"]
+          Resource = ["arn:aws:s3:::example-data-bucket/athena/results/*"]
+        },
+        {
+          Sid    = "CatalogDbtFileCopy"
+          Effect = "Allow"
+          Action = "s3:PutObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/features/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/catalog.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/manifest.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/run_results.json",
+          ]
+        },
+        {
+          Sid      = "ProjectObjectVersions"
+          Effect   = "Allow"
+          Action   = "s3:GetObjectVersion"
+          Resource = "arn:aws:s3:::example-data-bucket/*"
+        },
+        {
+          Sid      = "ProjectBucket"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid    = "QueryProjectWorkgroup"
+          Effect = "Allow"
+          Action = [
+            "athena:GetQueryExecution",
+            "athena:GetQueryResults",
+            "athena:GetWorkGroup",
+            "athena:StartQueryExecution",
+            "athena:StopQueryExecution",
+          ]
+          Resource = ["arn:aws:athena:us-west-2:111111111111:workgroup/hai_mirror"]
+        },
+        {
+          Sid    = "ProjectCatalogTables"
+          Effect = "Allow"
+          Action = [
+            "glue:CreateTable",
+            "glue:GetDatabase",
+            "glue:GetDatabases",
+            "glue:GetTable",
+            "glue:GetTables",
+            "glue:UpdateTable",
+          ]
+          Resource = [
+            "arn:aws:glue:us-west-2:111111111111:catalog",
+            "arn:aws:glue:us-west-2:111111111111:database/bronze",
+            "arn:aws:glue:us-west-2:111111111111:database/bronze_dictionary",
+            "arn:aws:glue:us-west-2:111111111111:database/features",
+            "arn:aws:glue:us-west-2:111111111111:database/gold",
+            "arn:aws:glue:us-west-2:111111111111:database/gold_dictionary",
+            "arn:aws:glue:us-west-2:111111111111:database/silver",
+            "arn:aws:glue:us-west-2:111111111111:database/silver_dictionary",
+            "arn:aws:glue:us-west-2:111111111111:table/bronze/*",
+            "arn:aws:glue:us-west-2:111111111111:table/bronze_dictionary/*",
+            "arn:aws:glue:us-west-2:111111111111:table/features/*",
+            "arn:aws:glue:us-west-2:111111111111:table/gold/*",
+            "arn:aws:glue:us-west-2:111111111111:table/gold_dictionary/*",
+            "arn:aws:glue:us-west-2:111111111111:table/silver/*",
+            "arn:aws:glue:us-west-2:111111111111:table/silver_dictionary/*",
+          ]
+        },
+        {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+          ]
+        },
+        {
+          Sid    = "WriteBotTokenParameters"
+          Effect = "Allow"
+          Action = "ssm:PutParameter"
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_ingestion",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_bot_lineage",
+          ]
+        },
+        {
+          Sid       = "CreatePseudonymKeyOnce"
+          Effect    = "Allow"
+          Action    = "ssm:PutParameter"
+          Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+          Condition = { StringEquals = { "ssm:Overwrite" = "false" } }
+        },
+        {
+          Sid       = "TagPseudonymKeyAtCreate"
+          Effect    = "Allow"
+          Action    = "ssm:AddTagsToResource"
+          Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+          Condition = { StringEquals = { "aws:RequestTag/Project" = "example_project" } }
+        },
+        {
+          Sid      = "DenyOrganizationsAccountAndBudgets"
+          Effect   = "Deny"
+          Action   = ["organizations:*", "account:*", "budgets:*"]
+          Resource = "*"
+        },
+        {
+          Sid       = "DenyAllButPassRoleOnProjectRoles"
+          Effect    = "Deny"
+          NotAction = "iam:PassRole"
+          Resource  = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+        {
+          Sid         = "DenyIamOutsideProjectRoles"
+          Effect      = "Deny"
+          Action      = "iam:*"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+        {
+          Sid         = "DenyAssumeRoleOutsideProject"
+          Effect      = "Deny"
+          Action      = "sts:AssumeRole"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+      ]
+    }
+    "arn:aws:iam::111111111111:policy/example_project_dev_host_boundary" = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid    = "InjectProjectParameters"
+          Effect = "Allow"
+          Action = "ssm:GetParameters"
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+          ]
+        },
+        {
+          Sid      = "PullProjectImages"
+          Effect   = "Allow"
+          Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+          Resource = "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*"
+        },
+        {
+          Sid      = "WriteProjectLogs"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*:log-stream:*"
+        },
+        {
+          Sid    = "JoinProjectCluster"
+          Effect = "Allow"
+          Action = [
+            "ecs:DeregisterContainerInstance",
+            "ecs:RegisterContainerInstance",
+            "ecs:SubmitAttachmentStateChanges",
+            "ecs:SubmitContainerStateChange",
+            "ecs:SubmitTaskStateChange",
+          ]
+          Resource = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev"
+        },
+        {
+          Sid      = "ProjectAgentSessions"
+          Effect   = "Allow"
+          Action   = ["ecs:Poll", "ecs:StartTelemetrySession"]
+          Resource = "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*"
+        },
+        {
+          Sid      = "ProjectHostSessionManager"
+          Effect   = "Allow"
+          Action   = "ssm:UpdateInstanceInformation"
+          Resource = "arn:aws:ec2:us-west-2:111111111111:instance/*"
+          Condition = {
+            StringEquals = { "ssm:resourceTag/Name" = "example_project_host_dev", "ssm:resourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid    = "RegionalCallsWithoutResource"
+          Effect = "Allow"
+          Action = [
+            "ec2:DescribeAddresses",
+            "ec2:DescribeInstances",
+            "ec2:DescribeNetworkInterfaces",
+            "ec2:DescribeSnapshots",
+            "ec2:DescribeVolumes",
+            "ecr:GetAuthorizationToken",
+            "ecs:DiscoverPollEndpoint",
+            "ssmmessages:CreateControlChannel",
+            "ssmmessages:CreateDataChannel",
+            "ssmmessages:OpenControlChannel",
+            "ssmmessages:OpenDataChannel",
+          ]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+        },
+        {
+          Sid    = "HostAttachments"
+          Effect = "Allow"
+          Action = ["ec2:AssociateAddress", "ec2:AttachVolume"]
+          Resource = [
+            "arn:aws:ec2:us-west-2:111111111111:elastic-ip/*",
+            "arn:aws:ec2:us-west-2:111111111111:instance/*",
+            "arn:aws:ec2:us-west-2:111111111111:network-interface/*",
+          ]
+          Condition = {
+            StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid      = "AttachHostAddressInterface"
+          Effect   = "Allow"
+          Action   = "ec2:AttachNetworkInterface"
+          Resource = "arn:aws:ec2:us-west-2:111111111111:network-interface/*"
+          Condition = {
+            StringEquals = { "aws:ResourceTag/Name" = "example_project_host_address_dev", "aws:ResourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid      = "AttachInterfaceToProjectHost"
+          Effect   = "Allow"
+          Action   = "ec2:AttachNetworkInterface"
+          Resource = "arn:aws:ec2:us-west-2:111111111111:instance/*"
+          Condition = {
+            StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid      = "AttachAndSnapshotDataVolume"
+          Effect   = "Allow"
+          Action   = ["ec2:AttachVolume", "ec2:CreateSnapshot"]
+          Resource = "arn:aws:ec2:us-west-2:111111111111:volume/*"
+          Condition = {
+            StringEquals = { "aws:ResourceTag/Name" = "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid      = "AttachScratchVolume"
+          Effect   = "Allow"
+          Action   = "ec2:AttachVolume"
+          Resource = "arn:aws:ec2:us-west-2:111111111111:volume/*"
+          Condition = {
+            StringEquals = { "aws:ResourceTag/Name" = "example_project_host_scratch_dev", "aws:ResourceTag/Project" = "example_project" }
+          }
+        },
+        {
+          Sid       = "CreateProjectSnapshots"
+          Effect    = "Allow"
+          Action    = "ec2:CreateSnapshot"
+          Resource  = "arn:aws:ec2:us-west-2::snapshot/*"
+          Condition = { StringEquals = { "aws:RequestTag/Project" = "example_project" } }
+        },
+        {
+          Sid       = "TagSnapshotsWhenCreated"
+          Effect    = "Allow"
+          Action    = "ec2:CreateTags"
+          Resource  = "arn:aws:ec2:us-west-2::snapshot/*"
+          Condition = { StringEquals = { "ec2:CreateAction" = "CreateSnapshot" } }
+        },
+        {
+          Sid      = "DeleteScheduledSnapshots"
+          Effect   = "Allow"
+          Action   = "ec2:DeleteSnapshot"
+          Resource = "arn:aws:ec2:us-west-2::snapshot/*"
+          Condition = {
+            StringEquals = {
+              "aws:ResourceTag/Name"                            = "example_project_host_data_dev"
+              "aws:ResourceTag/Project"                         = "example_project"
+              "aws:ResourceTag/aws:dlm:lifecycle-schedule-name" = "daily"
+            }
+          }
+        },
+        {
+          Sid      = "DenyIamOrganizationsAccountAndBudgets"
+          Effect   = "Deny"
+          Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
+          Resource = "*"
+        },
+        {
+          Sid         = "DenyAssumeRoleOutsideProject"
+          Effect      = "Deny"
+          Action      = "sts:AssumeRole"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+      ]
+    }
+    "arn:aws:iam::111111111111:policy/example_project_dev_ingest_boundary" = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "ProjectRawObjects"
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource = ["arn:aws:s3:::example-data-bucket/raw/*", "arn:aws:s3:::example-data-bucket/ingestion_test/*"]
+        },
+        {
+          Sid       = "CreateRawObjectsOnce"
+          Effect    = "Allow"
+          Action    = "s3:PutObject"
+          Resource  = ["arn:aws:s3:::example-data-bucket/raw/*", "arn:aws:s3:::example-data-bucket/ingestion_test/*"]
+          Condition = { Null = { "s3:if-none-match" = "false" } }
+        },
+        {
+          Sid      = "ReadStoredPayloadVersions"
+          Effect   = "Allow"
+          Action   = "s3:GetObjectVersion"
+          Resource = "arn:aws:s3:::example-data-bucket/*"
+        },
+        {
+          Sid      = "ReadStagedRunInputs"
+          Effect   = "Allow"
+          Action   = "s3:GetObject"
+          Resource = "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*"
+        },
+        {
+          Sid      = "ProjectBucket"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid      = "DenyIamOrganizationsAccountAndBudgets"
+          Effect   = "Deny"
+          Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
+          Resource = "*"
+        },
+        {
+          Sid         = "DenyAssumeRoleOutsideProject"
+          Effect      = "Deny"
+          Action      = "sts:AssumeRole"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+      ]
+    }
+    "arn:aws:iam::111111111111:policy/example_project_dev_launch_boundary" = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "RunProjectTaskDefinitions"
+          Effect    = "Allow"
+          Action    = "ecs:RunTask"
+          Resource  = "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_*"
+          Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
+        },
+        {
+          Sid      = "ManageProjectClusterTasks"
+          Effect   = "Allow"
+          Action   = ["ecs:DescribeTasks", "ecs:StopTask", "ecs:TagResource"]
+          Resource = "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*"
+        },
+        {
+          Sid      = "DescribeProjectContainerInstances"
+          Effect   = "Allow"
+          Action   = "ecs:DescribeContainerInstances"
+          Resource = "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*"
+        },
+        {
+          Sid       = "ListProjectCluster"
+          Effect    = "Allow"
+          Action    = ["ecs:ListContainerInstances", "ecs:ListTasks"]
+          Resource  = "*"
+          Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
+        },
+        {
+          Sid      = "ListProjectClusterInstances"
+          Effect   = "Allow"
+          Action   = "ecs:ListContainerInstances"
+          Resource = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev"
+        },
+        {
+          Sid       = "DescribeTaskDefinitionsAndHostGroup"
+          Effect    = "Allow"
+          Action    = ["autoscaling:DescribeAutoScalingGroups", "ecs:DescribeTaskDefinition"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+        },
+        {
+          Sid       = "PassProjectRolesToTasks"
+          Effect    = "Allow"
+          Action    = "iam:PassRole"
+          Resource  = "arn:aws:iam::111111111111:role/example_project_*"
+          Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+        },
+        {
+          Sid      = "ReadProjectJobLogs"
+          Effect   = "Allow"
+          Action   = "logs:GetLogEvents"
+          Resource = "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*:log-stream:*"
+        },
+        {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:DeleteParameter", "ssm:GetParameter", "ssm:PutParameter"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+          ]
+        },
+        {
+          Sid    = "ProjectLakehouseRecords"
+          Effect = "Allow"
+          Action = ["s3:GetObject", "s3:PutObject"]
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/lakehouse/*",
+            "arn:aws:s3:::example-data-bucket/lakehouse/launch_records/*",
+          ]
+        },
+        {
+          Sid    = "ReadLaunchRecords"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/drift/*",
+            "arn:aws:s3:::example-data-bucket/research/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/features/*/table_inputs.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/*/table_inputs.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/*/table_inputs.json",
+          ]
+        },
+        {
+          Sid      = "DeleteCatalogSetupRecords"
+          Effect   = "Allow"
+          Action   = "s3:DeleteObject"
+          Resource = "arn:aws:s3:::example-data-bucket/lakehouse/catalog_setup/*"
+        },
+        {
+          Sid      = "ProjectBucketList"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid      = "DenyOrganizationsAccountAndBudgets"
+          Effect   = "Deny"
+          Action   = ["organizations:*", "account:*", "budgets:*"]
+          Resource = "*"
+        },
+        {
+          Sid       = "DenyAllButPassRoleOnProjectRoles"
+          Effect    = "Deny"
+          NotAction = "iam:PassRole"
+          Resource  = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+        {
+          Sid         = "DenyIamOutsideProjectRoles"
+          Effect      = "Deny"
+          Action      = "iam:*"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+        {
+          Sid         = "DenyAssumeRoleOutsideProject"
+          Effect      = "Deny"
+          Action      = "sts:AssumeRole"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+      ]
+    }
+    "arn:aws:iam::111111111111:policy/example_project_dev_role_boundary" = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid    = "ProjectLakehouseObjects"
+          Effect = "Allow"
+          Action = [
+            "s3:AbortMultipartUpload",
+            "s3:DeleteObject",
+            "s3:GetObject",
+            "s3:ListMultipartUploadParts",
+            "s3:PutObject",
+          ]
+          Resource = "arn:aws:s3:::example-data-bucket/lakehouse/*"
+        },
+        {
+          Sid    = "ProjectRecordObjectsRead"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/dvc/*",
+            "arn:aws:s3:::example-data-bucket/mlflow/*",
+            "arn:aws:s3:::example-data-bucket/drift/*",
+            "arn:aws:s3:::example-data-bucket/drift_demo/*",
+            "arn:aws:s3:::example-data-bucket/research/*",
+            "arn:aws:s3:::example-data-bucket/promote/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/*",
+            "arn:aws:s3:::example-data-bucket/raw/*",
+            "arn:aws:s3:::example-data-bucket/pg_backups/*",
+            "arn:aws:s3:::example-data-bucket/prometheus/blocks/*",
+          ]
+        },
+        {
+          Sid    = "ProjectRecordObjectsWrite"
+          Effect = "Allow"
+          Action = ["s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObject"]
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/dvc/*",
+            "arn:aws:s3:::example-data-bucket/mlflow/*",
+            "arn:aws:s3:::example-data-bucket/drift/*",
+          ]
+        },
+        {
+          Sid    = "ProjectRecordObjectsCreateOnce"
+          Effect = "Allow"
+          Action = "s3:PutObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/promote/*",
+            "arn:aws:s3:::example-data-bucket/research/*",
+            "arn:aws:s3:::example-data-bucket/drift_demo/*",
+            "arn:aws:s3:::example-data-bucket/pg_backups/*",
+            "arn:aws:s3:::example-data-bucket/prometheus/blocks/*",
+          ]
+          Condition = { Null = { "s3:if-none-match" = "false" } }
+        },
+        {
+          Sid      = "ProjectObjectVersions"
+          Effect   = "Allow"
+          Action   = "s3:GetObjectVersion"
+          Resource = "arn:aws:s3:::example-data-bucket/*"
+        },
+        {
+          Sid      = "ProjectBucket"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+          ]
+        },
+        {
+          Sid       = "ListProjectClusterState"
+          Effect    = "Allow"
+          Action    = ["ecs:ListServices", "ecs:ListTasks"]
+          Resource  = "*"
+          Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
+        },
+        {
+          Sid      = "ListProjectClusterInstances"
+          Effect   = "Allow"
+          Action   = "ecs:ListContainerInstances"
+          Resource = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev"
+        },
+        {
+          Sid    = "DescribeProjectClusterState"
+          Effect = "Allow"
+          Action = ["ecs:DescribeContainerInstances", "ecs:DescribeServices", "ecs:DescribeTasks"]
+          Resource = [
+            "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
+            "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/*",
+            "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+          ]
+          Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
+        },
+        {
+          Sid       = "EcrAuthorizationToken"
+          Effect    = "Allow"
+          Action    = "ecr:GetAuthorizationToken"
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+        },
+        {
+          Sid      = "PullProjectImages"
+          Effect   = "Allow"
+          Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+          Resource = "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*"
+        },
+        {
+          Sid      = "WriteProjectLogs"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*:log-stream:*"
+        },
+        {
+          Sid      = "DenyIamOrganizationsAccountAndBudgets"
+          Effect   = "Deny"
+          Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
+          Resource = "*"
+        },
+        {
+          Sid         = "DenyAssumeRoleOutsideProject"
+          Effect      = "Deny"
+          Action      = "sts:AssumeRole"
+          NotResource = "arn:aws:iam::111111111111:role/example_project_*"
+        },
+      ]
+    }
+  }
 }
 
 # Every project role carries the exact boundary of its role family, created by the administrator from infra/iam/boundary/. The delivery roles of
@@ -67,7 +690,7 @@ run "default_roles" {
   assert {
     condition = alltrue([
       for arn, text in output.project_boundary_policies : alltrue([for statement in jsondecode(text).Statement : try(length(flatten([statement.Resource])) > 0, true)])
-    ]) && !anytrue([for arn, text in output.project_boundary_policies : strcontains(text, ":sns:") || strcontains(text, ":secretsmanager:")])
+    ]) && toset(keys(output.project_boundary_policies)) == toset(keys(var.want_boundaries)) && alltrue([for arn, text in output.project_boundary_policies : jsondecode(text) == var.want_boundaries[arn]])
     error_message = "A boundary keeps a statement for an input that is not set: ${jsonencode(output.project_boundary_policies)}"
   }
 }
@@ -89,7 +712,7 @@ run "publisher_keys_off" {
   assert {
     condition = (
       length(aws_iam_role_policy.job_publisher_keys) == 0 &&
-      !strcontains(output.project_boundary_policies["arn:aws:iam::111111111111:policy/example_project_dev_ingest_boundary"], ":secretsmanager:")
+      toset(keys(output.project_boundary_policies)) == toset(keys(var.want_boundaries)) && alltrue([for arn, text in output.project_boundary_policies : jsondecode(text) == var.want_boundaries[arn]])
     )
     error_message = "The ingest boundary names no key while the publisher may read none: ${jsonencode(output.project_boundary_policies)}"
   }
@@ -536,17 +1159,76 @@ run "every_grant_roles" {
   assert {
     condition = (
       length(aws_iam_role_policy.job_writer_features_feast) == 1 &&
-      anytrue([for policy in output.project_role_policies : policy.role == "example_project_airflow_launch_task_dev" && strcontains(policy.policy, "ReadLayerRunLineageRecords")]) &&
+      length([for policy in output.project_role_policies : policy if policy.role == "example_project_airflow_launch_task_dev" && jsondecode(policy.policy) == {
+        Version = "2012-10-17"
+        Statement = [{
+          Sid    = "ReadLayerRunLineageRecords"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/*/table_inputs.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/*/table_inputs.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/features/*/table_inputs.json",
+          ]
+        }]
+      }]) == 1 &&
       length(aws_iam_role_policy.job_writer_layer_upload) == 2 &&
       length(aws_iam_role_policy.model_api_prediction_writes) == 1 &&
       length(aws_iam_role_policy.task_execution_monitoring) == 1 &&
       length(aws_iam_role_policy.host_state_read) == 1 &&
-      contains(keys(aws_iam_policy.bronze_writer), "owner_notice") &&
-      contains(keys(aws_iam_policy.bronze_writer), "run_records_read") &&
+      toset(keys(aws_iam_policy.bronze_writer)) == toset(["owner_notice", "pseudonym_key", "run_record_writes", "run_records_read", "source_lists", "source_objects_raw", "source_objects_root"]) &&
       output.project_role_boundaries["example_project_job_write_features_task_dev"] == "arn:aws:iam::111111111111:policy/example_project_dev_catalog_boundary" &&
       output.project_role_boundaries["example_project_job_write_gold_task_dev"] == "arn:aws:iam::111111111111:policy/example_project_dev_catalog_boundary" &&
-      anytrue([for policy in output.project_role_policies : policy.role == "example_project_job_write_features_task_dev" && strcontains(policy.policy, "RedisPasswordParameter")]) &&
-      anytrue([for policy in output.project_role_policies : policy.role == "example_project_job_write_gold_task_dev" && strcontains(policy.policy, "/metadata/dbt/")])
+      length([for policy in output.project_role_policies : policy if policy.role == "example_project_job_write_features_task_dev" && jsondecode(policy.policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "FeastRegistryObject", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = ["arn:aws:s3:::example-data-bucket/lakehouse/feast/registry.pb"] },
+          { Sid = "RedisPasswordParameter", Effect = "Allow", Action = ["ssm:GetParameter"], Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/redis_password"] },
+          { Sid = "ReadProductionRecords", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["arn:aws:s3:::example-data-bucket/promote/production/*"] },
+          { Sid = "ListProductionRecords", Effect = "Allow", Action = ["s3:ListBucket"], Resource = "arn:aws:s3:::example-data-bucket", Condition = { StringLike = { "s3:prefix" = ["promote/production/*"] } } },
+          { Sid = "ListPromotionLeases", Effect = "Allow", Action = ["s3:ListBucket"], Resource = "arn:aws:s3:::example-data-bucket", Condition = { StringLike = { "s3:prefix" = ["promote/models/*/"] } } },
+          {
+            Sid    = "ReadFeaturesRunRecords"
+            Effect = "Allow"
+            Action = ["s3:GetObject"]
+            Resource = [
+              "arn:aws:s3:::example-data-bucket/lakehouse/layer_runs/features/*/online_hold.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/layer_runs/features/*/online_release.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/layer_runs/features/*/feast_materialize.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/layer_runs/features/*/feast_apply.json",
+            ]
+          },
+          {
+            Sid      = "ListFeaturesRunRecords"
+            Effect   = "Allow"
+            Action   = ["s3:ListBucket"]
+            Resource = "arn:aws:s3:::example-data-bucket"
+            Condition = {
+              StringLike = {
+                "s3:prefix" = [
+                  "lakehouse/layer_runs/features/*/online_hold.json",
+                  "lakehouse/layer_runs/features/*/online_release.json",
+                  "lakehouse/layer_runs/features/*/feast_materialize.json",
+                ]
+              }
+            }
+          },
+        ]
+      }]) == 1 &&
+      length([for policy in output.project_role_policies : policy if policy.role == "example_project_job_write_gold_task_dev" && jsondecode(policy.policy) == {
+        Version = "2012-10-17"
+        Statement = [{
+          Sid    = "LayerRunObjects"
+          Effect = "Allow"
+          Action = ["s3:PutObject"]
+          Resource = [
+            "arn:aws:s3:::example-data-bucket/lakehouse/layer_runs/gold/*",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/manifest.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/catalog.json",
+            "arn:aws:s3:::example-data-bucket/metadata/dbt/run_results.json",
+          ]
+        }]
+      }]) == 1
     )
     error_message = "The extra grants are planned: the features Feast policy, the gold and features run uploads, the prediction writes and the monitoring grant: ${jsonencode(output.project_role_boundaries)}"
   }
@@ -559,7 +1241,10 @@ run "every_grant_roles" {
       length(aws_iam_role_policy.airflow_launch_bronze_record) == 1 &&
       aws_iam_role_policy.airflow_launch_requests[0].name == "airflow_launch_requests" &&
       aws_iam_role_policy.airflow_launch_bronze_record[0].name == "airflow_launch_bronze_record" &&
-      anytrue([for policy in output.project_role_policies : policy.role == "example_project_airflow_launch_task_dev" && strcontains(policy.policy, "/lakehouse/bronze_runs/*/check.json")])
+      length([for policy in output.project_role_policies : policy if policy.role == "example_project_airflow_launch_task_dev" && jsondecode(policy.policy) == {
+        Version   = "2012-10-17"
+        Statement = [{ Sid = "ReadBronzeRunRecords", Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/check.json" }]
+      }]) == 1
     )
     error_message = "The family policies are not all planned: the launch role's staged requests and bronze record and the broker's bronze and serving requests: ${jsonencode(output.project_role_boundaries)}"
   }
@@ -857,12 +1542,63 @@ run "one_component_name" {
 
   variables {
     host_launch_hold_parameter_name = "/hold_only"
+    boundary_changes = {
+      "arn:aws:iam::111111111111:policy/example_project_dev_catalog_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/hold_only",
+          ]
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_host_boundary" = {
+        InjectProjectParameters = {
+          Sid    = "InjectProjectParameters"
+          Effect = "Allow"
+          Action = "ssm:GetParameters"
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/hold_only",
+          ]
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_launch_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:DeleteParameter", "ssm:GetParameter", "ssm:PutParameter"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/hold_only",
+          ]
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_role_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/hold_only",
+          ]
+        }
+      }
+    }
   }
 
   assert {
-    condition = alltrue([
-      for policy in values(output.project_boundary_policies) : !strcontains(policy, "parameter/hold_only/*")
-    ]) && anytrue([for policy in values(output.project_boundary_policies) : strcontains(policy, ":parameter/hold_only\"")])
+    condition = toset(keys(output.project_boundary_policies)) == toset(keys(var.want_boundaries)) && alltrue([
+      for arn, text in output.project_boundary_policies :
+      jsondecode(text) == { Version = "2012-10-17", Statement = [for statement in var.want_boundaries[arn].Statement : try(var.boundary_changes[arn][statement.Sid], statement)] }
+    ])
     error_message = "A one-component name is its own parameter."
   }
 }
@@ -902,11 +1638,76 @@ run "a_one_component_pseudonym_prefix_is_a_wildcard_of_its_own_names" {
 
   variables {
     pseudonym_key_prefix = "/pk_"
+    boundary_changes = {
+      "arn:aws:iam::111111111111:policy/example_project_dev_catalog_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/pk_*",
+          ]
+        }
+        CreatePseudonymKeyOnce = {
+          Sid       = "CreatePseudonymKeyOnce"
+          Effect    = "Allow"
+          Action    = "ssm:PutParameter"
+          Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/pk_v1"]
+          Condition = { StringEquals = { "ssm:Overwrite" = "false" } }
+        }
+        TagPseudonymKeyAtCreate = {
+          Sid       = "TagPseudonymKeyAtCreate"
+          Effect    = "Allow"
+          Action    = "ssm:AddTagsToResource"
+          Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/pk_v1"]
+          Condition = { StringEquals = { "aws:RequestTag/Project" = "example_project" } }
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_host_boundary" = {
+        InjectProjectParameters = {
+          Sid    = "InjectProjectParameters"
+          Effect = "Allow"
+          Action = "ssm:GetParameters"
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/pk_*",
+          ]
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_launch_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:DeleteParameter", "ssm:GetParameter", "ssm:PutParameter"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/pk_*",
+          ]
+        }
+      }
+      "arn:aws:iam::111111111111:policy/example_project_dev_role_boundary" = {
+        ReadProjectParameters = {
+          Sid    = "ReadProjectParameters"
+          Effect = "Allow"
+          Action = ["ssm:GetParameter", "ssm:GetParameters"]
+          Resource = [
+            "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/*",
+            "arn:aws:ssm:us-west-2:111111111111:parameter/pk_*",
+          ]
+        }
+      }
+    }
   }
 
   assert {
-    condition = anytrue([for policy in values(output.project_boundary_policies) : strcontains(policy, ":parameter/pk_*\"")]) && alltrue([
-      for policy in values(output.project_boundary_policies) : !strcontains(policy, ":parameter/*\"")
+    condition = toset(keys(output.project_boundary_policies)) == toset(keys(var.want_boundaries)) && alltrue([
+      for arn, text in output.project_boundary_policies :
+      jsondecode(text) == { Version = "2012-10-17", Statement = [for statement in var.want_boundaries[arn].Statement : try(var.boundary_changes[arn][statement.Sid], statement)] }
     ])
     error_message = "A one-component prefix allows the parameters that start with it and never the whole parameter store."
   }

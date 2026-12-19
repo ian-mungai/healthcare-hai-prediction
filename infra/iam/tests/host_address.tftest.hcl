@@ -231,7 +231,131 @@ run "the_host_role_finds_and_attaches_only_the_tagged_interface" {
   }
 
   assert {
-    condition     = !anytrue([for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement : contains(flatten([statement.Action]), "ec2:DetachNetworkInterface")])
-    error_message = "The host role gets no detach permission: boot only attaches."
+    condition = (
+      jsondecode(aws_iam_role_policy.ecs_host.policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "JoinProjectCluster"
+            Effect = "Allow"
+            Action = [
+              "ecs:DeregisterContainerInstance",
+              "ecs:RegisterContainerInstance",
+              "ecs:SubmitAttachmentStateChanges",
+              "ecs:SubmitContainerStateChange",
+              "ecs:SubmitTaskStateChange",
+            ]
+            Resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev"
+          },
+          {
+            Sid      = "AgentSessions"
+            Effect   = "Allow"
+            Action   = ["ecs:Poll", "ecs:StartTelemetrySession"]
+            Resource = "arn:aws:ecs:eu-west-1:111111111111:container-instance/example_project_cluster_dev/*"
+          },
+          {
+            Sid       = "FindPollEndpoint"
+            Effect    = "Allow"
+            Action    = "ecs:DiscoverPollEndpoint"
+            Resource  = "*"
+            Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+          },
+          {
+            Sid      = "RegisterWithSessionManager"
+            Effect   = "Allow"
+            Action   = "ssm:UpdateInstanceInformation"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+            Condition = {
+              StringEquals = { "ssm:resourceTag/Name" = "example_project_host_dev", "ssm:resourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid    = "SessionManagerChannels"
+            Effect = "Allow"
+            Action = [
+              "ssmmessages:CreateControlChannel",
+              "ssmmessages:CreateDataChannel",
+              "ssmmessages:OpenControlChannel",
+              "ssmmessages:OpenDataChannel",
+            ]
+            Resource  = "*"
+            Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+          },
+          {
+            Sid       = "FindOwnDataVolumeAndAddress"
+            Effect    = "Allow"
+            Action    = ["ec2:DescribeAddresses", "ec2:DescribeVolumes"]
+            Resource  = "*"
+            Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+          },
+          {
+            Sid    = "AssociateOwnElasticIp"
+            Effect = "Allow"
+            Action = "ec2:AssociateAddress"
+            Resource = [
+              "arn:aws:ec2:eu-west-1:111111111111:elastic-ip/*",
+              "arn:aws:ec2:eu-west-1:111111111111:instance/*",
+              "arn:aws:ec2:eu-west-1:111111111111:network-interface/*",
+            ]
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid      = "AttachDataVolume"
+            Effect   = "Allow"
+            Action   = "ec2:AttachVolume"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:volume/*"
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid      = "AttachScratchVolume"
+            Effect   = "Allow"
+            Action   = "ec2:AttachVolume"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:volume/*"
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_scratch_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid       = "FindOwnNetworkInterface"
+            Effect    = "Allow"
+            Action    = "ec2:DescribeNetworkInterfaces"
+            Resource  = "*"
+            Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+          },
+          {
+            Sid      = "AttachHostAddressInterface"
+            Effect   = "Allow"
+            Action   = "ec2:AttachNetworkInterface"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:network-interface/*"
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_address_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid      = "AttachInterfaceToOwnInstance"
+            Effect   = "Allow"
+            Action   = "ec2:AttachNetworkInterface"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+          {
+            Sid      = "AttachToOwnInstance"
+            Effect   = "Allow"
+            Action   = "ec2:AttachVolume"
+            Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+            Condition = {
+              StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+            }
+          },
+        ]
+      }
+    )
+    error_message = "The host policy is exactly this document, statement by statement: the host role gets no detach permission: boot only attaches."
   }
 }

@@ -233,10 +233,66 @@ run "bronze_rendered_storage_scope" {
   # The load's Glue hook lists only the roots its task holds (HAI_READ_RAW_ROOT is set with the raw switch), so with the switch off no raw/ prefix may be listed.
   assert {
     condition = (
-      alltrue([for pattern in jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"] : !startswith(pattern, "raw/")]) &&
-      contains(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"], "california_hcai/hospital_utilization/*")
+      jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ListSourceVersionsOnly"
+            Effect   = "Allow"
+            Action   = ["s3:ListBucketVersions"]
+            Resource = "arn:aws:s3:::example-data-bucket"
+            Condition = {
+              StringLike = {
+                "s3:prefix" = [
+                  "bls/local_area_unemployment/*",
+                  "california_cdph/infection_prevention/*",
+                  "california_hcai/hospital_finance/*",
+                  "california_hcai/hospital_utilization/*",
+                  "cdc/places/*",
+                  "cdc/social_vulnerability/*",
+                  "cdc/wonder_mortality/*",
+                  "census/acs/*",
+                  "census/county_adjacency/*",
+                  "census/sahie/*",
+                  "census/saipe/*",
+                  "cms/geographic_variation/*",
+                  "cms/hospital_cost_reports/*",
+                  "cms/hospital_ownership/*",
+                  "cms/hospital_service_area/*",
+                  "cms/hospitals/*",
+                  "cms/ipps/*",
+                  "cms/mapping_medicare_disparities/*",
+                  "cms/medicare_inpatient/*",
+                  "cms/occupational_mix/*",
+                  "cms/provider_of_services/*",
+                  "hhs/hospital_capacity/*",
+                  "hrsa/shortage_areas/*",
+                  "hud/usps_crosswalk/*",
+                  "illinois/hospital_report_card/*",
+                  "iroquois_healthcare/workforce/*",
+                  "maryland/nurse_support/*",
+                  "massachusetts_chia/healthcare_workforce/*",
+                  "mississippi_hospitals/workforce/*",
+                  "new_york_health/hospital_infections/*",
+                  "onc/promoting_interoperability/*",
+                  "patientcarelink/nursing_workforce/*",
+                  "texas_dshs/hospital_nurse_staffing/*",
+                  "usda/rural_urban_commuting/*",
+                  "usda/rural_urban_continuum/*",
+                  "vermont_health/hospital_reports/*",
+                  "ahrq/patient_safety_indicators/*",
+                  "cms/chronic_conditions/*",
+                  "hrsa/nursing_workforce/*",
+                  "nsi/retention_and_staffing/*",
+                  "bronze_objects/sha256/*",
+                ]
+              }
+            }
+          },
+        ]
+      }
     )
-    error_message = "With the raw root switch off, the list grant holds the mapped collections at the bucket root and nothing under raw/."
+    error_message = "The source list policy is exactly this document, statement by statement: with the raw root switch off, the list grant holds the mapped collections at the bucket root and nothing under raw/."
   }
 
   assert {
@@ -315,13 +371,65 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
         ], [
         for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/manifests/*"
       ])) &&
-      alltrue([for arn in jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Resource : !strcontains(arn, "/raw/")]) &&
+      jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "SourceObjectVersionsOnly"
+            Effect = "Allow"
+            Action = ["s3:GetObjectVersion"]
+            Resource = [
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bls/local_area_unemployment/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_cdph/infection_prevention/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_hcai/hospital_finance/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_hcai/hospital_utilization/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cdc/places/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cdc/social_vulnerability/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cdc/wonder_mortality/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/census/acs/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/census/county_adjacency/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/census/sahie/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/census/saipe/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/geographic_variation/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/hospital_cost_reports/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/hospital_ownership/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/hospital_service_area/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/hospitals/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/ipps/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/mapping_medicare_disparities/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/medicare_inpatient/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/occupational_mix/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/provider_of_services/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hhs/hospital_capacity/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hrsa/shortage_areas/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hud/usps_crosswalk/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/illinois/hospital_report_card/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/iroquois_healthcare/workforce/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/maryland/nurse_support/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/massachusetts_chia/healthcare_workforce/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mississippi_hospitals/workforce/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/new_york_health/hospital_infections/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/onc/promoting_interoperability/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/patientcarelink/nursing_workforce/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/texas_dshs/hospital_nurse_staffing/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/usda/rural_urban_commuting/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/usda/rural_urban_continuum/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/vermont_health/hospital_reports/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bronze_objects/sha256/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ahrq/patient_safety_indicators/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/chronic_conditions/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hrsa/nursing_workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/nsi/retention_and_staffing/manifests/*",
+            ]
+          },
+        ]
+      } &&
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat(flatten([
         for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) :
         ["${collection}/*", "raw/${collection}/*"]
       ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"]))
     )
-    error_message = "The raw policy must hold every mapped collection under raw, the root policy none of them, and the list policy both roots."
+    error_message = "The raw policy must hold every mapped collection under raw, the root policy is exactly this document and holds none of them, and the list policy both roots."
   }
 }
 
@@ -367,18 +475,38 @@ run "bronze_run_records_are_read_by_version_written_create_only_and_noticed_on_o
 
   assert {
     condition = (
-      jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement[0].Condition == { StringEquals = { "s3:if-none-match" = "*" } } &&
-      !strcontains(jsonencode(jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement[1]), "PutObject") &&
-      jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement[1].Action == ["s3:GetObject"] &&
-      toset(jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement[1].Resource) == toset([
-        "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over.json",
-        "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over_notice.json",
-        "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/mirror_*.json",
-      ]) &&
-      !contains(keys(jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement[1]), "Condition") &&
-      length(jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy).Statement) == 2
+      jsondecode(aws_iam_policy.bronze_writer["run_record_writes"].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "CreateTheBronzeRunRecordsAndStagedInputsOnce"
+            Effect = "Allow"
+            Action = ["s3:PutObject"]
+            Resource = [
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/check.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over_notice.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/mirror_*.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_request.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_inventory.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_stage_report.json",
+            ]
+            Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+          },
+          {
+            Sid    = "ReadTheCarriedOverRecordsItCreated"
+            Effect = "Allow"
+            Action = ["s3:GetObject"]
+            Resource = [
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over_notice.json",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/mirror_*.json",
+            ]
+          },
+        ]
+      }
     )
-    error_message = "Every write of a run record or staged input must carry the condition s3:if-none-match equal to *, so the role can create a record once and never replace it, and the only reads are the two carried-over records and the mirror attempt records the check phase numbers its next attempt from."
+    error_message = "The run record policy is exactly this document, statement by statement: every write of a run record or staged input must carry the condition s3:if-none-match equal to *, so the role can create a record once and never replace it, and the only reads are the two carried-over records and the mirror attempt records the check phase numbers its next attempt from."
   }
 
   assert {
@@ -434,7 +562,7 @@ run "bronze_without_the_alerts_topic_has_no_notice_policy" {
   }
 
   assert {
-    condition     = !contains(keys(aws_iam_policy.bronze_writer), "owner_notice") && !contains(keys(aws_iam_policy.bronze_writer), "run_records_read")
-    error_message = "Without the alerts topic and the raw root switch the bronze role has neither the notice nor the ingestion run record read."
+    condition     = toset(keys(aws_iam_policy.bronze_writer)) == toset(["pseudonym_key", "run_record_writes", "source_lists", "source_objects_root"])
+    error_message = "The bronze writer policies are exactly these: without the alerts topic and the raw root switch the bronze role has neither the notice nor the ingestion run record read."
   }
 }

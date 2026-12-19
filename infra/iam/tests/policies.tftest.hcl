@@ -92,6 +92,499 @@ variables {
   project_name        = "example_project"
   owner_ip_cidrs      = ["192.0.2.10/32"]
   host_ingress_ports  = [8443]
+  want_ecs_host = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "JoinProjectCluster"
+        Effect = "Allow"
+        Action = [
+          "ecs:DeregisterContainerInstance",
+          "ecs:RegisterContainerInstance",
+          "ecs:SubmitAttachmentStateChanges",
+          "ecs:SubmitContainerStateChange",
+          "ecs:SubmitTaskStateChange",
+        ]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev"
+      },
+      {
+        Sid      = "AgentSessions"
+        Effect   = "Allow"
+        Action   = ["ecs:Poll", "ecs:StartTelemetrySession"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:container-instance/example_project_cluster_dev/*"
+      },
+      {
+        Sid       = "FindPollEndpoint"
+        Effect    = "Allow"
+        Action    = "ecs:DiscoverPollEndpoint"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid      = "RegisterWithSessionManager"
+        Effect   = "Allow"
+        Action   = "ssm:UpdateInstanceInformation"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+        Condition = {
+          StringEquals = { "ssm:resourceTag/Name" = "example_project_host_dev", "ssm:resourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid    = "SessionManagerChannels"
+        Effect = "Allow"
+        Action = [
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel",
+        ]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid       = "FindOwnDataVolumeAndAddress"
+        Effect    = "Allow"
+        Action    = ["ec2:DescribeAddresses", "ec2:DescribeVolumes"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid    = "AssociateOwnElasticIp"
+        Effect = "Allow"
+        Action = "ec2:AssociateAddress"
+        Resource = [
+          "arn:aws:ec2:eu-west-1:111111111111:elastic-ip/*",
+          "arn:aws:ec2:eu-west-1:111111111111:instance/*",
+          "arn:aws:ec2:eu-west-1:111111111111:network-interface/*",
+        ]
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid      = "AttachDataVolume"
+        Effect   = "Allow"
+        Action   = "ec2:AttachVolume"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:volume/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid      = "AttachScratchVolume"
+        Effect   = "Allow"
+        Action   = "ec2:AttachVolume"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:volume/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_scratch_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid       = "FindOwnNetworkInterface"
+        Effect    = "Allow"
+        Action    = "ec2:DescribeNetworkInterfaces"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid      = "AttachHostAddressInterface"
+        Effect   = "Allow"
+        Action   = "ec2:AttachNetworkInterface"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:network-interface/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_address_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid      = "AttachInterfaceToOwnInstance"
+        Effect   = "Allow"
+        Action   = "ec2:AttachNetworkInterface"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid      = "AttachToOwnInstance"
+        Effect   = "Allow"
+        Action   = "ec2:AttachVolume"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+    ]
+  }
+  want_task_execution = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EcrToken"
+        Effect    = "Allow"
+        Action    = "ecr:GetAuthorizationToken"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid      = "PullProjectImages"
+        Effect   = "Allow"
+        Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = "arn:aws:ecr:eu-west-1:111111111111:repository/example_project_*"
+      },
+      {
+        Sid      = "WriteProjectLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_*:log-stream:*"
+      },
+      {
+        Sid    = "InjectNamedParameters"
+        Effect = "Allow"
+        Action = "ssm:GetParameters"
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/postgres_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_db_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_fernet_key",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_jwt_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_api_secret_key",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/redis_password",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_root_secret",
+        ]
+      },
+    ]
+  }
+  want_polaris_task = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "ManageLakehouseTables"
+        Effect = "Allow"
+        Action = [
+          "s3:AbortMultipartUpload",
+          "s3:DeleteObject",
+          "s3:GetObject",
+          "s3:ListMultipartUploadParts",
+          "s3:PutObject",
+        ]
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/*"
+      },
+      {
+        Sid       = "ListLakehouseFolder"
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["lakehouse/", "lakehouse/*"] } }
+      },
+    ]
+  }
+  want_snapshots = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "SnapshotDataVolume"
+        Effect   = "Allow"
+        Action   = "ec2:CreateSnapshot"
+        Resource = "arn:aws:ec2:eu-west-1:111111111111:volume/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/Name" = "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid      = "CreateTaggedSnapshots"
+        Effect   = "Allow"
+        Action   = "ec2:CreateSnapshot"
+        Resource = "arn:aws:ec2:eu-west-1::snapshot/*"
+        Condition = {
+          "ForAnyValue:StringEquals" = { "aws:TagKeys" = ["Project"] }
+          StringEquals               = { "aws:RequestTag/Project" = "example_project" }
+        }
+      },
+      {
+        Sid       = "TagSnapshotsWhenCreated"
+        Effect    = "Allow"
+        Action    = "ec2:CreateTags"
+        Resource  = "arn:aws:ec2:eu-west-1::snapshot/*"
+        Condition = { StringEquals = { "ec2:CreateAction" = "CreateSnapshot" } }
+      },
+      {
+        Sid      = "DeleteScheduledSnapshots"
+        Effect   = "Allow"
+        Action   = "ec2:DeleteSnapshot"
+        Resource = "arn:aws:ec2:eu-west-1::snapshot/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Name"                            = "example_project_host_data_dev"
+            "aws:ResourceTag/Project"                         = "example_project"
+            "aws:ResourceTag/aws:dlm:lifecycle-schedule-name" = "daily"
+          }
+        }
+      },
+      {
+        Sid       = "ReadVolumesAndSnapshots"
+        Effect    = "Allow"
+        Action    = ["ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeVolumes"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid       = "DenySnapshotsWithoutProjectTagValue"
+        Effect    = "Deny"
+        Action    = ["ec2:CopySnapshot", "ec2:CreateSnapshot", "ec2:CreateSnapshots"]
+        Resource  = "arn:aws:ec2:eu-west-1::snapshot/*"
+        Condition = { StringNotEquals = { "aws:RequestTag/Project" = "example_project" } }
+      },
+      {
+        Sid       = "DenySnapshotsWithoutExactProjectKey"
+        Effect    = "Deny"
+        Action    = ["ec2:CopySnapshot", "ec2:CreateSnapshot", "ec2:CreateSnapshots"]
+        Resource  = "arn:aws:ec2:eu-west-1::snapshot/*"
+        Condition = { "ForAllValues:StringNotEquals" = { "aws:TagKeys" = ["Project"] } }
+      },
+      {
+        Sid      = "DenyChangingProjectTag"
+        Effect   = "Deny"
+        Action   = "ec2:CreateTags"
+        Resource = "*"
+        Condition = {
+          "ForAnyValue:StringEqualsIgnoreCase" = { "aws:TagKeys" = ["Project"] }
+          StringNotEquals                      = { "aws:RequestTag/Project" = "example_project" }
+        }
+      },
+    ]
+  }
+  want_lakehouse_reader = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "ReadTableFiles"
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/*",
+        ]
+      },
+      {
+        Sid      = "ListTablePrefixes"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "lakehouse/bronze",
+              "lakehouse/bronze/*",
+              "lakehouse/bronze_dictionary",
+              "lakehouse/bronze_dictionary/*",
+              "lakehouse/silver",
+              "lakehouse/silver/*",
+              "lakehouse/silver_dictionary",
+              "lakehouse/silver_dictionary/*",
+              "lakehouse/gold",
+              "lakehouse/gold/*",
+              "lakehouse/gold_dictionary",
+              "lakehouse/gold_dictionary/*",
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "LocateBucket"
+        Effect   = "Allow"
+        Action   = "s3:GetBucketLocation"
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+      },
+    ]
+  }
+  want_lakehouse_writer = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "ManageWrittenTableFiles"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:AbortMultipartUpload",
+          "s3:ListMultipartUploadParts",
+        ]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_e2e/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_e2e/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_backups/*",
+        ]
+      },
+      {
+        Sid      = "ListWrittenPrefixes"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "lakehouse/silver",
+              "lakehouse/silver/*",
+              "lakehouse/silver_e2e",
+              "lakehouse/silver_e2e/*",
+              "lakehouse/gold",
+              "lakehouse/gold/*",
+              "lakehouse/gold_e2e",
+              "lakehouse/gold_e2e/*",
+              "lakehouse/catalog_backups",
+              "lakehouse/catalog_backups/*",
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "LocateBucket"
+        Effect   = "Allow"
+        Action   = "s3:GetBucketLocation"
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+      },
+    ]
+  }
+  want_project_s3_policy = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "CreateApprovedBucketInApprovedRegion"
+        Effect    = "Allow"
+        Action    = "s3:CreateBucket"
+        Resource  = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket-logs"]
+        Condition = { StringEquals = { "s3:LocationConstraint" = "eu-west-1" } }
+      },
+      {
+        Sid    = "ReadApprovedBucketConfiguration"
+        Effect = "Allow"
+        Action = [
+          "s3:ListBucket",
+          "s3:GetBucketLocation",
+          "s3:GetBucketAcl",
+          "s3:GetBucketCORS",
+          "s3:GetBucketWebsite",
+          "s3:GetBucketVersioning",
+          "s3:GetBucketLogging",
+          "s3:GetBucketNotification",
+          "s3:GetBucketObjectLockConfiguration",
+          "s3:GetBucketOwnershipControls",
+          "s3:GetBucketPolicy",
+          "s3:GetBucketPolicyStatus",
+          "s3:GetBucketPublicAccessBlock",
+          "s3:GetBucketRequestPayment",
+          "s3:GetBucketTagging",
+          "s3:GetAccelerateConfiguration",
+          "s3:GetEncryptionConfiguration",
+          "s3:GetLifecycleConfiguration",
+          "s3:GetReplicationConfiguration",
+        ]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket-logs"]
+      },
+      {
+        Sid    = "ManageApprovedBucketSecurity"
+        Effect = "Allow"
+        Action = [
+          "s3:PutBucketVersioning",
+          "s3:PutLifecycleConfiguration",
+          "s3:PutEncryptionConfiguration",
+          "s3:PutBucketPublicAccessBlock",
+          "s3:PutBucketOwnershipControls",
+          "s3:PutBucketPolicy",
+          "s3:PutBucketTagging",
+          "s3:PutBucketLogging",
+        ]
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+      },
+      {
+        Sid    = "ManageLogBucketSecurity"
+        Effect = "Allow"
+        Action = [
+          "s3:PutLifecycleConfiguration",
+          "s3:PutEncryptionConfiguration",
+          "s3:PutBucketPublicAccessBlock",
+          "s3:PutBucketOwnershipControls",
+          "s3:PutBucketPolicy",
+          "s3:PutBucketTagging",
+        ]
+        Resource = "arn:aws:s3:::example-project-ci-bucket-logs"
+      },
+      {
+        Sid      = "InspectApprovedAcquisitionBucket"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads"]
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+      },
+      {
+        Sid    = "CaptureAndVerifyApprovedPrefixes"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:GetObjectVersion",
+          "s3:GetObjectAttributes",
+          "s3:PutObject",
+          "s3:GetObjectTagging",
+          "s3:PutObjectTagging",
+          "s3:AbortMultipartUpload",
+          "s3:ListMultipartUploadParts",
+        ]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/raw/*",
+          "arn:aws:s3:::example-project-ci-bucket/reference/*",
+          "arn:aws:s3:::example-project-ci-bucket/manifests/*",
+          "arn:aws:s3:::example-project-ci-bucket/audit/*",
+          "arn:aws:s3:::example-project-ci-bucket/*/data/*",
+          "arn:aws:s3:::example-project-ci-bucket/*/references/*",
+          "arn:aws:s3:::example-project-ci-bucket/*/manifests/*",
+          "arn:aws:s3:::example-project-ci-bucket/*/audit/*",
+          "arn:aws:s3:::example-project-ci-bucket/*/*/datasets/*",
+        ]
+      },
+      {
+        Sid    = "ManageLakehouseTables"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:AbortMultipartUpload",
+          "s3:ListMultipartUploadParts",
+        ]
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/*"
+      },
+      {
+        Sid    = "ReadCatalogMetadataAndStageVersions"
+        Effect = "Allow"
+        Action = "s3:GetObjectVersion"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/*/metadata/*.metadata.json",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*",
+        ]
+      },
+      {
+        Sid    = "ReadPromotionAndResearchRecords"
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/promote/*",
+          "arn:aws:s3:::example-project-ci-bucket/research/*",
+        ]
+      },
+      {
+        Sid       = "CreatePromotionRecords"
+        Effect    = "Allow"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket/promote/*"
+        Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+      },
+    ]
+  }
 }
 
 # The network belongs to this stack, so the project user cannot open a port, add a route or move the host. The platform
@@ -220,22 +713,29 @@ run "new_template_version_is_pinned_by_number" {
 }
 
 # The project user subscribes to the budget alert topic with an exact ARN. Terraform builds the topic name, so the policy template is rendered with the stack's own values and
-# compared with the ARN built from the name. Among the resources of the alert topics statement, those that begin with the topic ARN are the topic and its subscriptions (:*) only, so a renamed topic or a look-alike name fails here.
+# compared with the ARN built from the name. The alert topics statement is compared whole: the alerts topic, this stack's budget topic by its exact ARN
+# and the subscriptions (:*) of each, so a renamed topic, a look-alike name or a wider resource fails here.
 run "budget_topic_is_named_in_the_project_sns_policy" {
   command = plan
 
   assert {
     condition = (
-      toset([
-        for resource in flatten([
-          for statement in jsondecode(replace(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_sns_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${PROJECT_NAME}", var.project_name), "$${ENVIRONMENT}", var.environment)).Statement : statement.Resource
-          if statement.Sid == "ManageAlertTopics"
-        ]) : resource
-        if startswith(resource, "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${aws_sns_topic.budget_alerts.name}")
-      ]) ==
-      toset(["arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${aws_sns_topic.budget_alerts.name}", "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${aws_sns_topic.budget_alerts.name}:*"])
+      [
+        for statement in jsondecode(replace(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_sns_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${PROJECT_NAME}", var.project_name), "$${ENVIRONMENT}", var.environment)).Statement : statement
+        if statement.Sid == "ManageAlertTopics"
+        ] == [{
+          Sid    = "ManageAlertTopics"
+          Effect = "Allow"
+          Action = ["sns:*"]
+          Resource = [
+            "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${var.project_name}_alerts_${var.environment}",
+            "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${var.project_name}_alerts_${var.environment}:*",
+            "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${aws_sns_topic.budget_alerts.name}",
+            "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${aws_sns_topic.budget_alerts.name}:*",
+          ]
+      }]
     )
-    error_message = "The alert topics statement of the project user's SNS policy must name this stack's topic by its exact ARN and its subscriptions (:*) only, and no longer name that begins with it."
+    error_message = "The alert topics statement of the project user's SNS policy must be whole: sns:* on the alerts topic and this stack's budget topic by their exact ARNs and their subscriptions (:*), and nothing else."
   }
 }
 
@@ -258,11 +758,8 @@ run "project_user_reads_research_records_and_the_registry_reader_password" {
   }
 
   assert {
-    condition = !anytrue([
-      for statement in jsondecode(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name)).Statement :
-      anytrue([for resource in flatten([statement.Resource]) : strcontains(resource, "/research")]) && statement.Sid != "ReadPromotionAndResearchRecords"
-    ])
-    error_message = "Only the one read statement names research/ in the project user's S3 policy."
+    condition     = jsondecode(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name), "$${AWS_REGION}", var.aws_region)) == var.want_project_s3_policy
+    error_message = "The project user's S3 policy is exactly var.want_project_s3_policy, statement by statement: only the one read statement names research/ in the project user's S3 policy."
   }
 
   assert {
@@ -279,8 +776,8 @@ run "project_user_reads_research_records_and_the_registry_reader_password" {
   }
 
   assert {
-    condition     = !strcontains(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "kms:") && !strcontains(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "kms:")
-    error_message = "The registry reader password uses the default Parameter Store key, so neither policy grants a key action."
+    condition     = toset(flatten([for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json")).Statement : flatten([statement.Action])])) == toset(["ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter", "ssm:ResumeSession", "ssm:StartSession", "ssm:TerminateSession"]) && jsondecode(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name), "$${AWS_REGION}", var.aws_region)) == var.want_project_s3_policy
+    error_message = "The SSM policy's actions are exactly this set and the S3 policy is exactly var.want_project_s3_policy: the registry reader password uses the default Parameter Store key, so neither policy grants a key action."
   }
 }
 
@@ -571,23 +1068,8 @@ run "platform_roles" {
   }
 
   assert {
-    condition = (
-      one([for statement in jsondecode(aws_iam_role_policy.task_execution.policy).Statement : statement if statement.Sid == "InjectNamedParameters"]) == {
-        Sid    = "InjectNamedParameters"
-        Effect = "Allow"
-        Action = "ssm:GetParameters"
-        Resource = [
-          for name in ["postgres_password", "airflow_db_password", "airflow_fernet_key", "airflow_jwt_secret", "airflow_api_secret_key", "redis_password", "polaris_root_secret"] :
-          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/${name}"
-        ]
-      } &&
-      length(one([for statement in jsondecode(aws_iam_role_policy.task_execution.policy).Statement : statement.Resource if statement.Sid == "InjectNamedParameters"])) == 7 &&
-      !anytrue([for statement in jsondecode(aws_iam_role_policy.task_execution.policy).Statement : anytrue([for resource in flatten([statement.Resource]) : strcontains(resource, "parameter") && (strcontains(resource, "*") || strcontains(resource, "?"))])]) &&
-      !strcontains(aws_iam_role_policy.task_execution.policy, "secretsmanager") && !strcontains(aws_iam_role_policy.task_execution.policy, "kms:") &&
-      !anytrue([for role_policy in [aws_iam_role_policy.ecs_host, aws_iam_role_policy.polaris_task, aws_iam_role_policy.snapshots] : strcontains(role_policy.policy, "ssm:GetParameter") || strcontains(role_policy.policy, "secretsmanager")]) &&
-      !anytrue([for statement in jsondecode(aws_iam_role_policy.polaris_task.policy).Statement : anytrue([for action in flatten([statement.Action]) : !startswith(action, "s3:")])])
-    )
-    error_message = "Only the execution role reads secrets, only as ssm:GetParameters on the nine control-plane parameter ARNs, with no Secrets Manager or KMS grant; the Polaris role has S3 only."
+    condition     = jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution && jsondecode(aws_iam_role_policy.ecs_host.policy) == var.want_ecs_host && jsondecode(aws_iam_role_policy.polaris_task.policy) == var.want_polaris_task && jsondecode(aws_iam_role_policy.snapshots.policy) == var.want_snapshots
+    error_message = "The execution, host, Polaris and snapshot policies are exactly their var.want_ values, statement by statement: only the execution role reads secrets, only as ssm:GetParameters on the nine control-plane parameter ARNs, with no Secrets Manager or KMS grant; the Polaris role has S3 only."
   }
 
   assert {
@@ -610,46 +1092,13 @@ run "platform_roles" {
   }
 
   assert {
-    condition = (
-      one([
-        for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement : statement
-        if contains(flatten([statement.Action]), "ssm:UpdateInstanceInformation")
-        ]) == {
-        Sid       = "RegisterWithSessionManager"
-        Effect    = "Allow"
-        Action    = "ssm:UpdateInstanceInformation"
-        Resource  = "arn:aws:ec2:eu-west-1:111111111111:instance/*"
-        Condition = { StringEquals = { "ssm:resourceTag/Name" = "example_project_host_dev", "ssm:resourceTag/Project" = "example_project" } }
-      } &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement :
-        statement.Condition.StringEquals == (
-          anytrue([for resource in flatten([statement.Resource]) : strcontains(resource, ":volume/")]) ?
-          { "aws:ResourceTag/Name" = statement.Sid == "AttachScratchVolume" ? "example_project_host_scratch_dev" : "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project" } :
-          statement.Sid == "AttachHostAddressInterface" ? { "aws:ResourceTag/Name" = "example_project_host_address_dev", "aws:ResourceTag/Project" = "example_project" } :
-          { "aws:ResourceTag/Name" = "example_project_host_dev", "aws:ResourceTag/Project" = "example_project" }
-        ) if anytrue([for action in flatten([statement.Action]) : startswith(action, "ec2:")]) && !contains(["FindOwnDataVolumeAndAddress", "FindOwnNetworkInterface"], statement.Sid)
-      ]) &&
-      one([for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement : statement if statement.Sid == "FindOwnDataVolumeAndAddress"]) == {
-        Sid       = "FindOwnDataVolumeAndAddress"
-        Effect    = "Allow"
-        Action    = ["ec2:DescribeAddresses", "ec2:DescribeVolumes"]
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
-      }
-    )
-    error_message = "Session Manager registration and the boot-time calls reach only the project host, its Elastic IP, its data volume and its scratch volume, by Name and Project tag."
+    condition     = jsondecode(aws_iam_role_policy.ecs_host.policy) == var.want_ecs_host
+    error_message = "The host policy is exactly var.want_ecs_host: session Manager registration and the boot-time calls reach only the project host, its Elastic IP, its data volume and its scratch volume, by Name and Project tag."
   }
 
   assert {
-    condition = (
-      one([for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement : statement.Resource if statement.Sid == "JoinProjectCluster"]) == "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.ecs_host.policy).Statement :
-        statement.Condition.StringEquals["aws:ResourceTag/Project"] == "example_project" if contains(flatten([statement.Action]), "ec2:AttachVolume") || contains(flatten([statement.Action]), "ec2:AssociateAddress")
-      ])
-    )
-    error_message = "The host joins only the project cluster and attaches only its own tagged volume and address."
+    condition     = jsondecode(aws_iam_role_policy.ecs_host.policy) == var.want_ecs_host
+    error_message = "The host policy is exactly var.want_ecs_host: the host joins only the project cluster and attaches only its own tagged volume and address."
   }
 
   # Snapshots are tagged only by the call that creates them, only snapshots that the data volume's own schedule made can
@@ -659,68 +1108,14 @@ run "platform_roles" {
   # schedule). Key matching in a request-tag condition ignores case, so the allow and a deny also test aws:TagKeys. The
   # evaluator cases in scripts/infrastructure/run_policy_e2e.py exercise all of it, including a lowercase key.
   assert {
-    condition = (
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement :
-        try(statement.Condition, null) == { StringEquals = { "ec2:CreateAction" = "CreateSnapshot" } }
-        if statement.Effect == "Allow" && contains(flatten([statement.Action]), "ec2:CreateTags")
-      ]) &&
-      one([
-        for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement :
-        statement.Condition if contains(flatten([statement.Action]), "ec2:DeleteSnapshot")
-        ]) == {
-        StringEquals = {
-          "aws:ResourceTag/Name"                            = "example_project_host_data_dev", "aws:ResourceTag/Project" = "example_project",
-          "aws:ResourceTag/aws:dlm:lifecycle-schedule-name" = "daily"
-        }
-      } &&
-      one([for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : statement if statement.Sid == "CreateTaggedSnapshots"]) == {
-        Sid      = "CreateTaggedSnapshots"
-        Effect   = "Allow"
-        Action   = "ec2:CreateSnapshot"
-        Resource = "arn:aws:ec2:eu-west-1::snapshot/*"
-        Condition = {
-          StringEquals               = { "aws:RequestTag/Project" = "example_project" }
-          "ForAnyValue:StringEquals" = { "aws:TagKeys" = ["Project"] }
-        }
-      } &&
-      one([for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : statement if statement.Sid == "DenySnapshotsWithoutProjectTagValue"]) == {
-        Sid       = "DenySnapshotsWithoutProjectTagValue"
-        Effect    = "Deny"
-        Action    = ["ec2:CopySnapshot", "ec2:CreateSnapshot", "ec2:CreateSnapshots"]
-        Resource  = "arn:aws:ec2:eu-west-1::snapshot/*"
-        Condition = { StringNotEquals = { "aws:RequestTag/Project" = "example_project" } }
-      } &&
-      one([for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement : statement if statement.Sid == "DenySnapshotsWithoutExactProjectKey"]) == {
-        Sid       = "DenySnapshotsWithoutExactProjectKey"
-        Effect    = "Deny"
-        Action    = ["ec2:CopySnapshot", "ec2:CreateSnapshot", "ec2:CreateSnapshots"]
-        Resource  = "arn:aws:ec2:eu-west-1::snapshot/*"
-        Condition = { "ForAllValues:StringNotEquals" = { "aws:TagKeys" = ["Project"] } }
-      } &&
-      alltrue([
-        for statement in jsondecode(aws_iam_role_policy.snapshots.policy).Statement :
-        length(flatten([statement.Action])) == 1 if statement.Effect == "Allow" && anytrue([for action in flatten([statement.Action]) : contains(["ec2:CreateTags", "ec2:DeleteSnapshot"], action)])
-      ])
-    )
-    error_message = "Snapshot tags are set only on creation, deletion reaches only the data volume's scheduled snapshots and every new snapshot needs the exact key Project with the project value."
+    condition     = jsondecode(aws_iam_role_policy.snapshots.policy) == var.want_snapshots
+    error_message = "The snapshot policy is exactly var.want_snapshots: snapshot tags are set only on creation, deletion reaches only the data volume's scheduled snapshots and every new snapshot needs the exact key Project with the project value."
   }
 
   # A Resource of "*" stays only for actions that the Service Authorization Reference lists without a resource type.
   assert {
-    condition = alltrue(flatten([
-      for policy in [
-        aws_iam_role_policy.ecs_host.policy, aws_iam_role_policy.task_execution.policy, aws_iam_role_policy.polaris_task.policy, aws_iam_role_policy.snapshots.policy
-        ] : [
-        for statement in jsondecode(policy).Statement : [
-          for action in flatten([statement.Action]) : contains([
-            "ec2:DescribeAddresses", "ec2:DescribeInstances", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSnapshots", "ec2:DescribeVolumes", "ecr:GetAuthorizationToken", "ecs:DiscoverPollEndpoint",
-            "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"
-          ], action) && try(statement.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-west-1"
-        ] if statement.Effect == "Allow" && statement.Resource == "*"
-      ]
-    ]))
-    error_message = "A wildcard resource is allowed only for actions without a resource type, and only in the project region."
+    condition     = jsondecode(aws_iam_role_policy.ecs_host.policy) == var.want_ecs_host && jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution && jsondecode(aws_iam_role_policy.polaris_task.policy) == var.want_polaris_task && jsondecode(aws_iam_role_policy.snapshots.policy) == var.want_snapshots
+    error_message = "The four platform policies are exactly their var.want_ values: a wildcard resource is allowed only for actions without a resource type, and only in the project region."
   }
 }
 
@@ -816,29 +1211,13 @@ run "lakehouse_roles" {
   }
 
   assert {
-    condition = alltrue(flatten([
-      for policy in [aws_iam_role_policy.lakehouse_reader.policy, aws_iam_role_policy.lakehouse_writer.policy] : [
-        for statement in jsondecode(policy).Statement : [
-          for action in flatten([statement.Action]) : (
-            statement.Effect == "Allow"
-            && startswith(action, "s3:")
-            && !strcontains(action, "*")
-            && contains([
-              "s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"
-            ], action)
-          )
-        ]
-      ]
-    ]))
-    error_message = "Each role action is one of the S3 actions that the project user's s3 policy file grants (scripts/infrastructure/run_policy_e2e.py compares the files), with no wildcard."
+    condition     = jsondecode(aws_iam_role_policy.lakehouse_reader.policy) == var.want_lakehouse_reader && jsondecode(aws_iam_role_policy.lakehouse_writer.policy) == var.want_lakehouse_writer
+    error_message = "The reader and writer policies are exactly their var.want_ values, statement by statement: each role action is one of the S3 actions that the project user's s3 policy file grants (scripts/infrastructure/run_policy_e2e.py compares the files), with no wildcard."
   }
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.lakehouse_writer.policy).Statement :
-      !contains(flatten([statement.Resource]), "arn:aws:s3:::example-project-ci-bucket/lakehouse/*")
-    ])
-    error_message = "The writer never gets the whole lakehouse folder."
+    condition     = jsondecode(aws_iam_role_policy.lakehouse_writer.policy) == var.want_lakehouse_writer
+    error_message = "The writer policy is exactly var.want_lakehouse_writer: the writer never gets the whole lakehouse folder."
   }
 }
 
@@ -886,10 +1265,9 @@ run "project_secret_names" {
   assert {
     condition = (
       !anytrue([for action in local.approved_actions : action == "secretsmanager:CreateSecret" || action == "secretsmanager:PutSecretValue" || action == "secretsmanager:UpdateSecret"]) &&
-      length([for action in local.approved_actions : action if startswith(action, "secretsmanager:")]) == 2 &&
-      alltrue([for action in ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"] : contains(local.approved_actions, action)])
+      toset([for action in local.approved_actions : action if startswith(action, "secretsmanager:")]) == toset(["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"])
     )
-    error_message = "The project has no Secrets Manager create or put grant: its policy files hold only secretsmanager:GetSecretValue and secretsmanager:DescribeSecret."
+    error_message = "The Secrets Manager actions of the policy files are exactly these two: the project has no Secrets Manager create or put grant: its policy files hold only secretsmanager:GetSecretValue and secretsmanager:DescribeSecret."
   }
 
   assert {
@@ -901,11 +1279,8 @@ run "project_secret_names" {
 
   # The task execution role injects eight of the managed parameters; its policy takes each name from the same variable, not from the project name.
   assert {
-    condition = alltrue([
-      for resource in flatten([for statement in jsondecode(aws_iam_role_policy.task_execution.policy).Statement : statement.Resource if statement.Sid == "InjectNamedParameters"]) :
-      contains([for name in output.project_secret_names.managed_parameters : "arn:aws:ssm:eu-west-1:111111111111:parameter${name}"], resource)
-    ])
-    error_message = "Every parameter the task execution role injects is one of the managed parameters named by the secret-name variables."
+    condition     = jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution
+    error_message = "The task execution policy is exactly var.want_task_execution: every parameter the task execution role injects is one of the managed parameters named by the secret-name variables."
   }
 }
 
@@ -1446,11 +1821,26 @@ run "monitoring_off_leaves_the_iam_stack_unchanged" {
     condition = (
       !var.monitoring_enabled &&
       length(aws_iam_role_policy.task_execution_monitoring) == 0 &&
-      !strcontains(aws_iam_role_policy.task_execution.policy, "grafana") &&
-      !contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/grafana_admin_password") &&
-      length(output.project_secret_names.managed_parameters) == 15
+      jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution &&
+      output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+      ]
     )
-    error_message = "With monitoring off, the task execution policy and the managed parameter inventory hold no Grafana password."
+    error_message = "The task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 15: with monitoring off, the task execution policy and the managed parameter inventory hold no Grafana password."
   }
 }
 
@@ -1494,12 +1884,28 @@ run "monitoring_on_adds_only_the_grafana_and_the_two_exporter_parameters" {
 
   assert {
     condition = (
-      !strcontains(aws_iam_role_policy.task_execution.policy, "grafana") &&
-      length(output.project_secret_names.managed_parameters) == 18 &&
-      contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/grafana_admin_password") &&
-      contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/redis_exporter_password") &&
-      contains(output.project_secret_names.managed_parameters, "/healthcare_hai_prediction/postgres_exporter_password")
+      jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution &&
+      output.project_secret_names.managed_parameters == [
+        "/healthcare_hai_prediction/postgres_password",
+        "/healthcare_hai_prediction/polaris_root_secret",
+        "/healthcare_hai_prediction/polaris_reader_client_id",
+        "/healthcare_hai_prediction/polaris_reader_client_secret",
+        "/healthcare_hai_prediction/polaris_gold_client_id",
+        "/healthcare_hai_prediction/polaris_gold_client_secret",
+        "/healthcare_hai_prediction/polaris_silver_client_id",
+        "/healthcare_hai_prediction/polaris_silver_client_secret",
+        "/healthcare_hai_prediction/airflow_db_password",
+        "/healthcare_hai_prediction/airflow_fernet_key",
+        "/healthcare_hai_prediction/airflow_jwt_secret",
+        "/healthcare_hai_prediction/airflow_api_secret_key",
+        "/healthcare_hai_prediction/redis_password",
+        "/healthcare_hai_prediction/mlflow_db_password",
+        "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/grafana_admin_password",
+        "/healthcare_hai_prediction/redis_exporter_password",
+        "/healthcare_hai_prediction/postgres_exporter_password",
+      ]
     )
-    error_message = "The base task execution policy is the same in both states. The inventory gains the Grafana and the two exporter names only while monitoring is on."
+    error_message = "The base task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 18: the base task execution policy is the same in both states. The inventory gains the Grafana and the two exporter names only while monitoring is on."
   }
 }

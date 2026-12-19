@@ -39,6 +39,119 @@ variables {
   data_bucket_name    = "example-project-ci-bucket"
   project_name        = "example_project"
   owner_ip_cidrs      = []
+  want_host_catalog_setup = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "SetUpAwsPolarisPairs"
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_reader_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_reader_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_e2e_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_e2e_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_bronze_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_bronze_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_silver_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_silver_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_gold_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_gold_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_features_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_features_client_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_serving_client_id",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/aws_polaris_serving_client_secret",
+        ]
+      },
+      {
+        Sid      = "HoldHostLaunches"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
+        Resource = "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/services_apply_lock"
+      },
+      {
+        Sid       = "DenyHoldOverwrite"
+        Effect    = "Deny"
+        Action    = "ssm:PutParameter"
+        Resource  = "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/services_apply_lock"
+        Condition = { StringEqualsIgnoreCase = { "ssm:Overwrite" = "true" } }
+      },
+      {
+        Sid      = "ReadAndWriteOwnRecords"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_setup/*"
+      },
+      {
+        Sid       = "TellAbsentRecordsFromDeniedOnes"
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["lakehouse/catalog_setup/*"] } }
+      },
+      {
+        Sid       = "DenyApprovalCreateWithoutCondition"
+        Effect    = "Deny"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_setup/approvals/*"
+        Condition = { StringNotEquals = { "s3:if-none-match" = "*" } }
+      },
+      {
+        Sid       = "DenyLockWriteWithoutCondition"
+        Effect    = "Deny"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_setup/locks/*"
+        Condition = { Null = { "s3:if-match" = "true", "s3:if-none-match" = "true" } }
+      },
+      {
+        Sid    = "DenyApprovalAndLockDelete"
+        Effect = "Deny"
+        Action = "s3:DeleteObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_setup/approvals/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_setup/locks/*",
+        ]
+      },
+      {
+        Sid    = "ReadCatalogBackups"
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/catalog_backups/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/catalog_backups/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/features/catalog_backups/*",
+        ]
+      },
+      {
+        Sid      = "ListCatalogBackupFolders"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "lakehouse/catalog_backups/*",
+              "lakehouse/silver/catalog_backups/*",
+              "lakehouse/features/catalog_backups/*",
+            ]
+          }
+        }
+      },
+      {
+        Sid       = "ListProjectTasks"
+        Effect    = "Allow"
+        Action    = "ecs:ListTasks"
+        Resource  = "*"
+        Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" } }
+      },
+      {
+        Sid      = "DescribeProjectTasks"
+        Effect   = "Allow"
+        Action   = "ecs:DescribeTasks"
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+      },
+    ]
+  }
 }
 
 # The catalog setup one-shot on the container host: one task role for the AWS Polaris pair parameters, its own S3 records, the services apply lock and the task listing.
@@ -104,8 +217,8 @@ run "the_catalog_setup_role_reaches_exactly_the_fourteen_pairs_and_nothing_of_th
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.host_catalog_setup_task[0].policy, "polaris_root") && !strcontains(aws_iam_role_policy.host_catalog_setup_task[0].policy, "secretsmanager") && !strcontains(aws_iam_role_policy.host_catalog_setup_task[0].policy, "kms:")
-    error_message = "The role holds no grant on the Polaris root secret, on Secrets Manager or on a key: the execution role injects the root secret."
+    condition     = jsondecode(aws_iam_role_policy.host_catalog_setup_task[0].policy) == var.want_host_catalog_setup
+    error_message = "The setup policy is exactly var.want_host_catalog_setup, statement by statement: the role holds no grant on the Polaris root secret, on Secrets Manager or on a key: the execution role injects the root secret."
   }
 }
 
@@ -178,7 +291,7 @@ run "the_catalog_setup_role_reads_only_the_three_catalog_backup_folders_of_the_d
   }
 
   assert {
-    condition     = length([for statement in jsondecode(aws_iam_role_policy.host_catalog_setup_task[0].policy).Statement : statement if statement.Effect == "Allow" && contains(flatten([statement.Action]), "s3:PutObject")]) == 1
-    error_message = "Only the setup's own records statement writes to S3."
+    condition     = jsondecode(aws_iam_role_policy.host_catalog_setup_task[0].policy) == var.want_host_catalog_setup
+    error_message = "The setup policy is exactly var.want_host_catalog_setup, statement by statement: only the setup's own records statement writes to S3."
   }
 }

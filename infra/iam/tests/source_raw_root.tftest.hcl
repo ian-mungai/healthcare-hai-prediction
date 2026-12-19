@@ -51,6 +51,117 @@ variables {
   project_name        = "example_project"
   environment         = "dev"
   data_bucket_name    = "example-data-bucket"
+  want_job_publisher = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "CreateRawObjectsOnce"
+        Effect    = "Allow"
+        Action    = ["s3:PutObject"]
+        Resource  = "arn:aws:s3:::example-data-bucket/raw/*"
+        Condition = { Null = { "s3:if-none-match" = "false" } }
+      },
+      {
+        Sid       = "CreateTestObjectsOnce"
+        Effect    = "Allow"
+        Action    = ["s3:PutObject"]
+        Resource  = "arn:aws:s3:::example-data-bucket/ingestion_test/*"
+        Condition = { Null = { "s3:if-none-match" = "false" } }
+      },
+      {
+        Sid      = "ReadRawObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = "arn:aws:s3:::example-data-bucket/raw/*"
+      },
+      {
+        Sid      = "ReadTestObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = "arn:aws:s3:::example-data-bucket/ingestion_test/*"
+      },
+      {
+        Sid    = "ReadStoredPayloadVersions"
+        Effect = "Allow"
+        Action = ["s3:GetObjectVersion"]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/*/*/datasets/*",
+          "arn:aws:s3:::example-data-bucket/*/*/references/*",
+          "arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*",
+          "arn:aws:s3:::example-data-bucket/bronze_evidence/sha256/*",
+        ]
+      },
+      {
+        Sid    = "ReadStagedRunInputs"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.tar.gz",
+          "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/publisher_inputs.tar.gz",
+        ]
+      },
+      {
+        Sid       = "ListRawVersions"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket", "s3:ListBucketVersions"]
+        Resource  = "arn:aws:s3:::example-data-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["raw/*", "ingestion_test/*"] } }
+      },
+      {
+        Sid       = "ListManualCollectionManifestVersions"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucketVersions"]
+        Resource  = "arn:aws:s3:::example-data-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["hud/usps_crosswalk/manifests/*", "cdc/wonder_mortality/manifests/*"] } }
+      },
+      {
+        Sid    = "ReadManualCollectionManifestVersions"
+        Effect = "Allow"
+        Action = ["s3:GetObjectVersion"]
+        Resource = [
+          "arn:aws:s3:::example-data-bucket/hud/usps_crosswalk/manifests/*",
+          "arn:aws:s3:::example-data-bucket/cdc/wonder_mortality/manifests/*",
+        ]
+      },
+    ]
+  }
+  want_job_execution = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ImageAuthentication"
+        Effect    = "Allow"
+        Action    = "ecr:GetAuthorizationToken"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
+      },
+      {
+        Sid    = "PullJobImages"
+        Effect = "Allow"
+        Action = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"]
+        Resource = [
+          "arn:aws:ecr:us-west-2:111111111111:repository/example_project_analytics_dev",
+          "arn:aws:ecr:us-west-2:111111111111:repository/example_project_quality_dev",
+          "arn:aws:ecr:us-west-2:111111111111:repository/example_project_spark_dev",
+        ]
+      },
+      {
+        Sid      = "WriteJobLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:aws:logs:us-west-2:111111111111:log-group:example_project_jobs_dev:log-stream:*"
+      },
+      {
+        Sid    = "InjectReaderPair"
+        Effect = "Allow"
+        Action = "ssm:GetParameters"
+        Resource = [
+          "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/aws_polaris_reader_client_id",
+          "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/aws_polaris_reader_client_secret",
+        ]
+      },
+    ]
+  }
 }
 
 
@@ -69,13 +180,247 @@ run "source_roots_default_to_the_bucket_root_only" {
 
   assert {
     condition = (
-      alltrue([for arn in jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Resource : !strcontains(arn, "/raw/")]) &&
-      !contains(keys(aws_iam_policy.bronze_writer), "source_objects_raw") &&
-      jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[2].Resource == ["arn:aws:s3:::example-data-bucket/cms/hospitals/*"] &&
-      !anytrue([for name, policy in aws_iam_policy.bronze_writer : strcontains(policy.policy, "ingestion_")]) &&
-      !strcontains(aws_iam_role_policy.job_writer_e2e_storage[0].policy, "ingestion_")
+      { for name, policy in aws_iam_policy.bronze_writer : name => jsondecode(policy.policy) } == {
+        pseudonym_key = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid      = "ReadPseudonymKeyAtLoad"
+              Effect   = "Allow"
+              Action   = ["ssm:GetParameters"]
+              Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+            },
+            {
+              Sid       = "CreatePseudonymKeyOnce"
+              Effect    = "Allow"
+              Action    = ["ssm:PutParameter"]
+              Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+              Condition = { StringEquals = { "ssm:Overwrite" = "false" } }
+            },
+            {
+              Sid      = "TagPseudonymKeyAtCreate"
+              Effect   = "Allow"
+              Action   = ["ssm:AddTagsToResource"]
+              Resource = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+              Condition = {
+                "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project"] }
+                StringEquals                = { "aws:RequestTag/Project" = "example_project" }
+              }
+            },
+            {
+              Sid       = "DenyPseudonymKeyOverwrite"
+              Effect    = "Deny"
+              Action    = ["ssm:PutParameter"]
+              Resource  = ["arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"]
+              Condition = { StringEqualsIgnoreCase = { "ssm:Overwrite" = "true" } }
+            },
+          ]
+        }
+        run_record_writes = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid    = "CreateTheBronzeRunRecordsAndStagedInputsOnce"
+              Effect = "Allow"
+              Action = ["s3:PutObject"]
+              Resource = [
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/check.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over_notice.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/mirror_*.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_request.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_inventory.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/bronze_*/inputs/bronze_stage_report.json",
+              ]
+              Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+            },
+            {
+              Sid    = "ReadTheCarriedOverRecordsItCreated"
+              Effect = "Allow"
+              Action = ["s3:GetObject"]
+              Resource = [
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/carried_over_notice.json",
+                "arn:aws:s3:::example-data-bucket/lakehouse/bronze_runs/*/mirror_*.json",
+              ]
+            },
+          ]
+        }
+        source_lists = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid      = "ListSourceVersionsOnly"
+              Effect   = "Allow"
+              Action   = ["s3:ListBucketVersions"]
+              Resource = "arn:aws:s3:::example-data-bucket"
+              Condition = {
+                StringLike = {
+                  "s3:prefix" = [
+                    "bls/local_area_unemployment/*",
+                    "california_cdph/infection_prevention/*",
+                    "california_hcai/hospital_finance/*",
+                    "california_hcai/hospital_utilization/*",
+                    "cdc/places/*",
+                    "cdc/social_vulnerability/*",
+                    "cdc/wonder_mortality/*",
+                    "census/acs/*",
+                    "census/county_adjacency/*",
+                    "census/sahie/*",
+                    "census/saipe/*",
+                    "cms/geographic_variation/*",
+                    "cms/hospital_cost_reports/*",
+                    "cms/hospital_ownership/*",
+                    "cms/hospital_service_area/*",
+                    "cms/hospitals/*",
+                    "cms/ipps/*",
+                    "cms/mapping_medicare_disparities/*",
+                    "cms/medicare_inpatient/*",
+                    "cms/occupational_mix/*",
+                    "cms/provider_of_services/*",
+                    "hhs/hospital_capacity/*",
+                    "hrsa/shortage_areas/*",
+                    "hud/usps_crosswalk/*",
+                    "illinois/hospital_report_card/*",
+                    "iroquois_healthcare/workforce/*",
+                    "maryland/nurse_support/*",
+                    "massachusetts_chia/healthcare_workforce/*",
+                    "mississippi_hospitals/workforce/*",
+                    "new_york_health/hospital_infections/*",
+                    "onc/promoting_interoperability/*",
+                    "patientcarelink/nursing_workforce/*",
+                    "texas_dshs/hospital_nurse_staffing/*",
+                    "usda/rural_urban_commuting/*",
+                    "usda/rural_urban_continuum/*",
+                    "vermont_health/hospital_reports/*",
+                    "ahrq/patient_safety_indicators/*",
+                    "cms/chronic_conditions/*",
+                    "hrsa/nursing_workforce/*",
+                    "nsi/retention_and_staffing/*",
+                    "bronze_objects/sha256/*",
+                  ]
+                }
+              }
+            },
+          ]
+        }
+        source_objects_root = {
+          Version = "2012-10-17"
+          Statement = [
+            {
+              Sid    = "SourceObjectVersionsOnly"
+              Effect = "Allow"
+              Action = ["s3:GetObjectVersion"]
+              Resource = [
+                "arn:aws:s3:::example-data-bucket/bls/local_area_unemployment/*",
+                "arn:aws:s3:::example-data-bucket/california_cdph/infection_prevention/*",
+                "arn:aws:s3:::example-data-bucket/california_hcai/hospital_finance/*",
+                "arn:aws:s3:::example-data-bucket/california_hcai/hospital_utilization/*",
+                "arn:aws:s3:::example-data-bucket/cdc/places/*",
+                "arn:aws:s3:::example-data-bucket/cdc/social_vulnerability/*",
+                "arn:aws:s3:::example-data-bucket/cdc/wonder_mortality/*",
+                "arn:aws:s3:::example-data-bucket/census/acs/*",
+                "arn:aws:s3:::example-data-bucket/census/county_adjacency/*",
+                "arn:aws:s3:::example-data-bucket/census/sahie/*",
+                "arn:aws:s3:::example-data-bucket/census/saipe/*",
+                "arn:aws:s3:::example-data-bucket/cms/geographic_variation/*",
+                "arn:aws:s3:::example-data-bucket/cms/hospital_cost_reports/*",
+                "arn:aws:s3:::example-data-bucket/cms/hospital_ownership/*",
+                "arn:aws:s3:::example-data-bucket/cms/hospital_service_area/*",
+                "arn:aws:s3:::example-data-bucket/cms/hospitals/*",
+                "arn:aws:s3:::example-data-bucket/cms/ipps/*",
+                "arn:aws:s3:::example-data-bucket/cms/mapping_medicare_disparities/*",
+                "arn:aws:s3:::example-data-bucket/cms/medicare_inpatient/*",
+                "arn:aws:s3:::example-data-bucket/cms/occupational_mix/*",
+                "arn:aws:s3:::example-data-bucket/cms/provider_of_services/*",
+                "arn:aws:s3:::example-data-bucket/hhs/hospital_capacity/*",
+                "arn:aws:s3:::example-data-bucket/hrsa/shortage_areas/*",
+                "arn:aws:s3:::example-data-bucket/hud/usps_crosswalk/*",
+                "arn:aws:s3:::example-data-bucket/illinois/hospital_report_card/*",
+                "arn:aws:s3:::example-data-bucket/iroquois_healthcare/workforce/*",
+                "arn:aws:s3:::example-data-bucket/maryland/nurse_support/*",
+                "arn:aws:s3:::example-data-bucket/massachusetts_chia/healthcare_workforce/*",
+                "arn:aws:s3:::example-data-bucket/mississippi_hospitals/workforce/*",
+                "arn:aws:s3:::example-data-bucket/new_york_health/hospital_infections/*",
+                "arn:aws:s3:::example-data-bucket/onc/promoting_interoperability/*",
+                "arn:aws:s3:::example-data-bucket/patientcarelink/nursing_workforce/*",
+                "arn:aws:s3:::example-data-bucket/texas_dshs/hospital_nurse_staffing/*",
+                "arn:aws:s3:::example-data-bucket/usda/rural_urban_commuting/*",
+                "arn:aws:s3:::example-data-bucket/usda/rural_urban_continuum/*",
+                "arn:aws:s3:::example-data-bucket/vermont_health/hospital_reports/*",
+                "arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*",
+                "arn:aws:s3:::example-data-bucket/ahrq/patient_safety_indicators/manifests/*",
+                "arn:aws:s3:::example-data-bucket/cms/chronic_conditions/manifests/*",
+                "arn:aws:s3:::example-data-bucket/hrsa/nursing_workforce/manifests/*",
+                "arn:aws:s3:::example-data-bucket/nsi/retention_and_staffing/manifests/*",
+              ]
+            },
+          ]
+        }
+      } &&
+      jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "TestTableObjects"
+            Effect = "Allow"
+            Action = [
+              "s3:GetObject",
+              "s3:PutObject",
+              "s3:DeleteObject",
+              "s3:AbortMultipartUpload",
+              "s3:ListMultipartUploadParts",
+            ]
+            Resource = [
+              "arn:aws:s3:::example-data-bucket/lakehouse/silver_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/gold_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/features_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/silver_dictionary_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/gold_dictionary_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/bronze_dictionary_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/smoke_check_e2e/*",
+              "arn:aws:s3:::example-data-bucket/lakehouse/duckdb_view_check_e2e/*",
+            ]
+          },
+          {
+            Sid      = "ListTestTablePrefixes"
+            Effect   = "Allow"
+            Action   = ["s3:ListBucket"]
+            Resource = "arn:aws:s3:::example-data-bucket"
+            Condition = {
+              StringLike = {
+                "s3:prefix" = [
+                  "lakehouse/silver_e2e/*",
+                  "lakehouse/gold_e2e/*",
+                  "lakehouse/features_e2e/*",
+                  "lakehouse/silver_dictionary_e2e/*",
+                  "lakehouse/gold_dictionary_e2e/*",
+                  "lakehouse/bronze_e2e/*",
+                  "lakehouse/bronze_dictionary_e2e/*",
+                  "lakehouse/smoke_check_e2e/*",
+                  "lakehouse/duckdb_view_check_e2e/*",
+                ]
+              }
+            }
+          },
+          {
+            Sid      = "SourceObjectVersionsOnly"
+            Effect   = "Allow"
+            Action   = ["s3:GetObjectVersion"]
+            Resource = ["arn:aws:s3:::example-data-bucket/cms/hospitals/*"]
+          },
+          {
+            Sid       = "ListSourceVersionsOnly"
+            Effect    = "Allow"
+            Action    = ["s3:ListBucketVersions"]
+            Resource  = "arn:aws:s3:::example-data-bucket"
+            Condition = { StringLike = { "s3:prefix" = ["cms/hospitals/*"] } }
+          },
+        ]
+      }
     )
-    error_message = "Without the raw root switch, source reads stay at the bucket root."
+    error_message = "The bronze writer policies and the e2e storage policy are exactly these documents, statement by statement: without the raw root switch, source reads stay at the bucket root."
   }
 }
 
@@ -153,17 +498,8 @@ run "publisher_job_class_writes_raw_once_and_never_deletes" {
   }
 
   assert {
-    condition = (
-      !strcontains(aws_iam_role_policy.job_publisher[0].policy, "Delete") &&
-      strcontains(aws_iam_role_policy.job_publisher[0].policy, "s3:if-none-match") &&
-      alltrue([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : (
-        contains(["ReadStoredPayloadVersions", "ReadStagedRunInputs", "CreateTestObjectsOnce", "ReadTestObjects", "ReadManualCollectionManifestVersions"], statement.Sid) ? true : !can(regex("example-data-bucket/[^r]", jsonencode(statement.Resource)))
-      )]) &&
-      alltrue([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : (
-        statement.Sid == "ReadStagedRunInputs" ? true : !strcontains(jsonencode(statement), "lakehouse")
-      )])
-    )
-    error_message = "Outside the stored payload read, the staged input read, the manual collection manifest read and the test folder statements the publisher role must reach only raw, create objects once and hold no delete action."
+    condition     = jsondecode(aws_iam_role_policy.job_publisher[0].policy) == var.want_job_publisher
+    error_message = "The publisher policy is exactly var.want_job_publisher, statement by statement: outside the stored payload read, the staged input read, the manual collection manifest read and the test folder statements the publisher role must reach only raw, create objects once and hold no delete action. A write outside raw/ and ingestion_test/ is refused: every PutObject grant is on one of those two roots."
   }
 
   assert {
@@ -226,15 +562,6 @@ run "publisher_job_class_writes_raw_once_and_never_deletes" {
       toset([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListRawVersions"][0].Condition.StringLike["s3:prefix"]) == toset(["raw/*", "ingestion_test/*"])
     )
     error_message = "The version listing reaches raw/ and ingestion_test/ and nothing else."
-  }
-
-  assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : (
-        !contains(flatten([statement.Action]), "s3:PutObject") ? true : contains(["arn:aws:s3:::example-data-bucket/raw/*", "arn:aws:s3:::example-data-bucket/ingestion_test/*"], statement.Resource)
-      )
-    ])
-    error_message = "A write outside raw/ and ingestion_test/ is refused: every PutObject grant is on one of those two roots."
   }
 
   assert {
@@ -303,14 +630,8 @@ run "publisher_logs_and_image_pull_come_from_the_execution_role" {
   }
 
   assert {
-    condition = (
-      strcontains(aws_iam_role_policy.job_execution.policy, "log-group:example_project_jobs_dev:log-stream:*") &&
-      strcontains(aws_iam_role_policy.job_execution.policy, "repository/example_project_analytics_dev") &&
-      !strcontains(aws_iam_role_policy.job_publisher[0].policy, "logs:") &&
-      !strcontains(aws_iam_role_policy.job_publisher[0].policy, "ecr:") &&
-      !strcontains(aws_iam_role_policy.job_publisher[0].policy, "ssm:")
-    )
-    error_message = "Logs and image pull belong to the shared execution role. The publisher task role must hold none of them."
+    condition     = jsondecode(aws_iam_role_policy.job_execution.policy) == var.want_job_execution && jsondecode(aws_iam_role_policy.job_publisher[0].policy) == var.want_job_publisher
+    error_message = "The execution and publisher policies are exactly their var.want_ values: logs and image pull belong to the shared execution role. The publisher task role must hold none of them."
   }
 }
 
@@ -362,8 +683,8 @@ run "publisher_keys_are_off_by_default" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.job_publisher_keys) == 0 && !strcontains(aws_iam_role_policy.job_publisher[0].policy, "secretsmanager") && length(output.publisher_job_contract.secrets) == 0
-    error_message = "The publisher task role reads no secret until the owner switches the keys on."
+    condition     = length(aws_iam_role_policy.job_publisher_keys) == 0 && jsondecode(aws_iam_role_policy.job_publisher[0].policy) == var.want_job_publisher && length(output.publisher_job_contract.secrets) == 0
+    error_message = "The publisher policy is exactly var.want_job_publisher: the publisher task role reads no secret until the owner switches the keys on."
   }
 }
 
@@ -382,17 +703,24 @@ run "publisher_keys_read_only_the_three_secrets_by_name" {
 
   assert {
     condition = (
-      length(jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy).Statement) == 1 &&
-      jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy).Statement[0].Action == ["secretsmanager:GetSecretValue"] &&
-      toset(jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy).Statement[0].Resource) == toset([
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
-        "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
-      ]) &&
-      !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "*") &&
+      jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "ReadThreeApiKeys"
+            Effect = "Allow"
+            Action = ["secretsmanager:GetSecretValue"]
+            Resource = [
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:bls_api_key-??????",
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:census_api_key-??????",
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:hud_api_key-??????",
+            ]
+          },
+        ]
+      } &&
       join(",", output.publisher_job_contract.secrets) == "bls_api_key,census_api_key,hud_api_key"
     )
-    error_message = "The publisher task role may read exactly the three key secrets by name, with the six-character wildcard for the suffix AWS appends, and nothing else."
+    error_message = "The key policy is exactly this one statement: the publisher task role may read exactly the three key secrets by name, with the six-character wildcard for the suffix AWS appends, and nothing else."
   }
 }
 
@@ -424,8 +752,24 @@ run "publisher_keys_follow_the_configured_secret_names" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "bls_api_key") && !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "census_api_key") && !strcontains(aws_iam_role_policy.job_publisher_keys[0].policy, "hud_api_key")
-    error_message = "The publisher grant holds no default key name."
+    condition = (
+      jsondecode(aws_iam_role_policy.job_publisher_keys[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "ReadThreeApiKeys"
+            Effect = "Allow"
+            Action = ["secretsmanager:GetSecretValue"]
+            Resource = [
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/bls_key-??????",
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:team/census_key-??????",
+              "arn:aws:secretsmanager:us-west-2:111111111111:secret:team.hud+key-??????",
+            ]
+          },
+        ]
+      }
+    )
+    error_message = "The key policy is exactly this one statement: the publisher grant holds no default key name."
   }
 
   assert {

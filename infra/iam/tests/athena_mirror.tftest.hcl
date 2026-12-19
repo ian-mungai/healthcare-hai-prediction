@@ -59,6 +59,105 @@ variables {
   data_bucket_name    = "example-project-ci-bucket"
   project_name        = "example_project"
   owner_ip_cidrs      = []
+  want_athena_reader = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "QueryThroughTheMirrorWorkgroup"
+        Effect = "Allow"
+        Action = [
+          "athena:StartQueryExecution",
+          "athena:StopQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:GetWorkGroup",
+        ]
+        Resource = ["arn:aws:athena:eu-west-1:111111111111:workgroup/hai_mirror"]
+      },
+      {
+        Sid    = "ReadMirrorRegistrations"
+        Effect = "Allow"
+        Action = ["glue:GetDatabase", "glue:GetDatabases", "glue:GetTable", "glue:GetTables"]
+        Resource = [
+          "arn:aws:glue:eu-west-1:111111111111:catalog",
+          "arn:aws:glue:eu-west-1:111111111111:database/bronze",
+          "arn:aws:glue:eu-west-1:111111111111:table/bronze/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/bronze_dictionary",
+          "arn:aws:glue:eu-west-1:111111111111:table/bronze_dictionary/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/features",
+          "arn:aws:glue:eu-west-1:111111111111:table/features/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/gold",
+          "arn:aws:glue:eu-west-1:111111111111:table/gold/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/gold_dictionary",
+          "arn:aws:glue:eu-west-1:111111111111:table/gold_dictionary/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/silver",
+          "arn:aws:glue:eu-west-1:111111111111:table/silver/*",
+          "arn:aws:glue:eu-west-1:111111111111:database/silver_dictionary",
+          "arn:aws:glue:eu-west-1:111111111111:table/silver_dictionary/*",
+        ]
+      },
+      {
+        Sid    = "ReadPublishedLayerFolders"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/features/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/*",
+        ]
+      },
+      {
+        Sid      = "ListPublishedLayerFoldersAndResults"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket"]
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "lakehouse/bronze/*",
+              "lakehouse/bronze_dictionary/*",
+              "lakehouse/features/*",
+              "lakehouse/gold/*",
+              "lakehouse/gold_dictionary/*",
+              "lakehouse/silver/*",
+              "lakehouse/silver_dictionary/*",
+              "athena/results/*",
+            ]
+          }
+        }
+      },
+      {
+        Sid    = "DenyPublishRunsBookkeeping"
+        Effect = "Deny"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/features/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/publish_runs/*",
+          "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/publish_runs/*",
+        ]
+      },
+      {
+        Sid      = "LocateBucket"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation"]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket"]
+      },
+      {
+        Sid      = "WriteQueryResults"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
+        Resource = ["arn:aws:s3:::example-project-ci-bucket/athena/results/*"]
+      },
+    ]
+  }
 }
 
 run "athena_mirror_defaults_to_off" {
@@ -212,9 +311,15 @@ run "bronze_writer_grant_covers_only_the_bronze_mirror_database" {
   assert {
     condition = (
       aws_iam_role_policy.athena_mirror_writer["silver"].role == aws_iam_role.job_write_layer_task["silver"].name &&
-      !contains(flatten([for s in jsondecode(aws_iam_role_policy.athena_mirror_writer["silver"].policy).Statement : s.Resource]), "arn:aws:glue:eu-west-1:111111111111:database/bronze")
+      { for name, policy in aws_iam_role_policy.athena_mirror_writer : name => jsondecode(policy.policy) } == { for layer in ["bronze", "bronze_dictionary", "features", "gold", "gold_dictionary", "silver", "silver_dictionary"] : layer => {
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ReadMirrorDatabase", Effect = "Allow", Action = ["glue:GetDatabase"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}"] },
+          { Sid = "RegisterListedTables", Effect = "Allow", Action = ["glue:GetTable", "glue:CreateTable", "glue:UpdateTable"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}", "arn:aws:glue:eu-west-1:111111111111:table/${layer}/*"] },
+        ]
+      } }
     )
-    error_message = "A layer writer keeps its own grant and gains no reach into the bronze mirror database."
+    error_message = "The mirror grants are exactly one per listed layer, each whole: a database read and the table registrations on that layer's own database and tables: a layer writer keeps its own grant and gains no reach into the bronze mirror database."
   }
 
   assert {
@@ -267,15 +372,15 @@ run "bronze_writer_dictionary_grant_covers_only_the_dictionary_mirror_database" 
 
   assert {
     condition = (
-      !contains(flatten([for s in jsondecode(aws_iam_role_policy.athena_mirror_writer["bronze"].policy).Statement : s.Resource]), "arn:aws:glue:eu-west-1:111111111111:database/bronze_dictionary") &&
-      !anytrue([for layer in ["silver", "gold", "features"] : contains(flatten([for s in jsondecode(aws_iam_role_policy.athena_mirror_writer[layer].policy).Statement : s.Resource]), "arn:aws:glue:eu-west-1:111111111111:database/bronze_dictionary")])
+      { for name, policy in aws_iam_role_policy.athena_mirror_writer : name => jsondecode(policy.policy) } == { for layer in ["bronze", "bronze_dictionary", "features", "gold", "gold_dictionary", "silver", "silver_dictionary"] : layer => {
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ReadMirrorDatabase", Effect = "Allow", Action = ["glue:GetDatabase"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}"] },
+          { Sid = "RegisterListedTables", Effect = "Allow", Action = ["glue:GetTable", "glue:CreateTable", "glue:UpdateTable"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}", "arn:aws:glue:eu-west-1:111111111111:table/${layer}/*"] },
+        ]
+      } }
     )
-    error_message = "No other writer gains reach into the dictionary database, and the applied bronze grant is unchanged."
-  }
-
-  assert {
-    condition     = !anytrue([for name, policy in aws_iam_role_policy.athena_mirror_writer : anytrue([for r in flatten([for s in jsondecode(policy.policy).Statement : s.Resource]) : strcontains(r, "_e2e")])])
-    error_message = "No mirror grant names a qualification database."
+    error_message = "The mirror grants are exactly one per listed layer, each whole: a database read and the table registrations on that layer's own database and tables: no other writer gains reach into the dictionary database, and the applied bronze grant is unchanged."
   }
 
   assert {
@@ -320,10 +425,16 @@ run "layer_writer_dictionary_grants_cover_only_their_own_dictionary_database" {
   }
 
   assert {
-    condition = alltrue([for name, policy in aws_iam_role_policy.athena_mirror_writer : alltrue([for other in ["silver", "gold", "bronze"] :
-      name == "${other}_dictionary" || !contains(flatten([for s in jsondecode(policy.policy).Statement : s.Resource]), "arn:aws:glue:eu-west-1:111111111111:database/${other}_dictionary")
-    ])])
-    error_message = "No other grant reaches a dictionary database, and the applied silver and gold grants are unchanged."
+    condition = (
+      { for name, policy in aws_iam_role_policy.athena_mirror_writer : name => jsondecode(policy.policy) } == { for layer in ["features", "gold", "gold_dictionary", "silver", "silver_dictionary"] : layer => {
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ReadMirrorDatabase", Effect = "Allow", Action = ["glue:GetDatabase"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}"] },
+          { Sid = "RegisterListedTables", Effect = "Allow", Action = ["glue:GetTable", "glue:CreateTable", "glue:UpdateTable"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}", "arn:aws:glue:eu-west-1:111111111111:table/${layer}/*"] },
+        ]
+      } }
+    )
+    error_message = "The mirror grants are exactly one per listed layer, each whole: a database read and the table registrations on that layer's own database and tables: no other grant reaches a dictionary database, and the applied silver and gold grants are unchanged."
   }
 
   assert {
@@ -359,8 +470,16 @@ run "bronze_writer_grant_needs_the_prepared_bronze_writer" {
   }
 
   assert {
-    condition     = !contains(keys(aws_iam_role_policy.athena_mirror_writer), "bronze") && !contains(keys(aws_iam_role_policy.athena_mirror_writer), "bronze_dictionary") && length(aws_iam_role.bronze_writer) == 0
-    error_message = "With no bronze writer role the mirror creates no bronze or bronze_dictionary grant."
+    condition = (
+      { for name, policy in aws_iam_role_policy.athena_mirror_writer : name => jsondecode(policy.policy) } == { for layer in ["features", "gold", "gold_dictionary", "silver", "silver_dictionary"] : layer => {
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ReadMirrorDatabase", Effect = "Allow", Action = ["glue:GetDatabase"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}"] },
+          { Sid = "RegisterListedTables", Effect = "Allow", Action = ["glue:GetTable", "glue:CreateTable", "glue:UpdateTable"], Resource = ["arn:aws:glue:eu-west-1:111111111111:catalog", "arn:aws:glue:eu-west-1:111111111111:database/${layer}", "arn:aws:glue:eu-west-1:111111111111:table/${layer}/*"] },
+        ]
+      } } && length(aws_iam_role.bronze_writer) == 0
+    )
+    error_message = "The mirror grants are exactly one per listed layer, each whole: a database read and the table registrations on that layer's own database and tables: with no bronze writer role the mirror creates no bronze or bronze_dictionary grant."
   }
 }
 
@@ -441,20 +560,8 @@ run "reader_policy_reads_the_mirror_and_writes_only_its_results" {
   }
 
   assert {
-    condition = (
-      toset(flatten([for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement : s.Resource if s.Effect == "Allow" && contains(s.Action, "s3:GetObject") && !contains(s.Action, "s3:PutObject")])) == toset([
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/features/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_dictionary/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/silver_dictionary/*",
-        "arn:aws:s3:::example-project-ci-bucket/lakehouse/gold_dictionary/*",
-      ]) &&
-      toset(flatten([for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement : [for r in s.Resource : r if contains(s.Action, "s3:PutObject")]])) == toset(["arn:aws:s3:::example-project-ci-bucket/athena/results/*"]) &&
-      !anytrue([for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement : contains(s.Action, "s3:DeleteObject")])
-    )
-    error_message = "Data reads reach only the seven layer folders and writes reach only the results prefix. Nothing deletes."
+    condition     = jsondecode(aws_iam_role_policy.athena_reader[0].policy) == var.want_athena_reader
+    error_message = "The reader policy is exactly var.want_athena_reader, statement by statement: data reads reach only the seven layer folders and writes reach only the results prefix. Nothing deletes."
   }
 
   assert {
@@ -483,10 +590,8 @@ run "reader_policy_names_no_principal_and_no_wider_resource" {
   }
 
   assert {
-    condition = alltrue([for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement :
-      contains(["Allow", "Deny"], s.Effect) && !contains(keys(s), "Principal") && !contains(keys(s), "NotPrincipal") && !contains(keys(s), "NotAction") && !contains(keys(s), "NotResource")
-    ])
-    error_message = "The reader policy is an identity policy with Allow and Deny statements only and names no principal."
+    condition     = jsondecode(aws_iam_role_policy.athena_reader[0].policy) == var.want_athena_reader
+    error_message = "The reader policy is exactly var.want_athena_reader, statement by statement: the reader policy is an identity policy with Allow and Deny statements only and names no principal."
   }
 
   assert {
@@ -623,18 +728,8 @@ run "reader_policy_lists_no_uploads_and_stays_small" {
   }
 
   assert {
-    condition = alltrue([
-      for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement :
-      !contains(s.Action, "s3:ListBucket") || alltrue([
-        for p in s.Condition.StringLike["s3:prefix"] : contains(["athena/results/*", "lakehouse/silver/*", "lakehouse/silver_dictionary/*", "lakehouse/gold/*", "lakehouse/gold_dictionary/*", "lakehouse/features/*", "lakehouse/bronze/*", "lakehouse/bronze_dictionary/*"], p)
-      ])
-    ])
-    error_message = "Listing the bucket needs a prefix limited to the results folder and the seven layer folders."
-  }
-
-  assert {
-    condition     = !anytrue([for s in jsondecode(aws_iam_role_policy.athena_reader[0].policy).Statement : contains(s.Action, "s3:ListBucketMultipartUploads")])
-    error_message = "The reader cannot list multipart uploads of the whole bucket. Athena writes results with the object actions alone."
+    condition     = jsondecode(aws_iam_role_policy.athena_reader[0].policy) == var.want_athena_reader
+    error_message = "The reader policy is exactly var.want_athena_reader, statement by statement: listing the bucket needs a prefix limited to the results folder and the seven layer folders."
   }
 
   assert {

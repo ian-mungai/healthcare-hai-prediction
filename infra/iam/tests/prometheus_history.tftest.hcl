@@ -102,15 +102,26 @@ run "the_restore_role_reads_and_lists_blocks_and_never_writes" {
 
   assert {
     condition = (
-      length(jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy).Statement) == 2
-      && jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy).Statement[0].Action == "s3:GetObject"
-      && jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy).Statement[0].Resource == "arn:aws:s3:::example-project-ci-bucket/prometheus/blocks/*"
-      && jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy).Statement[1].Action == "s3:ListBucket"
-      && jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy).Statement[1].Condition.StringLike["s3:prefix"] == ["prometheus/blocks/*"]
-      && !strcontains(aws_iam_role_policy.prometheus_restore_task[0].policy, "Put")
-      && !strcontains(aws_iam_role_policy.prometheus_restore_task[0].policy, "Delete")
+      jsondecode(aws_iam_role_policy.prometheus_restore_task[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ReadPrometheusBlocks"
+            Effect   = "Allow"
+            Action   = "s3:GetObject"
+            Resource = "arn:aws:s3:::example-project-ci-bucket/prometheus/blocks/*"
+          },
+          {
+            Sid       = "ListPrometheusBlocks"
+            Effect    = "Allow"
+            Action    = "s3:ListBucket"
+            Resource  = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = { StringLike = { "s3:prefix" = ["prometheus/blocks/*"] } }
+          },
+        ]
+      }
     )
-    error_message = "The restore role may only read and list prometheus/blocks/: no write of any kind."
+    error_message = "The restore policy is exactly this document, statement by statement: the restore role may only read and list prometheus/blocks/: no write of any kind."
   }
 
   assert {

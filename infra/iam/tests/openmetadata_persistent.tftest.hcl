@@ -79,10 +79,23 @@ run "prepared_role_writes_exactly_three_token_parameters" {
   assert {
     condition = (
       aws_iam_role.openmetadata_host_task[0].name == "example_project_openmetadata_host_task_dev"
-      && can(regex("ecs-tasks.amazonaws.com", aws_iam_role.openmetadata_host_task[0].assume_role_policy))
+      && jsondecode(aws_iam_role.openmetadata_host_task[0].assume_role_policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Effect    = "Allow"
+            Principal = { Service = "ecs-tasks.amazonaws.com" }
+            Action    = "sts:AssumeRole"
+            Condition = {
+              ArnLike      = { "aws:SourceArn" = "arn:aws:ecs:eu-west-1:111111111111:*" }
+              StringEquals = { "aws:SourceAccount" = "111111111111" }
+            }
+          },
+        ]
+      }
       && contains(keys(output.openmetadata_persistent_roles), "openmetadata_host_task")
     )
-    error_message = "The bootstrap role is named for the project and trusts ECS tasks only."
+    error_message = "The bootstrap role is named for the project and trusts ECS tasks only: its trust policy is exactly this one statement."
   }
 
   assert {
@@ -257,10 +270,22 @@ run "airflow_lineage_flag_off_adds_no_grant_and_keeps_the_password_grant" {
 
   assert {
     condition = (
-      length(jsondecode(aws_iam_role_policy.task_execution_openmetadata[0].policy).Statement) == 1
-      && !strcontains(aws_iam_role_policy.task_execution_openmetadata[0].policy, "openmetadata_bot")
+      jsondecode(aws_iam_role_policy.task_execution_openmetadata[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "InjectCatalogPasswords"
+            Effect = "Allow"
+            Action = "ssm:GetParameters"
+            Resource = [
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/openmetadata_admin_password",
+              "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/openmetadata_db_password",
+            ]
+          },
+        ]
+      }
     )
-    error_message = "The password grant of the execution role stays as it was and holds no bot token."
+    error_message = "The password grant is exactly this document: the password grant of the execution role stays as it was and holds no bot token."
   }
 }
 
@@ -356,8 +381,20 @@ run "job_lineage_flag_off_adds_no_grant_and_keeps_the_ingestion_grant" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.job_execution_openmetadata_ingestion_token[0].policy, "openmetadata_bot_lineage")
-    error_message = "The ingestion grant holds no lineage token."
+    condition = (
+      jsondecode(aws_iam_role_policy.job_execution_openmetadata_ingestion_token[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "InjectIngestionBotToken"
+            Effect   = "Allow"
+            Action   = "ssm:GetParameters"
+            Resource = ["arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/openmetadata_bot_ingestion"]
+          },
+        ]
+      }
+    )
+    error_message = "The ingestion grant is exactly this document: the ingestion grant holds no lineage token."
   }
 }
 

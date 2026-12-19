@@ -127,12 +127,39 @@ run "drift_role_is_narrow" {
 
   assert {
     condition = (
-      length(jsondecode(aws_iam_role_policy.drift_task["drift_records"].policy).Statement) == 4 &&
-      jsondecode(aws_iam_role_policy.drift_task["drift_records"].policy).Statement[0].Action == ["s3:PutObject"] &&
-      jsondecode(aws_iam_role_policy.drift_task["drift_records"].policy).Statement[0].Resource == "arn:aws:s3:::example-project-ci-bucket/drift/*" &&
-      !contains(keys(jsondecode(aws_iam_role_policy.drift_task["drift_records"].policy).Statement[0]), "Condition")
+      jsondecode(aws_iam_role_policy.drift_task["drift_records"].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "CreateDriftRecords"
+            Effect   = "Allow"
+            Action   = ["s3:PutObject"]
+            Resource = "arn:aws:s3:::example-project-ci-bucket/drift/*"
+          },
+          {
+            Sid       = "CreateDriftDemoObjectsOnce"
+            Effect    = "Allow"
+            Action    = ["s3:PutObject"]
+            Resource  = "arn:aws:s3:::example-project-ci-bucket/drift_demo/*"
+            Condition = { Null = { "s3:if-none-match" = "false" }, StringEquals = { "s3:if-none-match" = "*" } }
+          },
+          {
+            Sid      = "ReadDriftDemoObjects"
+            Effect   = "Allow"
+            Action   = ["s3:GetObject"]
+            Resource = "arn:aws:s3:::example-project-ci-bucket/drift_demo/*"
+          },
+          {
+            Sid       = "ListDriftDemoPrefix"
+            Effect    = "Allow"
+            Action    = ["s3:ListBucket"]
+            Resource  = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = { StringLike = { "s3:prefix" = ["drift_demo/*"] } }
+          },
+        ]
+      }
     )
-    error_message = "The drift task creates the records of the gate runs under drift/ as before: PutObject on that prefix and nothing else."
+    error_message = "The drift records policy is exactly this document, statement by statement: the drift task creates the records of the gate runs under drift/ as before: PutObject on that prefix and nothing else."
   }
 
   assert {

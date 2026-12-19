@@ -106,6 +106,168 @@ variables {
   owner_ip_cidrs          = ["192.0.2.10/32"]
   host_ingress_ports      = [8443]
   airflow_launch_prepared = true
+  want_launch_jobs = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob"  = ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      },
+      {
+        Sid       = "TagTasksItStarts"
+        Effect    = "Allow"
+        Action    = "ecs:TagResource"
+        Resource  = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = { StringEquals = { "ecs:CreateAction" = "RunTask" } }
+      },
+      {
+        Sid       = "StopAndDescribeNamedJobTasks"
+        Effect    = "Allow"
+        Action    = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource  = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = { StringEquals = { "aws:ResourceTag/HaiJob" = ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] } }
+      },
+      {
+        Sid       = "ListClusterTasks"
+        Effect    = "Allow"
+        Action    = "ecs:ListTasks"
+        Resource  = "*"
+        Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" } }
+      },
+      {
+        Sid      = "ListClusterContainerInstances"
+        Effect   = "Allow"
+        Action   = "ecs:ListContainerInstances"
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev"
+      },
+      {
+        Sid       = "DescribeHostJobRevisions"
+        Effect    = "Allow"
+        Action    = "ecs:DescribeTaskDefinition"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid       = "DescribeClusterContainerInstances"
+        Effect    = "Allow"
+        Action    = "ecs:DescribeContainerInstances"
+        Resource  = "arn:aws:ecs:eu-west-1:111111111111:container-instance/example_project_cluster_dev/*"
+        Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" } }
+      },
+      {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      },
+      {
+        Sid      = "ReadStagedRunRecords"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = ["arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code.sha256"]
+      },
+      {
+        Sid      = "ReadStagedCodeArchive"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code.tar.gz"
+      },
+      {
+        Sid      = "ReadLayerRunRecords"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/*"
+      },
+      {
+        Sid       = "ListLakehouseVersions"
+        Effect    = "Allow"
+        Action    = "s3:ListBucketVersions"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["lakehouse/*"] } }
+      },
+      {
+        Sid       = "DescribeHostGroup"
+        Effect    = "Allow"
+        Action    = "autoscaling:DescribeAutoScalingGroups"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = "eu-west-1" } }
+      },
+      {
+        Sid      = "ReadJobLogs"
+        Effect   = "Allow"
+        Action   = "logs:GetLogEvents"
+        Resource = "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_jobs_dev:log-stream:*"
+      },
+      {
+        Sid    = "ReadLaunchHoldAndApplyLock"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/host_launch_hold",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/services_apply_lock",
+        ]
+      },
+      {
+        Sid      = "ReadCurrentCodeRun"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/current_code_run"
+      },
+    ]
+  }
+  want_launch_records = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "WriteLaunchRecordsOnce"
+        Effect    = "Allow"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/launch_records/*"
+        Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+      },
+      {
+        Sid       = "ReplaceDecisionRecords"
+        Effect    = "Allow"
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/launch_records/*/decision.json"
+        Condition = { Null = { "s3:if-match" = "false" } }
+      },
+      {
+        Sid      = "ReadLaunchRecords"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/launch_records/*"
+      },
+      {
+        Sid       = "ListLaunchRecords"
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = "arn:aws:s3:::example-project-ci-bucket"
+        Condition = { StringLike = { "s3:prefix" = ["lakehouse/launch_records/*"] } }
+      },
+    ]
+  }
 }
 
 run "airflow_launch_is_off_by_default" {
@@ -207,6 +369,113 @@ run "every_family_passes_its_own_role_and_no_other" {
 
   variables {
     airflow_launch_families = ["bronze", "drift", "features", "gold", "metadata", "promote", "serve", "silver", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_metadata_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob" = [
+              "bronze",
+              "drift",
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "gold",
+              "metadata",
+              "promote",
+              "serve",
+              "silver",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/HaiJob" = [
+              "bronze",
+              "drift",
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "gold",
+              "metadata",
+              "promote",
+              "serve",
+              "silver",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+          }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
@@ -222,8 +491,7 @@ run "every_family_passes_its_own_role_and_no_other" {
         "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
         "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
       ] &&
-      length(jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource) == 20 &&
-      alltrue([for arn in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource : endswith(arn, "_host:*")])
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
     )
     error_message = "All nine families, the six model sets (the features task role) and the five training families (the training task role) pass the execution role and eight task roles (promote reuses train), and every run grant names a host definition."
   }
@@ -234,14 +502,118 @@ run "the_launch_role_never_passes_itself_or_a_control_role" {
 
   variables {
     airflow_launch_families = ["bronze", "drift", "features", "gold", "metadata", "promote", "serve", "silver", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_metadata_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob" = [
+              "bronze",
+              "drift",
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "gold",
+              "metadata",
+              "promote",
+              "serve",
+              "silver",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/HaiJob" = [
+              "bronze",
+              "drift",
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "gold",
+              "metadata",
+              "promote",
+              "serve",
+              "silver",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+          }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
-    condition = !anytrue([
-      for arn in [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] :
-      strcontains(arn, "airflow_launch") || strcontains(arn, "task_execution") || strcontains(arn, "control_plane")
-    ])
-    error_message = "The pass grant never names the launch role, the host execution role or the control plane role."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
+    error_message = "With all nine families the jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, each whole: the pass grant names the job execution role and the job task roles and never the launch role, the host execution role or the control plane role."
   }
 }
 
@@ -249,12 +621,8 @@ run "no_statement_holds_a_wildcard_action_or_resource_except_the_task_list_and_t
   command = plan
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement :
-      !contains(flatten([statement.Action]), "*") && !anytrue([for action in flatten([statement.Action]) : endswith(action, ":*")]) &&
-      (contains(["ListClusterTasks", "DescribeHostJobRevisions", "DescribeHostGroup"], statement.Sid) || !contains(flatten([statement.Resource]), "*"))
-    ])
-    error_message = "Only the task list, the revision read and the host group read take a resource wildcard. The container instance list names the cluster ARN. No action is a wildcard."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == var.want_launch_jobs
+    error_message = "The jobs policy is exactly var.want_launch_jobs, statement by statement. Only the task list, the revision read and the host group read take a resource wildcard. The container instance list names the cluster ARN. No action is a wildcard."
   }
 
   # ecs:DescribeTaskDefinition takes no resource-level permission, so the preflight's read of the latest host revision (host launch capacity binding,
@@ -269,11 +637,8 @@ run "no_statement_holds_a_wildcard_action_or_resource_except_the_task_list_and_t
   }
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement :
-      !contains(flatten([statement.Action]), "*") && alltrue([for resource in flatten([statement.Resource]) : resource != "arn:aws:s3:::example-project-ci-bucket/*"])
-    ])
-    error_message = "No statement takes the whole bucket."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == var.want_launch_jobs
+    error_message = "No statement takes the whole bucket: the jobs policy is exactly var.want_launch_jobs."
   }
 }
 
@@ -281,11 +646,8 @@ run "every_statement_but_the_reads_has_a_condition" {
   command = plan
 
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement :
-      contains(["ReadStagedRunRecords", "ReadStagedCodeArchive", "ReadLayerRunRecords", "ReadJobLogs", "ReadLaunchHoldAndApplyLock", "ReadCurrentCodeRun", "ListClusterContainerInstances"], statement.Sid) || can(statement.Condition)
-    ])
-    error_message = "Each launch, stop, describe, task list and pass grant carries a condition. Only the reads of run records, the code archive, logs and parameters and the container instance list, which names the cluster ARN, go without one."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == var.want_launch_jobs
+    error_message = "The jobs policy is exactly var.want_launch_jobs, conditions included. Each launch, stop, describe, task list and pass grant carries a condition. Only the reads of run records, the code archive, logs and parameters and the container instance list, which names the cluster ARN, go without one."
   }
 
   assert {
@@ -342,10 +704,36 @@ run "the_acceptance_report_reads_run_records_lists_lakehouse_versions_and_descri
   }
 
   assert {
-    condition = !anytrue([
-      for policy in [aws_iam_role_policy.airflow_launch_records[0].policy, aws_iam_role_policy.airflow_launch_code_runs[0].policy] :
-      anytrue([for statement in jsondecode(policy).Statement : anytrue([for action in flatten([statement.Action]) : startswith(action, "autoscaling:") || action == "s3:ListBucketVersions"])])
-    ])
+    condition = (
+      jsondecode(aws_iam_role_policy.airflow_launch_records[0].policy) == var.want_launch_records &&
+      jsondecode(aws_iam_role_policy.airflow_launch_code_runs[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ReadCodeRunBindings"
+            Effect   = "Allow"
+            Action   = "s3:GetObject"
+            Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code_run.json"
+          },
+          {
+            Sid       = "BindCodeRunsOnce"
+            Effect    = "Allow"
+            Action    = "s3:PutObject"
+            Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code_run.json"
+            Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+          },
+          {
+            Sid      = "ListCodeRunBindings"
+            Effect   = "Allow"
+            Action   = "s3:ListBucket"
+            Resource = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = {
+              StringLike = { "s3:prefix" = ["lakehouse/run_stage/*/inputs/code_run.json", "lakehouse/run_stage/*/inputs/code.sha256"] }
+            }
+          },
+        ]
+      }
+    )
     error_message = "The three acceptance report reads sit in the one launch jobs policy and in no other policy of the role."
   }
 }
@@ -404,12 +792,8 @@ run "no_grant_reads_a_parameter_beside_the_host_cap_hold_and_lock" {
   command = plan
 
   assert {
-    condition = !anytrue(flatten([
-      for policy in [aws_iam_role_policy.airflow_launch_jobs[0].policy, aws_iam_role_policy.airflow_launch_records[0].policy] : [
-        for statement in jsondecode(policy).Statement : !contains(["ReadLaunchHoldAndApplyLock", "ReadCurrentCodeRun"], statement.Sid) && anytrue([for action in flatten([statement.Action]) : startswith(action, "ssm:")])
-      ]
-    ]))
-    error_message = "The launch role reads no Parameter Store value but the launch hold, the apply lock and the current code run."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == var.want_launch_jobs && jsondecode(aws_iam_role_policy.airflow_launch_records[0].policy) == var.want_launch_records
+    error_message = "The jobs and records policies are exactly var.want_launch_jobs and var.want_launch_records: the launch role reads no Parameter Store value but the launch hold, the apply lock and the current code run."
   }
 }
 
@@ -429,10 +813,8 @@ run "launch_role_reads_only_the_launch_hold_and_the_apply_lock" {
   }
 
   assert {
-    condition = !anytrue(flatten([
-      for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : [for resource in flatten([statement.Resource]) : strcontains(resource, "host_job_cap")]
-    ]))
-    error_message = "No statement of the launch role names the parameter that carried the host job cap until the cap became an Airflow container setting."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == var.want_launch_jobs
+    error_message = "The jobs policy is exactly var.want_launch_jobs: no statement of the launch role names the parameter that carried the host job cap until the cap became an Airflow container setting."
   }
 }
 
@@ -455,8 +837,8 @@ run "launch_role_reads_exactly_the_current_code_run_parameter" {
   }
 
   assert {
-    condition     = !strcontains(jsonencode([for key, policy in aws_iam_role_policy.airflow_launch_records : policy.policy]), "current_code_run")
-    error_message = "Only the jobs policy of the launch role names the current code run parameter."
+    condition     = [for policy in aws_iam_role_policy.airflow_launch_records : jsondecode(policy.policy)] == [var.want_launch_records]
+    error_message = "The records policy is exactly var.want_launch_records: only the jobs policy of the launch role names the current code run parameter."
   }
 }
 
@@ -465,11 +847,22 @@ run "launch_hold_grant_follows_the_named_parameter" {
 
   variables {
     host_launch_hold_parameter_name = "/example_project/launch_hold"
+    launch_jobs_changes = {
+      ReadLaunchHoldAndApplyLock = {
+        Sid    = "ReadLaunchHoldAndApplyLock"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/launch_hold",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/services_apply_lock",
+        ]
+      }
+    }
   }
 
   assert {
-    condition     = contains([for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "ReadLaunchHoldAndApplyLock"][0], "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/launch_hold")
-    error_message = "The launch role reads the launch hold the services apply command writes, by its parameter name."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
+    error_message = "The jobs policy is the default with the parameter read of var.launch_jobs_changes, whole: the launch role reads the launch hold the services apply command writes, by its parameter name."
   }
 }
 
@@ -579,23 +972,68 @@ run "the_publisher_family_starts_its_host_task_and_reads_its_staged_request" {
 
   variables {
     airflow_launch_families = ["publisher", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_publisher_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob"  = ["publisher", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/HaiJob" = ["publisher", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
     condition = (
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_publisher_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
-      ] &&
-      contains([for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0], "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev") &&
-      jsondecode(aws_iam_role_policy.airflow_launch_requests[0].policy).Statement[0].Resource == ["arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/publisher_request.json"]
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] } &&
+      jsondecode(aws_iam_role_policy.airflow_launch_requests[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ReadStagedRequests"
+            Effect   = "Allow"
+            Action   = "s3:GetObject"
+            Resource = ["arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/publisher_request.json"]
+          },
+        ]
+      }
     )
-    error_message = "The publisher family runs only the publisher host definition, passes the publisher task role and reads the staged publisher_request.json, which orchestration/publisher_launch.py checks before the launch."
+    error_message = "The jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, and the request policy is one read, each whole. The publisher family runs only the publisher host definition, passes the publisher task role and reads the staged publisher_request.json, which orchestration/publisher_launch.py checks before the launch."
   }
 }
 
@@ -604,35 +1042,107 @@ run "the_bronze_stage_family_starts_its_host_task_and_adds_no_object_grant" {
 
   variables {
     airflow_launch_families = ["bronze_stage", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_stage_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob"  = ["bronze_stage", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/HaiJob" = ["bronze_stage", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
     condition = (
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_stage_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
-      ] &&
-      [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
-        "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
-        "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
-        "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
-      ]
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
     )
-    error_message = "The bronze stage family runs only its own host definition and passes the bronze writer role, which its task runs under."
+    error_message = "The jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, each whole. The bronze stage family runs only its own host definition and passes the bronze writer role, which its task runs under."
   }
 
   assert {
     condition = (
       length(aws_iam_role_policy.airflow_launch_requests) == 0 && length(aws_iam_role_policy.airflow_launch_bronze_record) == 0 &&
-      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_policy.airflow_launch_lineage_read[0]] : jsondecode(policy.policy)]), "bronze_inventory.json") &&
-      !strcontains(jsonencode([for policy in [aws_iam_role_policy.airflow_launch_jobs[0], aws_iam_role_policy.airflow_launch_records[0], aws_iam_role_policy.airflow_launch_code_runs[0], aws_iam_policy.airflow_launch_lineage_read[0]] : jsondecode(policy.policy)]), "bronze_request.json")
+      jsondecode(aws_iam_role_policy.airflow_launch_records[0].policy) == var.want_launch_records &&
+      jsondecode(aws_iam_role_policy.airflow_launch_code_runs[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid      = "ReadCodeRunBindings"
+            Effect   = "Allow"
+            Action   = "s3:GetObject"
+            Resource = "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code_run.json"
+          },
+          {
+            Sid       = "BindCodeRunsOnce"
+            Effect    = "Allow"
+            Action    = "s3:PutObject"
+            Resource  = "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code_run.json"
+            Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+          },
+          {
+            Sid      = "ListCodeRunBindings"
+            Effect   = "Allow"
+            Action   = "s3:ListBucket"
+            Resource = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = {
+              StringLike = { "s3:prefix" = ["lakehouse/run_stage/*/inputs/code_run.json", "lakehouse/run_stage/*/inputs/code.sha256"] }
+            }
+          },
+        ]
+      } &&
+      jsondecode(aws_iam_policy.airflow_launch_lineage_read[0].policy) == {
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Sid    = "ReadLayerRunLineageRecords"
+            Effect = "Allow"
+            Action = "s3:GetObject"
+            Resource = [
+              "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/silver/*/table_inputs.json",
+              "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/gold/*/table_inputs.json",
+              "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/features/*/table_inputs.json",
+            ]
+          },
+        ]
+      }
     )
-    error_message = "The bronze stage family adds no read or write of the staged request or the inventory to the launch role: the stage job writes them under the bronze writer role, and only the bronze family reads the request."
+    error_message = "The records, code run and lineage policies are exactly the default ones and the jobs policy differs only in its run, stop and pass statements: the bronze stage family adds no read or write of the staged request or the inventory to the launch role: the stage job writes them under the bronze writer role, and only the bronze family reads the request."
   }
 }
 
@@ -915,6 +1425,55 @@ run "the_promote_family_reads_only_the_research_records" {
 
   variables {
     airflow_launch_families = ["drift", "promote", "serve", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob"  = ["drift", "promote", "serve", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/HaiJob" = ["drift", "promote", "serve", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+          }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
@@ -933,8 +1492,8 @@ run "the_promote_family_reads_only_the_research_records" {
   }
 
   assert {
-    condition     = !contains(keys(local.airflow_launch_policy_values), "ALERTS_TOPIC_ARN") && length([for policy in aws_iam_role_policy.airflow_launch_research_records : policy.policy if strcontains(policy.policy, "sns:")]) == 0
-    error_message = "The launch role gains no notification action: only the promote task's own role publishes the owner notice."
+    condition     = !contains(keys(local.airflow_launch_policy_values), "ALERTS_TOPIC_ARN") && jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] } && jsondecode(aws_iam_role_policy.airflow_launch_records[0].policy) == var.want_launch_records
+    error_message = "The jobs policy differs from the default only in its run, stop and pass statements and the records policy is the default, each whole: the launch role gains no notification action: only the promote task's own role publishes the owner notice."
   }
 }
 
@@ -943,33 +1502,93 @@ run "the_features_and_train_families_bring_their_model_families" {
 
   variables {
     airflow_launch_families = ["features", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob" = [
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/HaiJob" = [
+              "features",
+              "features_m1",
+              "features_m2",
+              "features_m3",
+              "features_m4",
+              "features_m5",
+              "features_m6",
+              "train",
+              "train_m1",
+              "train_m2",
+              "train_m4",
+              "train_m5",
+              "train_m6",
+            ]
+          }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
     condition = (
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
-      ] &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
-      [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
-        "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
-        "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
-        "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
-      ]
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
     )
-    error_message = "A launch role that may start the features family may also start its six model set families, and one that may start train its five training families (the same features or training task role) and no other."
+    error_message = "The jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, each whole: a launch role that may start the features family may also start its six model set families, and one that may start train its five training families (the same features or training task role) and no other."
   }
 }
 
@@ -978,11 +1597,41 @@ run "without_the_train_family_no_training_family_is_granted" {
 
   variables {
     airflow_launch_families = ["gold"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid      = "RunNamedHostJobs"
+        Effect   = "Allow"
+        Action   = "ecs:RunTask"
+        Resource = ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*"]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals                = { "aws:RequestTag/HaiJob" = ["gold"], "aws:RequestTag/Project" = "example_project" }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid       = "StopAndDescribeNamedJobTasks"
+        Effect    = "Allow"
+        Action    = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource  = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = { StringEquals = { "aws:ResourceTag/HaiJob" = ["gold"] } }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
-    condition     = !anytrue([for arn in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource : strcontains(arn, "job_train")])
-    error_message = "Without the train family no training host definition is granted."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
+    error_message = "The jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, each whole. Without the train family no training host definition is granted."
   }
 }
 
@@ -991,11 +1640,55 @@ run "without_the_features_family_no_model_set_is_granted" {
 
   variables {
     airflow_launch_families = ["gold", "train"]
+    launch_jobs_changes = {
+      RunNamedHostJobs = {
+        Sid    = "RunNamedHostJobs"
+        Effect = "Allow"
+        Action = "ecs:RunTask"
+        Resource = [
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        ]
+        Condition = {
+          ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
+          StringEquals = {
+            "aws:RequestTag/HaiJob"  = ["gold", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
+            "aws:RequestTag/Project" = "example_project"
+          }
+        }
+      }
+      StopAndDescribeNamedJobTasks = {
+        Sid      = "StopAndDescribeNamedJobTasks"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask", "ecs:DescribeTasks"]
+        Resource = "arn:aws:ecs:eu-west-1:111111111111:task/example_project_cluster_dev/*"
+        Condition = {
+          StringEquals = { "aws:ResourceTag/HaiJob" = ["gold", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] }
+        }
+      }
+      PassNamedJobRoles = {
+        Sid    = "PassNamedJobRoles"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+          "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+        ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
+      }
+    }
   }
 
   assert {
-    condition     = !anytrue([for arn in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource : strcontains(arn, "features_m")])
-    error_message = "The model set families come only with the features family."
+    condition     = jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy) == { Version = "2012-10-17", Statement = [for statement in var.want_launch_jobs.Statement : try(var.launch_jobs_changes[statement.Sid], statement)] }
+    error_message = "The jobs policy is the default with the run, stop and pass statements of var.launch_jobs_changes, each whole. The model set families come only with the features family."
   }
 }
 
