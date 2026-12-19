@@ -12,7 +12,8 @@ complete and reported, and the next stop or start repeats the settle.
 The jobs are those of the job catalog (``load_tables``), the set the family gate and ``Launcher.validate`` use, so every family whose gate can be blocked is
 visited, with one list of its family index. The launch records are read and written through the session's AWS CLI (``CliS3Client``), the same way the session
 keeps its code run record: no new process kind. The Mac user's S3 policy already allows this: ``ManageLakehouseTables`` (get and put under ``lakehouse/``) and
-``InspectApprovedAcquisitionBucket`` (``ListBucket``, so an absent record answers NoSuchKey) in ``infra/iam/policies/healthcare_hai_prediction_s3_policy.json``.
+``ReadAndManageApprovedBucketConfiguration`` (``ListBucket``, so an absent record answers NoSuchKey) in
+``infra/iam/policies/healthcare_hai_prediction_s3_policy.json``.
 """
 
 from __future__ import annotations

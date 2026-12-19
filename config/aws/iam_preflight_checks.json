@@ -707,22 +707,38 @@
     {
       "role": "project_user",
       "action": "ssm:PutParameter",
-      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}"
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}",
+      "granted_by": [
+        "ManageProjectParameters",
+        "SetHostLaunchHold"
+      ]
     },
     {
       "role": "project_user",
       "action": "ssm:GetParameter",
-      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}"
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}",
+      "granted_by": [
+        "ManageProjectParameters",
+        "SetHostLaunchHold"
+      ]
     },
     {
       "role": "project_user",
       "action": "ssm:PutParameter",
-      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}",
+      "granted_by": [
+        "ManageProjectParameters",
+        "ManageServicesApplyLock"
+      ]
     },
     {
       "role": "project_user",
       "action": "ssm:GetParameter",
-      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}",
+      "granted_by": [
+        "ManageProjectParameters",
+        "ManageServicesApplyLock"
+      ]
     },
     {
       "role": "project_user",
@@ -1341,10 +1357,6 @@
       "context": {
         "s3:prefix": "lakehouse/layer_runs/silver/example_run/"
       },
-      "granted_by": [
-        "InspectApprovedAcquisitionBucket",
-        "ReadApprovedBucketConfiguration"
-      ],
       "scope": "silver"
     },
     {
@@ -1959,10 +1971,6 @@
       "context": {
         "s3:prefix": "lakehouse/layer_runs/features/example_run/"
       },
-      "granted_by": [
-        "InspectApprovedAcquisitionBucket",
-        "ReadApprovedBucketConfiguration"
-      ],
       "scope": "features"
     },
     {

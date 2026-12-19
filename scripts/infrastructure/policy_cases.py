@@ -19,10 +19,7 @@ from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
 VALUES = {"AWS_REGION": R, "AWS_ACCOUNT_ID": A, "PROJECT_NAME": P, "ENVIRONMENT": E, "DATA_BUCKET_NAME": B}
 TAG = {"Project": P}
-# The policy files of the project user, by the service part of their name. ssmcap holds the services apply command's grants on the launch hold and apply lock,
-# and the host image read, apart from ssm to stay under the managed policy limit.
-# s3content holds the single-copy content object statements, apart from s3 to stay under the managed policy limit at a 63 character bucket name.
-# ssmforward holds the Session Manager documents that forward a port, apart from ssm to stay under the managed policy size limit.
+# The policy files of the project user, by the service part of their name.
 # The iam policy also holds the delegated IAM administrator grants (owner A, Dec 9 2026): the project profile creates and changes project roles, instance
 # profiles and project policies only with a project permissions boundary, and no path of it removes or replaces a boundary or edits a boundary or grant policy.
 SERVICES = (
@@ -38,12 +35,9 @@ SERVICES = (
     "iam",
     "logs",
     "s3",
-    "s3content",
     "secretsmanager",
     "sns",
     "ssm",
-    "ssmcap",
-    "ssmforward",
     "sts",
 )
 USER = "example_project_dev"
@@ -132,6 +126,10 @@ ATHENA_READER = f"arn:aws:iam::{A}:role/{P}_athena_reader_{E}"
 PROJECT_NAME_ROLES = (f"arn:aws:iam::{A}:role/{P}_lakehouse_reader", f"arn:aws:iam::{A}:role/{P}_lakehouse_writer")
 BUCKET = f"arn:aws:s3:::{B}"
 LOGS_BUCKET = f"arn:aws:s3:::{B}-logs"
+# The two bucket-level statements of the S3 policy. The first reads and manages the configuration of the data bucket and its logging bucket; the second
+# manages versioning and logging of the data bucket only and lists its versions and uploads.
+BUCKET_CONFIGURATION = "ReadAndManageApprovedBucketConfiguration"
+DATA_BUCKET_VERSIONING_LOGGING = "ManageDataBucketVersioningLoggingAndListings"
 LOGS_WITHOUT = ("ListBucketVersions", "ListBucketMultipartUploads")
 LOGS_WRITES = (
     "PutLifecycleConfiguration",
@@ -194,8 +192,9 @@ AWS_POLARIS_PARAMETERS = (*AWS_READER_PARAMETERS, *AWS_WRITER_PARAMETERS)
 # The catalog setup creates these two passwords as the project user. PutParameter carries the condition key ssm:Overwrite (a string), so an explicit
 # Deny on Overwrite = true keeps the two names create-only. The grant is limited to the two names.
 OPENMETADATA_PASSWORDS = ("openmetadata_admin_password", "openmetadata_db_password")
-# The services stack no longer manages a Parameter Store parameter (Nov 11 2026: the host job cap is an Airflow container setting), so the project user holds
-# no grant on the parameter that carried the cap and no metadata listing; the cases below pin both refusals.
+# The services stack no longer manages a Parameter Store parameter (Nov 11 2026: the host job cap is an Airflow container setting). The cap name is no longer
+# defined, so the folder grant of the project user reads and writes it like any undefined name under the folder (the accepted widening); no policy grants a
+# metadata listing, and the cases below pin that refusal.
 RETIRED_CAP_PARAMETER = "host_job_cap"
 # Launch hold during services applies (owner A, Nov 10 2026): the services apply command puts and reads the hold; it never deletes or tags it.
 HOST_LAUNCH_HOLD = "host_launch_hold"
@@ -205,11 +204,10 @@ HOST_LAUNCH_HOLD_ACTIONS = ("PutParameter", "GetParameter")
 SERVICES_APPLY_LOCK = "services_apply_lock"
 SERVICES_APPLY_LOCK_STATEMENT = "ManageServicesApplyLock"
 SERVICES_APPLY_LOCK_ACTIONS = ("PutParameter", "GetParameter", "DeleteParameter")
-# One create-once statement and its Overwrite deny hold the two catalog passwords and, since the owner request of Dec 15 2026, the Airflow administrator
-# password that the project user creates itself: each is created without overwrite, read back and never changed. The pseudonym key stays denied to the
-# project user (owner A, Dec 15 2026): the bronze writer role creates it (bronze_policy_cases).
+# The folder grant and one Overwrite deny hold the two catalog passwords and, since the owner request of Dec 15 2026, the Airflow administrator password that
+# the project user creates itself: each is created without overwrite, read back and never changed. The pseudonym key stays denied to the project user
+# (owner A, Dec 15 2026): the bronze writer role creates it (bronze_policy_cases).
 CREATE_ONCE_PARAMETERS = ("airflow_admin",)
-CREATE_ONCE_STATEMENT = "SetUpCreateOnceParameters"
 CREATE_ONCE_DENY = "DenyCreateOnceParameterOverwrite"
 # The Docker Hardened Images read token is a shared Secrets Manager secret that the owner creates by hand (project rule 35, amended Dec 15 2026). The project
 # user and the image push role may read it by its exact name and do nothing else with it; the project has no create or put grant on any shared secret.
@@ -226,12 +224,30 @@ DHI_SHARED_FORBIDDEN = (
     "GetResourcePolicy",
 )
 # Terraform owns the metadata of the project's own secrets (owner A, Dec 15 2026): the infra/secrets root reads each parameter's metadata and tags and keeps the
-# Project and Environment tags. Its value reads and the one rewrite use the existing get and put grants. The two statements live in the ssmcap policy.
+# Project and Environment tags. Its value reads and the one rewrite use the existing get and put grants. The statements live in the ssm policy. The tag grant
+# covers the project folder and an explicit Deny names each defined parameter that is neither managed nor an AWS Polaris pair name, so a name that no variable
+# defines may carry the two tags (owner, Dec 18 2026: the one ssm policy fits the size limit only so); the protected names deny covers the tag actions too.
 DESCRIBE_STATEMENT = "DescribeParameterMetadata"
 OWNED_METADATA_STATEMENT = "ManageSecretParameterMetadata"
+UNMANAGED_METADATA_DENY = "DenyMetadataOfUnmanagedParameters"
 SECRET_METADATA_ACTIONS = ("ListTagsForResource", "AddTagsToResource", "RemoveTagsFromResource")
 SECRET_METADATA_TAGS = {"Project": P, "Environment": E}
 OTHER_TAG = {"Other": "x"}
+# The project user's Parameter Store grant is one statement on the whole project folder (owner A, Nov 11 2026, reaffirmed Dec 15 2026), and an explicit Deny
+# names each parameter that it must not touch. A name under the folder that no Terraform variable defines is allowed by the grant: the owner's widening.
+PROJECT_FOLDER_STATEMENT = "ManageProjectParameters"
+PROTECTED_STATEMENT = "DenyProtectedProjectParameters"
+READ_ONLY_STATEMENT = "DenyWritesToReadOnlyParameters"
+PSEUDONYM_KEY_PREFIX = "pseudonym_key_"
+# The pseudonym key of each version is denied by its prefix; the catalog bot tokens and the code run record are denied by name (the code run record is
+# under PROJECT_NAME).
+PROTECTED_PARAMETERS = (
+    f"{PSEUDONYM_KEY_PREFIX}v1",
+    f"{PSEUDONYM_KEY_PREFIX}v2",
+    PSEUDONYM_KEY_PREFIX,
+    "openmetadata_bot_lineage",
+    "openmetadata_bot_ingestion",
+)
 OPENMETADATA_NEIGHBORS = (
     "openmetadata_bot_lineage",
     "openmetadata_bot_ingestion",
@@ -382,12 +398,12 @@ def approved_requests() -> dict[str, list[Request]]:
         add("ssm", "PutParameter", parameter(name), region=None)
     add("ssm", "GetParameters", PUBLIC_PARAMETER, region=None)
     for action in HOST_LAUNCH_HOLD_ACTIONS:
-        ops["ssmcap"].append(request(f"ssm:{action}", parameter(HOST_LAUNCH_HOLD), region=None))
+        ops["ssm"].append(request(f"ssm:{action}", parameter(HOST_LAUNCH_HOLD), region=None))
     for action in SERVICES_APPLY_LOCK_ACTIONS:
-        ops["ssmcap"].append(request(f"ssm:{action}", parameter(SERVICES_APPLY_LOCK), region=None))
-    ops["ssmcap"].append(request("ssm:DescribeParameters", "*"))
+        ops["ssm"].append(request(f"ssm:{action}", parameter(SERVICES_APPLY_LOCK), region=None))
+    ops["ssm"].append(request("ssm:DescribeParameters", "*"))
     for action in SECRET_METADATA_ACTIONS:
-        ops["ssmcap"].append(request(f"ssm:{action}", parameter(PARAMETERS[0]), region=None, tags=SECRET_METADATA_TAGS))
+        ops["ssm"].append(request(f"ssm:{action}", parameter(PARAMETERS[0]), region=None, tags=SECRET_METADATA_TAGS))
     add(
         "ssm",
         "StartSession",
@@ -396,7 +412,7 @@ def approved_requests() -> dict[str, list[Request]]:
         extra={"ssm:resourceTag/Project": P, "ssm:resourceTag/Name": f"{P}_host_{E}", "ssm:SessionDocumentAccessCheck": "true"},
     )
     for document in FORWARD_DOCUMENTS:
-        ops["ssmforward"].append(request("ssm:StartSession", document, region=None))
+        ops["ssm"].append(request("ssm:StartSession", document, region=None))
     for action in ("ResumeSession", "TerminateSession"):
         add("ssm", action, SESSION, region=None, extra={"aws:username": USER})
     for target in (READER, WRITER, ATHENA_READER):
@@ -561,7 +577,7 @@ def research_read_cases() -> Iterator[Case]:
             f"owner research read: list under {prefix}",
             request("s3:ListBucket", BUCKET, extra={"s3:prefix": (prefix,)}, region=None),
             True,
-            "ReadApprovedBucketConfiguration",
+            BUCKET_CONFIGURATION,
         )
 
 
@@ -1114,28 +1130,25 @@ def parameter_cases() -> Iterator[Case]:
         "parameter: create the Airflow administrator password without overwrite",
         request("ssm:PutParameter", parameter("airflow_admin"), extra={"ssm:Overwrite": "false"}, region=None),
         True,
-        CREATE_ONCE_STATEMENT,
+        PROJECT_FOLDER_STATEMENT,
     )
     yield Case(
         "parameter: create the Airflow administrator password with no overwrite flag",
         request("ssm:PutParameter", parameter("airflow_admin"), region=None),
         True,
-        CREATE_ONCE_STATEMENT,
+        PROJECT_FOLDER_STATEMENT,
     )
-    yield Case(
-        "parameter: the code run record is an S3 object, so its old parameter name is not granted",
-        request("ssm:PutParameter", parameter("code_run_record"), region=None),
-        False,
-    )
-    yield Case("parameter: the code run record parameter is not readable either", request("ssm:GetParameter", parameter("code_run_record"), region=None), False)
-    yield Case("parameter: read another name in the project folder", request("ssm:GetParameter", parameter("other_secret"), region=None), False)
-    yield Case("parameter: write another name in the project folder", request("ssm:PutParameter", parameter("other_secret"), region=None), False)
+    for name in ("code_run_record", "other_secret"):
+        for action in ("ssm:GetParameter", "ssm:PutParameter"):
+            yield Case(
+                f"parameter: {action} on {name}, a name that no variable defines, is allowed by the folder grant",
+                request(action, parameter(name), region=None),
+                True,
+                PROJECT_FOLDER_STATEMENT,
+            )
     yield Case("parameter: read a name without the project folder", request("ssm:GetParameter", arn("ssm", "parameter/postgres_password"), region=None), False)
     yield Case(
         "parameter: read the whole folder as a path", request("ssm:GetParametersByPath", arn("ssm", f"parameter/{PARAMETER_FOLDER}"), region=None), False
-    )
-    yield Case(
-        "parameter: read the whole folder with a wildcard", request("ssm:GetParameter", arn("ssm", f"parameter/{PARAMETER_FOLDER}/*"), region=None), False
     )
     for action in ("ssm:GetParameter", "ssm:PutParameter"):
         yield Case(
@@ -1147,6 +1160,25 @@ def parameter_cases() -> Iterator[Case]:
             f"parameter: {action} in the PROJECT_NAME folder, which the variable defaults do not name",
             request(action, project_name_parameter("postgres_password"), region=None),
             False,
+        )
+    for name in PROTECTED_PARAMETERS:
+        for action in ("ssm:GetParameter", "ssm:PutParameter"):
+            for extra in ({}, {"ssm:Overwrite": "true"}, {"ssm:Overwrite": "false"}):
+                yield Case(
+                    f"protected parameter: refuse {action} {name} {extra}",
+                    request(action, parameter(name), extra=extra or None, region=None),
+                    False,
+                    PROTECTED_STATEMENT,
+                )
+    yield Case(
+        "protected parameter: refuse a pseudonym key of a later version",
+        request("ssm:GetParameter", parameter(f"{PSEUDONYM_KEY_PREFIX}v9"), region=None),
+        False,
+        PROTECTED_STATEMENT,
+    )
+    for action in ("ssm:GetParameter", "ssm:PutParameter"):
+        yield Case(
+            f"protected parameter: refuse {action} on the code run record", request(action, project_name_parameter("current_code_run"), region=None), False
         )
     yield Case("parameter: batch read of a project name", request("ssm:GetParameters", parameter("postgres_password"), region=None), False)
     yield Case(
@@ -1405,12 +1437,22 @@ def job_project_cases() -> Iterator[Case]:
         False,
     )
     for name in AWS_READER_PARAMETERS:
-        yield Case(f"job reader: read {name}", request("ssm:GetParameter", parameter(name), region=None), True, "SetUpAwsPolarisPairs")
+        yield Case(f"job reader: read {name}", request("ssm:GetParameter", parameter(name), region=None), True, PROJECT_FOLDER_STATEMENT)
         for action in ("GetParameters", "GetParametersByPath", "GetParameterHistory"):
             yield Case(f"job reader: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for suffix in ("_extra", "/child"):
-            yield Case(f"job reader: refuse {name}{suffix}", request("ssm:GetParameter", parameter(name + suffix), region=None), False)
-    yield Case("job reader: refuse writer parameter", request("ssm:GetParameter", parameter("aws_polaris_writer_client_secret"), region=None), False)
+            yield Case(
+                f"job reader: {name}{suffix} is allowed by the folder grant",
+                request("ssm:GetParameter", parameter(name + suffix), region=None),
+                True,
+                PROJECT_FOLDER_STATEMENT,
+            )
+    yield Case(
+        "job reader: an undefined writer parameter is allowed by the folder grant",
+        request("ssm:GetParameter", parameter("aws_polaris_writer_client_secret"), region=None),
+        True,
+        PROJECT_FOLDER_STATEMENT,
+    )
 
 
 PARAMETER_ACTIONS = (
@@ -1443,17 +1485,22 @@ def project_parameter_grid_cases() -> Iterator[Case]:
 
 
 def aws_polaris_pair_cases() -> Iterator[Case]:
-    """The AWS catalog setup under the project user: write the fourteen AWS Polaris names, read the twelve writer names, nothing wider and no listing."""
+    """The AWS catalog setup under the project user: write the fourteen AWS Polaris names, read the twelve writer names, no listing and no other action."""
     for name in AWS_POLARIS_PARAMETERS:
         for action in ("PutParameter", "GetParameter"):
-            yield Case(f"aws pair: {action} {name}", request(f"ssm:{action}", parameter(name), region=None), True, "SetUpAwsPolarisPairs")
+            yield Case(f"aws pair: {action} {name}", request(f"ssm:{action}", parameter(name), region=None), True, PROJECT_FOLDER_STATEMENT)
         for action in ("GetParameters", "GetParametersByPath", "GetParameterHistory", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
             yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for action in ("AddTagsToResource", "RemoveTagsFromResource"):
             yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=OTHER_TAG, region=None), False)
         for suffix in ("_extra", "/child"):
             for action in ("PutParameter", "GetParameter"):
-                yield Case(f"aws pair: refuse {action} {name}{suffix}", request(f"ssm:{action}", parameter(name + suffix), region=None), False)
+                yield Case(
+                    f"aws pair: {action} {name}{suffix} is allowed by the folder grant",
+                    request(f"ssm:{action}", parameter(name + suffix), region=None),
+                    True,
+                    PROJECT_FOLDER_STATEMENT,
+                )
         for label, resource in (
             ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
             ("another account", parameter(name).replace(f":{A}:", ":222222222222:")),
@@ -1463,7 +1510,12 @@ def aws_polaris_pair_cases() -> Iterator[Case]:
                 yield Case(f"aws pair: refuse {action} {name} in {label}", request(f"ssm:{action}", resource, region=None), False)
     for name in ("aws_polaris_root_secret", "aws_polaris_writer_client_secret"):
         for action in ("PutParameter", "GetParameter"):
-            yield Case(f"aws pair: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            yield Case(
+                f"aws pair: {action} {name}, a name that no variable defines, is allowed by the folder grant",
+                request(f"ssm:{action}", parameter(name), region=None),
+                True,
+                PROJECT_FOLDER_STATEMENT,
+            )
 
 
 def launch_hold_cases() -> Iterator[Case]:
@@ -1471,8 +1523,13 @@ def launch_hold_cases() -> Iterator[Case]:
     needs it, no neighbouring name, region, account or folder gets any of them, the parameter that carried the host job cap and the metadata listing are
     refused, and the grants reach no other parameter or key."""
     for action in PARAMETER_ACTIONS:
+        statement = PROJECT_FOLDER_STATEMENT if action in ("GetParameter", "PutParameter") else None
+        statement = OWNED_METADATA_STATEMENT if action in SECRET_METADATA_ACTIONS else statement
         yield Case(
-            f"retired host job cap: refuse {action} {RETIRED_CAP_PARAMETER}", request(f"ssm:{action}", parameter(RETIRED_CAP_PARAMETER), region=None), False
+            f"retired host job cap: {action} {RETIRED_CAP_PARAMETER}, a name that no variable defines, follows the folder grant",
+            request(f"ssm:{action}", parameter(RETIRED_CAP_PARAMETER), region=None),
+            statement is not None,
+            statement,
         )
     for name in ("postgres_password", "redis_password", OPENMETADATA_PASSWORDS[0], "aws_polaris_gold_client_secret"):
         yield Case(f"parameter grants: refuse DeleteParameter {name}", request("ssm:DeleteParameter", parameter(name), region=None), False)
@@ -1489,7 +1546,13 @@ def launch_hold_cases() -> Iterator[Case]:
         )
     for name in ("host_launch_hold_extra", "host_launch_hold/child", "host_launch"):
         for action in HOST_LAUNCH_HOLD_ACTIONS:
-            yield Case(f"launch hold: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            yield Case(
+                f"launch hold: {action} {name} is allowed by the folder grant",
+                request(f"ssm:{action}", parameter(name), region=None),
+                True,
+                PROJECT_FOLDER_STATEMENT,
+            )
+        yield Case(f"launch hold: refuse DeleteParameter {name}", request("ssm:DeleteParameter", parameter(name), region=None), False)
     for action in PARAMETER_ACTIONS:
         allowed = action in SERVICES_APPLY_LOCK_ACTIONS
         yield Case(
@@ -1501,7 +1564,13 @@ def launch_hold_cases() -> Iterator[Case]:
     yield Case("apply lock: delete the launch hold", request("ssm:DeleteParameter", parameter(HOST_LAUNCH_HOLD), region=None), False)
     for name in ("services_apply_lock_extra", "services_apply_lock/child", "services_apply"):
         for action in SERVICES_APPLY_LOCK_ACTIONS:
-            yield Case(f"apply lock: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            allowed = action != "DeleteParameter"
+            yield Case(
+                f"apply lock: {action} {name} follows the folder grant",
+                request(f"ssm:{action}", parameter(name), region=None),
+                allowed,
+                PROJECT_FOLDER_STATEMENT if allowed else None,
+            )
     for label, resource in (
         ("another region", parameter(SERVICES_APPLY_LOCK).replace(f":{R}:", ":eu-west-2:")),
         ("another account", parameter(SERVICES_APPLY_LOCK).replace(f":{A}:", ":222222222222:")),
@@ -1516,8 +1585,9 @@ def launch_hold_cases() -> Iterator[Case]:
 
 
 def secret_metadata_cases() -> Iterator[Case]:
-    """The secret metadata root under the project user: list, add and remove only the Project and Environment tags on exactly the 37 parameters it owns, read
-    the metadata listing in the project region, and nothing else: no other tag key, no delete, no excluded or neighbouring name, region, account or folder."""
+    """The secret metadata root under the project user: list, add and remove only the Project and Environment tags on the parameters it owns, read the
+    metadata listing in the project region, and nothing else: no other tag key, no delete, no other defined name, region, account or folder. A name beside them
+    that no variable defines follows the folder tag grant (the owner's widening of Dec 18 2026)."""
     owned = (*PARAMETERS, *AWS_POLARIS_PARAMETERS)
     for name in owned:
         for action in SECRET_METADATA_ACTIONS:
@@ -1534,7 +1604,10 @@ def secret_metadata_cases() -> Iterator[Case]:
             yield Case(f"secret metadata: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for suffix in ("_extra", "/child"):
             yield Case(
-                f"secret metadata: refuse ListTagsForResource {name}{suffix}", request("ssm:ListTagsForResource", parameter(name + suffix), region=None), False
+                f"secret metadata: ListTagsForResource {name}{suffix} follows the folder tag grant",
+                request("ssm:ListTagsForResource", parameter(name + suffix), region=None),
+                True,
+                OWNED_METADATA_STATEMENT,
             )
         for label, resource in (
             ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
@@ -1546,18 +1619,24 @@ def secret_metadata_cases() -> Iterator[Case]:
                 request("ssm:AddTagsToResource", resource, tags=SECRET_METADATA_TAGS, region=None),
                 False,
             )
-    excluded = (
-        *READ_ONLY_PARAMETERS,
-        *OPENMETADATA_PASSWORDS,
-        MLFLOW_READER_PARAMETER,
-        *OPENMETADATA_NEIGHBORS,
-        "pseudonym_key_v1",
-        HOST_LAUNCH_HOLD,
-        SERVICES_APPLY_LOCK,
+    unmanaged = (*READ_ONLY_PARAMETERS, *OPENMETADATA_PASSWORDS, MLFLOW_READER_PARAMETER, HOST_LAUNCH_HOLD, SERVICES_APPLY_LOCK)
+    protected = tuple(name for name in OPENMETADATA_NEIGHBORS if name in PROTECTED_PARAMETERS) + tuple(
+        f"{PSEUDONYM_KEY_PREFIX}{version}" for version in ("v1", "v9")
     )
-    for name in excluded:
+    for names, deny in ((unmanaged, UNMANAGED_METADATA_DENY), (protected, PROTECTED_STATEMENT)):
+        for name in names:
+            for action in SECRET_METADATA_ACTIONS:
+                yield Case(
+                    f"secret metadata: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=SECRET_METADATA_TAGS, region=None), False, deny
+                )
+    for name in (name for name in OPENMETADATA_NEIGHBORS if name not in PROTECTED_PARAMETERS):
         for action in SECRET_METADATA_ACTIONS:
-            yield Case(f"secret metadata: refuse {action} {name}", request(f"ssm:{action}", parameter(name), tags=SECRET_METADATA_TAGS, region=None), False)
+            yield Case(
+                f"secret metadata: {action} {name}, a name that no variable defines, follows the folder tag grant",
+                request(f"ssm:{action}", parameter(name), tags=SECRET_METADATA_TAGS, region=None),
+                True,
+                OWNED_METADATA_STATEMENT,
+            )
     yield Case("secret metadata: refuse the metadata listing in another region", request("ssm:DescribeParameters", "*", region="eu-west-2"), False)
     yield Case("secret metadata: refuse the metadata listing without a region", request("ssm:DescribeParameters", "*", region=None), False)
 
@@ -1602,17 +1681,26 @@ def alert_subscription_cases() -> Iterator[Case]:
 
 
 def create_once_name_cases(group: str, names: tuple[str, ...]) -> Iterator[Case]:
-    """For each create-once name: put and read exactly that name, nothing wider, no listing and no key use; create it without overwrite, never overwrite."""
+    """For each create-once name: put and read it, no other action and no key use; create it without overwrite, never overwrite.
+
+    The folder grant carries the names; the one overwrite deny keeps each of them create-only. A name beside them that no variable defines follows the folder
+    grant (the owner's widening).
+    """
     for name in names:
         for action in ("PutParameter", "GetParameter"):
-            yield Case(f"{group}: {action} {name}", request(f"ssm:{action}", parameter(name), region=None), True, CREATE_ONCE_STATEMENT)
+            yield Case(f"{group}: {action} {name}", request(f"ssm:{action}", parameter(name), region=None), True, PROJECT_FOLDER_STATEMENT)
         for action in ("GetParameters", "GetParametersByPath", "GetParameterHistory", "DeleteParameter", "DeleteParameters", "LabelParameterVersion"):
             yield Case(f"{group}: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for action in ("AddTagsToResource", "RemoveTagsFromResource"):
             yield Case(f"{group}: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
         for suffix in ("_extra", "/child"):
             for action in ("PutParameter", "GetParameter"):
-                yield Case(f"{group}: refuse {action} {name}{suffix}", request(f"ssm:{action}", parameter(name + suffix), region=None), False)
+                yield Case(
+                    f"{group}: {action} {name}{suffix} is allowed by the folder grant",
+                    request(f"ssm:{action}", parameter(name + suffix), region=None),
+                    True,
+                    PROJECT_FOLDER_STATEMENT,
+                )
         for label, resource in (
             ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
             ("another account", parameter(name).replace(f":{A}:", ":222222222222:")),
@@ -1626,13 +1714,14 @@ def create_once_name_cases(group: str, names: tuple[str, ...]) -> Iterator[Case]
             f"{group}: create {name} with Overwrite=false",
             request("ssm:PutParameter", resource, extra={"ssm:Overwrite": "false"}, region=None),
             True,
-            CREATE_ONCE_STATEMENT,
+            PROJECT_FOLDER_STATEMENT,
         )
         for value in ("true", "True", "TRUE"):
             yield Case(
                 f"{group}: refuse overwrite of {name} with Overwrite={value}",
                 request("ssm:PutParameter", resource, extra={"ssm:Overwrite": value}, region=None),
                 False,
+                CREATE_ONCE_DENY,
             )
         yield Case(
             f"{group}: read {name} next to an overwrite key",
@@ -1648,44 +1737,57 @@ def openmetadata_password_cases() -> Iterator[Case]:
         "openmetadata passwords: overwrite stays allowed for a managed name",
         request("ssm:PutParameter", parameter("redis_password"), extra={"ssm:Overwrite": "true"}, region=None),
         True,
-        "ManageProjectParameters",
+        PROJECT_FOLDER_STATEMENT,
     )
     yield Case(
         "openmetadata passwords: overwrite stays allowed for an AWS Polaris pair name",
         request("ssm:PutParameter", parameter("aws_polaris_gold_client_secret"), extra={"ssm:Overwrite": "true"}, region=None),
         True,
-        "SetUpAwsPolarisPairs",
+        PROJECT_FOLDER_STATEMENT,
     )
     for name in OPENMETADATA_NEIGHBORS:
+        denied = name in PROTECTED_PARAMETERS
         for action in ("PutParameter", "GetParameter"):
-            yield Case(f"openmetadata passwords: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            yield Case(
+                f"openmetadata passwords: {action} {name}" + ("" if denied else ", a name that no variable defines, follows the folder grant"),
+                request(f"ssm:{action}", parameter(name), region=None),
+                not denied,
+                PROTECTED_STATEMENT if denied else PROJECT_FOLDER_STATEMENT,
+            )
     key = arn("kms", "key/00000000-0000-0000-0000-000000000000")
     for action in ("Decrypt", "Encrypt", "GenerateDataKey"):
         yield Case(f"openmetadata passwords: refuse kms:{action}", request(f"kms:{action}", key), False)
 
 
 def create_once_parameter_cases() -> Iterator[Case]:
-    """The Airflow administrator password: created by the project user once. The pseudonym key and its neighbors stay denied to the project user."""
+    """The Airflow administrator password: created by the project user once. The pseudonym key stays denied to the project user; a neighbor name that no
+    variable defines follows the folder grant (the owner's widening)."""
     yield from create_once_name_cases("create-once parameters", CREATE_ONCE_PARAMETERS)
-    for name in (*(f"pseudonym_key_{suffix}" for suffix in ("v1", "v2", "")), "airflow_admin_password"):
+    for name in (f"{PSEUDONYM_KEY_PREFIX}{suffix}" for suffix in ("v1", "v2", "")):
         for action in ("PutParameter", "GetParameter"):
-            yield Case(f"create-once parameters: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False)
+            yield Case(f"create-once parameters: refuse {action} {name}", request(f"ssm:{action}", parameter(name), region=None), False, PROTECTED_STATEMENT)
+    for action in ("PutParameter", "GetParameter"):
+        yield Case(
+            f"create-once parameters: {action} airflow_admin_password is allowed by the folder grant",
+            request(f"ssm:{action}", parameter("airflow_admin_password"), region=None),
+            True,
+            PROJECT_FOLDER_STATEMENT,
+        )
 
 
 # Project work (owner, Dec 8 2026): the project user reads the password of the read-only MLflow login that mlflow_reader_setup.py creates,
 # so the lead reads MLflow through the forward without the administrator profile. The parameter is a SecureString under the default Parameter Store key, so
 # the read needs no key grant: it is exactly one name, read only, and no key action.
 MLFLOW_READER_PARAMETER = "mlflow_metadata_reader_password"
-MLFLOW_READER_STATEMENT = "ReadMlflowMetadataReaderPassword"
 MLFLOW_READER_NEIGHBORS = ("mlflow_metadata_reader", "mlflow_metadata_reader_passwords", "mlflow_reader_password", "mlflow_admin_password_reader")
 
 
 def mlflow_reader_password_cases() -> Iterator[Case]:
-    """The project user reads exactly the registry reader password: GetParameter on that name, nothing wider, no write, no listing and no key use."""
+    """The project user reads the registry reader password and never writes it: GetParameter on that name, no write, no listing and no key use."""
     name = MLFLOW_READER_PARAMETER
-    yield Case(f"mlflow reader password: GetParameter {name}", request("ssm:GetParameter", parameter(name), region=None), True, MLFLOW_READER_STATEMENT)
+    yield Case(f"mlflow reader password: GetParameter {name}", request("ssm:GetParameter", parameter(name), region=None), True, PROJECT_FOLDER_STATEMENT)
+    yield Case(f"mlflow reader password: refuse PutParameter {name}", request("ssm:PutParameter", parameter(name), region=None), False, READ_ONLY_STATEMENT)
     for action in (
-        "PutParameter",
         "GetParameters",
         "GetParametersByPath",
         "GetParameterHistory",
@@ -1700,9 +1802,15 @@ def mlflow_reader_password_cases() -> Iterator[Case]:
         f"mlflow reader password: refuse overwrite of {name}",
         request("ssm:PutParameter", parameter(name), extra={"ssm:Overwrite": "true"}, region=None),
         False,
+        READ_ONLY_STATEMENT,
     )
     for suffix in ("_extra", "/child"):
-        yield Case(f"mlflow reader password: refuse GetParameter {name}{suffix}", request("ssm:GetParameter", parameter(name + suffix), region=None), False)
+        yield Case(
+            f"mlflow reader password: GetParameter {name}{suffix} is allowed by the folder grant",
+            request("ssm:GetParameter", parameter(name + suffix), region=None),
+            True,
+            PROJECT_FOLDER_STATEMENT,
+        )
     for label, resource in (
         ("another region", parameter(name).replace(f":{R}:", ":eu-west-2:")),
         ("another account", parameter(name).replace(f":{A}:", ":222222222222:")),
@@ -1710,7 +1818,12 @@ def mlflow_reader_password_cases() -> Iterator[Case]:
     ):
         yield Case(f"mlflow reader password: refuse GetParameter {name} in {label}", request("ssm:GetParameter", resource, region=None), False)
     for neighbor in MLFLOW_READER_NEIGHBORS:
-        yield Case(f"mlflow reader password: refuse GetParameter {neighbor}", request("ssm:GetParameter", parameter(neighbor), region=None), False)
+        yield Case(
+            f"mlflow reader password: GetParameter {neighbor}, a name that no variable defines, follows the folder grant",
+            request("ssm:GetParameter", parameter(neighbor), region=None),
+            True,
+            PROJECT_FOLDER_STATEMENT,
+        )
     key = arn("kms", "key/00000000-0000-0000-0000-000000000000")
     for action in ("Decrypt", "Encrypt", "GenerateDataKey"):
         yield Case(f"mlflow reader password: refuse kms:{action}", request(f"kms:{action}", key), False)
@@ -1735,9 +1848,15 @@ def dhi_shared_secret_cases() -> Iterator[Case]:
         ("a long suffix", arn("secretsmanager", f"secret:{DOCKER_READ_NAME}-AbCdEfGh")),
     ):
         yield Case(f"dhi token: refuse GetSecretValue in {label}", request("secretsmanager:GetSecretValue", resource, region=None), False)
+    # No variable defines a Parameter Store copy of the token, so these names under the project folder follow the folder grant (the owner's widening).
     for action in ("ssm:PutParameter", "ssm:GetParameter"):
         for name in ("dhi_username", "dhi_token"):
-            yield Case(f"dhi token: no parameter {action} {name}", request(action, parameter(name), region=None), False)
+            yield Case(
+                f"dhi token: {action} {name}, a name that no variable defines, follows the folder grant",
+                request(action, parameter(name), region=None),
+                True,
+                PROJECT_FOLDER_STATEMENT,
+            )
 
 
 def dhi_delivery_cases() -> Iterator[Case]:
@@ -3405,7 +3524,6 @@ def approved_actions(operations: dict[str, list[Request]]) -> dict[str, set[str]
     """The approved action set per service: the actions of the approved requests plus the S3 bucket and object actions."""
     found = {service: {item.action for item in requests} for service, requests in operations.items()}
     found["s3"] = {item.action for item in bucket_requests()} | {"s3:DeleteObject"}
-    found["s3content"] = {"s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"}
     found["sns"] = {ALERT_WILDCARD_ACTION}
     return found
 
@@ -3639,27 +3757,26 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "ecr", "PushAndPullProjectImages")["Resource"] = f"arn:aws:ecr:{R}:{A}:repository/*"
 
     def parameter_wildcard(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ssm", "ManageProjectParameters")["Resource"] = f"arn:aws:ssm:{R}:{A}:parameter/{PARAMETER_FOLDER}/*"
+        by_sid(documents, "ssm", PROJECT_FOLDER_STATEMENT)["Resource"] = f"arn:aws:ssm:{R}:{A}:parameter/*"
 
     def parameter_path_read(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "ssm", "ManageProjectParameters", "ssm:GetParametersByPath")
+        add_action(documents, "ssm", PROJECT_FOLDER_STATEMENT, "ssm:GetParametersByPath")
 
     def admin_password_overwrite(documents: dict[str, dict[str, Any]]) -> None:
         statement = by_sid(documents, "ssm", CREATE_ONCE_DENY)
         statement["Resource"] = [resource for resource in as_list(statement["Resource"]) if not resource.endswith("/airflow_admin")]
 
     def pseudonym_key_granted(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "ssm", CREATE_ONCE_STATEMENT)
-        statement["Resource"] = [*as_list(statement["Resource"]), parameter("pseudonym_key_v1")]
+        protected_resources(documents, lambda item: not item.endswith(f"{PSEUDONYM_KEY_PREFIX}*"))
 
     def roles_wildcard(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "sts", "AssumeLakehouseRolesOnly")["Resource"] = f"arn:aws:iam::{A}:role/*"
 
     def logging_any_bucket(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageApprovedBucketSecurity")["Resource"] = "arn:aws:s3:::*"
+        by_sid(documents, "s3", DATA_BUCKET_VERSIONING_LOGGING)["Resource"] = "arn:aws:s3:::*"
 
     def logging_on_logging_bucket(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "s3", "ManageApprovedBucketSecurity")
+        statement = by_sid(documents, "s3", DATA_BUCKET_VERSIONING_LOGGING)
         statement["Resource"] = [statement["Resource"], f"arn:aws:s3:::{B}-logs"]
 
     def logging_bucket_objects(documents: dict[str, dict[str, Any]]) -> None:
@@ -3671,13 +3788,13 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del by_sid(documents, "s3", "CreateApprovedBucketInApprovedRegion")["Condition"]
 
     def logging_bucket_delete(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:DeleteBucket")
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Action"].append("s3:DeleteBucket")
 
     def logging_bucket_versioning(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:PutBucketVersioning")
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Action"].append("s3:PutBucketVersioning")
 
     def logging_bucket_wildcard(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageLogBucketSecurity")["Resource"] = f"arn:aws:s3:::{B}-*"
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
 
     def logging_bucket_create_pattern(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "s3", "CreateApprovedBucketInApprovedRegion")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
@@ -3686,20 +3803,20 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "s3", "CreateApprovedBucketInApprovedRegion")["Resource"] = [f"arn:aws:s3:::{B}"]
 
     def logging_bucket_reads_pattern(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ReadApprovedBucketConfiguration")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-*"]
 
     def logging_bucket_reads_removed(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ReadApprovedBucketConfiguration")["Resource"] = [f"arn:aws:s3:::{B}"]
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Resource"] = [f"arn:aws:s3:::{B}"]
 
     def logging_read_removed(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "s3", "ReadApprovedBucketConfiguration")
+        statement = by_sid(documents, "s3", BUCKET_CONFIGURATION)
         statement["Action"] = [action for action in as_list(statement["Action"]) if action != "s3:GetBucketLogging"]
 
     def logging_bucket_acl(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:PutBucketAcl")
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Action"].append("s3:PutBucketAcl")
 
     def logging_bucket_replication(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "ManageLogBucketSecurity")["Action"].append("s3:PutReplicationConfiguration")
+        by_sid(documents, "s3", BUCKET_CONFIGURATION)["Action"].append("s3:PutReplicationConfiguration")
 
     def logging_bucket_writes(documents: dict[str, dict[str, Any]]) -> None:
         documents["healthcare_hai_prediction_s3_policy"]["Statement"].append(
@@ -3707,14 +3824,15 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         )
 
     def logging_bucket_versions(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "s3", "InspectApprovedAcquisitionBucket")["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-logs"]
+        by_sid(documents, "s3", DATA_BUCKET_VERSIONING_LOGGING)["Resource"] = [f"arn:aws:s3:::{B}", f"arn:aws:s3:::{B}-logs"]
 
     def logging_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "s3", "ManageApprovedBucketSecurity")
+        statement = by_sid(documents, "s3", DATA_BUCKET_VERSIONING_LOGGING)
         statement["Action"] = [action for action in as_list(statement["Action"]) if action != "s3:PutBucketLogging"]
 
     def logging_bucket_statement_removed(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3", "ManageLogBucketSecurity")
+        statement = by_sid(documents, "s3", BUCKET_CONFIGURATION)
+        statement["Action"] = [action for action in as_list(statement["Action"]) if not action.startswith("s3:Put")]
 
     def athena_roles_wildcard(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "sts", "AssumeAthenaReaderOnly")["Resource"] = f"arn:aws:iam::{A}:role/*"
@@ -3763,28 +3881,55 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "s3", RESEARCH_READ_STATEMENT)["Resource"] = f"arn:aws:s3:::{B}/promote/*"
 
     def mlflow_reader_writes(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "ssm", MLFLOW_READER_STATEMENT, "ssm:PutParameter")
+        statement = by_sid(documents, "ssm", READ_ONLY_STATEMENT)
+        statement["Resource"] = [item for item in as_list(statement["Resource"]) if "mlflow_metadata_reader_password" not in item]
 
     def mlflow_reader_lists(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "ssm", MLFLOW_READER_STATEMENT, "ssm:GetParametersByPath")
-
-    def mlflow_reader_folder(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ssm", MLFLOW_READER_STATEMENT)["Resource"] = [parameter("*")]
+        add_action(documents, "ssm", PROJECT_FOLDER_STATEMENT, "ssm:GetParametersByPath")
 
     def mlflow_reader_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ssm", MLFLOW_READER_STATEMENT)
+        drop(documents, "ssm", PROJECT_FOLDER_STATEMENT)
 
     def mlflow_reader_key_use(documents: dict[str, dict[str, Any]]) -> None:
         documents["healthcare_hai_prediction_ssm_policy"]["Statement"].append({"Sid": "UseKey", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*"})
 
+    def protected_resources(documents: dict[str, dict[str, Any]], keep: Callable[[str], bool]) -> None:
+        statement = by_sid(documents, "ssm", PROTECTED_STATEMENT)
+        statement["Resource"] = [item for item in as_list(statement["Resource"]) if keep(item)]
+
+    def protected_deny_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "ssm", PROTECTED_STATEMENT)
+
+    def protected_deny_as_allow(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", PROTECTED_STATEMENT)["Effect"] = "Allow"
+
+    def pseudonym_deny_one_version(documents: dict[str, dict[str, Any]]) -> None:
+        statement = by_sid(documents, "ssm", PROTECTED_STATEMENT)
+        statement["Resource"] = [item[:-1] + "v1" if item.endswith(f"{PSEUDONYM_KEY_PREFIX}*") else item for item in as_list(statement["Resource"])]
+
+    def protected_deny_without_reads(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", PROTECTED_STATEMENT)["Action"] = ["ssm:PutParameter"]
+
+    def protected_deny_without_writes(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", PROTECTED_STATEMENT)["Action"] = ["ssm:GetParameter"]
+
+    def ingestion_token_unprotected(documents: dict[str, dict[str, Any]]) -> None:
+        protected_resources(documents, lambda item: not item.endswith("openmetadata_bot_ingestion"))
+
+    def write_deny_blocks_reads(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", READ_ONLY_STATEMENT)["Action"] = ["ssm:PutParameter", "ssm:GetParameter"]
+
+    def write_deny_whole_folder(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", READ_ONLY_STATEMENT)["Resource"] = f"arn:aws:ssm:{R}:{A}:parameter/{PARAMETER_FOLDER}/*"
+
     def percent_deny_missing(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3content", "DenyPercentSignInSingleCopyKeys")
+        drop(documents, "s3", "DenyPercentSignInSingleCopyKeys")
 
     def older_grants_deny_missing(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "s3content", "DenyOlderGrantsInSingleCopyFolders")
+        drop(documents, "s3", "DenyOlderGrantsInSingleCopyFolders")
 
     def create_once_unconditional(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "s3content", "CreateSingleCopyContentObjectsOnce")["Condition"]
+        del by_sid(documents, "s3", "CreateSingleCopyContentObjectsOnce")["Condition"]
 
     def tags_after_create(documents: dict[str, dict[str, Any]]) -> None:
         drop(documents, "ec2", "DenyTaggingAfterCreate")
@@ -3796,13 +3941,13 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del by_sid(documents, "ssm", "PortForwardToProjectHost")["Condition"]["StringEquals"]["ssm:resourceTag/Name"]
 
     def generic_port_forward(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ssmforward", "PortForwardDocumentsOnly")["Resource"].append(GENERIC_FORWARD_DOCUMENT)
+        by_sid(documents, "ssm", "PortForwardDocumentsOnly")["Resource"].append(GENERIC_FORWARD_DOCUMENT)
 
     def internal_port_forward(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ssmforward", "PortForwardDocumentsOnly")["Resource"].append(f"arn:aws:ssm:{R}:{A}:document/{P}_polaris_forward_{E}")
+        by_sid(documents, "ssm", "PortForwardDocumentsOnly")["Resource"].append(f"arn:aws:ssm:{R}:{A}:document/{P}_polaris_forward_{E}")
 
     def every_forward_document(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ssmforward", "PortForwardDocumentsOnly")["Resource"] = f"arn:aws:ssm:{R}:{A}:document/{P}_*_forward_{E}"
+        by_sid(documents, "ssm", "PortForwardDocumentsOnly")["Resource"] = f"arn:aws:ssm:{R}:{A}:document/{P}_*_forward_{E}"
 
     def console_of_any_named_instance(documents: dict[str, dict[str, Any]]) -> None:
         del by_sid(documents, "ec2", "ReadProjectHostConsole")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
@@ -3909,7 +4054,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del by_sid(documents, "sts", "AssumeTryOutputRole")["Condition"]
 
     def job_reader_batch_allowed(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "ssm", "SetUpAwsPolarisPairs", "ssm:GetParameters")
+        add_action(documents, "ssm", PROJECT_FOLDER_STATEMENT, "ssm:GetParameters")
 
     def aws_pair_action(sid: str, action: str) -> Mutation:
         def mutate(documents: dict[str, dict[str, Any]]) -> None:
@@ -3918,72 +4063,70 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         return mutate
 
     def aws_pair_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ssm", "SetUpAwsPolarisPairs")
+        drop(documents, "ssm", PROJECT_FOLDER_STATEMENT)
 
     aws_pair_defects: dict[str, tuple[str, Mutation]] = {
-        f"aws pair resource {name} widened": (
-            f"aws pair: refuse PutParameter {name}_extra",
-            job_resource("ssm", "SetUpAwsPolarisPairs", index, parameter(name) + "*"),
-        )
-        for index, name in enumerate(AWS_POLARIS_PARAMETERS)
-        if name in AWS_WRITER_PARAMETERS
+        "aws pair write statement dropped": ("aws pair: PutParameter aws_polaris_gold_client_secret", aws_pair_statement_dropped),
+        "aws pair delete action added": (
+            "aws pair: refuse DeleteParameter aws_polaris_reader_client_id",
+            aws_pair_action(PROJECT_FOLDER_STATEMENT, "ssm:DeleteParameter"),
+        ),
+        "aws pair batch read added": (
+            "aws pair: refuse GetParameters aws_polaris_e2e_client_id",
+            aws_pair_action(PROJECT_FOLDER_STATEMENT, "ssm:GetParameters"),
+        ),
+        "aws pair history read added": (
+            "aws pair: refuse GetParameterHistory aws_polaris_bronze_client_secret",
+            aws_pair_action(PROJECT_FOLDER_STATEMENT, "ssm:GetParameterHistory"),
+        ),
+        "aws pair tagging added": (
+            "aws pair: refuse AddTagsToResource aws_polaris_silver_client_id",
+            aws_pair_action(PROJECT_FOLDER_STATEMENT, "ssm:AddTagsToResource"),
+        ),
     }
-    aws_pair_defects.update(
-        {
-            "aws pair write statement dropped": ("aws pair: PutParameter aws_polaris_gold_client_secret", aws_pair_statement_dropped),
-            "aws pair delete action added": (
-                "aws pair: refuse DeleteParameter aws_polaris_reader_client_id",
-                aws_pair_action("SetUpAwsPolarisPairs", "ssm:DeleteParameter"),
-            ),
-            "aws pair batch read added": (
-                "aws pair: refuse GetParameters aws_polaris_e2e_client_id",
-                aws_pair_action("SetUpAwsPolarisPairs", "ssm:GetParameters"),
-            ),
-            "aws pair history read added": (
-                "aws pair: refuse GetParameterHistory aws_polaris_bronze_client_secret",
-                aws_pair_action("SetUpAwsPolarisPairs", "ssm:GetParameterHistory"),
-            ),
-            "aws pair tagging added": (
-                "aws pair: refuse AddTagsToResource aws_polaris_silver_client_id",
-                aws_pair_action("SetUpAwsPolarisPairs", "ssm:AddTagsToResource"),
-            ),
-        }
-    )
 
     def metadata_statement_action(action: str) -> Mutation:
         def mutate(documents: dict[str, dict[str, Any]]) -> None:
-            add_action(documents, "ssmcap", OWNED_METADATA_STATEMENT, action)
+            add_action(documents, "ssm", OWNED_METADATA_STATEMENT, action)
 
         return mutate
 
     def metadata_condition_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ssmcap", OWNED_METADATA_STATEMENT)["Condition"]
+        del by_sid(documents, "ssm", OWNED_METADATA_STATEMENT)["Condition"]
 
     def metadata_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ssmcap", OWNED_METADATA_STATEMENT)
+        drop(documents, "ssm", OWNED_METADATA_STATEMENT)
 
-    def metadata_name_added(name: str) -> Mutation:
+    def describe_condition_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "ssm", DESCRIBE_STATEMENT)["Condition"]
+
+    def describe_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
+        drop(documents, "ssm", DESCRIBE_STATEMENT)
+
+    def metadata_deny_without(sid: str, text: str) -> Mutation:
         def mutate(documents: dict[str, dict[str, Any]]) -> None:
-            statement = by_sid(documents, "ssmcap", OWNED_METADATA_STATEMENT)
-            statement["Resource"] = [*as_list(statement["Resource"]), parameter(name)]
+            statement = by_sid(documents, "ssm", sid)
+            statement["Resource"] = [item for item in as_list(statement["Resource"]) if text not in item]
 
         return mutate
 
-    def describe_condition_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ssmcap", DESCRIBE_STATEMENT)["Condition"]
+    def metadata_every_folder(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", OWNED_METADATA_STATEMENT)["Resource"] = f"arn:aws:ssm:{R}:{A}:parameter/*"
 
-    def describe_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ssmcap", DESCRIBE_STATEMENT)
+    def protected_deny_without_tags(documents: dict[str, dict[str, Any]]) -> None:
+        by_sid(documents, "ssm", PROTECTED_STATEMENT)["Action"] = ["ssm:GetParameter", "ssm:PutParameter"]
 
-    metadata_defects: dict[str, tuple[str, Mutation]] = {
-        f"secret metadata resource {name} widened": (
-            f"secret metadata: refuse ListTagsForResource {name}_extra",
-            job_resource("ssmcap", OWNED_METADATA_STATEMENT, len(PARAMETERS) + index, parameter(name) + "*"),
-        )
-        for index, name in enumerate(AWS_POLARIS_PARAMETERS)
-    }
+    def unmanaged_deny_without_listing(documents: dict[str, dict[str, Any]]) -> None:
+        statement = by_sid(documents, "ssm", UNMANAGED_METADATA_DENY)
+        statement["Action"] = [item for item in as_list(statement["Action"]) if item != "ssm:ListTagsForResource"]
+
+    metadata_defects: dict[str, tuple[str, Mutation]] = {}
     metadata_defects.update(
         {
+            "secret metadata grant reaches every folder": (
+                f"secret metadata: refuse AddTagsToResource {PARAMETERS[0]} in another folder",
+                metadata_every_folder,
+            ),
             "secret metadata statement dropped": (f"secret metadata: AddTagsToResource {PARAMETERS[0]}", metadata_statement_dropped),
             "secret metadata tag key condition dropped": (
                 f"secret metadata: refuse AddTagsToResource {PARAMETERS[0]} with another tag key",
@@ -3993,15 +4136,38 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
                 f"secret metadata: refuse DeleteParameter {PARAMETERS[0]}",
                 metadata_statement_action("ssm:DeleteParameter"),
             ),
-            "secret metadata openmetadata password added": (
+            "secret metadata openmetadata password left out of the unmanaged deny": (
                 f"secret metadata: refuse AddTagsToResource {OPENMETADATA_PASSWORDS[0]}",
-                metadata_name_added(OPENMETADATA_PASSWORDS[0]),
+                metadata_deny_without(UNMANAGED_METADATA_DENY, OPENMETADATA_PASSWORDS[0]),
             ),
-            "secret metadata airflow administrator password added": (
+            "secret metadata airflow administrator password left out of the unmanaged deny": (
                 f"secret metadata: refuse AddTagsToResource {READ_ONLY_PARAMETERS[0]}",
-                metadata_name_added(READ_ONLY_PARAMETERS[0]),
+                metadata_deny_without(UNMANAGED_METADATA_DENY, f"/{READ_ONLY_PARAMETERS[0]}"),
             ),
-            "secret metadata pseudonym key added": ("secret metadata: refuse AddTagsToResource pseudonym_key_v1", metadata_name_added("pseudonym_key_v1")),
+            "secret metadata apply lock left out of the unmanaged deny": (
+                f"secret metadata: refuse RemoveTagsFromResource {SERVICES_APPLY_LOCK}",
+                metadata_deny_without(UNMANAGED_METADATA_DENY, SERVICES_APPLY_LOCK),
+            ),
+            "secret metadata unmanaged deny lost": (
+                f"secret metadata: refuse AddTagsToResource {HOST_LAUNCH_HOLD}",
+                lambda documents: drop(documents, "ssm", UNMANAGED_METADATA_DENY),
+            ),
+            "secret metadata unmanaged deny without the tag listing": (
+                f"secret metadata: refuse ListTagsForResource {MLFLOW_READER_PARAMETER}",
+                unmanaged_deny_without_listing,
+            ),
+            "secret metadata pseudonym key prefix left out of the protected deny": (
+                "secret metadata: refuse AddTagsToResource pseudonym_key_v9",
+                metadata_deny_without(PROTECTED_STATEMENT, PSEUDONYM_KEY_PREFIX),
+            ),
+            "secret metadata bot token left out of the protected deny": (
+                "secret metadata: refuse ListTagsForResource openmetadata_bot_lineage",
+                metadata_deny_without(PROTECTED_STATEMENT, "openmetadata_bot_lineage"),
+            ),
+            "secret metadata protected deny without the tag actions": (
+                "secret metadata: refuse AddTagsToResource pseudonym_key_v1",
+                protected_deny_without_tags,
+            ),
             "secret metadata listing statement dropped": ("parameter grants: the metadata listing of the project region", describe_statement_dropped),
             "secret metadata listing region condition dropped": ("secret metadata: refuse the metadata listing in another region", describe_condition_dropped),
         }
@@ -4009,16 +4175,16 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def om_statement_action(action: str) -> Mutation:
         def mutate(documents: dict[str, dict[str, Any]]) -> None:
-            add_action(documents, "ssm", CREATE_ONCE_STATEMENT, action)
+            add_action(documents, "ssm", PROJECT_FOLDER_STATEMENT, action)
 
         return mutate
 
     def om_statement_dropped(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ssm", CREATE_ONCE_STATEMENT)
+        drop(documents, "ssm", PROJECT_FOLDER_STATEMENT)
 
     def om_neighbor_added(documents: dict[str, dict[str, Any]]) -> None:
-        statement = by_sid(documents, "ssm", CREATE_ONCE_STATEMENT)
-        statement["Resource"] = [*as_list(statement["Resource"]), parameter("openmetadata_bot_lineage")]
+        statement = by_sid(documents, "ssm", PROTECTED_STATEMENT)
+        statement["Resource"] = [item for item in as_list(statement["Resource"]) if "openmetadata_bot_lineage" not in item]
 
     def om_key_use_granted(documents: dict[str, dict[str, Any]]) -> None:
         documents["healthcare_hai_prediction_ssm_policy"]["Statement"].append({"Sid": "UseKey", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*"})
@@ -4045,13 +4211,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     def om_deny_as_allow(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "ssm", CREATE_ONCE_DENY)["Effect"] = "Allow"
 
-    openmetadata_defects: dict[str, tuple[str, Mutation]] = {
-        f"openmetadata password resource {name} widened": (
-            f"openmetadata passwords: refuse PutParameter {name}_extra",
-            job_resource("ssm", CREATE_ONCE_STATEMENT, index, parameter(name) + "*"),
-        )
-        for index, name in enumerate(OPENMETADATA_PASSWORDS)
-    }
+    openmetadata_defects: dict[str, tuple[str, Mutation]] = {}
     openmetadata_defects.update(
         {
             "openmetadata password overwrite deny dropped": (
@@ -4095,11 +4255,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
                 f"openmetadata passwords: refuse GetParameterHistory {OPENMETADATA_PASSWORDS[1]}",
                 om_statement_action("ssm:GetParameterHistory"),
             ),
-            "openmetadata password tagging added": (
-                f"openmetadata passwords: refuse AddTagsToResource {OPENMETADATA_PASSWORDS[0]}",
-                om_statement_action("ssm:AddTagsToResource"),
-            ),
-            "openmetadata bot token name added to the grant": ("openmetadata passwords: refuse PutParameter openmetadata_bot_lineage", om_neighbor_added),
+            "openmetadata bot token name leaves the protected names": ("openmetadata passwords: PutParameter openmetadata_bot_lineage", om_neighbor_added),
             "openmetadata password key use granted on every key": ("openmetadata passwords: refuse kms:Decrypt", om_key_use_granted),
         }
     )
@@ -4122,15 +4278,6 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "dhi token read widened to every dhi secret": ("dhi token: refuse GetSecretValue dhi_token_extra", dhi_token_widened),
     }
     job_defects: dict[str, tuple[str, Mutation]] = {}
-    job_defects.update(
-        {
-            f"job reader resource {name} widened": (
-                f"job reader: refuse {name}_extra",
-                job_resource("ssm", "SetUpAwsPolarisPairs", index, parameter(name) + "*"),
-            )
-            for index, name in enumerate(AWS_READER_PARAMETERS)
-        }
-    )
     job_defects.update(
         {
             "job try-writer resource widened": (
@@ -5220,7 +5367,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the alert topics statement allows only subscribing": ("alert topics: allow sns:Publish on the alerts topic", alerts_narrowed_actions),
         "the Project tag can be changed or removed later": ("logs:TagResource changes Project", tag_change_allowed),
         "image push and pull on every repository": ("ecr:PutImage in another project", ecr_cross_project),
-        "parameter read by wildcard": ("parameter: read another name in the project folder", parameter_wildcard),
+        "parameter read by wildcard": ("parameter: ssm:GetParameter in the folder of another project", parameter_wildcard),
         "parameter path read": ("forbidden ssm:GetParametersByPath", parameter_path_read),
         "the Airflow administrator password can be overwritten": ("parameter: overwrite the Airflow administrator password", admin_password_overwrite),
         "the pseudonym key is granted to the project user": ("create-once parameters: refuse PutParameter pseudonym_key_v1", pseudonym_key_granted),
@@ -5258,14 +5405,21 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the research read allows writes": ("owner research read: PutObject", research_read_writes),
         "the research read allows deletes": ("owner research read: DeleteObject", research_read_deletes),
         "the research read is missing": ("owner research read: GetObject research/", research_read_dropped),
-        "the registry reader password grant allows writes": ("mlflow reader password: refuse PutParameter", mlflow_reader_writes),
+        "the registry reader password is left out of the write deny": ("mlflow reader password: refuse PutParameter", mlflow_reader_writes),
         "the registry reader password grant allows listing": ("mlflow reader password: refuse GetParametersByPath", mlflow_reader_lists),
-        "the registry reader password grant reaches the folder": (
-            "mlflow reader password: refuse GetParameter mlflow_metadata_reader_password_extra",
-            mlflow_reader_folder,
-        ),
         "the registry reader password grant is missing": ("mlflow reader password: GetParameter mlflow_metadata_reader_password", mlflow_reader_dropped),
         "the registry reader password grant comes with key use": ("mlflow reader password: refuse kms:Decrypt", mlflow_reader_key_use),
+        "the protected names deny is missing": ("protected parameter: refuse ssm:GetParameter pseudonym_key_v1 {}", protected_deny_dropped),
+        "the protected names deny is an allow": ("protected parameter: refuse ssm:PutParameter pseudonym_key_v2 {}", protected_deny_as_allow),
+        "the pseudonym key deny covers one version only": ("protected parameter: refuse a pseudonym key of a later version", pseudonym_deny_one_version),
+        "the protected names deny leaves out reads": ("protected parameter: refuse ssm:GetParameter pseudonym_key_v1 {}", protected_deny_without_reads),
+        "the protected names deny leaves out writes": ("protected parameter: refuse ssm:PutParameter pseudonym_key_v1 {}", protected_deny_without_writes),
+        "the ingestion bot token leaves the protected names": (
+            "protected parameter: refuse ssm:PutParameter openmetadata_bot_ingestion {}",
+            ingestion_token_unprotected,
+        ),
+        "the write deny blocks reads of the read-only names": ("mlflow reader password: GetParameter mlflow_metadata_reader_password", write_deny_blocks_reads),
+        "the write deny reaches the whole folder": ("parameter grid: PutParameter redis_password", write_deny_whole_folder),
         "the percent-sign deny is missing": ("single copy: PutObject leaf", percent_deny_missing),
         "the older-grants deny is missing": ("single copy: PutObject bronze_objects", older_grants_deny_missing),
         "the single-copy create loses its header condition": ("single copy: create without the header", create_once_unconditional),

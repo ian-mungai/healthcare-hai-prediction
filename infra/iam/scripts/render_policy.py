@@ -2,8 +2,9 @@
 
 A template holds ``${AWS_REGION}``, ``${AWS_ACCOUNT_ID}``, ``${PROJECT_NAME}``, ``${ENVIRONMENT}`` and ``${DATA_BUCKET_NAME}``; IAM policy variables such as
 ``${aws:username}`` stay. An unresolved or unknown placeholder, a document that is not a policy and a policy over the managed policy size limit stop the render.
-The S3 policies repeat the bucket name. The single-copy statements are in their own s3content policy, so that both S3 policies stay under the 6,144 character
-limit for every bucket name the validators accept (3 to 63 characters). A policy over the limit stops the render with a size error.
+The S3 policy repeats the bucket name. Its statements share one resource list where their actions, conditions and resources allow it, so that the one
+policy stays under the 6,144 character limit for every bucket name the validators accept (3 to 63 characters). A policy over the limit stops the render
+with a size error.
 
 The secret, parameter and lakehouse role names are not in any template. A list element that holds ``${SHARED_SECRET_NAME}``, ``${API_KEY_SECRET_NAME}``,
 ``${READ_PARAMETER_NAME}`` or ``${MANAGED_PARAMETER_NAME}`` is repeated once per name. A single name is a placeholder that is its variable's name in upper
@@ -41,7 +42,15 @@ from scripts.infrastructure.render_project_config import (
     load_configuration,
     load_preparation,
 )
-from scripts.infrastructure.secret_store import SecretStoreError, features_pair_names, launch_hold_names, openmetadata_names, policy_names, variable_names
+from scripts.infrastructure.secret_store import (
+    SecretStoreError,
+    features_pair_names,
+    launch_hold_names,
+    openmetadata_names,
+    policy_names,
+    protected_names,
+    variable_names,
+)
 from scripts.infrastructure.terraform_eval import TerraformError, console_json
 
 POLICIES_DIRECTORY = Path(__file__).resolve().parents[1] / "policies"
@@ -99,6 +108,7 @@ def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, st
             **openmetadata_names(variables),
             **features_pair_names(variables),
             **launch_hold_names(variables),
+            **protected_names(variables),
         }
     except (OSError, SecretStoreError) as error:
         raise PolicyRenderError(f"the names cannot be read from {variables.name}: {error}") from None

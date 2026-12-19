@@ -8,29 +8,47 @@
         "ssm:GetParameter",
         "ssm:PutParameter"
       ],
+      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${PARAMETER_FOLDER_NAME}/*"
+    },
+    {
+      "Sid": "DenyProtectedProjectParameters",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter",
+        "ssm:ListTagsForResource",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
       "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MANAGED_PARAMETER_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${PSEUDONYM_KEY_PREFIX}*",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_LINEAGE_TOKEN_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_INGESTION_TOKEN_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/${PROJECT_NAME}/current_code_run"
       ]
     },
     {
-      "Sid": "ReadAirflowAdminParameter",
-      "Effect": "Allow",
-      "Action": [
-        "ssm:GetParameter"
-      ],
-      "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
-      ]
-    },
-    {
-      "Sid": "ReadMlflowMetadataReaderPassword",
-      "Effect": "Allow",
-      "Action": [
-        "ssm:GetParameter"
-      ],
+      "Sid": "DenyWritesToReadOnlyParameters",
+      "Effect": "Deny",
+      "Action": "ssm:PutParameter",
       "Resource": [
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}"
       ]
+    },
+    {
+      "Sid": "DenyCreateOnceParameterOverwrite",
+      "Effect": "Deny",
+      "Action": "ssm:PutParameter",
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
+      ],
+      "Condition": {
+        "StringEqualsIgnoreCase": {
+          "ssm:Overwrite": "true"
+        }
+      }
     },
     {
       "Sid": "ReadPublicEcsParameters",
@@ -39,6 +57,12 @@
         "ssm:GetParameters"
       ],
       "Resource": "arn:aws:ssm:${AWS_REGION}::parameter/aws/service/ecs/*"
+    },
+    {
+      "Sid": "ReadHostImage",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:${AWS_REGION}::parameter/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
     },
     {
       "Sid": "PortForwardToProjectHost",
@@ -67,56 +91,103 @@
       "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:session/${aws:username}-*"
     },
     {
-      "Sid": "SetUpAwsPolarisPairs",
+      "Sid": "SetHostLaunchHold",
       "Effect": "Allow",
       "Action": [
-        "ssm:GetParameter",
-        "ssm:PutParameter"
+        "ssm:PutParameter",
+        "ssm:GetParameter"
       ],
       "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_READER_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_READER_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_E2E_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_E2E_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_BRONZE_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_BRONZE_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_SILVER_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_SILVER_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_GOLD_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_GOLD_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_FEATURES_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_FEATURES_CLIENT_SECRET_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_SERVING_CLIENT_ID_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AWS_POLARIS_SERVING_CLIENT_SECRET_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}"
       ]
     },
     {
-      "Sid": "SetUpCreateOnceParameters",
+      "Sid": "ManageServicesApplyLock",
       "Effect": "Allow",
       "Action": [
+        "ssm:PutParameter",
         "ssm:GetParameter",
-        "ssm:PutParameter"
+        "ssm:DeleteParameter"
       ],
       "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
       ]
     },
     {
-      "Sid": "DenyCreateOnceParameterOverwrite",
-      "Effect": "Deny",
-      "Action": "ssm:PutParameter",
-      "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
+      "Sid": "DescribeParameterMetadata",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeParameters"
       ],
+      "Resource": "*",
       "Condition": {
-        "StringEqualsIgnoreCase": {
-          "ssm:Overwrite": "true"
+        "StringEquals": {
+          "aws:RequestedRegion": "${AWS_REGION}"
         }
       }
+    },
+    {
+      "Sid": "ManageSecretParameterMetadata",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:ListTagsForResource",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${PARAMETER_FOLDER_NAME}/*",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Project",
+            "Environment"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyMetadataOfUnmanagedParameters",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:ListTagsForResource",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
+      ]
+    },
+    {
+      "Sid": "PortForwardDocumentsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:StartSession"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_catalog_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_openmetadata_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_airflow_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_mlflow_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_streamlit_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_grafana_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_prometheus_forward_${ENVIRONMENT}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_evidently_ui_forward_${ENVIRONMENT}"
+      ]
+    },
+    {
+      "Sid": "ReadProjectForwardDocuments",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeDocument",
+        "ssm:DescribeDocumentPermission",
+        "ssm:GetDocument",
+        "ssm:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:document/${PROJECT_NAME}_*_forward_${ENVIRONMENT}"
     }
   ]
 }

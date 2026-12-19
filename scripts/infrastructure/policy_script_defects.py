@@ -58,6 +58,7 @@ COPIED = (
     "infra/iam/openmetadata.tf",
     "infra/iam/openmetadata_persistent.tf",
     "infra/iam/job_writer_variables.tf",
+    "infra/iam/bronze_writer_variables.tf",
     "infra/iam/airflow_launch.tf",
     "tests/test_iam_policy_scripts.py",
     "tests/support.py",
@@ -71,6 +72,11 @@ COPIED = (
     "config/lakehouse/athena_mirror.json",
     "config/lakehouse/bronze_tables.json",
     "tests/fixtures/iam_boundary_names.json",
+    "tests/fixtures/healthcare_hai_prediction_s3_policy_53c9b7a.json",
+    "tests/fixtures/healthcare_hai_prediction_s3content_policy_53c9b7a.json",
+    "tests/fixtures/healthcare_hai_prediction_ssm_policy_53c9b7a.json",
+    "tests/fixtures/healthcare_hai_prediction_ssmcap_policy_53c9b7a.json",
+    "tests/fixtures/healthcare_hai_prediction_ssmforward_policy_53c9b7a.json",
     "scripts/infrastructure/terraform_eval.py",
     "scripts/infrastructure/policy_workspace.py",
     "scripts/infrastructure/role_boundary_checks.py",
@@ -94,12 +100,18 @@ DISK_TEMPLATE = "test_apply_refuses_a_digest_made_stale_by_a_template_change"
 RETIRED_STALE = "test_apply_refuses_a_digest_made_stale_by_a_retired_policy_holder_or_version"
 RETIRED_DENY = "test_a_retired_deny_is_not_kept_by_an_allow_of_the_same_action_and_resource"
 
+MERGE_ORDER = "test_the_merge_publishes_both_final_policies_and_only_then_detaches_and_deletes_the_retired_ones"
+MERGE_START = "test_the_merge_is_refused_before_any_write_from_any_state_but_the_recorded_start"
+MERGE_FAILED_WRITE = "test_a_write_of_the_merge_that_fails_is_the_last_write"
+MERGE_SKIPPED_STEP = "test_a_step_of_the_merge_that_is_skipped_stops_every_later_step"
+MERGE_DIRECT = "test_a_direct_s3_attachment_beside_s3content_on_the_group_refuses_the_merge_before_any_write"
+MERGE_LISTINGS = "test_the_merge_is_refused_before_any_write_while_two_iam_listings_disagree"
+MERGE_WILDCARD = "test_a_live_wildcard_read_that_overlaps_a_template_read_refuses_the_merge_before_any_write"
+GROUP_OR_BOUNDARY = "test_a_write_that_gives_a_principal_an_allow_that_neither_end_has_is_refused_through_its_group_or_boundary"
+SID_LOOKUP = "test_a_finding_names_the_statement_of_every_version_of_a_policy_that_the_states_hold"
 DEFAULT_READ = "test_a_default_version_that_switches_while_the_state_is_read_refuses_the_plan"
 POLICY_APPEARS = "test_a_project_policy_that_appears_while_the_state_is_read_refuses_the_plan"
-SID_MOVE = "test_a_moved_statement_under_another_sid_is_dropped_by_s3content_before_s3_gains_it"
 RETIRED_OTHER_SID = "test_a_retired_policy_effect_that_the_groups_keep_under_another_sid_does_not_stop_its_retirement"
-SPLIT_UNATTACHED = "test_a_split_s3_policy_reaches_nobody_new_while_s3content_is_not_attached"
-SCOPED_FAMILY = "test_a_scoped_run_of_one_split_member_renders_the_other_member"
 STALE_DENY = "test_a_scoped_run_refuses_while_a_stale_deny_in_an_unselected_policy_keeps_a_holders_selected_read_denied"
 POLICY_FORM = "test_a_scoped_refusal_names_a_stale_boundary_in_the_form_that_policy_accepts"
 TIED_PRUNE = "test_the_versions_a_plan_deletes_are_the_lowest_numbered_when_every_version_has_the_same_creation_time"
@@ -108,26 +120,17 @@ WHOLE_READBACK = "test_the_final_read_of_a_scoped_apply_compares_the_whole_end_s
 DIGEST_SCOPE = "test_a_digest_of_a_full_plan_does_not_apply_a_scoped_plan_and_the_other_way"
 LAYERS = "test_the_final_read_of_a_scoped_apply_compares_each_layer_of_every_principal"
 FINAL_READ = "test_a_scoped_apply_that_finds_the_user_out_of_the_group_after_a_keep_only_plan_does_not_report_success"
-DENY_OVER_ALLOW = "test_an_update_that_adds_a_deny_over_an_allow_of_a_split_part_is_refused_while_it_is_a_permissions_boundary"
-BOUNDARY_USER = "test_a_user_that_uses_a_split_part_as_its_boundary_is_judged_like_a_role"
 EXPORT_CHECKED = "test_export_reads_each_default_version_with_the_checked_reader"
 READ_AFTER_WRITE = "test_a_failed_read_after_a_write_stops_the_run_and_a_failed_read_before_a_write_skips_the_step"
 ANY_CHANGE = "test_a_change_after_the_new_plan_in_any_object_of_the_snapshot_stops_the_first_write"
 ONE_SNAPSHOT = "test_a_write_is_preceded_by_one_complete_snapshot_and_followed_by_one"
-ROLE_HOLDS_PART = "test_a_role_that_holds_the_s3_policy_without_s3content_is_refused_before_any_write"
-MEMBER_OF_GROUP = "test_a_member_of_a_group_that_holds_only_s3content_would_lose_the_moved_grant"
-BOUNDARY_APPEARS = "test_a_boundary_that_appears_during_the_apply_stops_the_s3_update"
-FAILED_ATTACHMENT = "test_a_failed_attachment_of_s3content_leaves_the_s3_policy_unchanged_and_fails_the_run"
-DIRECT_HOLDER = "test_a_failed_group_join_leaves_a_direct_holder_of_the_earlier_s3_policy_as_it_was"
 READ_FAILS_ONCE = "test_a_read_that_fails_once_after_a_write_stops_every_later_step"
 SNAPSHOT_LIMIT = "test_a_snapshot_that_reaches_more_objects_than_the_limit_stops_the_plan"
-GROUP_MEMBER_LOSES = "test_a_member_of_a_group_that_holds_only_s3content_would_lose_the_moved_grant"
 READ_BEFORE_EACH_WRITE = "test_a_membership_that_ends_during_the_read_after_a_write_stops_the_next_write"
 NO_RESOURCE_SHOWN = "test_a_refusal_names_the_statement_and_never_the_resource_it_was_judged_on"
 NO_ACCOUNT_SHOWN = "test_a_change_after_the_plan_is_named_by_its_field_without_the_arns_it_holds"
 AWS_ERROR_CODE = "test_an_aws_error_is_named_by_its_code_without_the_arns_of_its_message"
 FIRST_READ_ERROR = "test_a_read_that_fails_before_the_first_write_is_named_by_its_code_without_the_account"
-OLDER_SID = "test_a_boundary_that_loses_an_older_statement_and_gains_a_deny_is_refused_with_both_statements_named"
 INTERMEDIATE_PROPERTY = "test_every_intermediate_state_of_a_plan_allows_nothing_that_both_ends_refuse"
 READBACK = "test_a_write_whose_readback_differs_stops_the_run_before_the_final_version"
 # The line of principal_view that reads the held policies; held_by has the same line without the NO_VIEW return before it.
@@ -326,7 +329,7 @@ DEFECTS = (
     ScriptDefect(
         "a missing group membership is not planned",
         MANAGE,
-        '                (steps if holds_split_directly else deferred).append(Step("add_user", names.user, group))\n',
+        '                deferred.append(Step("add_user", names.user, group))\n',
         "                pass\n",
         "test_a_group_without_the_project_user_is_repaired_not_refused",
     ),
@@ -432,36 +435,6 @@ DEFECTS = (
         RENDERER_REFUSALS,
     ),
     ScriptDefect(
-        "the split policy is attached without the proof",
-        MANAGE,
-        '    if step.kind in ("update_policy", "attach_policy"):\n        return [key',
-        '    if step.kind == "update_policy":\n        return [key',
-        DIRECT_HOLDER,
-    ),
-    ScriptDefect(
-        "a role holding the key policy is not proven",
-        MANAGE,
-        ' + [("role", role) for role in holders["roles"]]\n',
-        "\n",
-        ROLE_HOLDS_PART,
-    ),
-    ScriptDefect(
-        "a direct attachment is detached in the run that builds the group path",
-        MANAGE,
-        '"keep_attachment" if name in waiting else "detach_user"',
-        '"detach_user"',
-        "test_the_direct_attachments_of_the_split_policies_are_detached_only_by_a_later_apply",
-    ),
-    ScriptDefect(
-        "the key policy steps come before the steps of its parts",
-        MANAGE,
-        "    if parts:\n        policies_and_groups(parts, after_key)\n"
-        "    policies_and_groups([name for name in sorted(documents) if name not in parts], set())\n",
-        "    policies_and_groups([name for name in sorted(documents) if name not in parts], set())\n"
-        "    if parts:\n        policies_and_groups(parts, after_key)\n",
-        "test_a_full_run_orders_the_split_parts_before_the_s3_update",
-    ),
-    ScriptDefect(
         "a scoped run applies a full plan with a step outside the scope",
         MANAGE,
         "    outside = [(step, others) for step, others in outside if others]\n",
@@ -489,12 +462,11 @@ DEFECTS = (
     ScriptDefect(
         "a scoped plan reads the roles of the other policies as none",
         MANAGE,
-        "    state = read_state(iam, names)\n    plan_problems(names, state)\n",
-        "    state = read_state(iam, names)\n"
-        "    if selected is not None:\n"
-        "        for entry in state[POLICIES].values():\n"
-        '            entry["holders"]["roles"] = []\n'
-        "    plan_problems(names, state)\n",
+        "        plan_problems(names, state)\n",
+        "        if selected is not None:\n"
+        "            for entry in state[POLICIES].values():\n"
+        '                entry["holders"]["roles"] = []\n'
+        "        plan_problems(names, state)\n",
         EVERY_REFUSAL,
     ),
     ScriptDefect(
@@ -530,13 +502,6 @@ DEFECTS = (
         MANAGE,
         'pages = list(iam.get_paginator("list_entities_for_policy").paginate(PolicyArn=arn, PolicyUsageFilter=usage))',
         'pages = list(iam.get_paginator("list_entities_for_policy").paginate(PolicyArn=arn))',
-        "test_a_role_that_holds_s3content_only_as_a_boundary_is_refused",
-    ),
-    ScriptDefect(
-        "the plan accepts the s3 policy as a permissions boundary",
-        MANAGE,
-        "    if bounded:\n",
-        "    if False:\n",
         EVERY_REFUSAL,
     ),
     ScriptDefect("a policy under two IAM paths is accepted", MANAGE, "        if name in found:\n", "        if False:\n", EVERY_REFUSAL),
@@ -580,7 +545,7 @@ DEFECTS = (
         MANAGE,
         '"document": normalize_iam_value(dict(raw)),',
         '"document": {"Version": "2012-10-17", "Statement": []},',
-        SID_MOVE,
+        MERGE_ORDER,
     ),
     ScriptDefect(
         "a snapshot does not list the policies again to see a default version switch",
@@ -601,28 +566,28 @@ DEFECTS = (
         MANAGE,
         '            "inline": sorted(paged(iam, "list_user_policies", "PolicyNames", UserName=user)),\n            "boundary": boundary_arn(found),',
         '            "inline": sorted(paged(iam, "list_user_policies", "PolicyNames", UserName=user)),\n            "boundary": "",',
-        BOUNDARY_USER,
+        MERGE_START,
     ),
     ScriptDefect(
         "the snapshot leaves out the permissions boundary of a role",
         MANAGE,
         '            "inline": sorted(paged(iam, "list_role_policies", "PolicyNames", RoleName=role)),\n            "boundary": boundary_arn(found),',
         '            "inline": sorted(paged(iam, "list_role_policies", "PolicyNames", RoleName=role)),\n            "boundary": "",',
-        DENY_OVER_ALLOW,
+        LAYERS,
     ),
     ScriptDefect(
         "the snapshot does not follow the members of a group",
         MANAGE,
         '        return [(USERS, user) for user in entry["members"]]',
         "        return []",
-        MEMBER_OF_GROUP,
+        "test_a_user_that_is_only_a_member_of_a_group_with_a_project_policy_is_part_of_the_snapshot",
     ),
     ScriptDefect(
         "the snapshot does not follow the roles that hold or are bounded by a policy",
         MANAGE,
         '            + [(ROLES, role) for role in [*holders["roles"], *bounded["roles"]]]',
         "            + []",
-        EVERY_REFUSAL,
+        LAYERS,
     ),
     ScriptDefect(
         "export reads a default version without the checked reader",
@@ -641,9 +606,9 @@ DEFECTS = (
     ScriptDefect(
         "the boundary of a principal is not part of its view",
         MANAGE,
-        "    limits = boundary_keys\n",
-        "    limits = None\n",
-        DENY_OVER_ALLOW,
+        "    return View(identity, policy_keys(state[POLICIES][boundary]) if boundary is not None else None)\n",
+        "    return View(identity, None)\n",
+        GROUP_OR_BOUNDARY,
     ),
     ScriptDefect(
         "the final read lets a boundary statement stand in for a missing grant",
@@ -660,39 +625,11 @@ DEFECTS = (
         LAYERS,
     ),
     ScriptDefect(
-        "a scoped run leaves out the other members of the split family",
-        MANAGE,
-        "    return frozenset(member for name in owned for member in split_family(names, name))",
-        "    return frozenset(owned)",
-        SCOPED_FAMILY,
-    ),
-    ScriptDefect(
-        "a moved statement may be lost by a holder of one of the policies",
-        MANAGE,
-        "    return end, problems + (statement_problems([start, end], MOVED, only=moved) if moved else [])",
-        "    return end, problems",
-        EVERY_REFUSAL,
-    ),
-    ScriptDefect(
-        "a plan may remove an allow of a boundary that is a part of the split",
-        MANAGE,
-        "    return statement_problems([start, end], KEEPS, boundary_only=family)",
-        "    return []",
-        DENY_OVER_ALLOW,
-    ),
-    ScriptDefect(
-        "a holder of the key policy need not hold every part",
-        MANAGE,
-        '        lacking = [f"{kind} {principal}" for kind, principal in principals(live["holders"]) if not holds(state, kind, principal, part_name)]',
-        "        lacking = []",
-        ROLE_HOLDS_PART,
-    ),
-    ScriptDefect(
         "a view leaves out the groups of a user",
         MANAGE,
         '        for group in entry["groups"]:\n            if group in state[GROUPS]:',
         "        for group in []:\n            if group in state[GROUPS]:",
-        GROUP_MEMBER_LOSES,
+        GROUP_OR_BOUNDARY,
     ),
     ScriptDefect(
         "a view leaves out the direct attachments of a user",
@@ -706,7 +643,7 @@ DEFECTS = (
         MANAGE,
         VIEW_HELD + 'entry["direct" if kind == "user" else "attached"])',
         VIEW_HELD + 'entry["direct"] if kind == "user" else {})',
-        EVERY_REFUSAL,
+        GROUP_OR_BOUNDARY,
     ),
     ScriptDefect(
         "a write is made without comparing the fresh snapshot with the expected state",
@@ -734,7 +671,7 @@ DEFECTS = (
         MANAGE,
         '        if differences:\n            raise Unconfirmed(f"the write ran but the live state',
         '        if False:\n            raise Unconfirmed(f"the write ran but the live state',
-        BOUNDARY_APPEARS,
+        READBACK,
     ),
     ScriptDefect(
         "a failed read after a write does not stop the run",
@@ -748,7 +685,7 @@ DEFECTS = (
         MANAGE,
         '            raise Unprotected("; ".join(problems))',
         "            pass",
-        FAILED_ATTACHMENT,
+        "test_a_failed_platform_group_join_leaves_the_direct_sns_attachment_as_it_was",
     ),
     ScriptDefect(
         "a refused step does not stop the later steps",
@@ -788,8 +725,8 @@ DEFECTS = (
     ScriptDefect(
         "a plan that the judge refuses is printed",
         MANAGE,
-        '    if problems:\n        raise RuntimeError(\n            "the plan would give a principal',
-        '    if False:\n        raise RuntimeError(\n            "the plan would give a principal',
+        '        if problems:\n            raise RuntimeError(\n                "the plan would give a principal',
+        '        if False:\n            raise RuntimeError(\n                "the plan would give a principal',
         RETIRED_DENY,
     ),
     ScriptDefect(
@@ -798,13 +735,6 @@ DEFECTS = (
         "        if len(seen) > MAX_SNAPSHOT_OBJECTS:",
         "        if False:",
         SNAPSHOT_LIMIT,
-    ),
-    ScriptDefect(
-        "a user joins a group before the policies of the group are attached",
-        MANAGE,
-        "    steps.extend(deferred)\n",
-        "    steps[:0] = deferred\n",
-        SPLIT_UNATTACHED,
     ),
     ScriptDefect(
         "a finding does not name the Sid of its statement",
@@ -854,7 +784,7 @@ DEFECTS = (
         '    owners = [(name, entry["document"]) for state in states for name, entry in state[POLICIES].items() if wanted & policy_keys(entry)]\n',
         '    owners = list({name: (name, entry["document"]) for state in states for name, entry in state[POLICIES].items() if wanted & policy_keys(entry)}'
         ".values())\n",
-        OLDER_SID,
+        SID_LOOKUP,
     ),
     ScriptDefect(
         "a narrowed version keeps the rendered Allow statements",
@@ -890,6 +820,104 @@ DEFECTS = (
         '        or (attach is not None and attach.group("group") == config.platform_group)\n',
         "",
         CONTAINED_WRAPPER,
+    ),
+    ScriptDefect(
+        "the merge is planned by the general builder",
+        MANAGE,
+        "    merge = bool(set(merged_policies(names)) & state[POLICIES].keys())\n",
+        "    merge = False\n",
+        MERGE_ORDER,
+    ),
+    ScriptDefect(
+        "the merge is planned from a state that is not its recorded start",
+        MANAGE,
+        "        if differences:\n            raise RuntimeError(\n                f\"{', '.join(merged_policies(names))} are merged only",
+        "        if False:\n            raise RuntimeError(\n                f\"{', '.join(merged_policies(names))} are merged only",
+        MERGE_START,
+    ),
+    ScriptDefect(
+        "the merge does not compare the default versions with its start",
+        MANAGE,
+        '        if entry["sha256"] != document_hash(expected[name]):\n',
+        "        if False:\n",
+        MERGE_WILDCARD,
+    ),
+    ScriptDefect(
+        "the merge accepts a direct attachment to the project user",
+        MANAGE,
+        '    problems += [f"{name} is attached directly to the project user {names.user}" for name in sorted(user["direct"])]\n',
+        "",
+        MERGE_DIRECT,
+    ),
+    ScriptDefect(
+        "the merge accepts a group that lacks a policy of the start",
+        MANAGE,
+        '        problems += [f"{name} is not attached to {group}" for name in sorted(policies - attached.keys())]\n',
+        "",
+        MERGE_DIRECT,
+    ),
+    ScriptDefect(
+        "the merge accepts a group that holds a policy beyond the start",
+        MANAGE,
+        '        problems += [f"{name} is attached to {group}" for name in sorted(attached.keys() - policies)]\n',
+        "",
+        MERGE_START,
+    ),
+    ScriptDefect(
+        "the merge accepts another member of a group",
+        MANAGE,
+        '        problems += [f"group {group} has the member {member}" for member in sorted(set(entry["members"]) - {names.user})]\n',
+        "",
+        MERGE_START,
+    ),
+    ScriptDefect(
+        "the merge accepts a role that holds a project policy",
+        MANAGE,
+        '        problems += [f"{name} is attached to role {role}" for role in holders["roles"]]\n',
+        "",
+        MERGE_START,
+    ),
+    ScriptDefect(
+        "the merge accepts a project policy as the boundary of a role",
+        MANAGE,
+        '        problems += [f"{name} is the permissions boundary of role {role}" for role in entry["boundaries"]["roles"]]\n',
+        "",
+        MERGE_START,
+    ),
+    ScriptDefect(
+        "the merge accepts a policy that IAM lists as attached to the project user",
+        MANAGE,
+        '        problems += [f"{name} is attached to user {user}" for user in holders["users"]]\n',
+        '        problems += [f"{name} is attached to user {user}" for user in holders["users"] if user != names.user]\n',
+        MERGE_LISTINGS,
+    ),
+    ScriptDefect(
+        "the merge accepts a policy that IAM does not list on its group",
+        MANAGE,
+        '        if home[name] not in holders["groups"]:\n',
+        "        if False:\n",
+        MERGE_LISTINGS,
+    ),
+    ScriptDefect(
+        "the merge accepts a group that does not list the project user",
+        MANAGE,
+        '        if names.user not in entry["members"]:\n',
+        "        if False:\n",
+        MERGE_LISTINGS,
+    ),
+    ScriptDefect(
+        "a failed write of the merge does not stop the run",
+        MANAGE,
+        '                results.append(StepResult(step, "failed", error_text(error)))\n                stopped = plan.merge\n',
+        '                results.append(StepResult(step, "failed", error_text(error)))\n',
+        MERGE_FAILED_WRITE,
+    ),
+    ScriptDefect(
+        "a skipped step of the merge does not stop the run",
+        MANAGE,
+        '                results.append(StepResult(step, "skipped", f"not run: {error}"))\n                stopped = plan.merge\n',
+        '                results.append(StepResult(step, "skipped", f"not run: {error}"))\n',
+        MERGE_SKIPPED_STEP,
     ),
 )
 

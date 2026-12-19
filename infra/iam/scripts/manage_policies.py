@@ -28,21 +28,18 @@ when a project policy is its permissions boundary, in the boundary layer. The ch
 2. A retirement removes no statement: every statement of a retired policy is held, as written, at the end by each principal that holds it at the start.
 3. ``same``: the final snapshot gives every principal the statements of the full plan's end state, with or without ``--policy``. Each layer is compared
    on its own: a boundary statement never stands in for a missing identity statement, because a boundary grants nothing.
-4. ``keeps``: a principal that uses a part of the split as its permissions boundary loses no Allow statement and gains no Deny statement of the boundary.
-5. ``moved``: a statement that moves between the policies of the split is held at the end by every principal that holds it at the start.
 
-The structural checks that need no evaluation stay: a group of the project user holds only its intended members and policies, a retired policy has no holder
-besides the project user and its groups and is not a boundary, the split key policy is not a boundary, and every holder of the split key policy holds
-every part (a user directly or through a group; only a permissions-policy attachment counts, never a boundary).
+The structural checks that need no evaluation stay: a group of the project user holds only its intended members and policies, and a retired policy has no
+holder besides the project user and its groups and is not a boundary.
 
 ``plan`` is the dry run: it takes the snapshot, builds the full plan, runs it write by write on copies of the snapshot and checks every state, and prints
 the steps ``apply`` would run and one digest of them. It changes nothing. A plan the checks refuse is refused in a scoped run too.
 
 ``--policy`` selects nothing: a run with it reads, plans, proves, prints and applies the full plan of the whole IAM end state, exactly as a run without
 it, and checks the whole end state on the final snapshot. It only contains the run: the full plan stands only when every step that changes something
-belongs to a selected policy or its split family (the policy's own steps, its attachments and the group creations and joins that give it; a join gives the
+belongs to a selected policy (the policy's own steps, its attachments and the group creations and joins that give it; a join gives the
 user every policy of the group). Otherwise the run refuses before any write, with its own exit code, names each such step and every other policy it changes
-in the form ``--policy`` accepts (``Add to the command: --policy ssmcap``), names a retired policy as one that only a run without ``--policy`` retires, and
+in the form ``--policy`` accepts (``Add to the command: --policy sns``), names a retired policy as one that only a run without ``--policy`` retires, and
 names the full plan (the same command without ``--policy``). So a scoped run never leaves a selected permission other than the full plan leaves it, and it
 refuses whenever anything else in the IAM end state is stale. The digest is the SHA-256 of the full snapshot, every rendered document, the steps and the
 selected services, so a reviewed digest applies only with the command that printed it.
@@ -53,20 +50,22 @@ the write (and every later one) unless the snapshot equals the state the reviewe
 would make is within the start or the end of the run and skips the step when it is not; it makes the write; it takes a snapshot again and stops the
 run, before the next write, unless the snapshot equals the expected state with the intended change and nothing else. A failed read skips the step. The exit
 code is non-zero after any skipped, refused, unconfirmed or failed step. After the last write the final snapshot is checked the same way: the lines
-"Applied N step(s).", "unchanged", "completed" and "detached and deleted" appear only when that snapshot equals the expected end state, every split
-holder holds every part and the principals hold the statements of the plan's end state.
+"Applied N step(s).", "unchanged", "completed" and "detached and deleted" appear only when that snapshot equals the expected end state and the principals
+hold the statements of the plan's end state.
 
-Policies are customer-managed, one per service, except that two quotas split a service in two. Each managed policy holds at most 6,144 characters, so the
-S3 policy is two policies: ``s3`` and ``s3content`` (the single-copy statements, which include explicit denies). The plan creates ``s3content`` with its
-Deny statements only and attaches it before ``s3`` gets its rendered version, and every holder of ``s3`` holds every part at every write that gives ``s3``
-or takes a part. A statement that moves between them (the same content under any Sid) is held by neither narrowed version, so a holder may lack it until
-the last phase; it never gains an Allow that both ends refuse. A join gives the user every policy of the group at once, so it comes after every policy of the
-group is narrowed.
+Policies are customer-managed, one per service. Each managed policy holds at most 6,144 characters, so a template is kept under that limit at the longest
+names the variables accept (the size check of ``scripts/infrastructure/run_policy_e2e.py``). A join gives the user every policy of the group at once, so it
+comes after every policy of the group is narrowed.
 
-A direct attachment of a managed policy that a group replaces is detached only when the project user is a member of a group that holds the policy (for ``s3``
-or ``s3content`` both of them). A direct attachment of ``s3`` or ``s3content`` stays in the run that builds the group
-path and is detached by a later run. The policies attach to two IAM groups (the managed policy quota per user is 10; each group holds at most 10
-policies), and the project user joins both. The retired grouped policies are narrowed to their Deny statements, then detached and deleted.
+One plan is not built by these rules: the merge of ``s3content`` into ``s3`` and of ``ssmcap`` and ``ssmforward`` into ``ssm``. While any of the three merged
+policies exists, the only plan is the merge, and it is made only from the recorded start: the project user, its two groups, every attachment and every default
+version exactly as commit 53c9b7a (integrate/round11) leaves them (``merge_start_problems``). Its order is fixed: publish the final ``s3`` and ``ssm``
+documents, then detach and delete the three merged policies, with no narrowed version. The read before the first detach must find both defaults and every
+attachment as published. The first step that does not complete stops the run.
+
+A direct attachment of a managed policy that a group replaces is detached in the plan that joins the project user to the group, after the join. The policies
+attach to two IAM groups (the managed policy quota per user is 10; each group holds at most 10 policies), and the project user joins both. The retired grouped
+policies are narrowed to their Deny statements, then detached and deleted.
 
 ``export`` is read-only: it writes the live policies as templates with placeholders, so drift from the tracked templates shows in a comparison. It reads
 each default version with the same checked reader. It replaces the account, region, bucket, project and environment values with ``${AWS_ACCOUNT_ID}``,
@@ -91,7 +90,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from infra.iam.scripts.render_policy import POLICIES_DIRECTORY, TEMPLATE_PREFIX, PolicyRenderError, load_documents, placeholder_values
+from infra.iam.scripts.render_policy import POLICIES_DIRECTORY, TEMPLATE_PREFIX, PolicyRenderError, load_documents, placeholder_values, render_policy_document
 from scripts.infrastructure.policy_evaluator import as_list
 from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration
 
@@ -106,18 +105,19 @@ MAX_POLICY_VERSIONS = 5
 SCOPED_REFUSAL_EXIT = 4
 # The services of each group. Each group holds at most 10 policies. A policy file whose service is in no group stops the run.
 GROUP_SERVICES = {
-    "data": ("athena", "glue", "iam", "s3", "s3content", "secretsmanager", "ssm", "ssmcap", "ssmforward", "sts"),
+    "data": ("athena", "glue", "iam", "s3", "secretsmanager", "ssm", "sts"),
     "platform": ("autoscaling", "budgets", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),
 }
 MAX_GROUP_POLICIES = 10
 # The usage filters of ListEntitiesForPolicy. Without one IAM lists the entities that use the policy as a permissions boundary with the attached ones.
 PERMISSIONS_POLICY = "PermissionsPolicy"
 PERMISSIONS_BOUNDARY = "PermissionsBoundary"
-# A policy that was split in two to stay under the 6,144 character size limit: the key service's grants now live in the listed services too (the S3 policy's
-# single-copy statements, which include explicit denies, are in s3content). No write may leave a holder of the key policy without every part.
-SPLIT_POLICIES = {"s3": ("s3content",)}
+# The services whose policies the merge folds into the policy of the key service, and where the documents of its recorded start are kept.
+MERGED_SERVICES = {"s3": ("s3content",), "ssm": ("ssmcap", "ssmforward")}
+START_COMMIT = "53c9b7a"
+START_DIRECTORY = REPO_ROOT / "tests" / "fixtures"
 # Earlier grouped policies, replaced by the per-service files. Their old Terraform resources are removed from state without a destroy.
-RETIRED_SERVICES = ("lakehouse", "platform_network", "platform_services", "platform_tags", "secrets")
+RETIRED_SERVICES = ("lakehouse", "platform_network", "platform_services", "platform_tags", "s3content", "secrets", "ssmcap", "ssmforward")
 SessionFactory = Callable[..., Any]
 
 POLICIES, GROUPS, USERS, ROLES = "policies", "groups", "users", "roles"
@@ -137,7 +137,7 @@ DENY_ONLY, COMMON = "deny_only", "common"
 # What a narrowed document holds when it would hold no statement: IAM refuses an empty statement list, and this Deny names an action no service has.
 NO_STATEMENT = {"Sid": "NoStatementWhileNarrowed", "Effect": "Deny", "Action": "iam:NoActionWhileNarrowed", "Resource": "*"}
 EMPTY_DOCUMENT: Mapping[str, Any] = {"Version": "2012-10-17", "Statement": []}
-WITHIN, SAME, KEEPS, MOVED = "within", "same", "keeps", "moved"
+WITHIN, SAME = "within", "same"
 # The snapshot follows holders, members and groups. A run that reaches more IAM objects than this stops: nothing was changed.
 MAX_SNAPSHOT_OBJECTS = 400
 FAILURE_STATUSES = ("failed", "skipped", "refused", "not run", "unconfirmed")
@@ -145,7 +145,7 @@ FAILURE_STATUSES = ("failed", "skipped", "refused", "not run", "unconfirmed")
 
 @dataclass(frozen=True)
 class Step:
-    """One change. ``kind`` is create_policy, narrow_policy, update_policy, keep_policy, create_group, attach_policy, add_user, detach_user, keep_attachment
+    """One change. ``kind`` is create_policy, narrow_policy, update_policy, keep_policy, create_group, attach_policy, add_user, detach_user
     or retire_policy.
 
     ``removes`` names the policy versions the step deletes, chosen by the plan; apply deletes exactly these. ``narrowed`` is set on a create_policy or
@@ -186,12 +186,14 @@ class Write:
 
 @dataclass(frozen=True)
 class Plan:
-    """The snapshot the plan read, the steps of the full plan in order, the state they end in and the services ``--policy`` selected (None without it)."""
+    """The snapshot the plan read, the steps of the full plan in order, the state they end in and the services ``--policy`` selected (None without it).
+    ``merge`` marks the fixed plan of the merge."""
 
     state: State
     steps: list[Step]
     end: State
     selected: frozenset[str] | None = None
+    merge: bool = False
 
 
 class Unprotected(RuntimeError):
@@ -211,7 +213,7 @@ class Unconfirmed(RuntimeError):
 
 
 class ScopedRefusal(RuntimeError):
-    """A run with ``--policy`` whose full plan changes a policy outside the selected policies and their split families: nothing is written."""
+    """A run with ``--policy`` whose full plan changes a policy outside the selected policies: nothing is written."""
 
 
 @dataclass(frozen=True)
@@ -590,8 +592,7 @@ def boundary_users(live: Mapping[str, Any]) -> list[str]:
 
 
 def plan_problems(names: Names, state: State) -> None:
-    """Stop before any step when a group holds more than intended, a retired policy has another holder or is a permissions boundary, or a key policy is a
-    permissions boundary."""
+    """Stop before any step when a group holds more than intended, or a retired policy has another holder or is a permissions boundary."""
     problems = [problem for suffix in GROUP_SERVICES for problem in exclusivity_problems(names, state, suffix)]
     if problems:
         raise RuntimeError("a group of the project user holds more than intended; nothing was changed:\n  - " + "\n  - ".join(problems))
@@ -610,13 +611,6 @@ def plan_problems(names: Names, state: State) -> None:
     ]
     if used:
         raise RuntimeError("a retired policy is a permissions boundary; change that boundary first. Nothing was changed:\n  - " + "\n  - ".join(used))
-    bounded = [
-        f"{key} is the permissions boundary of {', '.join(boundary_users(state[POLICIES][key]))}; change that boundary before the split"
-        for key in sorted(names.policy(service) for service in SPLIT_POLICIES)
-        if key in state[POLICIES] and boundary_users(state[POLICIES][key])
-    ]
-    if bounded:
-        raise RuntimeError("a split policy would take access from a holder or a boundary; nothing was changed:\n  - " + "\n  - ".join(bounded))
 
 
 def user_other_grants(names: Names, state: State) -> list[str]:
@@ -632,15 +626,6 @@ def user_other_grants(names: Names, state: State) -> list[str]:
     return [f"the project user {names.user} also holds these {label}: {', '.join(items)}" for label, items in found if items]
 
 
-def split_family(names: Names, name: str) -> list[str]:
-    """The policies a direct attachment of ``name`` carries: a split policy and its parts go together, any other policy stands alone."""
-    for key, parts in SPLIT_POLICIES.items():
-        family = [names.policy(service) for service in (key, *parts)]
-        if name in family:
-            return family
-    return [name]
-
-
 def pruned_version(name: str, live: Mapping[str, Any]) -> tuple[str, ...]:
     """The version an update deletes first: IAM keeps five, so with five the oldest version that is not the default goes."""
     if len(live["versions"]) < MAX_POLICY_VERSIONS:
@@ -649,23 +634,6 @@ def pruned_version(name: str, live: Mapping[str, Any]) -> tuple[str, ...]:
     if not candidates:
         raise RuntimeError(f"{name} has five versions but no version that is not the default; nothing was changed")
     return (candidates[0],)
-
-
-def waiting_detaches(names: Names, state: State) -> set[str]:
-    """The split policies whose direct attachments this run keeps: the project user does not yet hold the key policy and every part through a group, so
-    this run builds that path and a later one detaches."""
-    member_of = set(state[USERS][names.user]["groups"])
-    waiting: set[str] = set()
-    for key, parts in SPLIT_POLICIES.items():
-        wanted = {names.policy(service) for service in (key, *parts)}
-        ready = any(
-            group in member_of and wanted <= set(state[GROUPS][group]["attached"])
-            for group in (names.group(suffix) for suffix in GROUP_SERVICES)
-            if group in state[GROUPS]
-        )
-        if not ready:
-            waiting |= wanted
-    return waiting
 
 
 def change_steps(names: Names, state: State, documents: Mapping[str, Mapping[str, Any]]) -> list[Step]:
@@ -682,17 +650,14 @@ def change_steps(names: Names, state: State, documents: Mapping[str, Mapping[str
     wanted: dict[str, list[str]] = {}
     for name in sorted(documents):
         wanted.setdefault(group_of(names, names.service(name)), []).append(name)
-    parts = sorted({names.policy(part) for service, listed in SPLIT_POLICIES.items() if names.policy(service) in documents for part in listed} & set(documents))
     steps: list[Step] = []
     created: set[str] = set()
     joined = set(state[USERS][names.user]["groups"])
-    # A user that holds a policy of a split directly joins each group right after the attachments of the call that first attaches to it: the data group
-    # after its parts and before the key policy and its other policies. Any other user joins after every attachment. ``build_steps`` keeps this order.
-    holds_split_directly = bool(set(state[USERS][names.user]["direct"]) & {name for key in SPLIT_POLICIES for name in split_family(names, names.policy(key))})
+    # The user joins each group after every attachment. ``build_steps`` keeps this order.
     deferred: list[Step] = []
 
-    def policies_and_groups(selected: list[str], held_back: set[str]) -> None:
-        steps.extend(policy_steps[name] for name in selected if name not in held_back)
+    def policies_and_groups(selected: list[str]) -> None:
+        steps.extend(policy_steps[name] for name in selected)
         for suffix in GROUP_SERVICES:
             group = names.group(suffix)
             mine = [name for name in wanted.get(group, []) if name in selected]
@@ -705,22 +670,12 @@ def change_steps(names: Names, state: State, documents: Mapping[str, Mapping[str
             attached = set(entry["attached"]) if entry else set()
             steps.extend(Step("attach_policy", name, group) for name in mine if name not in attached)
             if group not in joined:
-                (steps if holds_split_directly else deferred).append(Step("add_user", names.user, group))
+                deferred.append(Step("add_user", names.user, group))
                 joined.add(group)
 
-    # A part whose update drops a statement that only the key policy's new document holds is ordered after the key policy. ``build_steps`` keeps this
-    # order inside each of its phases, where the narrowed versions keep every order within the start or the end.
-    after_key = {name for name in parts if policy_steps[name].kind == "update_policy" and unplaced_moves(names, state, documents, name)}
-    if parts:
-        policies_and_groups(parts, after_key)
-    policies_and_groups([name for name in sorted(documents) if name not in parts], set())
-    steps.extend(policy_steps[name] for name in sorted(after_key))
+    policies_and_groups(sorted(documents))
     steps.extend(deferred)
-    waiting = waiting_detaches(names, state)
-    steps += [
-        Step("keep_attachment" if name in waiting else "detach_user", name, names.user)
-        for name in sorted(set(state[USERS][names.user]["direct"]) & set(documents))
-    ]
+    steps += [Step("detach_user", name, names.user) for name in sorted(set(state[USERS][names.user]["direct"]) & set(documents))]
     for name in sorted(project_policy_names(names) - set(documents)):
         live = state[POLICIES].get(name)
         if live is not None and name in {names.policy(service) for service in RETIRED_SERVICES}:
@@ -829,36 +784,8 @@ def build_steps(names: Names, state: State, documents: Mapping[str, Mapping[str,
             first.append(narrow)
             last.append(Step("update_policy", name, removes=(versions[0],) if len(versions) >= MAX_POLICY_VERSIONS else ()))
     grants = [step for step in steps if step.kind in ("attach_policy", "add_user")]
-    removals = [retire.get(step.name, step) for step in steps if step.kind in ("detach_user", "keep_attachment", "retire_policy")]
+    removals = [retire.get(step.name, step) for step in steps if step.kind in ("detach_user", "retire_policy")]
     return first + [step for step in steps if step.kind == "create_group"] + grants + removals + last
-
-
-def principals(holders: Mapping[str, list[str]]) -> list[tuple[str, str]]:
-    """The users, groups and roles of a holder listing as a kind and a name."""
-    return [("user", user) for user in holders["users"]] + [("group", group) for group in holders["groups"]] + [("role", role) for role in holders["roles"]]
-
-
-def holds(state: State, kind: str, principal: str, name: str) -> bool:
-    """Whether the principal has the policy as a permissions policy: a user directly or through a group it is a member of, a group or a role directly.
-    Only a permissions-policy attachment counts, never a boundary."""
-    held = state[POLICIES][name]["holders"] if name in state[POLICIES] else NO_HOLDERS
-    if kind == "user":
-        return principal in held["users"] or bool(set(state[USERS].get(principal, {}).get("groups", [])) & set(held["groups"]))
-    return principal in held["groups" if kind == "group" else "roles"]
-
-
-def holder_problems(names: Names, state: State, key: str) -> list[str]:
-    """Each holder of the key policy that would not hold every part."""
-    live = state[POLICIES].get(names.policy(key))
-    if live is None:
-        return []
-    problems = []
-    for part in SPLIT_POLICIES[key]:
-        part_name = names.policy(part)
-        lacking = [f"{kind} {principal}" for kind, principal in principals(live["holders"]) if not holds(state, kind, principal, part_name)]
-        if lacking:
-            problems.append(f"{', '.join(lacking)} would hold {names.policy(key)} without {part_name}")
-    return problems
 
 
 POLICY_KEYS: dict[str, frozenset[str]] = {}
@@ -870,21 +797,6 @@ def policy_keys(entry: Mapping[str, Any]) -> frozenset[str]:
     if found is None:
         found = POLICY_KEYS[entry["sha256"]] = frozenset(effect_keys(entry["document"]))
     return found
-
-
-def moved_statements(names: Names, state: State, documents: Mapping[str, Mapping[str, Any]], name: str) -> set[str]:
-    """The statements an update of ``name`` removes that the rendered document of another policy of its split holds: they move, they are not dropped."""
-    live = state[POLICIES].get(name)
-    if live is None or name not in documents:
-        return set()
-    elsewhere = {item for member in split_family(names, name) if member != name and member in documents for item in effect_keys(documents[member])}
-    return (set(policy_keys(live)) - set(effect_keys(documents[name]))) & elsewhere
-
-
-def unplaced_moves(names: Names, state: State, documents: Mapping[str, Mapping[str, Any]], name: str) -> bool:
-    """Whether a statement an update of ``name`` moves is live in none of the other policies of its split yet."""
-    live = {item for member in split_family(names, name) if member != name and member in state[POLICIES] for item in policy_keys(state[POLICIES][member])}
-    return bool(moved_statements(names, state, documents, name) - live)
 
 
 @dataclass(frozen=True)
@@ -912,9 +824,8 @@ def boundary_of(state: State, kind: str, name: str) -> str | None:
     return next((policy for policy, live in state[POLICIES].items() if live["arn"] == entry["boundary"]), None)
 
 
-def principal_view(state: State, kind: str, name: str, boundary_only: frozenset[str] | None = None, only: frozenset[str] | None = None) -> View:
-    """The view of a user (its direct attachments and those of every group it is a member of) or a role (its attachments) in a state. ``boundary_only``
-    keeps only a boundary among the listed policies and ``only`` only the listed statements."""
+def principal_view(state: State, kind: str, name: str) -> View:
+    """The view of a user (its direct attachments and those of every group it is a member of) or a role (its attachments) in a state."""
     entry = state[USERS if kind == "user" else ROLES].get(name)
     if entry is None:
         return NO_VIEW
@@ -924,14 +835,8 @@ def principal_view(state: State, kind: str, name: str, boundary_only: frozenset[
             if group in state[GROUPS]:
                 held |= held_policies(state, state[GROUPS][group]["attached"])
     boundary = boundary_of(state, kind, name)
-    usable = boundary is not None and (boundary_only is None or boundary in boundary_only)
     identity = frozenset(key for policy in held for key in policy_keys(state[POLICIES][policy]))
-    boundary_keys = policy_keys(state[POLICIES][boundary]) if usable and boundary is not None else None
-    limits = boundary_keys
-    if only is not None:
-        identity = identity & only
-        limits = None if boundary_keys is None else boundary_keys & only
-    return View(identity, limits)
+    return View(identity, policy_keys(state[POLICIES][boundary]) if boundary is not None else None)
 
 
 @cache
@@ -979,44 +884,112 @@ def actions_of(keys: Iterable[str]) -> list[str]:
     return sorted({str(action) for key in keys for action in as_list(parsed_statement(key).get("Action", parsed_statement(key).get("NotAction", [])))})
 
 
-def statement_problems(states: Sequence[State], rule: str, boundary_only: frozenset[str] | None = None, only: frozenset[str] | None = None) -> list[str]:
+def statement_problems(states: Sequence[State], rule: str) -> list[str]:
     """What a rule finds for every user and role of the states, by the statements each principal holds; no request is sampled. ``within`` (start, end,
     state): the state allows nothing that both the start and the end refuse, because it is within one of them. ``same``: every state holds the same
-    statements as the first, in each layer on its own. ``keeps`` (start, end): the boundary loses no Allow statement. ``moved`` (start, end): no
-    statement of the start is lost. Each finding names the principal, the actions and the Sids and policies of the statements."""
+    statements as the first, in each layer on its own. Each finding names the principal, the actions and the Sids and policies of the statements."""
     problems = []
     principals = sorted({("user", name) for state in states for name in state[USERS]} | {("role", name) for state in states for name in state[ROLES]})
     for kind, name in principals:
-        views = [principal_view(state, kind, name, boundary_only, only) for state in states]
+        views = [principal_view(state, kind, name) for state in states]
         if len(set(views)) <= 1:
             continue
-        added: frozenset[str] = frozenset()
         if rule == WITHIN:
             if within(views[2], views[0]) or within(views[2], views[1]):
                 continue
             keys = outside(views[2], views[0]) | outside(views[2], views[1])
             text = "this write would give an Allow that neither the start nor the end of the run gives, or remove a Deny that both have"
-        elif rule == SAME:
+        else:
             layers = ([view.identity for view in views], [view.boundary or frozenset() for view in views])
             keys = frozenset().union(*(frozenset().union(*layer) - frozenset.intersection(*layer) for layer in layers))
             text = "the statements it holds would differ from those of the full plan's end"
-        elif rule == KEEPS:
-            start_keys, end_keys = views[0].boundary or frozenset(), views[1].boundary or frozenset()
-            keys = (allows_of(start_keys) - end_keys) | ((end_keys - allows_of(end_keys)) - start_keys)
-            added = end_keys - start_keys
-            text = "its permissions boundary would lose an Allow statement or gain a Deny statement at the end of the run"
-        else:
-            keys = views[0].identity - views[1].identity
-            text = "a statement that moves between the policies of the split would be lost at the end of the run"
         if not keys:
             continue
         sids, owners = owners_of(states, tuple(sorted(keys)))
-        problem = f"{kind} {name}: {text}: {', '.join(actions_of(keys))} (statement {', '.join(sids)} of {', '.join(owners)})"
-        if added:
-            new_sids, new_owners = owners_of(states, tuple(sorted(added)))
-            problem += f"; the end holds instead statement {', '.join(new_sids)} of {', '.join(new_owners)}"
-        problems.append(problem)
+        problems.append(f"{kind} {name}: {text}: {', '.join(actions_of(keys))} (statement {', '.join(sids)} of {', '.join(owners)})")
     return problems
+
+
+def merged_policies(names: Names) -> list[str]:
+    """The policies the merge deletes, by name."""
+    return sorted(names.policy(service) for parts in MERGED_SERVICES.values() for service in parts)
+
+
+def start_documents(names: Names, values: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """The documents that the policies of the merge hold at its recorded start: their templates of commit 53c9b7a, rendered with the values of ``.env``."""
+    services = [service for key, parts in MERGED_SERVICES.items() for service in (key, *parts)]
+    return {
+        names.policy(service): render_policy_document(START_DIRECTORY / f"{TEMPLATE_PREFIX}{service}_policy_{START_COMMIT}.json", values)
+        for service in services
+    }
+
+
+def merge_start_problems(names: Names, state: State, documents: Mapping[str, Mapping[str, Any]], recorded: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Everything in which the live state differs from the recorded start of the merge: the project policies and their default versions, the members,
+    attachments and inline policies of the two groups, and the project user's groups, direct attachments, inline policies and boundary. IAM lists an
+    attachment, a membership and a boundary from both of its sides, and each listing must show the start on its own: a policy is held by its group and by
+    nobody else and bounds nobody (``ListEntitiesForPolicy``), and the user's and the groups' listings show the same. It names principals and policies, never
+    a resource."""
+    expected = {**documents, **recorded}
+    live = state[POLICIES]
+    problems = [f"{name} does not exist" for name in sorted(expected.keys() - live.keys())]
+    problems += [f"{name} exists and is not part of the start" for name in sorted(live.keys() - expected.keys())]
+    groups: dict[str, set[str]] = {}
+    for suffix, services in GROUP_SERVICES.items():
+        merged = [part for service in services for part in MERGED_SERVICES.get(service, ())]
+        groups[names.group(suffix)] = {names.policy(service) for service in (*services, *merged)}
+    home = {name: group for group, policies in groups.items() for name in policies}
+    for name in sorted(expected.keys() & live.keys()):
+        entry = live[name]
+        if entry["sha256"] != document_hash(expected[name]):
+            problems.append(
+                f"{name}: its default version is not " + (f"its document at commit {START_COMMIT}" if name in recorded else "its rendered template")
+            )
+        holders = entry["holders"]
+        problems += [f"{name} is attached to user {user}" for user in holders["users"]]
+        problems += [f"{name} is attached to group {group}" for group in holders["groups"] if group != home[name]]
+        if home[name] not in holders["groups"]:
+            problems.append(f"ListEntitiesForPolicy does not list {name} as attached to {home[name]}")
+        problems += [f"{name} is attached to role {role}" for role in holders["roles"]]
+        problems += [f"{name} is the permissions boundary of user {user}" for user in entry["boundaries"]["users"]]
+        problems += [f"{name} is the permissions boundary of role {role}" for role in entry["boundaries"]["roles"]]
+    for group, policies in sorted(groups.items()):
+        entry = state[GROUPS].get(group)
+        if entry is None:
+            problems.append(f"group {group} does not exist")
+            continue
+        attached = entry["attached"]
+        problems += [f"{name} is not attached to {group}" for name in sorted(policies - attached.keys())]
+        problems += [f"{name} is attached to {group}" for name in sorted(attached.keys() - policies)]
+        problems += [
+            f"{group} holds another policy under the name {name}"
+            for name in sorted(policies & attached.keys() & live.keys())
+            if attached[name] != live[name]["arn"]
+        ]
+        problems += [f"group {group} has the member {member}" for member in sorted(set(entry["members"]) - {names.user})]
+        if names.user not in entry["members"]:
+            problems.append(f"group {group} does not list the project user {names.user} as a member")
+        problems += [f"group {group} holds the inline policy {name}" for name in sorted(entry["inline"])]
+    user = state[USERS][names.user]
+    problems += [f"the project user {names.user} is not a member of {group}" for group in sorted(groups.keys() - set(user["groups"]))]
+    problems += [f"the project user {names.user} is a member of {group}" for group in sorted(set(user["groups"]) - groups.keys())]
+    problems += [f"{name} is attached directly to the project user {names.user}" for name in sorted(user["direct"])]
+    problems += [f"the project user {names.user} holds the inline policy {name}" for name in sorted(user["inline"])]
+    if user["boundary"]:
+        problems.append(f"the project user {names.user} has a permissions boundary")
+    return problems
+
+
+def merge_steps(names: Names, state: State, documents: Mapping[str, Mapping[str, Any]]) -> list[Step]:
+    """The fixed plan of the merge from its recorded start: the two final documents, then each merged policy detached and deleted as it is."""
+    live = state[POLICIES]
+    published = sorted(names.policy(service) for service in MERGED_SERVICES)
+    steps = [Step("keep_policy", name) for name in sorted(documents) if name not in published]
+    steps += [Step("update_policy", name, removes=pruned_version(name, live[name])) for name in published]
+    return steps + [
+        Step("retire_policy", name, removes=tuple(version for version in live[name]["versions"] if version != live[name]["version"]))
+        for name in merged_policies(names)
+    ]
 
 
 def retired_statement_problems(start: State, end: State, retired: Iterable[str]) -> list[str]:
@@ -1062,30 +1035,10 @@ def missing_problems(state: State, step: Step) -> list[str]:
     return problems
 
 
-def split_keys(names: Names, step: Step) -> list[str]:
-    """The split policies a step could give to, or take a part from; empty for every other step."""
-    if step.kind in ("update_policy", "attach_policy"):
-        return [key for key in SPLIT_POLICIES if names.policy(key) == step.name]
-    if step.kind == "detach_user":
-        return [key for key, parts in SPLIT_POLICIES.items() if step.name in {names.policy(service) for service in (key, *parts)}]
-    return list(SPLIT_POLICIES) if step.kind == "add_user" else []
-
-
-def write_problems(names: Names, start: State, end: State, after: State, step: Step) -> list[str]:
+def write_problems(start: State, end: State, after: State) -> list[str]:
     """Why the state a write makes is refused: a principal would be allowed something that both the start and the end of the run refuse (the state is within
-    neither), or a holder of the split key policy would not hold every part."""
-    return statement_problems([start, end, after], WITHIN) + [problem for key in split_keys(names, step) for problem in holder_problems(names, after, key)]
-
-
-def narrowing_problems(names: Names, start: State, end: State) -> list[str]:
-    """A principal that uses a part of the split as its permissions boundary does not lose an Allow statement."""
-    family = frozenset(name for key, parts in SPLIT_POLICIES.items() for name in (names.policy(key), *(names.policy(part) for part in parts)))
-    return statement_problems([start, end], KEEPS, boundary_only=family)
-
-
-def scope_family(names: Names, owned: set[str]) -> frozenset[str]:
-    """The selected policies and every other member of their split families."""
-    return frozenset(member for name in owned for member in split_family(names, name))
+    neither)."""
+    return statement_problems([start, end, after], WITHIN)
 
 
 def step_policies(names: Names, end: State, step: Step) -> set[str]:
@@ -1098,11 +1051,11 @@ def step_policies(names: Names, end: State, step: Step) -> set[str]:
 
 
 def scope_refusal(names: Names, steps: list[Step], end: State, selected: set[str]) -> ScopedRefusal | None:
-    """The refusal of a run with ``--policy`` whose full plan changes a policy outside the selected policies and their split families, or None when every
-    step that changes something belongs to them. It names each such step and every other policy it changes: a rendered policy as the service key
+    """The refusal of a run with ``--policy`` whose full plan changes a policy outside the selected policies, or None when every step that changes something
+    belongs to them. It names each such step and every other policy it changes: a rendered policy as the service key
     ``--policy`` accepts, a retired policy as a retirement that only a run without ``--policy`` makes."""
-    scope = scope_family(names, {names.policy(service) for service in selected})
-    outside = [(step, sorted(step_policies(names, end, step) - scope)) for step in steps if step.kind not in ("keep_policy", "keep_attachment")]
+    scope = {names.policy(service) for service in selected}
+    outside = [(step, sorted(step_policies(names, end, step) - scope)) for step in steps if step.kind != "keep_policy"]
     outside = [(step, others) for step, others in outside if others]
     if not outside:
         return None
@@ -1114,7 +1067,7 @@ def scope_refusal(names: Names, steps: list[Step], end: State, selected: set[str
     if set(others) & retired:
         remedies.append(f"Only a run without --policy retires: {', '.join(policy for policy in others if policy in retired)}")
     return ScopedRefusal(
-        "a run with --policy applies the full plan only when every change of it belongs to the selected policies and their split families (their own "
+        "a run with --policy applies the full plan only when every change of it belongs to the selected policies (their own "
         "steps, their attachments and the joins that give them); the full plan also changes the policies below, so nothing was changed. Add them to "
         "--policy, or run plan without --policy, review the full plan and apply that:\n  - " + "\n  - ".join(lines) + "".join(f"\n{line}" for line in remedies)
     )
@@ -1268,30 +1221,40 @@ def sequence_problems(names: Names, documents: Mapping[str, Mapping[str, Any]], 
     states, writes, problems = walk(names, documents, start, steps)
     end = states[-1]
     for step, index in writes:
-        problems += [f"{step.text()}: {problem}" for problem in write_problems(names, start, end, states[index], step)]
-    problems += [problem for key in SPLIT_POLICIES for problem in holder_problems(names, end, key)]
-    problems += narrowing_problems(names, start, end)
-    problems += retired_statement_problems(start, end, [step.name for step in steps if step.kind == "retire_policy"])
-    moved = frozenset(key for name in documents for key in moved_statements(names, start, documents, name))
-    return end, problems + (statement_problems([start, end], MOVED, only=moved) if moved else [])
+        problems += [f"{step.text()}: {problem}" for problem in write_problems(start, end, states[index])]
+    return end, problems + retired_statement_problems(start, end, [step.name for step in steps if step.kind == "retire_policy"])
 
 
-def make_plan(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], selected: set[str] | None) -> Plan:
-    """Take the snapshot and build the full plan with the one reader and the one builder and check every state it passes through. With ``--policy`` the
-    full plan stands only when every change of it belongs to the selected policies. Every refusal of the full plan is a refusal of a scoped plan. Read-only."""
+def make_plan(
+    iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], selected: set[str] | None, recorded: Mapping[str, Mapping[str, Any]] | None = None
+) -> Plan:
+    """Take the snapshot and build the full plan: the fixed plan of the merge while a policy that it deletes exists, otherwise the plan of the one builder
+    with every state it passes through checked. ``recorded`` holds the documents of the merge's start. With ``--policy`` the full plan stands only when
+    every change of it belongs to the selected policies. Every refusal of the full plan is a refusal of a scoped plan. Read-only."""
     state = read_state(iam, names)
-    plan_problems(names, state)
-    steps = build_steps(names, state, documents)
-    end, problems = sequence_problems(names, documents, state, steps)
-    if problems:
-        raise RuntimeError(
-            "the plan would give a principal an effect that neither the start nor the end has, or would take access from a holder; nothing was changed:\n  - "
-            + "\n  - ".join(problems)
-        )
+    merge = bool(set(merged_policies(names)) & state[POLICIES].keys())
+    if merge:
+        differences = merge_start_problems(names, state, documents, recorded or {})
+        if differences:
+            raise RuntimeError(
+                f"{', '.join(merged_policies(names))} are merged only from the start that commit {START_COMMIT} leaves, and the live state differs from it; "
+                "nothing was changed:\n  - " + "\n  - ".join(differences)
+            )
+        steps = merge_steps(names, state, documents)
+        end = walk(names, documents, state, steps)[0][-1]
+    else:
+        plan_problems(names, state)
+        steps = build_steps(names, state, documents)
+        end, problems = sequence_problems(names, documents, state, steps)
+        if problems:
+            raise RuntimeError(
+                "the plan would give a principal an effect that neither the start nor the end has, or would take access from a holder; "
+                "nothing was changed:\n  - " + "\n  - ".join(problems)
+            )
     refusal = scope_refusal(names, steps, end, selected) if selected is not None else None
     if refusal is not None:
         raise refusal
-    return Plan(state, steps, end, frozenset(selected) if selected is not None else None)
+    return Plan(state, steps, end, frozenset(selected) if selected is not None else None, merge)
 
 
 def plan_digest(steps: list[Step], documents: Mapping[str, Mapping[str, Any]], state: State, selected: frozenset[str] | None = None) -> str:
@@ -1322,10 +1285,10 @@ def error_text(error: Exception) -> str:
 REMEDY = "Nothing after this step was run. Run plan again, review it and apply with its digest."
 
 
-def apply_step(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], step: Step, expected: State, start: State, end: State) -> str:
+def apply_step(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], step: Step, expected: State, plan: Plan) -> str:
     """Run one step, one checked write at a time. Right before each write a fresh snapshot, never one taken for an earlier write, must equal the expected
-    state and the state the write makes must be within the start or the end of the run. After it the fresh snapshot must equal the expected state with the
-    write's effect and nothing else."""
+    state and the state the write makes must be within the start or the end of the run; the writes of the merge are fixed from its recorded start, so for
+    them the equal snapshot is the check. After each write the fresh snapshot must equal the expected state with the write's effect and nothing else."""
     if step.kind not in ("create_policy", "narrow_policy", "update_policy", "create_group", "attach_policy", "add_user", "detach_user", "retire_policy"):
         raise ValueError(f"unsupported step: {step.kind}")
     for write in step_writes(names, documents, expected, step):
@@ -1338,7 +1301,7 @@ def apply_step(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]
             raise StateChanged(f"the live state differs from the reviewed plan: {'; '.join(differences)}. {REMEDY}")
         after = clone(current)
         write.effect(after, SIMULATED_ANSWER)
-        problems = write_problems(names, start, end, after, step)
+        problems = [] if plan.merge else write_problems(plan.state, plan.end, after)
         if problems:
             raise Unprotected("; ".join(problems))
         answer = write.call(iam)
@@ -1354,24 +1317,22 @@ def apply_step(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]
 
 
 def apply_steps(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], plan: Plan) -> tuple[list[StepResult], State]:
-    """Run the steps in order; a failed or skipped step is recorded and the others still run. A step that finds the live state changed stops the run.
-    The second value is the state the writes that ran make, which the final snapshot must equal."""
+    """Run the steps in order; a failed or skipped step is recorded and the others still run, except in the merge, where it stops the run. A step that finds
+    the live state changed stops any run. The second value is the state the writes that ran make, which the final snapshot must equal."""
     expected = clone(plan.state)
-    end = walk(names, documents, plan.state, plan.steps)[0][-1]
     results = []
     stopped = False
     for step in plan.steps:
         if step.kind == "keep_policy":
             results.append(StepResult(step, "unchanged", "the policy matches the template"))
-        elif step.kind == "keep_attachment":
-            results.append(StepResult(step, "unchanged", "the direct attachment stays; a later run detaches it"))
         elif stopped:
-            results.append(StepResult(step, "not run", "an earlier step found the live state changed"))
+            results.append(StepResult(step, "not run", "an earlier step failed or found the live state changed"))
         else:
             try:
-                results.append(StepResult(step, "applied", apply_step(iam, names, documents, step, expected, plan.state, end)))
+                results.append(StepResult(step, "applied", apply_step(iam, names, documents, step, expected, plan)))
             except Unprotected as error:
                 results.append(StepResult(step, "skipped", f"not run: {error}"))
+                stopped = plan.merge
             except StateChanged as error:
                 results.append(StepResult(step, "refused", f"not run: {error}"))
                 stopped = True
@@ -1380,14 +1341,13 @@ def apply_steps(iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any
                 stopped = True
             except (BotoCoreError, ClientError, RuntimeError, ValueError) as error:
                 results.append(StepResult(step, "failed", error_text(error)))
+                stopped = plan.merge
     return results, expected
 
 
 def end_problems(names: Names, plan: Plan, final: State) -> list[str]:
-    """What the final snapshot shows against the plan, with or without ``--policy``: every holder of the split key policy holds every part, and every
-    principal holds the statements of the full plan's end state."""
-    problems = [problem for key in SPLIT_POLICIES for problem in holder_problems(names, final, key)]
-    return problems + statement_problems([plan.end, final], SAME)
+    """What the final snapshot shows against the plan, with or without ``--policy``: every principal holds the statements of the full plan's end state."""
+    return statement_problems([plan.end, final], SAME)
 
 
 def sanitize_string(value: str, values: Mapping[str, str]) -> str:
@@ -1477,15 +1437,13 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
     for service in rendered:
         group_of(names, service)
     iam, _ = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
-    plan = make_plan(iam, names, documents, selected)
+    plan = make_plan(iam, names, documents, selected, start_documents(names, placeholder_values(storage)))
     for note in user_other_grants(names, plan.state):
         sys.stdout.write(f"NOTE {note}\n")
     for step in plan.steps:
         sys.stdout.write(step.text() + "\n")
-    changes_planned = [step for step in plan.steps if step.kind not in ("keep_policy", "keep_attachment")]
+    changes_planned = [step for step in plan.steps if step.kind != "keep_policy"]
     sys.stdout.write(f"Summary: {len(changes_planned)} change(s), {len(plan.steps) - len(changes_planned)} unchanged.\n")
-    if any(step.kind == "keep_attachment" for step in plan.steps):
-        sys.stdout.write("NOTE a direct attachment waits for the group path; after this apply, run plan and apply again to detach it.\n")
     digest = plan_digest(plan.steps, documents, plan.state, plan.selected)
     sys.stdout.write(f"Plan digest: {digest}\n")
     if arguments.action == "plan":

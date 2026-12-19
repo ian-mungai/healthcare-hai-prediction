@@ -207,17 +207,17 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
     deny_evidence_reads = [
         (
             "policies/healthcare_hai_prediction_s3_policy.json",
-            '"Sid": "InspectApprovedAcquisitionBucket",',
+            '"Sid": "ManageDataBucketVersioningLoggingAndListings",',
             '"Sid": "DenyEvidenceReads",\n      "Effect": "Deny",\n      "Action": ["s3:GetObject"],\n'
-            '      "Resource": "arn:aws:s3:::*/lakehouse/layer_runs/*"\n    },\n    {\n      "Sid": "InspectApprovedAcquisitionBucket",',
+            '      "Resource": "arn:aws:s3:::*/lakehouse/layer_runs/*"\n    },\n    {\n      "Sid": "ManageDataBucketVersioningLoggingAndListings",',
         )
     ]
     deny_stage_uploads = [
         (
             "policies/healthcare_hai_prediction_s3_policy.json",
-            '"Sid": "InspectApprovedAcquisitionBucket",',
+            '"Sid": "ManageDataBucketVersioningLoggingAndListings",',
             '"Sid": "DenyStageUploads",\n      "Effect": "Deny",\n      "Action": ["s3:PutObject"],\n'
-            '      "Resource": "arn:aws:s3:::*/lakehouse/run_stage/*"\n    },\n    {\n      "Sid": "InspectApprovedAcquisitionBucket",',
+            '      "Resource": "arn:aws:s3:::*/lakehouse/run_stage/*"\n    },\n    {\n      "Sid": "ManageDataBucketVersioningLoggingAndListings",',
         )
     ]
     logs_granted_twice = [
@@ -250,7 +250,7 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         """A policy that denies the one action on the one run file, planted before the statement that grants it."""
         sid = {
             "owner_policies/job_writer_layer_upload.json": "LayerRunObjects",
-            "policies/healthcare_hai_prediction_s3_policy.json": "InspectApprovedAcquisitionBucket",
+            "policies/healthcare_hai_prediction_s3_policy.json": "ManageDataBucketVersioningLoggingAndListings",
         }[where]
         return [
             (

@@ -314,7 +314,15 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
             add(f"execution no single read {principal} {suffix}", "execution_delta", "ssm:GetParameter", parameter, False)
             for actor in (*LAYERS, "project"):
                 for action in ("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:PutParameter"):
-                    add(f"{actor} excludes pair {principal} {suffix} {action}", actor, action, parameter, False)
+                    # The project user's one folder grant reads and writes every name of its folder, the test folder here, one name at a time.
+                    folder_grant = actor == "project" and action in ("ssm:GetParameter", "ssm:PutParameter")
+                    add(
+                        f"{actor} {'folder grant reaches' if folder_grant else 'excludes'} pair {principal} {suffix} {action}",
+                        actor,
+                        action,
+                        parameter,
+                        folder_grant,
+                    )
             for candidate in (
                 parameter + "_extra",
                 parameter.replace("eu-west-1", "eu-west-2"),

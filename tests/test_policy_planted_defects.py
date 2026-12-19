@@ -15,7 +15,7 @@ from scripts.infrastructure import policy_cases, run_policy_e2e
 from tests.support import check
 
 LOGGING_PREFIX = "s3:PutBucketLogging on example-project-ci-bucket"
-GRANTING_SID = "ManageApprovedBucketSecurity"
+GRANTING_SID = policy_cases.DATA_BUCKET_VERSIONING_LOGGING
 
 
 @pytest.fixture(scope="module")
@@ -156,7 +156,7 @@ NO_WRITES: dict[str, dict[str, Any]] = {
 
 def with_statement(documents: dict[str, dict[str, Any]], statement: dict[str, Any]) -> dict[str, dict[str, Any]]:
     changed = copy.deepcopy(documents)
-    changed["healthcare_hai_prediction_ssmforward_policy"]["Statement"].append({"Sid": "Planted", "Effect": "Allow", **statement})
+    changed["healthcare_hai_prediction_ssm_policy"]["Statement"].append({"Sid": "Planted", "Effect": "Allow", **statement})
     return changed
 
 
@@ -203,7 +203,7 @@ def with_session_grants(documents: dict[str, dict[str, Any]], plant: str) -> dic
     """The shipped policies plus the planted statements. The wildcard reproduction is planted without the shipped document grants, as the reviewer ran it: with
     them, its write statement would be refused for reaching a shipped document and the session grant itself would go unjudged."""
     changed = copy.deepcopy(documents)
-    target = changed["healthcare_hai_prediction_ssmforward_policy"]["Statement"]
+    target = changed["healthcare_hai_prediction_ssm_policy"]["Statement"]
     if plant == WILDCARD_REPRODUCTION:
         target[:] = [statement for statement in target if statement["Sid"] != "PortForwardDocumentsOnly"]
     target.extend({"Effect": "Allow", **statement} for statement in SESSIONS[plant])

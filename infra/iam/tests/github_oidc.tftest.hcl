@@ -357,7 +357,7 @@ variables {
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
       {
-        Sid    = "Reads3ReadApprovedBucketConfiguration"
+        Sid    = "Reads3ReadAndManageApprovedBucketConfiguration"
         Effect = "Allow"
         Action = [
           "s3:GetAccelerateConfiguration",
@@ -381,13 +381,6 @@ variables {
           "s3:ListBucket",
         ]
         Resource  = ["arn:aws:s3:::example-data-bucket", "arn:aws:s3:::example-data-bucket-logs"]
-        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
-      },
-      {
-        Sid       = "Reads3InspectApprovedAcquisitionBucket"
-        Effect    = "Allow"
-        Action    = ["s3:GetBucketLocation", "s3:ListBucket"]
-        Resource  = ["arn:aws:s3:::example-data-bucket"]
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
       {
@@ -2082,6 +2075,16 @@ run "deny_leaves_the_storage_stack_refresh_working" {
   assert {
     condition     = length(output.github_oidc_storage_refresh_gaps) == 0
     error_message = "Every bucket configuration read that a refresh of the storage stack makes must stay allowed and must not fall under the object read deny."
+  }
+
+  # The refresh actions come from one statement of the S3 policy, found by its Sid: a renamed statement would leave the set empty and the check above vacuous.
+  assert {
+    condition = length(flatten([
+      for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json")).Statement : [
+        for action in flatten([statement.Action]) : action if can(regex("^s3:(Get|List)", action))
+      ] if statement.Sid == "ReadAndManageApprovedBucketConfiguration"
+    ])) == 19
+    error_message = "The S3 policy statement ReadAndManageApprovedBucketConfiguration must hold the 19 Get and List configuration reads that the storage refresh check takes from it."
   }
 }
 

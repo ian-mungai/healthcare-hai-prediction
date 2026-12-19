@@ -87,7 +87,7 @@ variable "terraform_state_admin_principals" {
 }
 
 variable "access_logging_enabled" {
-  description = "Deliver server access logs of the project bucket to a logging bucket of this stack, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permissions first (the s3 policy statements CreateApprovedBucketInApprovedRegion, ReadApprovedBucketConfiguration, SetAccessLoggingOnApprovedBucket and ManageLogBucketSecurity). Set with scripts/infrastructure/terraform.sh --access-logging role/NAME, which renders this input and access_logging_reader_principals into the Git-ignored deployment.auto.tfvars.json."
+  description = "Deliver server access logs of the project bucket to a logging bucket of this stack, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permissions first (the s3 policy statements CreateApprovedBucketInApprovedRegion, ReadAndManageApprovedBucketConfiguration and ManageDataBucketVersioningLoggingAndListings). Set with scripts/infrastructure/terraform.sh --access-logging role/NAME, which renders this input and access_logging_reader_principals into the Git-ignored deployment.auto.tfvars.json."
   type        = bool
   default     = false
   nullable    = false

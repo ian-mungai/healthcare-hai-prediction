@@ -102,6 +102,10 @@ OPENMETADATA_FILES = ("openmetadata.tf", "openmetadata_persistent.tf")
 # project user.
 LAUNCH_HOLD_VARIABLES = ("host_launch_hold_parameter_name", "services_apply_lock_parameter_name")
 LAUNCH_HOLD_FILES = ("airflow_launch.tf",)
+# The names the project user must not touch under the project folder are the pseudonym key prefix (every key version) and the two catalog bot tokens; the
+# project user's parameter grant covers the folder. The bot token names are a map variable beside the catalog's own IAM variables.
+PSEUDONYM_PREFIX_VARIABLE, PSEUDONYM_FILES = "pseudonym_key_prefix", ("bronze_writer_variables.tf",)
+BOT_TOKEN_VARIABLE, BOT_TOKEN_FILES = "openmetadata_bot_token_names", ("openmetadata_persistent.tf",)
 FEATURES_PAIR_VARIABLES = ("aws_polaris_features_client_id_name", "aws_polaris_features_client_secret_name")
 FEATURES_PAIR_FILES = ("job_writer_variables.tf",)
 DEPLOYMENT = "infra/deployment.auto.tfvars.json"
@@ -245,6 +249,37 @@ def openmetadata_names(variables: Path) -> dict[str, str]:
     Only the policy renderer needs them (``render_policy.terraform_names``), so ``variable_names`` stays readable from a lone ``variables.tf``.
     """
     return beside_names(variables, OPENMETADATA_FILES, OPENMETADATA_VARIABLES)
+
+
+def terraform_map_default(path: Path, variable: str) -> dict[str, str]:
+    """The string values of the map default of one root variable, by key: ``default = { key = "value" }``."""
+    block = re.search(rf'^variable "{re.escape(variable)}" \{{\n(.*?)^\}}', path.read_text(), flags=re.DOTALL | re.MULTILINE)
+    mapping = re.search(r"^\s*default\s*=\s*\{(.*?)^\s*\}", block.group(1), flags=re.DOTALL | re.MULTILINE) if block else None
+    return dict(re.findall(r'^\s*([a-z0-9_]+)\s*=\s*"([^"]*)"', mapping.group(1), flags=re.MULTILINE)) if mapping else {}
+
+
+def protected_names(variables: Path) -> dict[str, str]:
+    """The folder of the project user's parameter grant and the names it must never reach, by placeholder, read from the IAM variable files.
+
+    ``PARAMETER_FOLDER_NAME`` is the project folder (``PREFIX`` without its trailing slash): every managed name is under it. ``PSEUDONYM_KEY_PREFIX`` and
+    the two bot token names lie under it and stay denied. Only the policy renderer needs them (``render_policy.terraform_names``).
+    """
+    prefix = beside_names(variables, PSEUDONYM_FILES, (PSEUDONYM_PREFIX_VARIABLE,))
+    tokens: dict[str, str] = {}
+    for file in BOT_TOKEN_FILES:
+        try:
+            tokens.update(terraform_map_default(variables.parent / file, BOT_TOKEN_VARIABLE))
+        except OSError:
+            raise SecretStoreError(f"{file} is missing beside {variables.name}") from None
+    missing = [kind for kind in ("lineage", "ingestion") if kind not in tokens]
+    if missing:
+        raise SecretStoreError(f"{BOT_TOKEN_VARIABLE} has no default for: {', '.join(missing)}")
+    return {
+        "PARAMETER_FOLDER_NAME": PREFIX.removesuffix("/"),
+        **prefix,
+        "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME": tokens["lineage"],
+        "OPENMETADATA_BOT_INGESTION_TOKEN_NAME": tokens["ingestion"],
+    }
 
 
 def launch_hold_names(variables: Path) -> dict[str, str]:

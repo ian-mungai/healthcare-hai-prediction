@@ -5,14 +5,17 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import fnmatch
 import io
 import json
 import os
 import re
 import shutil
 import sys
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +25,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError, ParamValid
 from infra.iam.scripts import manage_policies, render_policy
 from scripts.infrastructure import role_boundary_checks, secret_store, terraform_eval
 from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded
-from scripts.infrastructure.render_project_config import ConfigurationError
+from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
 from scripts.process import run_command
 from tests.support import check
 
@@ -41,6 +44,8 @@ ENV = {
     "S3_BUCKET": "example-project-ci-bucket",
 }
 TEMPLATE_SERVICES = sorted(render_policy.template_service(path.stem) for path in (REPO_ROOT / "infra/iam/policies").glob("*_policy.json"))
+# The number of project user policies: one per service.
+POLICY_COUNT = len(TEMPLATE_SERVICES)
 
 
 def no_such_entity(operation: str) -> ClientError:
@@ -379,11 +384,11 @@ def test_renderer_fills_every_placeholder_and_keeps_policy_variables() -> None:
         "arn:aws:s3:::example-data/lakehouse/*" in text and "role/healthcare_hai_prediction_lakehouse_reader" in text and f"{PROJECT}_lakehouse" not in text,
         "the bucket or the project name was not substituted",
     )
-    check(len(documents) == 19, "the renderer must produce the 19 approved policies")
+    check(len(documents) == POLICY_COUNT, f"the renderer must produce the {POLICY_COUNT} approved policies")
 
 
 def statement_resources(documents: dict[str, dict[str, Any]], service: str, sid: str) -> list[str]:
-    return [resource for statement in documents[service]["Statement"] if statement["Sid"] == sid for resource in statement["Resource"]]
+    return [resource for statement in documents[service]["Statement"] if statement["Sid"] == sid for resource in as_list(statement["Resource"])]
 
 
 def test_the_five_shared_secret_names_have_one_length_limit_that_every_policy_and_boundary_fits_at() -> None:
@@ -439,23 +444,36 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
     documents = render_policy.load_documents(values)
     declared = render_policy.terraform_names()
     check(
-        statement_resources(documents, "ssm", "ManageProjectParameters") == [prefix + name for name in declared["MANAGED_PARAMETER_NAME"]],
-        "the read and write set must be the managed variable defaults, each name once",
+        statement_resources(documents, "ssm", "ManageProjectParameters") == [f"{prefix}{declared['PARAMETER_FOLDER_NAME']}/*"],
+        "the one parameter grant must be the project folder of the managed variable defaults",
     )
     created_once = [prefix + str(declared[key]) for key in ("OPENMETADATA_ADMIN_PASSWORD_NAME", "OPENMETADATA_DB_PASSWORD_NAME", "AIRFLOW_ADMIN_SECRET_NAME")]
     check(
-        statement_resources(documents, "ssm", "SetUpCreateOnceParameters") == created_once
-        and statement_resources(documents, "ssm", "DenyCreateOnceParameterOverwrite") == created_once,
-        "the create-once grant and its overwrite deny must name the same three defaults, each once",
+        statement_resources(documents, "ssm", "DenyCreateOnceParameterOverwrite") == created_once,
+        "the create-once overwrite deny must name the three defaults under the folder grant, each once",
     )
     check(
-        statement_resources(documents, "ssm", "ReadAirflowAdminParameter") == [prefix + str(declared["AIRFLOW_ADMIN_SECRET_NAME"])],
-        "the stand-alone read must stay the Airflow administrator password default, so that a retired policy with that read still retires",
+        statement_resources(documents, "ssm", "DenyWritesToReadOnlyParameters") == [prefix + str(declared["MLFLOW_METADATA_READER_PASSWORD_NAME"])],
+        "the write deny must be the read only registry reader password, from its variable default",
     )
     check(
-        {*statement_resources(documents, "ssm", "ManageProjectParameters"), *statement_resources(documents, "ssm", "ReadAirflowAdminParameter")}
-        == {prefix + name for name in declared["READ_PARAMETER_NAME"]},
-        "the two statements together must name exactly the parameters that are read",
+        statement_resources(documents, "ssm", "DenyProtectedProjectParameters")
+        == [
+            prefix + str(declared["PSEUDONYM_KEY_PREFIX"]) + "*",
+            prefix + str(declared["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"]),
+            prefix + str(declared["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"]),
+            f"{prefix}/{PROJECT}/current_code_run",
+        ],
+        "the protected names must be the pseudonym key prefix, the two bot tokens and the code run record, from their variable defaults",
+    )
+    check(
+        statement_resources(documents, "secretsmanager", "ReadSharedApiKeys")
+        == [f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:{name}-??????" for name in declared["SHARED_SECRET_NAME"]],
+        "the shared keys must be the variable defaults, each name once",
+    )
+    check(
+        all(name.startswith(f"{declared['PARAMETER_FOLDER_NAME']}/") for name in declared["READ_PARAMETER_NAME"]),
+        "every parameter that was read is under the folder of the one grant",
     )
     check(len(declared["READ_PARAMETER_NAME"]) == 24 and len(declared["MANAGED_PARAMETER_NAME"]) == 23, "24 parameters are read and 23 are written")
     check(
@@ -484,6 +502,7 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         "SHARED_SECRET_NAME": ["only_key"],
         "READ_PARAMETER_NAME": ["/only_folder/read"],
         "MANAGED_PARAMETER_NAME": ["/only_folder/write"],
+        "PARAMETER_FOLDER_NAME": "/only_folder",
     }
     with pytest.raises(render_policy.PolicyRenderError):
         render_policy.load_documents(values, names={**injected, "LAKEHOUSE_READER_ROLE_NAME": ["a", "b"]})
@@ -493,8 +512,8 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         "an injected single name must replace the role default",
     )
     check(
-        statement_resources(documents, "ssm", "ManageProjectParameters") == [prefix + "/only_folder/write"],
-        "an injected managed name must replace the defaults",
+        statement_resources(documents, "ssm", "ManageProjectParameters") == [prefix + "/only_folder/*"],
+        "an injected folder must replace the default",
     )
     check(
         statement_resources(documents, "secretsmanager", "ReadSharedApiKeys") == [f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:only_key-??????"],
@@ -534,7 +553,10 @@ def test_plan_in_an_empty_account_lists_every_creation_and_changes_nothing(env_f
     code = manage_policies.run(arguments(env_file, "plan"), {}, session)
     output = capsys.readouterr().out
     check(code == 0, "a plan must succeed")
-    check(output.count("CREATE POLICY") == 19 and output.count("CREATE GROUP") == 2 and output.count("ATTACH POLICY") == 19, f"unexpected plan:\n{output}")
+    check(
+        output.count("CREATE POLICY") == POLICY_COUNT and output.count("CREATE GROUP") == 2 and output.count("ATTACH POLICY") == POLICY_COUNT,
+        f"unexpected plan:\n{output}",
+    )
     check(output.count("ADD USER") == 2, "the user must join both groups")
     check(iam.writes() == [] and session.profiles == ["example_administrator"], "a plan must not write and must use the administrator profile")
 
@@ -542,16 +564,13 @@ def test_plan_in_an_empty_account_lists_every_creation_and_changes_nothing(env_f
 def test_apply_creates_everything_and_a_second_run_changes_nothing(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
     iam = FakeIam()
     check(plan_and_apply(env_file, iam) == 0, "the first apply must succeed")
-    check(
-        len(iam.policies) == 19 and sorted(iam.groups) == [f"{PROJECT}_data_dev", f"{PROJECT}_platform_dev"],
-        "policies or groups are missing",
-    )
-    check(sum(len(held) for held in iam.groups.values()) == 19 and iam.members[USER] == set(iam.groups), "attachments or membership are missing")
+    check(len(iam.policies) == POLICY_COUNT and sorted(iam.groups) == [f"{PROJECT}_data_dev", f"{PROJECT}_platform_dev"], "policies or groups are missing")
+    check(sum(len(held) for held in iam.groups.values()) == POLICY_COUNT and iam.members[USER] == set(iam.groups), "attachments or membership are missing")
     capsys.readouterr()
     iam.calls.clear()
     check(plan_and_apply(env_file, iam) == 0, "the second apply must succeed")
     check(iam.writes() == [], f"a second apply must write nothing: {iam.writes()}")
-    check("Summary: 0 change(s), 19 unchanged." in capsys.readouterr().out, "the second plan must show no change")
+    check(f"Summary: 0 change(s), {POLICY_COUNT} unchanged." in capsys.readouterr().out, "the second plan must show no change")
 
 
 def applied_iam(env_file: Path) -> FakeIam:
@@ -666,6 +685,58 @@ def test_a_group_with_a_retired_policy_is_refused_before_any_change(env_file: Pa
     message = refused_plan(env_file, iam, action)
     for service in manage_policies.RETIRED_SERVICES:
         check(f"{PROJECT}_{service}_policy" in message, f"every retired policy on the group must be named: {message}")
+
+
+def test_a_finding_names_the_statement_of_every_version_of_a_policy_that_the_states_hold() -> None:
+    def document(sid: str) -> dict[str, Any]:
+        return {"Version": "2012-10-17", "Statement": [{"Sid": sid, "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::{sid}/*"}]}
+
+    def state(sid: str) -> dict[str, Any]:
+        found = document(sid)
+        entry = {"sha256": manage_policies.document_hash(found), "document": manage_policies.normalize_iam_value(found)}
+        return {manage_policies.POLICIES: {"example_policy": entry}}
+
+    keys = tuple(sorted({*manage_policies.effect_keys(document("OldSid")), *manage_policies.effect_keys(document("NewSid"))}))
+    sids, owners = manage_policies.owners_of([state("OldSid"), state("NewSid")], keys)
+    check(sids == ["NewSid", "OldSid"] and owners == ["example_policy"], f"each version of the policy must be searched: {sids} {owners}")
+
+
+def view_state(document: dict[str, Any], principal: str) -> dict[str, Any]:
+    """A snapshot in which one policy is held through a group by a user, is attached to a role or is the permissions boundary of a role."""
+    entry = {
+        "arn": "arn:policy",
+        "sha256": manage_policies.document_hash(document),
+        "document": manage_policies.normalize_iam_value(document),
+        "holders": {"users": [], "groups": ["g"], "roles": []},
+        "boundaries": {"users": [], "roles": []},
+    }
+    users = {"u": {"groups": ["g"], "direct": {}, "inline": [], "boundary": ""}}
+    attached = principal == "role attachment"
+    roles = {"r": {"attached": {"p": "arn:policy"} if attached else {}, "inline": [], "boundary": "" if attached else "arn:policy"}}
+    return {
+        manage_policies.POLICIES: {"p": entry},
+        manage_policies.GROUPS: {"g": {"members": ["u"], "attached": {"p": "arn:policy"}, "inline": []}},
+        manage_policies.USERS: users if principal == "user" else {},
+        manage_policies.ROLES: roles if principal != "user" else {},
+    }
+
+
+def widened(sid: str, resource: str) -> dict[str, Any]:
+    return {"Version": "2012-10-17", "Statement": [{"Sid": sid, "Effect": "Allow", "Action": "s3:GetObject", "Resource": resource}]}
+
+
+@pytest.mark.parametrize(
+    ("principal", "who"),
+    [("user", "user u"), ("role", "role r"), ("role attachment", "role r")],
+    ids=["a_policy_held_through_a_group", "a_policy_used_as_a_boundary", "a_policy_attached_to_a_role"],
+)
+def test_a_write_that_gives_a_principal_an_allow_that_neither_end_has_is_refused_through_its_group_or_boundary(principal: str, who: str) -> None:
+    # The plan cannot produce this write, so the judge is held to it directly: only the group of a user and the boundary of a role carry the grant.
+    start, end = view_state(widened("Read", "arn:aws:s3:::a/*"), principal), view_state(widened("Read", "arn:aws:s3:::a/*"), principal)
+    after = view_state(widened("Read", "arn:aws:s3:::b/*"), principal)
+    problems = manage_policies.write_problems(start, end, after)
+    check(len(problems) == 1 and who in problems[0], f"the principal must be named: {problems}")
+    check(manage_policies.write_problems(start, end, start) == [], "a state that equals the start is within it")
 
 
 def test_a_group_without_the_project_user_is_repaired_not_refused(env_file: Path) -> None:
@@ -865,10 +936,10 @@ def test_a_failed_step_is_reported_and_the_others_still_run(env_file: Path, caps
     code = plan_and_apply(env_file, iam)
     output = capsys.readouterr()
     check(code == 1, "a failed step must give a non-zero exit code")
-    check(f"{PROJECT}_ecr_policy" not in iam.policies and len(iam.policies) == 18, "only the failed policy may be missing")
+    check(f"{PROJECT}_ecr_policy" not in iam.policies and len(iam.policies) == POLICY_COUNT - 1, "only the failed policy may be missing")
     check("FAILED" in output.out and "LimitExceeded" in output.out, "the failure must be named")
     iam.fail_on = set()
-    check(plan_and_apply(env_file, iam) == 0 and len(iam.policies) == 19, "a rerun must finish the work")
+    check(plan_and_apply(env_file, iam) == 0 and len(iam.policies) == POLICY_COUNT, "a rerun must finish the work")
 
 
 def test_old_grouped_policies_are_detached_and_deleted_and_direct_attachments_move_to_the_groups(env_file: Path) -> None:
@@ -883,9 +954,8 @@ def test_old_grouped_policies_are_detached_and_deleted_and_direct_attachments_mo
         not any("platform_" in name or name.endswith(("lakehouse_policy", "secrets_policy")) for name in iam.policies),
         f"retired policies remain: {sorted(iam.policies)}",
     )
-    check(iam.user_policies[USER] == {f"{PROJECT}_s3_policy"}, f"only the split policy's direct attachment may wait: {iam.user_policies[USER]}")
+    check(iam.user_policies[USER] == set(), f"the direct attachment must be detached in the same run: {iam.user_policies[USER]}")
     check(f"{PROJECT}_s3_policy" in iam.groups[f"{PROJECT}_data_dev"], "the S3 policy must reach the user through the data group")
-    check(plan_and_apply(env_file, iam) == 0 and iam.user_policies[USER] == set(), f"the later apply must detach it: {iam.user_policies[USER]}")
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
@@ -1015,9 +1085,11 @@ def test_export_writes_one_template_per_service_and_stops_on_a_missing_policy(en
     capsys.readouterr()
     check(export(env_file, iam, tmp_path / "out") == 0, "the export must succeed")
     exported = sorted((tmp_path / "out").glob("*.json"))
-    check(len(exported) == 19 and all(path.read_text(encoding="utf-8").endswith("}\n") for path in exported), "one template per service must be written")
+    check(
+        len(exported) == POLICY_COUNT and all(path.read_text(encoding="utf-8").endswith("}\n") for path in exported), "one template per service must be written"
+    )
     check(sorted(path.name for path in exported) == sorted(path.name for path in (REPO_ROOT / "infra/iam/policies").glob("*_policy.json")), "names must match")
-    check(capsys.readouterr().out.count("Exported ") == 19, "each exported file must be named")
+    check(capsys.readouterr().out.count("Exported ") == POLICY_COUNT, "each exported file must be named")
     check(ACCOUNT not in "".join(path.read_text(encoding="utf-8") for path in exported), "the account must not appear in an exported template")
     check(iam.writes() == [], f"an export must not write to IAM: {iam.writes()}")
     with pytest.raises(ConfigurationError):
@@ -1040,7 +1112,7 @@ def test_plan_prints_one_digest_and_apply_with_it_applies_the_plan(env_file: Pat
     check(iam.writes() == [], "a plan must not write")
     capsys.readouterr()
     check(manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam)) == 0, "the apply with the plan's digest must succeed")
-    check(len(iam.policies) == 19, "the apply must create the planned policies")
+    check(len(iam.policies) == POLICY_COUNT, "the apply must create the planned policies")
     check(f"Plan digest: {digest}" in capsys.readouterr().out, "the apply must print the digest it recomputed")
     check(planned_digest(env_file, iam) != digest, "after the apply the plan has other steps and so another digest")
 
@@ -1111,7 +1183,7 @@ def edit_template_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, servi
 
 
 @pytest.mark.parametrize("policies", [None, ["sns"]])
-@pytest.mark.parametrize("service", ["sns", "s3content", "s3"])
+@pytest.mark.parametrize("service", ["sns", "s3"])
 def test_apply_refuses_a_digest_made_stale_by_a_template_change(
     env_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: str, policies: list[str] | None
 ) -> None:
@@ -1151,7 +1223,7 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
     check(undigested.returncode == 2 and "--digest" in undigested.stderr, f"the command line must require the digest for apply: {undigested.stderr}")
     rendered = run_cli("infra.iam.scripts.render_policy", env_file, "--output-directory", str(tmp_path / "rendered"))
     files = sorted((tmp_path / "rendered").glob("*.json"))
-    check(rendered.returncode == 0 and len(files) == 19, f"the offline render must write 19 files: {rendered.stderr}")
+    check(rendered.returncode == 0 and len(files) == POLICY_COUNT, f"the offline render must write {POLICY_COUNT} files: {rendered.stderr}")
     check(all(oct(path.stat().st_mode & 0o777) == "0o600" for path in files), "rendered files must be owner-only")
     check(
         f":{ACCOUNT}:" in files[0].read_text(encoding="utf-8") or ACCOUNT in "".join(path.read_text(encoding="utf-8") for path in files),
@@ -1209,91 +1281,45 @@ def test_the_stack_inputs_build_the_publisher_arns_from_the_configured_names() -
 S3 = f"{PROJECT}_s3_policy"
 S3_CONTENT = f"{PROJECT}_s3content_policy"
 DATA_GROUP = f"{PROJECT}_data_dev"
-OLD_S3_DOCUMENT = {"Version": "2012-10-17", "Statement": [{"Sid": "Old", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}
-
-
+FIXTURES = REPO_ROOT / "tests/fixtures"
 RESEARCH_READ = "ReadPromotionAndResearchRecords"
+OLD_S3_DOCUMENT = {"Version": "2012-10-17", "Statement": [{"Sid": "Old", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}
+# The first write of a plan from stale_s3: the update of the S3 policy.
+FIRST_S3_WRITE = f"create_policy_version {S3}"
 
 
-def research_read_still_in_s3content(env_file: Path) -> FakeIam:
-    """The research read that the rendered documents hold in s3 is live in s3content only: the earlier layout of the two S3 policies."""
-    iam = applied_iam(env_file)
-    s3, content = copy.deepcopy(iam.policies[S3]["document"]), copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    grant = next(statement for statement in s3["Statement"] if statement["Sid"] == RESEARCH_READ)
-    s3["Statement"] = [statement for statement in s3["Statement"] if statement is not grant]
-    content["Statement"] = [*content["Statement"], grant]
-    iam.policies[S3]["document"], iam.policies[S3_CONTENT]["document"] = s3, content
-    return iam
+def old_document(env_file: Path, service: str) -> dict[str, Any]:
+    """A policy template of commit 53c9b7a, the layout with the separate s3content policy, rendered with the test values."""
+    storage, _ = load_configuration(env_file)
+    text = (FIXTURES / f"healthcare_hai_prediction_{service}_policy_53c9b7a.json").read_text(encoding="utf-8")
+    return render_policy.render_template(text, render_policy.placeholder_values(storage), check_size=False)
 
 
 def sids(iam: FakeIam, name: str) -> list[str]:
     return [statement["Sid"] for statement in iam.policies[name]["document"]["Statement"]]
 
 
-def before_the_split(env_file: Path) -> FakeIam:
-    """An account that holds the one-file S3 policy of the earlier commit on the data group and no s3content policy."""
+MERGED_AWAY = (S3_CONTENT, f"{PROJECT}_ssmcap_policy", f"{PROJECT}_ssmforward_policy")
+
+
+def recorded_start(env_file: Path) -> FakeIam:
+    """The account as commit 53c9b7a leaves it: its s3 and ssm policies, and s3content, ssmcap and ssmforward beside them on the data group."""
     iam = applied_iam(env_file)
-    del iam.policies[S3_CONTENT]
-    iam.groups[DATA_GROUP].discard(S3_CONTENT)
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
+    for service in ("s3", "ssm"):
+        iam.policies[f"{PROJECT}_{service}_policy"]["document"] = old_document(env_file, service)
+    for name, service in zip(MERGED_AWAY, ("s3content", "ssmcap", "ssmforward"), strict=True):
+        iam.add_policy(name, old_document(env_file, service), versions=2)
+        iam.groups[DATA_GROUP].add(name)
     return iam
 
 
-def narrowed_from(document: dict[str, Any], before: dict[str, Any]) -> bool:
-    """Whether a policy is still within its earlier document: the document it had, or a narrowed version of it (no Allow statement the earlier document
-    lacks and every Deny statement it has). A plan narrows a policy before its grants change and writes the rendered document last."""
-
-    def split(item: dict[str, Any]) -> tuple[set[str], set[str]]:
-        keys = set(manage_policies.effect_keys(item))
-        allows = {key for key in keys if json.loads(key)["Statement"]["Effect"] == "Allow"}
-        return allows, keys - allows
-
-    (allows, denies), (earlier_allows, earlier_denies) = split(document), split(before)
-    return allows <= earlier_allows and earlier_denies <= denies
-
-
-def test_a_full_run_orders_the_split_parts_before_the_s3_update(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = before_the_split(env_file)
-    capsys.readouterr()
-    check(manage_policies.run(arguments(env_file, "plan"), {}, FakeSession(iam)) == 0, "the plan must succeed")
-    lines = [line.split(" (")[0] for line in capsys.readouterr().out.splitlines() if line.startswith(("CREATE", "ATTACH", "UPDATE"))]
-    expected = [f"CREATE POLICY    {S3_CONTENT}", f"ATTACH POLICY    {S3_CONTENT} -> {DATA_GROUP}", f"UPDATE POLICY    {S3_CONTENT}", f"UPDATE POLICY    {S3}"]
-    check(lines == expected, f"the parts must come before the rendered s3 version: {lines}")
-
-
-def test_a_failed_attachment_of_s3content_leaves_the_s3_policy_unchanged_and_fails_the_run(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = before_the_split(env_file)
-    iam.fail_on = {f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"}
-    code = plan_and_apply(env_file, iam)
-    output = capsys.readouterr()
-    check(code == 1, "a failed attachment must give a non-zero exit code")
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), "the s3 policy must stay as it was")
-    check(iam.calls.count(f"create_policy_version {S3}") == 1, f"s3 must get its narrowed version only: {iam.calls}")
-    check("SKIPPED" in output.out and S3_CONTENT in output.out, f"the skipped update must be named:\n{output.out}")
-    iam.fail_on = set()
-    check(plan_and_apply(env_file, iam) == 0 and S3_CONTENT in iam.groups[DATA_GROUP], "a rerun must finish the work")
-    check(iam.policies[S3]["document"] != OLD_S3_DOCUMENT, "the rerun must update the s3 policy")
-
-
-@pytest.mark.parametrize("action", ["plan", "apply"])
-@pytest.mark.parametrize("policies", [["s3"], None])
-def test_a_role_that_holds_the_s3_policy_without_s3content_is_refused_before_any_write(env_file: Path, action: str, policies: list[str] | None) -> None:
-    iam = before_the_split(env_file)
-    iam.role_policies["example_other_role"] = {S3}
-    with pytest.raises(RuntimeError) as error:
-        manage_policies.run(arguments(env_file, action, policies=policies, digest=UNMATCHED_DIGEST), CONFIRMED, FakeSession(iam))
-    check(iam.writes() == [], f"a refused run must write nothing: {iam.writes()}")
-    check("example_other_role" in str(error.value) and S3_CONTENT in str(error.value), f"the holder and the missing part must be named: {error.value}")
-
-
-def test_a_holder_that_also_holds_s3content_is_accepted_and_a_new_holder_stales_the_digest(env_file: Path) -> None:
+def stale_s3(env_file: Path) -> FakeIam:
+    """An applied account whose s3 policy lacks one rendered grant: the plan's first write is the update of s3."""
     iam = applied_iam(env_file)
-    iam.role_policies["example_other_role"] = {S3, S3_CONTENT}
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
-    digest = planned_digest(env_file, iam)
-    iam.role_policies["example_second_role"] = {S3, S3_CONTENT}
-    refused_digest(env_file, iam, digest)
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), "the s3 policy must stay as it was")
+    document = copy.deepcopy(iam.policies[S3]["document"])
+    document["Statement"] = document["Statement"][:-1]
+    iam.policies[S3]["document"] = document
+    return iam
 
 
 def changed_sns(iam: FakeIam) -> str:
@@ -1305,54 +1331,6 @@ def changed_sns(iam: FakeIam) -> str:
 def leave_group(iam: FakeIam, group: str = DATA_GROUP, user: str = USER) -> None:
     iam.members[user].discard(group)
     iam.group_users[group].discard(user)
-
-
-def direct_holder_before_the_split(env_file: Path, group_holds_s3: bool = True) -> FakeIam:
-    """The earlier S3 policy on the project user directly, and the user outside the data group."""
-    iam = before_the_split(env_file)
-    leave_group(iam)
-    iam.user_policies[USER].add(S3)
-    if not group_holds_s3:
-        iam.groups[DATA_GROUP].discard(S3)
-    return iam
-
-
-@pytest.mark.parametrize("group_holds_s3", [True, False])
-def test_a_failed_group_join_leaves_a_direct_holder_of_the_earlier_s3_policy_as_it_was(
-    env_file: Path, capsys: pytest.CaptureFixture[str], group_holds_s3: bool
-) -> None:
-    iam = direct_holder_before_the_split(env_file, group_holds_s3)
-    iam.fail_on = {f"add_user_to_group {DATA_GROUP}"}
-    capsys.readouterr()
-    code = plan_and_apply(env_file, iam)
-    output = capsys.readouterr().out
-    check(code == 1, "a user left without s3content must give a non-zero exit code")
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), f"the s3 document must stay: {iam.calls}")
-    check(S3 in iam.user_policies[USER] and not any(call.startswith("detach_") for call in iam.calls), f"nothing may be detached: {iam.calls}")
-    check(f"attach_group_policy {DATA_GROUP} {S3}" not in iam.calls, f"the s3 policy must not be attached anywhere: {iam.calls}")
-    check(any(line.startswith("SKIPPED") and f"user {USER}" in line for line in output.splitlines()), f"the holder must be named:\n{output}")
-    iam.fail_on = set()
-    check(plan_and_apply(env_file, iam) == 0, "a rerun must finish the work")
-    check(iam.policies[S3]["document"] != OLD_S3_DOCUMENT and DATA_GROUP in iam.members[USER], "the rerun must join the group and update the policy")
-
-
-@pytest.mark.parametrize("missing", ["the s3 attachment", "the membership"])
-def test_a_split_s3_policy_reaches_nobody_new_while_s3content_is_not_attached(env_file: Path, missing: str) -> None:
-    # The live s3 document is already the split one, so whoever gets it without s3content gets its allows without the denies.
-    iam = applied_iam(env_file)
-    del iam.policies[S3_CONTENT]
-    iam.groups[DATA_GROUP].discard(S3_CONTENT)
-    if missing == "the s3 attachment":
-        iam.groups[DATA_GROUP].discard(S3)
-        refused = f"attach_group_policy {DATA_GROUP} {S3}"
-    else:
-        leave_group(iam)
-        refused = f"add_user_to_group {DATA_GROUP}"
-    iam.fail_on = {f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"}
-    check(plan_and_apply(env_file, iam) == 1, "the run must fail")
-    check(refused not in iam.calls, f"{refused} must not run without s3content: {iam.calls}")
-    iam.fail_on = set()
-    check(plan_and_apply(env_file, iam) == 0 and refused in iam.calls, f"a rerun must finish the work: {iam.calls}")
 
 
 def test_a_group_that_gets_the_s3_policy_during_the_apply_is_not_joined(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1370,68 +1348,6 @@ def test_a_group_that_gets_the_s3_policy_during_the_apply_is_not_joined(env_file
     check(any(line.startswith("UNCONFIRMED") and f"group {platform}" in line for line in output.splitlines()), f"the group must be named:\n{output}")
 
 
-def new_holder(iam: FakeIam, kind: str) -> None:
-    """Another administrator attaches the s3 policy to a principal that does not hold s3content."""
-    if kind == "role":
-        iam.role_policies["example_new_role"] = {S3}
-    elif kind == "user":
-        iam.user_policies["example_new_user"] = {S3}
-    else:
-        iam.groups["example_new_group"] = {S3}
-
-
-@pytest.mark.parametrize("moment", [f"attach_group_policy {DATA_GROUP} {S3_CONTENT}", f"delete_policy_version {S3} v1"])
-@pytest.mark.parametrize("kind", ["role", "user", "group"])
-def test_a_holder_that_appears_during_the_apply_stops_the_s3_update(env_file: Path, capsys: pytest.CaptureFixture[str], kind: str, moment: str) -> None:
-    # The second moment is between the update's own two writes, so a read taken before the version pruning cannot see the holder.
-    iam = before_the_split(env_file)
-    iam.add_policy(S3, OLD_S3_DOCUMENT, versions=5)
-    digest = planned_digest(env_file, iam)
-    iam.on_write[moment] = lambda: new_holder(iam, kind)
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(not iam.on_write, "the holder must have appeared during the run")
-    check(code == 1, "a holder without s3content must give a non-zero exit code")
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), f"the s3 document must stay: {iam.calls}")
-    check(any(line.startswith("UNCONFIRMED") and f"{kind} example_new_{kind}" in line for line in output.splitlines()), f"the holder must be named:\n{output}")
-    # The attachment of s3content is followed by the s3 update, which does not run; the update's own first write is its last step.
-    check(bool(lines_of(output, "NOT RUN")), f"the later steps must not run:\n{output}")
-
-
-def test_the_direct_attachments_of_the_split_policies_are_detached_only_by_a_later_apply(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = direct_holder_before_the_split(env_file)
-    capsys.readouterr()
-    check(plan_and_apply(env_file, iam) == 0, "the first apply must succeed")
-    check(iam.policies[S3]["document"] != OLD_S3_DOCUMENT and DATA_GROUP in iam.members[USER], "the user is protected by the group, so s3 is updated")
-    check(S3 in iam.user_policies[USER] and f"detach_user_policy {USER} {S3}" not in iam.calls, f"the direct attachment must stay: {iam.calls}")
-    check("KEEP ATTACHMENT" in capsys.readouterr().out, "the plan must show the attachment that waits")
-    check(plan_and_apply(env_file, iam) == 0 and S3 not in iam.user_policies[USER], "the later apply must detach it")
-    iam.calls.clear()
-    check(plan_and_apply(env_file, iam) == 0 and iam.writes() == [], f"a further apply must write nothing: {iam.writes()}")
-
-
-@pytest.mark.parametrize("lost", ["the membership", "the group's s3content"])
-@pytest.mark.parametrize("direct", [S3, S3_CONTENT])
-def test_a_direct_attachment_stays_when_the_group_path_is_gone_right_before_the_detach(
-    env_file: Path, capsys: pytest.CaptureFixture[str], direct: str, lost: str
-) -> None:
-    # The path goes while the run's earlier, unrelated write runs, so only a read taken right before the detach can see it.
-    iam = applied_iam(env_file)
-    iam.user_policies[USER].add(direct)
-    sns = changed_sns(iam)
-    digest = planned_digest(env_file, iam)
-    change = (lambda: leave_group(iam)) if lost == "the membership" else (lambda: iam.groups[DATA_GROUP].discard(S3_CONTENT))
-    iam.on_write[f"create_policy_version {sns}"] = change
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(code == 1, "a detach that cannot be proven safe must fail the run")
-    check(direct in iam.user_policies[USER] and f"detach_user_policy {USER} {direct}" not in iam.calls, f"the direct attachment must stay: {iam.writes()}")
-    holder = f"user {USER}" if lost == "the membership" else f"group {DATA_GROUP}"
-    check(any(line.startswith("UNCONFIRMED") and holder in line for line in output.splitlines()), f"the holder left without the part must be named:\n{output}")
-
-
 def test_a_write_is_preceded_by_one_complete_snapshot_and_followed_by_one(env_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     iam = applied_iam(env_file)
     name = changed_sns(iam)
@@ -1443,7 +1359,7 @@ def test_a_write_is_preceded_by_one_complete_snapshot_and_followed_by_one(env_fi
     iam.on_write[f"create_policy_version {name}"] = lambda: ends.append(len(iam.read_targets))
     check(manage_policies.run(arguments(env_file, "apply", policies=["sns"], digest=digest), CONFIRMED, FakeSession(iam)) == 0, "the apply must succeed")
     before_the_write, after_the_write = iam.read_targets[marks[0] : ends[0]], iam.read_targets[ends[0] :]
-    for policy in (S3, S3_CONTENT, SNS, ECR):
+    for policy in (S3, SNS, ECR):
         # The holders and the boundary users of each policy: one snapshot before the write, and one after it and one at the end.
         check(before_the_write.count(f"list_entities_for_policy {policy}") == 2, f"the snapshot before the write must read {policy}: {before_the_write}")
         # Round 4: sns gets a narrowed and then its rendered version, so each of the two writes is followed by its own readback.
@@ -1467,15 +1383,16 @@ def failing_read(iam: FakeIam, operation: str, after_call: str) -> None:
 def test_a_failed_read_after_a_write_stops_the_run_and_a_failed_read_before_a_write_skips_the_step(
     env_file: Path, capsys: pytest.CaptureFixture[str], read: str
 ) -> None:
-    iam = before_the_split(env_file)
+    iam = stale_s3(env_file)
+    stale = iam.policies[S3]["document"]
     name = changed_sns(iam)
     digest = planned_digest(env_file, iam)
-    attach = f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"
+    attach = FIRST_S3_WRITE
     iam.on_write[attach] = lambda: failing_read(iam, read, attach)
     code, output, _ = run_apply(env_file, iam, digest, capsys)
     check(code == 1, "a failed read must give a non-zero exit code")
     check(
-        narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT) and iam.calls.count(f"create_policy_version {name}") <= 1,
+        iam.policies[S3]["document"] in (stale, applied_iam(env_file).policies[S3]["document"]) and iam.calls.count(f"create_policy_version {name}") <= 1,
         f"no later write may run: {iam.calls}",
     )
     check(
@@ -1486,10 +1403,10 @@ def test_a_failed_read_after_a_write_stops_the_run_and_a_failed_read_before_a_wr
 
 def test_a_read_that_fails_once_after_a_write_stops_every_later_step(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The read fails only once, so each later step would find the live state as planned: only the unconfirmed write itself can stop them.
-    iam = before_the_split(env_file)
+    iam = stale_s3(env_file)
     changed_sns(iam)
     digest = planned_digest(env_file, iam)
-    attach = f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"
+    attach = FIRST_S3_WRITE
     failed: list[str] = []
 
     def hook(called: str, target: str, count: int) -> None:
@@ -1505,52 +1422,15 @@ def test_a_read_that_fails_once_after_a_write_stops_every_later_step(env_file: P
 
 
 def test_a_failed_read_before_a_write_skips_that_step(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = before_the_split(env_file)
-    attach = f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"
+    iam = applied_iam(env_file)
+    sns = changed_sns(iam)
+    attach = f"create_policy_version {sns}"
     iam.fail_on = {attach}
     digest = planned_digest(env_file, iam)
     failing_read(iam, "list_policies", attach)
     code, output, _ = run_apply(env_file, iam, digest, capsys)
-    check(code == 1 and narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), "the s3 policy must stay as it was")
+    check(code == 1 and iam.policies[sns]["document"] == EMPTY_DOCUMENT, "the sns policy must stay as it was")
     check(any(line.startswith("SKIPPED") and "Throttling" in line for line in output.splitlines()), f"the step must be reported:\n{output}")
-
-
-def stale_s3content(iam: FakeIam) -> None:
-    """The live s3content policy lacks one of its rendered deny statements."""
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    document["Statement"] = [statement for statement in document["Statement"] if statement["Sid"] != "DenyOlderGrantsInSingleCopyFolders"]
-    iam.policies[S3_CONTENT]["document"] = document
-
-
-def test_a_full_run_repairs_s3content_before_it_joins_the_data_group(env_file: Path) -> None:
-    iam = applied_iam(env_file)
-    stale_s3content(iam)
-    stale = iam.policies[S3_CONTENT]["document"]
-    leave_group(iam)
-    check(plan_and_apply(env_file, iam) == 0, "the full run must finish the work")
-    check(iam.policies[S3_CONTENT]["document"] != stale and DATA_GROUP in iam.members[USER], "the run must repair s3content and join the group")
-    repaired, joined = f"create_policy_version {S3_CONTENT}", f"add_user_to_group {DATA_GROUP}"
-    check(iam.calls.index(repaired) < iam.calls.index(joined), f"s3content must be repaired before the join: {iam.calls}")
-
-
-def test_a_direct_attachment_of_both_split_policies_stays_when_the_membership_is_gone_right_before_the_detach(
-    env_file: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Holding both policies directly is no replacement: the data group is what the plan builds, and the user has left it.
-    iam = applied_iam(env_file)
-    iam.user_policies[USER] |= {S3, S3_CONTENT}
-    sns = changed_sns(iam)
-    digest = planned_digest(env_file, iam)
-    iam.on_write[f"create_policy_version {sns}"] = lambda: leave_group(iam)
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(code == 1, "a detach that cannot be proven safe must fail the run")
-    check(
-        {S3, S3_CONTENT} <= iam.user_policies[USER] and not any(call.startswith("detach_user_policy") for call in iam.calls),
-        f"nothing may be detached: {iam.calls}",
-    )
-    check(any(line.startswith("UNCONFIRMED") and f"user {USER}" in line for line in output.splitlines()), f"the user must be named:\n{output}")
 
 
 def test_a_failed_platform_group_join_leaves_the_direct_sns_attachment_as_it_was(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1568,49 +1448,6 @@ def test_a_failed_platform_group_join_leaves_the_direct_sns_attachment_as_it_was
     iam.fail_on = set()
     check(plan_and_apply(env_file, iam) == 0, "a rerun must finish the work")
     check(sns not in iam.user_policies[USER] and platform in iam.members[USER], "the rerun must join the group and detach the direct attachment")
-
-
-@pytest.mark.parametrize("action", ["plan", "apply"])
-@pytest.mark.parametrize("policies", [["s3"], None])
-@pytest.mark.parametrize("kind", ["role", "user"])
-def test_a_principal_that_uses_the_s3_policy_as_its_permissions_boundary_refuses_the_split(
-    env_file: Path, action: str, policies: list[str] | None, kind: str
-) -> None:
-    # The principal also holds s3content as a policy, so a holder proof that counts boundaries too would accept it.
-    iam = applied_iam(env_file)
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
-    principal = f"example_boundary_{kind}"
-    (iam.role_boundary if kind == "role" else iam.user_boundary)[principal] = S3
-    (iam.role_policies if kind == "role" else iam.user_policies)[principal] = {S3_CONTENT}
-    with pytest.raises(RuntimeError) as error:
-        manage_policies.run(arguments(env_file, action, policies=policies, digest=UNMATCHED_DIGEST), CONFIRMED, FakeSession(iam))
-    check(iam.writes() == [], f"a refused run must write nothing: {iam.writes()}")
-    check(f"{kind} {principal}" in str(error.value) and S3 in str(error.value), f"the principal and the boundary must be named: {error.value}")
-
-
-def test_a_role_that_holds_s3content_only_as_a_boundary_is_refused(env_file: Path) -> None:
-    iam = applied_iam(env_file)
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
-    iam.role_policies["example_other_role"] = {S3}
-    iam.role_boundary["example_other_role"] = S3_CONTENT
-    text = refused_plan(env_file, iam)
-    check("example_other_role" in text and S3_CONTENT in text, f"the holder and the missing part must be named: {text}")
-
-
-def test_a_boundary_that_appears_during_the_apply_stops_the_s3_update(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = applied_iam(env_file)
-    iam.add_policy(S3, OLD_S3_DOCUMENT, versions=5)
-    iam.role_policies["example_boundary_role"] = {S3_CONTENT}
-    digest = planned_digest(env_file, iam)
-    iam.on_write[f"delete_policy_version {S3} v1"] = lambda: iam.role_boundary.update({"example_boundary_role": S3})
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(not iam.on_write and code == 1, "the boundary must have appeared during the run and the run must fail")
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), f"the s3 document must stay: {iam.calls}")
-    check(
-        any(line.startswith("UNCONFIRMED") and "role example_boundary_role" in line for line in output.splitlines()), f"the principal must be named:\n{output}"
-    )
 
 
 PLATFORM_GROUP = f"{PROJECT}_platform_dev"
@@ -1695,57 +1532,6 @@ def retired_policy_used_as_a_user_boundary(env_file: Path) -> tuple[FakeIam, lis
     return iam, ["user example_boundary_user", name, "change that boundary first"]
 
 
-def research_read_only_in_s3content_with_a_role_holding_s3content_alone(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = research_read_still_in_s3content(env_file)
-    iam.role_policies["example_other_role"] = {S3_CONTENT}
-    return iam, ["role example_other_role", S3_CONTENT]
-
-
-def role_holds_s3_before_the_split(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = before_the_split(env_file)
-    iam.role_policies["example_other_role"] = {S3}
-    return iam, ["example_other_role", S3_CONTENT]
-
-
-def role_holds_the_current_s3_policy_alone(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.role_policies["example_other_role"] = {S3}
-    return iam, ["role example_other_role", S3_CONTENT]
-
-
-def user_holds_the_current_s3_policy_alone(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.user_policies["example_other_user"] = {S3}
-    return iam, ["user example_other_user", S3_CONTENT]
-
-
-def group_holds_the_current_s3_policy_alone(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.groups["example_other_group"] = {S3}
-    return iam, ["group example_other_group", S3_CONTENT]
-
-
-def user_uses_s3_as_its_boundary(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.user_boundary["example_boundary_user"] = S3
-    iam.user_policies["example_boundary_user"] = {S3_CONTENT}
-    return iam, ["user example_boundary_user", S3]
-
-
-def role_uses_s3_as_its_boundary(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.role_boundary["example_boundary_role"] = S3
-    iam.role_policies["example_boundary_role"] = {S3_CONTENT}
-    return iam, ["role example_boundary_role", S3]
-
-
-def role_holds_s3content_only_as_a_boundary(env_file: Path) -> tuple[FakeIam, list[str]]:
-    iam = applied_iam(env_file)
-    iam.role_policies["example_other_role"] = {S3}
-    iam.role_boundary["example_other_role"] = S3_CONTENT
-    return iam, ["role example_other_role", S3_CONTENT]
-
-
 def s3_listed_under_two_iam_paths(env_file: Path) -> tuple[FakeIam, list[str]]:
     iam = applied_iam(env_file)
     iam.extra_listings.append({"PolicyName": S3, "Arn": f"arn:aws:iam::{ACCOUNT}:policy/other/{S3}", "Path": "/other/", "DefaultVersionId": "v1"})
@@ -1762,14 +1548,6 @@ REFUSALS = [
     retired_policy_held_by_a_role,
     retired_policy_used_as_a_role_boundary,
     retired_policy_used_as_a_user_boundary,
-    research_read_only_in_s3content_with_a_role_holding_s3content_alone,
-    role_holds_s3_before_the_split,
-    role_holds_the_current_s3_policy_alone,
-    user_holds_the_current_s3_policy_alone,
-    group_holds_the_current_s3_policy_alone,
-    user_uses_s3_as_its_boundary,
-    role_uses_s3_as_its_boundary,
-    role_holds_s3content_only_as_a_boundary,
     s3_listed_under_two_iam_paths,
 ]
 
@@ -1788,9 +1566,8 @@ def test_every_refusal_of_the_earlier_rounds_is_the_same_in_a_full_and_a_scoped_
     check(ACCOUNT not in message and ENV["S3_BUCKET"] not in message, f"the refusal must not show the account or the bucket: {message}")
 
 
-def stale_s3content_and_left_data_group(env_file: Path) -> FakeIam:
+def left_data_group(env_file: Path) -> FakeIam:
     iam = applied_iam(env_file)
-    stale_s3content(iam)
     leave_group(iam)
     return iam
 
@@ -1825,48 +1602,22 @@ def s3_document_old(env_file: Path) -> FakeIam:
     return iam
 
 
-def s3content_stale(env_file: Path) -> FakeIam:
-    iam = applied_iam(env_file)
-    stale_s3content(iam)
-    return iam
-
-
-def s3_old_and_s3content_stale(env_file: Path) -> FakeIam:
-    iam = applied_iam(env_file)
-    stale_s3content(iam)
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
-    return iam
-
-
 def empty_account(env_file: Path) -> FakeIam:
     return FakeIam()
 
 
-DATA_OTHERS = sorted(set(manage_policies.GROUP_SERVICES["data"]) - {"s3", "s3content"})
 PLATFORM_OTHERS = sorted(set(manage_policies.GROUP_SERVICES["platform"]) - {"sns"})
 
 
 @pytest.mark.parametrize(
     ("scenario", "policies", "named"),
     [
-        pytest.param(before_the_split, ["s3"], None, id="s3_selects_the_part_it_is_split_into"),
-        pytest.param(before_the_split, ["s3content"], None, id="the_part_selects_the_key_policy"),
-        pytest.param(before_the_split, ["s3", "s3content"], None, id="the_key_and_its_part_keep_the_make_before_break"),
-        pytest.param(direct_holder_before_the_split, ["s3", "s3content"], DATA_OTHERS, id="a_join_gives_the_whole_data_group"),
-        pytest.param(direct_holder_before_the_split, ["s3"], DATA_OTHERS, id="s3_alone_for_a_direct_holder"),
         pytest.param(s3_document_old, ["s3"], None, id="an_s3_update"),
         pytest.param(s3_attachment_missing, ["s3"], None, id="an_s3_attachment"),
         pytest.param(
-            stale_s3content_and_left_data_group,
-            ["ssm"],
-            sorted(set(manage_policies.GROUP_SERVICES["data"]) - {"ssm"}),
-            id="an_unchanged_policy_and_the_join_name_the_group",
+            left_data_group, ["ssm"], sorted(set(manage_policies.GROUP_SERVICES["data"]) - {"ssm"}), id="an_unchanged_policy_and_the_join_name_the_group"
         ),
-        pytest.param(stale_s3content_and_left_data_group, ["s3content"], DATA_OTHERS, id="a_part_repair_with_the_join_names_the_group"),
         pytest.param(left_platform_group, ["sns"], PLATFORM_OTHERS, id="a_scoped_sns_run_without_the_join_names_the_group"),
-        pytest.param(s3content_stale, ["s3"], None, id="an_unchanged_s3_with_its_part_stale"),
-        pytest.param(s3_old_and_s3content_stale, ["s3"], None, id="an_s3_update_with_its_part_stale"),
-        pytest.param(s3_old_and_s3content_stale, ["s3", "s3content"], None, id="the_key_and_its_part_repair_keep_the_order"),
         pytest.param(direct_sns_outside_the_platform_group, ["sns"], PLATFORM_OTHERS, id="a_protective_detach_with_the_join"),
         pytest.param(direct_sns_in_the_platform_group, ["sns"], None, id="a_protective_detach_with_the_path_in_place"),
         pytest.param(empty_account, ["sns"], sorted(set(TEMPLATE_SERVICES) - {"sns"}), id="an_empty_account_names_every_other_policy"),
@@ -1884,10 +1635,10 @@ def test_a_scoped_run_applies_the_full_plan_when_every_change_is_selected_and_ot
         check(plan_and_apply(env_file, iam, [*policies, *named]) == 0, "the run with the named policies must apply the full plan")
         return
     check(planned_lines(env_file, iam, capsys, policies) == full, "a scoped plan is the full plan")
-    family = {member for service in policies for member in manage_policies.split_family(NAMES, NAMES.policy(service))}
+    family = {NAMES.policy(service) for service in policies}
     iam.calls.clear()
     check(plan_and_apply(env_file, iam, policies) == 0, "the scoped apply must succeed")
-    check(all(any(name in call for name in family) for call in iam.writes()), f"only the selected family may be written: {iam.writes()}")
+    check(all(any(name in call for name in family) for call in iam.writes()), f"only the selected policies may be written: {iam.writes()}")
     iam.calls.clear()
     check(plan_and_apply(env_file, iam) == 0 and iam.writes() == [], f"the scoped apply must reach the full end state: {iam.writes()}")
 
@@ -1914,7 +1665,7 @@ def test_a_full_and_a_scoped_plan_read_the_same_state(env_file: Path) -> None:
     planned_digest(env_file, iam, ["sns"])
     scoped = sorted(iam.read_targets)
     check(full == scoped, "a scoped plan must read exactly what a full plan reads")
-    for name in (S3, S3_CONTENT, SNS, ECR):
+    for name in (S3, SNS, ECR):
         check(full.count(f"list_entities_for_policy {name}") == 2, f"the permission holders and the boundary users of {name} must both be read: {full}")
     check(f"list_groups_for_user {USER}" in full and f"get_group {DATA_GROUP}" in full, f"the user and its groups must be read: {full}")
 
@@ -1956,8 +1707,7 @@ DIGEST_CHANGES = [
     ("a group holds another policy", nothing, lambda iam: iam.groups.update({"example_other_group": {ECR}})),
     ("a user uses another policy as its boundary", nothing, lambda iam: iam.user_boundary.update({"example_boundary_user": ECR})),
     ("a role uses another policy as its boundary", nothing, lambda iam: iam.role_boundary.update({"example_boundary_role": ECR})),
-    ("a role holds both s3 policies", nothing, lambda iam: iam.role_policies.update({"example_other_role": {S3, S3_CONTENT}})),
-    ("a role holds s3content", nothing, lambda iam: iam.role_policies.update({"example_other_role": {S3_CONTENT}})),
+    ("a role holds the s3 policy", nothing, lambda iam: iam.role_policies.update({"example_other_role": {S3}})),
     ("a policy leaves the data group", nothing, lambda iam: iam.groups[DATA_GROUP].discard(SSM)),
     ("the project user leaves the data group", nothing, lambda iam: leave_group(iam)),
     ("the project user gets a direct attachment", nothing, lambda iam: iam.user_policies[USER].add("PowerUserAccess")),
@@ -1986,7 +1736,11 @@ DIGEST_CHANGES = [
         user_of_an_other_group,
         lambda iam: iam.groups["example_other_group"].add("example_unrelated_policy"),
     ),
-    ("a user that holds another policy gets a direct attachment", other_policy_holds_a_user, lambda iam: iam.user_policies["example_other_user"].add(SNS)),
+    (
+        "a user that holds another policy gets a direct attachment",
+        other_policy_holds_a_user,
+        lambda iam: iam.user_policies["example_other_user"].add(f"{PROJECT}_logs_policy"),
+    ),
 ]
 
 
@@ -2068,7 +1822,7 @@ def under_a_path(iam: FakeIam, path: str = "/team/platform/") -> None:
         iam.policy_path[name] = path
 
 
-@pytest.mark.parametrize(("policies", "expected"), [(None, [SNS, S3]), (["sns"], [SNS]), (["s3", "s3content"], [S3])], ids=["full", "sns", "s3_and_its_part"])
+@pytest.mark.parametrize(("policies", "expected"), [(None, [SNS, S3]), (["sns"], [SNS]), (["s3"], [S3])], ids=["full", "sns", "s3"])
 def test_policies_under_a_non_root_iam_path_are_read_and_written_by_the_arn_iam_lists(env_file: Path, policies: list[str] | None, expected: list[str]) -> None:
     iam = applied_iam(env_file)
     under_a_path(iam)
@@ -2084,17 +1838,13 @@ def test_policies_under_a_non_root_iam_path_are_read_and_written_by_the_arn_iam_
 
 
 @pytest.mark.parametrize("policies", [None, ["sns"]])
-def test_a_boundary_added_under_a_non_root_iam_path_after_the_plan_stops_the_apply(env_file: Path, policies: list[str] | None) -> None:
+def test_a_boundary_added_under_a_non_root_iam_path_after_the_plan_stales_the_digest(env_file: Path, policies: list[str] | None) -> None:
     iam = applied_iam(env_file)
     under_a_path(iam)
     changed_sns(iam)
     digest = planned_digest(env_file, iam, policies)
     iam.user_boundary["example_boundary_user"] = S3
-    iam.calls.clear()
-    with pytest.raises(RuntimeError) as error:
-        manage_policies.run(arguments(env_file, "apply", policies=policies, digest=digest), CONFIRMED, FakeSession(iam))
-    check(iam.writes() == [], f"nothing may be written: {iam.writes()}")
-    check("user example_boundary_user" in str(error.value) and S3 in str(error.value), f"the boundary must be named: {error.value}")
+    refused_digest(env_file, iam, digest, policies)
 
 
 @pytest.mark.parametrize("policies", [None, ["sns"]])
@@ -2103,14 +1853,16 @@ def test_a_holder_added_under_a_non_root_iam_path_after_the_plan_stales_the_dige
     under_a_path(iam)
     changed_sns(iam)
     digest = planned_digest(env_file, iam, policies)
-    iam.role_policies["example_other_role"] = {S3, S3_CONTENT}
+    iam.role_policies["example_other_role"] = {S3}
     refused_digest(env_file, iam, digest, policies)
 
 
 def test_a_scoped_refusal_exits_with_its_own_code_and_names_the_full_plan(
     env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    iam = before_the_split(env_file)
+    iam = applied_iam(env_file)
+    changed_sns(iam)
+    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
     monkeypatch.setattr(manage_policies.boto3, "Session", FakeSession(iam))
     command = ["manage_policies", "plan", "--admin-profile", "example_administrator", "--env-file", str(env_file)]
     monkeypatch.setattr(sys, "argv", [*command, "--policy", "sns"])
@@ -2119,26 +1871,11 @@ def test_a_scoped_refusal_exits_with_its_own_code_and_names_the_full_plan(
         manage_policies.main()
     check(scoped.value.code == manage_policies.SCOPED_REFUSAL_EXIT, f"a scoped refusal must exit with its own code: {scoped.value.code}")
     check("without --policy" in capsys.readouterr().err, "the refusal must name the full plan")
-    iam.role_policies["example_other_role"] = {S3}
+    retired_policy_with(iam, "Allow")
     monkeypatch.setattr(sys, "argv", [*command, "--policy", "s3"])
     with pytest.raises(SystemExit) as whole:
         manage_policies.main()
     check(whole.value.code == 2, f"a refusal of the whole plan keeps the usual code: {whole.value.code}")
-
-
-def test_a_failed_repair_of_s3content_leaves_the_s3_update_unrun(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = applied_iam(env_file)
-    stale_s3content(iam)
-    iam.policies[S3]["document"] = OLD_S3_DOCUMENT
-    iam.fail_on = {f"create_policy_version {S3_CONTENT}"}
-    code, output, _ = run_apply(env_file, iam, planned_digest(env_file, iam), capsys)
-    check(code == 1 and narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), f"the s3 document must stay: {iam.calls}")
-    check(
-        any(line.startswith("SKIPPED") and S3 in line and S3_CONTENT in line for line in output.splitlines()),
-        f"the skipped update must name the part:\n{output}",
-    )
-    iam.fail_on = set()
-    check(plan_and_apply(env_file, iam) == 0 and iam.policies[S3]["document"] != OLD_S3_DOCUMENT, "a rerun must repair the part and update s3")
 
 
 def test_a_digest_of_a_full_plan_does_not_apply_a_scoped_plan_and_the_other_way(env_file: Path) -> None:
@@ -2164,27 +1901,6 @@ def test_a_refused_step_stops_every_later_step(env_file: Path, monkeypatch: pyte
     check(iam.policies[SSM]["document"] == EMPTY_DOCUMENT, "the later update must not run")
 
 
-@pytest.mark.parametrize("moment", [f"attach_group_policy {DATA_GROUP} {S3_CONTENT}", f"delete_policy_version {S3} v1"])
-@pytest.mark.parametrize(
-    "holds_both", [{"role": "example_new_role"}, {"user": "example_new_user"}, {"group": "example_new_group"}], ids=["role", "user", "group"]
-)
-def test_a_holder_of_both_s3_policies_that_appears_during_the_apply_refuses_the_s3_update(
-    env_file: Path, capsys: pytest.CaptureFixture[str], moment: str, holds_both: dict[str, str]
-) -> None:
-    # The proofs allow this holder: it holds s3content too. The reviewed plan did not show it, so the step still refuses and no later step runs.
-    iam = before_the_split(env_file)
-    iam.add_policy(S3, OLD_S3_DOCUMENT, versions=5)
-    digest = planned_digest(env_file, iam)
-    ((kind, name),) = holds_both.items()
-    held = {"role": iam.role_policies, "user": iam.user_policies, "group": iam.groups}[kind]
-    iam.on_write[moment] = lambda: held.update({name: {S3, S3_CONTENT}})
-    code, output, _ = run_apply(env_file, iam, digest, capsys)
-    check(not iam.on_write and code == 1, "the holder must have appeared during the run and the run must fail")
-    check(narrowed_from(iam.policies[S3]["document"], OLD_S3_DOCUMENT), f"the s3 document must stay: {iam.calls}")
-    refused = lines_of(output, "UNCONFIRMED")
-    check(len(refused) == 1 and f"{kind} {name}" in refused[0] and "plan again" in refused[0], f"the refusal must name the holder and the remedy:\n{output}")
-
-
 @pytest.mark.parametrize(("group", "policy"), [(PLATFORM_GROUP, SNS), (DATA_GROUP, SSM)], ids=["platform_sns", "data_ssm"])
 def test_a_policy_of_the_group_that_changes_after_the_new_plan_stops_the_join(
     env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], group: str, policy: str
@@ -2206,56 +1922,9 @@ def test_a_join_runs_when_every_policy_of_the_group_is_as_reviewed(env_file: Pat
     check(plan_and_apply(env_file, iam) == 0 and PLATFORM_GROUP in iam.members[USER], "the join of an unchanged group must run")
 
 
-def test_a_full_plan_drops_a_moved_grant_from_s3content_before_s3_gains_it(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    updates = [line for line in planned_lines(env_file, iam, capsys) if line.startswith("UPDATE")]
-    check(updates == [f"UPDATE POLICY {S3_CONTENT}", f"UPDATE POLICY {S3}"], f"the part drops the grant first and s3 gains it last: {updates}")
-    check(plan_and_apply(env_file, iam) == 0, "the full run must succeed")
-    check(RESEARCH_READ in sids(iam, S3) and RESEARCH_READ not in sids(iam, S3_CONTENT), "the grant must end in s3 only")
-    updates = [call for call in iam.calls if call.startswith("create_policy_version")]
-    check(updates == [f"create_policy_version {S3_CONTENT}", f"create_policy_version {S3}"], f"s3 must be written last: {updates}")
-
-
-def test_a_change_of_the_s3_inventory_after_the_new_plan_leaves_the_moved_grant_in_s3content(
-    env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    digest = planned_digest(env_file, iam)
-    stale_after_replan(monkeypatch, lambda: iam.add_version(S3, datetime(2026, 3, 1, tzinfo=UTC)))
-    code, output, _ = run_apply(env_file, iam, digest, capsys)
-    check(code == 1 and RESEARCH_READ in sids(iam, S3_CONTENT), f"the grant must stay in s3content: {iam.calls}")
-    check(iam.writes() == [] and len(lines_of(output, "REFUSED")) == 1 and len(lines_of(output, "NOT RUN")) == 1, f"nothing may be written:\n{output}")
-
-
-@pytest.mark.parametrize("policies", [["s3content"], ["s3"]])
-def test_a_scoped_run_of_either_s3_policy_moves_the_grant_with_the_whole_split_family(env_file: Path, policies: list[str]) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    check(plan_and_apply(env_file, iam, policies) == 0, "the scoped run applies the full plan of the family")
-    check(RESEARCH_READ in sids(iam, S3) and RESEARCH_READ not in sids(iam, S3_CONTENT), "the grant must move from s3content to s3")
-
-
-def test_a_grant_that_leaves_s3_after_the_new_plan_stops_the_s3content_update(
-    env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # s3 holds the grant and s3content still holds its earlier copy: the plan only drops the copy, which relies on s3.
-    iam = applied_iam(env_file)
-    grant = next(statement for statement in iam.policies[S3]["document"]["Statement"] if statement["Sid"] == RESEARCH_READ)
-    content = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    content["Statement"] = [*content["Statement"], copy.deepcopy(grant)]
-    iam.policies[S3_CONTENT]["document"] = content
-    digest = planned_digest(env_file, iam, ["s3content"])
-    without = copy.deepcopy(iam.policies[S3]["document"])
-    without["Statement"] = [statement for statement in without["Statement"] if statement["Sid"] != RESEARCH_READ]
-    iam.calls.clear()
-    stale_after_replan(monkeypatch, lambda: iam.policies[S3].__setitem__("document", without))
-    code, output, _ = run_apply(env_file, iam, digest, capsys, ["s3content"])
-    check(code == 1 and iam.writes() == [] and RESEARCH_READ in sids(iam, S3_CONTENT), f"the grant must stay: {iam.calls}")
-    check(any(line.startswith("REFUSED") and S3 in line for line in output.splitlines()), f"the step must be refused with s3 named:\n{output}")
-
-
 def password_read_under_another_sid(iam: FakeIam) -> dict[str, Any]:
-    """A copy of the ssm policy's read of the Airflow administrator parameter under another Sid: the effect that the retired policy gave."""
-    grant = copy.deepcopy(next(item for item in iam.policies[SSM]["document"]["Statement"] if item["Sid"] == "ReadAirflowAdminParameter"))
+    """A copy of the ssm policy's end of own sessions under another Sid: the effect that the retired policy gave."""
+    grant = copy.deepcopy(next(item for item in iam.policies[SSM]["document"]["Statement"] if item["Sid"] == "EndOwnSessions"))
     return {**grant, "Sid": "OldPasswordRead"}
 
 
@@ -2301,45 +1970,6 @@ def test_a_boundary_that_appears_on_a_retired_policy_after_the_new_plan_stops_it
     )
 
 
-def with_obsolete_deny(iam: FakeIam) -> None:
-    """The s3content policy holds the moved research read, which delays its update, and a deny that its rendered document no longer holds."""
-    obsolete = {"Sid": "ObsoleteDeny", "Effect": "Deny", "Action": "s3:GetBucketLocation", "Resource": "*"}
-    iam.policies[S3_CONTENT]["document"]["Statement"] = [*iam.policies[S3_CONTENT]["document"]["Statement"], obsolete]
-
-
-@pytest.mark.parametrize("policies", [["s3"], None])
-def test_a_delayed_s3content_is_not_given_to_a_group_member_before_it_holds_its_rendered_document(env_file: Path, policies: list[str] | None) -> None:
-    # The part is attached to the group that its member already belongs to: the part holds its Deny statements only until its rendered version.
-    iam = research_read_still_in_s3content(env_file)
-    with_obsolete_deny(iam)
-    iam.groups[DATA_GROUP].discard(S3_CONTENT)
-    code, trace = every_state_is_the_start_or_the_end(env_file, iam, [("user", USER)], policies)
-    check(code in (0, None) and (trace or code is None), "the run must finish or the scoped plan must refuse")
-    if code == 0:
-        narrowed, attach = f"create_policy_version {S3_CONTENT}", f"attach_group_policy {DATA_GROUP} {S3_CONTENT}"
-        check(iam.calls.index(narrowed) < iam.calls.index(attach), f"the part must be narrowed before it is attached: {iam.calls}")
-
-
-def test_a_join_comes_after_a_delayed_s3content_holds_its_narrowed_version(env_file: Path) -> None:
-    # The user is outside the group: the delayed part gets its narrowed version before the join, so the user never holds the stale part's allows.
-    iam = research_read_still_in_s3content(env_file)
-    with_obsolete_deny(iam)
-    leave_group(iam)
-    code, trace = every_state_is_the_start_or_the_end(env_file, iam, [("user", USER)])
-    check(code == 0 and trace, "the full run must finish")
-    join, update = f"add_user_to_group {DATA_GROUP}", f"create_policy_version {S3_CONTENT}"
-    check(iam.calls.index(update) < iam.calls.index(join), f"the join must come after the narrowed version of the part: {iam.calls}")
-
-
-@pytest.mark.parametrize("action", ["plan", "apply"])
-def test_a_scoped_plan_of_s3_does_not_join_a_user_to_a_group_whose_part_is_delayed(env_file: Path, action: str) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    with_obsolete_deny(iam)
-    leave_group(iam)
-    message, named = scoped_refusal(env_file, iam, action, ["s3"])
-    check(f"ADD USER         {USER} -> {DATA_GROUP}" in message and named == DATA_OTHERS, f"the refusal must name the join and the group: {message}")
-
-
 def switch_default_during_the_read(iam: FakeIam, name: str, new: str) -> None:
     """Another administrator makes ``new`` the default between IAM's policy listing and the read of the policy's version."""
 
@@ -2362,35 +1992,6 @@ def test_a_join_is_not_approved_when_the_default_version_changes_during_the_rere
     code, output, _ = run_apply(env_file, iam, digest, capsys)
     check(code == 1 and f"add_user_to_group {PLATFORM_GROUP}" not in iam.calls, f"the join must not run: {iam.calls}")
     check(any(line.startswith("SKIPPED") and SNS in line and "default" in line for line in output.splitlines()), f"the policy must be named:\n{output}")
-
-
-def role_with_the_split_whose_boundary_is_s3content(iam: FakeIam) -> None:
-    iam.role_policies["example_boundary_role"] = {S3, S3_CONTENT}
-    iam.role_boundary["example_boundary_role"] = S3_CONTENT
-
-
-@pytest.mark.parametrize("action", ["plan", "apply"])
-@pytest.mark.parametrize("policies", [["s3"], None])
-def test_an_update_that_removes_an_effect_is_refused_while_a_split_part_is_a_permissions_boundary(
-    env_file: Path, action: str, policies: list[str] | None
-) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    role_with_the_split_whose_boundary_is_s3content(iam)
-    message = refused_plan(env_file, iam, action, policies)
-    check("role example_boundary_role" in message and S3_CONTENT in message, f"the role and the part must be named: {message}")
-
-
-def test_a_boundary_that_appears_on_s3content_after_the_s3_update_stops_the_s3content_update(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    iam.role_policies["example_boundary_role"] = {S3, S3_CONTENT}
-    digest = planned_digest(env_file, iam)
-    # Round 4: s3content drops the moved grant in the first phase and s3 gains it in the last, so the boundary appears after the s3content update.
-    iam.on_write[f"create_policy_version {S3_CONTENT}"] = lambda: iam.role_boundary.update({"example_boundary_role": S3_CONTENT})
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(code == 1 and f"create_policy_version {S3}" not in iam.calls, f"s3 must not be updated: {iam.calls}")
-    check(any(line.startswith("UNCONFIRMED") and "role example_boundary_role" in line for line in output.splitlines()), f"the role must be named:\n{output}")
 
 
 def retired_policy_with(iam: FakeIam, effect: str) -> str:
@@ -2418,6 +2019,436 @@ def test_a_retired_policy_is_not_detached_while_a_replacement_does_not_keep_one_
     check(name in iam.policies and name in iam.user_policies[USER], "the retired policy must stay attached")
 
 
+# The one-time merge of s3content into s3 and of ssmcap and ssmforward into ssm: it runs only from the recorded start, in one fixed order.
+FIXED_ORDER = [
+    f"create_policy_version {S3}",
+    f"create_policy_version {SSM}",
+    *(call for name in MERGED_AWAY for call in (f"detach_group_policy {DATA_GROUP} {name}", f"delete_policy_version {name} v1", f"delete_policy {name}")),
+]
+
+
+def test_the_merge_publishes_both_final_policies_and_only_then_detaches_and_deletes_the_retired_ones(
+    env_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    iam = recorded_start(env_file)
+    lines = [line for line in planned_lines(env_file, iam, capsys) if not line.startswith("KEEP")]
+    expected = [f"UPDATE POLICY {S3}", f"UPDATE POLICY {SSM}", *(f"RETIRE POLICY {name}" for name in MERGED_AWAY)]
+    check([" ".join(line.split(" (")[0].split()) for line in lines] == expected, f"the plan must be the fixed order, with no narrowed version: {lines}")
+    check(plan_and_apply(env_file, iam) == 0, "the merge must apply")
+    check(iam.writes() == FIXED_ORDER, f"the writes must be the fixed order: {iam.writes()}")
+    ideal = applied_iam(env_file)
+    check(
+        {name: item["document"] for name, item in iam.policies.items()} == {name: item["document"] for name, item in ideal.policies.items()}
+        and iam.groups == ideal.groups,
+        "the merge must end in the rendered policies on their groups",
+    )
+    iam.calls.clear()
+    check(plan_and_apply(env_file, iam) == 0 and iam.writes() == [], f"a second run must change nothing: {iam.writes()}")
+
+
+@cache
+def glob_overlap(first: str, second: str) -> str | None:
+    """A string that both IAM patterns match, or None when no string matches both: a breadth-first walk through the two patterns at once."""
+    seen = {(0, 0)}
+    queue = deque([(0, 0, "")])
+    while queue:
+        i, j, text = queue.popleft()
+        if i == len(first) and j == len(second):
+            return text
+        one, two = first[i : i + 1], second[j : j + 1]
+        moves = []
+        if one == "*":
+            moves.append((i + 1, j, text))
+        if two == "*":
+            moves.append((i, j + 1, text))
+        if one and two and (one, two) != ("*", "*") and (one == two or one in "*?" or two in "*?"):
+            character = one if one not in "*?" else two if two not in "*?" else "a"
+            moves.append((i if one == "*" else i + 1, j if two == "*" else j + 1, text + character))
+        for step_i, step_j, found in moves:
+            if (step_i, step_j) not in seen:
+                seen.add((step_i, step_j))
+                queue.append((step_i, step_j, found))
+    return None
+
+
+Row = tuple[str, str, str]
+
+
+def rows_of(documents: list[dict[str, Any]]) -> set[Row]:
+    """Each action, resource pattern and condition that a statement of the documents names, with the policy variable of the user resolved."""
+    found: set[Row] = set()
+    for document in documents:
+        for statement in document["Statement"]:
+            condition = json.dumps(statement.get("Condition", {}), sort_keys=True).replace("${aws:username}", USER)
+            for action in as_list(statement.get("Action", statement.get("NotAction", []))):
+                for resource in as_list(statement.get("Resource", statement.get("NotResource", []))):
+                    found.add((action, resource.replace("${aws:username}", USER), condition))
+    return found
+
+
+def contexts_of(condition: str) -> list[dict[str, tuple[str, ...]]]:
+    """The request contexts that stand for a condition: the values it names and, for a negated operator, a value it does not name as well."""
+    named: dict[str, tuple[str, ...]] = {}
+    other: dict[str, tuple[str, ...]] = {}
+    for operator, keys in json.loads(condition).items():
+        for key, expected in keys.items():
+            value = str(as_list(expected)[0])
+            if operator == "Null":
+                if value.lower() == "false":
+                    named.setdefault(key, ("sample",))
+                    other.setdefault(key, ("sample",))
+                continue
+            named[key] = (value.replace("*", "sample").replace("?", "a"),)
+            other[key] = ("another-value",) if "Not" in operator else named[key]
+    return [named, other]
+
+
+def row_derived_requests(changed: set[Row], every: set[Row]) -> list[Request]:
+    """Every request that a row of a changed policy gives, alone and in its overlap with each row of each policy: the resource both patterns match and the
+    conditions of both. Nothing is sampled and nothing is capped."""
+    found: dict[Any, Request] = {}
+    for action, resource, condition in sorted(changed):
+        concrete = action.replace("*", "x").replace("?", "a")
+        matching = sorted(row for row in every if fnmatch.fnmatchcase(concrete.lower(), row[0].lower()))
+        resources = {overlap for row in [(action, resource, condition), *matching] if (overlap := glob_overlap(resource, row[1])) is not None}
+        contexts: dict[Any, dict[str, tuple[str, ...]]] = {(): {}}
+        for _action, _resource, theirs in matching:
+            for mine_context in contexts_of(condition):
+                for their_context in contexts_of(theirs):
+                    for context in (mine_context, their_context, {**their_context, **mine_context}, {**mine_context, **their_context}):
+                        contexts[tuple(sorted(context.items()))] = context
+        for target in resources:
+            for key, context in contexts.items():
+                sent = {"aws:username": (USER,), **context}
+                found[(concrete, target or "*", key)] = Request(concrete, target or "*", sent)
+    return list(found.values())
+
+
+def held_documents(iam: FakeIam) -> list[dict[str, Any]]:
+    held = set(iam.user_policies.get(USER, set())).union(*(iam.groups.get(group, set()) for group in iam.members.get(USER, set())))
+    return [copy.deepcopy(iam.policies[name]["document"]) for name in sorted(held) if name in iam.policies]
+
+
+def states_of_every_write(iam: FakeIam) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The documents the project user holds at the start and after every IAM write, each with the call that made the state."""
+    states = [("the start", held_documents(iam))]
+    for method in WRITE_METHODS:
+        original = getattr(iam, method)
+
+        def recorded(*args: Any, _original: Callable[..., Any] = original, **kwargs: Any) -> Any:
+            answer = _original(*args, **kwargs)
+            states.append((iam.calls[-1], held_documents(iam)))
+            return answer
+
+        setattr(iam, method, recorded)
+    return states
+
+
+def test_the_glob_overlap_of_two_wildcard_patterns_is_a_string_that_both_match() -> None:
+    check(glob_overlap("bucket/*/z", "bucket/raw/*") == "bucket/raw/z", "the overlap of a suffix pattern and a prefix pattern")
+    check(glob_overlap("bucket/raw/*", "bucket/silver/*") is None, "two folders share no key")
+
+
+def test_every_row_derived_request_keeps_the_decision_that_the_start_and_the_end_of_the_merge_share(env_file: Path) -> None:
+    iam = recorded_start(env_file)
+    changed_before = [iam.policies[name]["document"] for name in (S3, SSM, *MERGED_AWAY)]
+    ideal = applied_iam(env_file)
+    changed_after = [ideal.policies[name]["document"] for name in (S3, SSM)]
+    every = rows_of([item["document"] for item in [*iam.policies.values(), *ideal.policies.values()]])
+    requests = row_derived_requests(rows_of([*changed_before, *changed_after]), every)
+    states = states_of_every_write(iam)
+    check(plan_and_apply(env_file, iam) == 0, "the merge must apply")
+    check([call for call, _ in states[1:]] == FIXED_ORDER, f"every write of the merge must give a state: {[call for call, _ in states]}")
+    decided: dict[str, list[bool]] = {}
+    answers = []
+    for _call, documents in states:
+        key = json.dumps(documents, sort_keys=True)
+        if key not in decided:
+            decided[key] = [decide(documents, request).allowed for request in requests]
+        answers.append(decided[key])
+    start, end = answers[0], answers[-1]
+    check(any(start) and not all(start), "the requests must reach both decisions")
+    taken = [request for request, before, after in zip(requests, start, end, strict=True) if before and not after]
+    check(not taken, f"{len(taken)} requests that the start allows are refused at the end: {taken[:5]}")
+    for (call, _documents), seen in zip(states, answers, strict=True):
+        broken = [request for request, before, after, now in zip(requests, start, end, seen, strict=True) if before == after != now]
+        check(not broken, f"after {call}, {len(broken)} decisions that the start and the end share are different: {broken[:5]}")
+
+
+def test_the_final_s3_policy_holds_every_row_of_the_two_s3_policies_of_the_start_and_no_other(env_file: Path) -> None:
+    start = rows_of([old_document(env_file, "s3"), old_document(env_file, "s3content")])
+    check(rows_of([applied_iam(env_file).policies[S3]["document"]]) == start, "the S3 merge only regroups the rows of the start")
+
+
+def direct_attachment_of_s3(iam: FakeIam) -> None:
+    iam.groups[DATA_GROUP].discard(S3)
+    iam.user_policies[USER].add(S3)
+    iam.fail_on = {f"attach_group_policy {DATA_GROUP} {S3}"}
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_a_direct_s3_attachment_beside_s3content_on_the_group_refuses_the_merge_before_any_write(env_file: Path, action: str) -> None:
+    # Review of tree 2520542, High 1: the failed group attachment still led to narrowing s3content and detaching the direct s3, which ended in no access.
+    iam = recorded_start(env_file)
+    direct_attachment_of_s3(iam)
+    message = refused_plan(env_file, iam, action)
+    check(f"{S3} is not attached to {DATA_GROUP}" in message, f"the missing group attachment must be named: {message}")
+    check(f"{S3} is attached directly to the project user {USER}" in message, f"the direct attachment must be named: {message}")
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_a_live_wildcard_read_that_overlaps_a_template_read_refuses_the_merge_before_any_write(env_file: Path, action: str) -> None:
+    # Review of tree 2520542, High 2: GetObject on */z beside the template's raw/* went allow, deny, allow for raw/z while plan and apply exited 0.
+    iam = recorded_start(env_file)
+    stale = {"Sid": "ReadEveryZ", "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::{ENV['S3_BUCKET']}/*/z"}
+    iam.policies[S3]["document"]["Statement"].append(stale)
+    message = refused_plan(env_file, iam, action)
+    check(f"{S3}: its default version is not its document at commit 53c9b7a" in message, f"the policy that differs must be named: {message}")
+
+
+def other_document(service: str) -> Callable[[FakeIam], object]:
+    def change(iam: FakeIam) -> None:
+        iam.policies[f"{PROJECT}_{service}_policy"]["document"]["Statement"].append(
+            {"Sid": "Drift", "Effect": "Deny", "Action": "iam:NoActionOfThisTest", "Resource": "*"}
+        )
+
+    return change
+
+
+def delete_one_retired_policy(iam: FakeIam) -> None:
+    del iam.policies[S3_CONTENT]
+    iam.groups[DATA_GROUP].discard(S3_CONTENT)
+
+
+def already_published(iam: FakeIam) -> None:
+    iam.add_policy(f"{PROJECT}_secrets_policy", EMPTY_DOCUMENT)
+
+
+def another_member(iam: FakeIam) -> None:
+    iam.group_users[DATA_GROUP] = {USER, "example_other_user"}
+    iam.members["example_other_user"] = {DATA_GROUP}
+    iam.user_policies["example_other_user"] = set()
+
+
+def other_group_of_the_user(iam: FakeIam) -> None:
+    iam.groups["example_other_group"], iam.group_users["example_other_group"] = set(), {USER}
+    iam.members[USER].add("example_other_group")
+
+
+def group_attachment(policy: str, group: str) -> Callable[[FakeIam], object]:
+    return lambda iam: iam.groups.setdefault(group, set()).add(policy)
+
+
+DIFFERENCES_FROM_THE_START = [
+    pytest.param(other_document("s3"), [f"{S3}: its default version is not its document at commit 53c9b7a"], id="s3_document"),
+    pytest.param(other_document("s3content"), [f"{S3_CONTENT}: its default version is not its document at commit 53c9b7a"], id="s3content_document"),
+    pytest.param(other_document("ssm"), [f"{SSM}: its default version is not its document at commit 53c9b7a"], id="ssm_document"),
+    pytest.param(other_document("ssmcap"), [f"{PROJECT}_ssmcap_policy: its default version is not its document at commit 53c9b7a"], id="ssmcap_document"),
+    pytest.param(
+        other_document("ssmforward"), [f"{PROJECT}_ssmforward_policy: its default version is not its document at commit 53c9b7a"], id="ssmforward_document"
+    ),
+    pytest.param(other_document("sns"), [f"{SNS}: its default version is not its rendered template"], id="another_policy_document"),
+    pytest.param(delete_one_retired_policy, [f"{S3_CONTENT} does not exist"], id="a_retired_policy_is_missing"),
+    pytest.param(already_published, [f"{PROJECT}_secrets_policy exists and is not part of the start"], id="an_extra_project_policy"),
+    pytest.param(lambda iam: iam.groups[DATA_GROUP].discard(SSM), [f"{SSM} is not attached to {DATA_GROUP}"], id="ssm_off_the_group"),
+    pytest.param(
+        lambda iam: iam.groups[DATA_GROUP].discard(f"{PROJECT}_ssmcap_policy"),
+        [f"{PROJECT}_ssmcap_policy is not attached to {DATA_GROUP}"],
+        id="ssmcap_off_the_group",
+    ),
+    pytest.param(group_attachment(SNS, DATA_GROUP), [f"{SNS} is attached to {DATA_GROUP}"], id="a_policy_on_the_wrong_group"),
+    pytest.param(
+        lambda iam: (iam.aws_managed.add("ReadOnlyAccess"), iam.groups[DATA_GROUP].add("ReadOnlyAccess")),
+        [f"ReadOnlyAccess is attached to {DATA_GROUP}"],
+        id="an_aws_managed_policy_on_the_group",
+    ),
+    pytest.param(
+        lambda iam: iam.aws_managed.add(S3),
+        [f"{DATA_GROUP} holds another policy under the name {S3}"],
+        id="another_policy_under_a_project_name",
+    ),
+    pytest.param(
+        lambda iam: iam.group_inline.update({DATA_GROUP: {"example_inline"}}),
+        [f"group {DATA_GROUP} holds the inline policy example_inline"],
+        id="group_inline_policy",
+    ),
+    pytest.param(another_member, [f"group {DATA_GROUP} has the member example_other_user"], id="another_group_member"),
+    pytest.param(lambda iam: leave_group(iam), [f"the project user {USER} is not a member of {DATA_GROUP}"], id="user_out_of_the_data_group"),
+    pytest.param(
+        lambda iam: leave_group(iam, PLATFORM_GROUP), [f"the project user {USER} is not a member of {PLATFORM_GROUP}"], id="user_out_of_the_platform_group"
+    ),
+    pytest.param(other_group_of_the_user, [f"the project user {USER} is a member of example_other_group"], id="user_in_another_group"),
+    pytest.param(lambda iam: iam.user_policies[USER].add(SNS), [f"{SNS} is attached directly to the project user {USER}"], id="direct_attachment"),
+    pytest.param(
+        lambda iam: iam.user_inline[USER].add("example_inline"), [f"the project user {USER} holds the inline policy example_inline"], id="user_inline_policy"
+    ),
+    pytest.param(lambda iam: iam.user_boundary.update({USER: ECR}), [f"the project user {USER} has a permissions boundary"], id="user_boundary"),
+    pytest.param(lambda iam: iam.role_policies.update({"example_other_role": {S3}}), [f"{S3} is attached to role example_other_role"], id="a_role_holds_s3"),
+    pytest.param(
+        lambda iam: iam.role_policies.update({"example_other_role": {S3_CONTENT}}),
+        [f"{S3_CONTENT} is attached to role example_other_role"],
+        id="a_role_holds_s3content",
+    ),
+    pytest.param(lambda iam: iam.user_policies.update({"example_other_user": {SSM}}), [f"{SSM} is attached to user example_other_user"], id="a_user_holds_ssm"),
+    pytest.param(group_attachment(S3, "example_other_group"), [f"{S3} is attached to group example_other_group"], id="a_group_holds_s3"),
+    pytest.param(
+        lambda iam: iam.role_policies.update({"example_other_role": {SNS}}), [f"{SNS} is attached to role example_other_role"], id="a_role_holds_another_policy"
+    ),
+    pytest.param(
+        lambda iam: iam.role_boundary.update({"example_other_role": S3}), [f"{S3} is the permissions boundary of role example_other_role"], id="role_boundary"
+    ),
+    pytest.param(
+        lambda iam: iam.user_boundary.update({"example_other_user": S3_CONTENT}),
+        [f"{S3_CONTENT} is the permissions boundary of user example_other_user"],
+        id="other_user_boundary",
+    ),
+]
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+@pytest.mark.parametrize(("change", "named"), DIFFERENCES_FROM_THE_START)
+def test_the_merge_is_refused_before_any_write_from_any_state_but_the_recorded_start(
+    env_file: Path, action: str, change: Callable[[FakeIam], object], named: list[str]
+) -> None:
+    iam = recorded_start(env_file)
+    change(iam)
+    message = refused_plan(env_file, iam, action)
+    check(all(line in message for line in named), f"the refusal must name what differs, {named}: {message}")
+    check("nothing was changed" in message.lower(), f"the refusal must say that nothing was changed: {message}")
+    check("arn:aws" not in message and ACCOUNT not in message, f"the refusal must show no resource: {message}")
+
+
+Contradiction = Callable[[FakeIam, pytest.MonkeyPatch], None]
+
+
+def user_side_omits_a_direct_attachment(iam: FakeIam, monkeypatch: pytest.MonkeyPatch) -> None:
+    iam.user_policies[USER].add(S3)
+    original = manage_policies.paged
+
+    def listed(client: Any, operation: str, key: str, **arguments: Any) -> list[Any]:
+        found = original(client, operation, key, **arguments)
+        return [] if (operation, arguments.get("UserName")) == ("list_attached_user_policies", USER) else found
+
+    monkeypatch.setattr(manage_policies, "paged", listed)
+
+
+def membership_only_on_the_user_side(iam: FakeIam, monkeypatch: pytest.MonkeyPatch) -> None:
+    iam.group_users[DATA_GROUP] = set()
+
+
+def rewrite_policy_side(iam: FakeIam, monkeypatch: pytest.MonkeyPatch, policy: str, change: Callable[[list[dict[str, str]]], list[dict[str, str]]]) -> None:
+    original = iam.list_entities_for_policy
+
+    def listed(**arguments: Any) -> dict[str, Any]:
+        answer = original(**arguments)
+        if iam.name_of(arguments["PolicyArn"]) == policy and arguments.get("PolicyUsageFilter") == "PermissionsPolicy":
+            answer["PolicyGroups"] = change(answer["PolicyGroups"])
+        return answer
+
+    monkeypatch.setattr(iam, "list_entities_for_policy", listed)
+
+
+def policy_side_omits_the_group(iam: FakeIam, monkeypatch: pytest.MonkeyPatch) -> None:
+    rewrite_policy_side(iam, monkeypatch, S3_CONTENT, lambda groups: [])
+
+
+def policy_side_adds_the_other_project_group(iam: FakeIam, monkeypatch: pytest.MonkeyPatch) -> None:
+    rewrite_policy_side(iam, monkeypatch, S3, lambda groups: [*groups, {"GroupName": PLATFORM_GROUP}])
+
+
+def boundary_only_on_the_policy_side(iam: FakeIam, monkeypatch: pytest.MonkeyPatch) -> None:
+    iam.user_boundary[USER] = S3
+    original = iam.get_user
+
+    def found(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        answer = original(*args, **kwargs)
+        answer["User"].pop("PermissionsBoundary", None)
+        return answer
+
+    monkeypatch.setattr(iam, "get_user", found)
+
+
+# Review of tree d3b3e4d, High: each listing alone looked like the recorded start while the other listing of the same fact did not.
+@pytest.mark.parametrize("action", ["plan", "apply"])
+@pytest.mark.parametrize(
+    ("contradict", "named"),
+    [
+        (user_side_omits_a_direct_attachment, f"{S3} is attached to user {USER}"),
+        (membership_only_on_the_user_side, f"group {DATA_GROUP} does not list the project user {USER} as a member"),
+        (policy_side_omits_the_group, f"ListEntitiesForPolicy does not list {S3_CONTENT} as attached to {DATA_GROUP}"),
+        (policy_side_adds_the_other_project_group, f"{S3} is attached to group {PLATFORM_GROUP}"),
+        (boundary_only_on_the_policy_side, f"{S3} is the permissions boundary of user {USER}"),
+    ],
+    ids=["omitted_direct_attachment", "user_side_only_membership", "policy_side_omits_the_group", "policy_side_adds_a_group", "policy_side_only_boundary"],
+)
+def test_the_merge_is_refused_before_any_write_while_two_iam_listings_disagree(
+    env_file: Path, monkeypatch: pytest.MonkeyPatch, action: str, contradict: Contradiction, named: str
+) -> None:
+    iam = recorded_start(env_file)
+    contradict(iam, monkeypatch)
+    message = refused_plan(env_file, iam, action)
+    check(named in message, f"the refusal must name the disagreement, {named}: {message}")
+    check("nothing was changed" in message.lower(), f"the refusal must say that nothing was changed: {message}")
+
+
+@pytest.mark.parametrize("failing", range(len(FIXED_ORDER)), ids=[call.replace(" ", "_") for call in FIXED_ORDER])
+def test_a_write_of_the_merge_that_fails_is_the_last_write(env_file: Path, capsys: pytest.CaptureFixture[str], failing: int) -> None:
+    iam = recorded_start(env_file)
+    iam.fail_on = {FIXED_ORDER[failing]}
+    code, output, _ = run_apply(env_file, iam, planned_digest(env_file, iam), capsys)
+    check(code == 1 and "Applied" not in output, f"a failed write must fail the run:\n{output}")
+    check(iam.writes() == FIXED_ORDER[: failing + 1], f"no write may follow the failed one: {iam.writes()}")
+
+
+def test_a_step_of_the_merge_that_is_skipped_stops_every_later_step(
+    env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    iam = recorded_start(env_file)
+    digest = planned_digest(env_file, iam)
+    original = manage_policies.apply_step
+
+    def skipping(*args: Any, **kwargs: Any) -> str:
+        if args[3].name == SSM:
+            raise manage_policies.Unprotected("the read before the write failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(manage_policies, "apply_step", skipping)
+    code, output, _ = run_apply(env_file, iam, digest, capsys)
+    check(code == 1 and iam.writes() == FIXED_ORDER[:1], f"no write may follow the skipped step: {iam.writes()}")
+    check(
+        len(lines_of(output, "SKIPPED")) == 1 and len(lines_of(output, "NOT RUN")) == len(MERGED_AWAY),
+        f"every later step must be reported as not run:\n{output}",
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda iam: iam.groups[DATA_GROUP].discard(S3),
+        lambda iam: iam.groups[DATA_GROUP].discard(SSM),
+        lambda iam: iam.policies[S3].__setitem__("document", EMPTY_DOCUMENT),
+        lambda iam: leave_group(iam),
+    ],
+    ids=["s3_leaves_the_group", "ssm_leaves_the_group", "s3_is_overwritten", "the_user_leaves_the_group"],
+)
+def test_a_default_or_an_attachment_that_changed_when_both_policies_are_published_stops_the_merge_before_any_detach(
+    env_file: Path, capsys: pytest.CaptureFixture[str], change: Callable[[FakeIam], object]
+) -> None:
+    iam = recorded_start(env_file)
+    digest = planned_digest(env_file, iam)
+    iam.on_write[FIXED_ORDER[1]] = lambda: change(iam)
+    code, output, _ = run_apply(env_file, iam, digest, capsys)
+    check(not iam.on_write and code == 1, "the change must have happened and the run must fail")
+    check(iam.writes() == FIXED_ORDER[:2], f"nothing may be detached or deleted: {iam.writes()}")
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_a_scoped_run_refuses_the_merge(env_file: Path, action: str) -> None:
+    iam = recorded_start(env_file)
+    message, _named = scoped_refusal(env_file, iam, action, ["s3", "ssm"])
+    check("Only a run without --policy retires" in message and S3_CONTENT in message, f"the refusal must name the retirements: {message}")
+
+
 def test_a_retired_policy_effect_that_the_groups_keep_under_another_sid_does_not_stop_its_retirement(env_file: Path) -> None:
     iam, name = retired_policy_held_by_the_project_user(env_file)
     check(plan_and_apply(env_file, iam) == 0 and name not in iam.policies, "an effect that the groups keep under another Sid must not stop the retirement")
@@ -2436,7 +2467,7 @@ def test_a_scoped_apply_that_finds_the_user_out_of_the_group_after_a_keep_only_p
 
 
 @pytest.mark.parametrize(
-    ("service", "sid", "action"), [("ssm", "ReadMlflowMetadataReaderPassword", "ssm:GetParameter"), ("sns", "ManageAlertTopics", "sns:GetTopicAttributes")]
+    ("service", "sid", "action"), [("ssm", "ManageProjectParameters", "ssm:GetParameter"), ("sns", "ManageAlertTopics", "sns:GetTopicAttributes")]
 )
 def test_a_scoped_run_refuses_when_the_selected_policy_is_the_users_boundary_and_only_the_join_grants_it(
     env_file: Path, service: str, sid: str, action: str
@@ -2445,7 +2476,7 @@ def test_a_scoped_run_refuses_when_the_selected_policy_is_the_users_boundary_and
     iam = applied_iam(env_file)
     name = f"{PROJECT}_{service}_policy"
     statement = next(item for item in iam.policies[name]["document"]["Statement"] if item["Sid"] == sid)
-    probe = Request(action, as_list(statement["Resource"])[0], {})
+    probe = Request(action, as_list(statement["Resource"])[0].replace("*", "example"), {})
     iam.user_boundary[USER] = name
     group = manage_policies.group_of(NAMES, service)
     leave_group(iam, group)
@@ -2455,36 +2486,6 @@ def test_a_scoped_run_refuses_when_the_selected_policy_is_the_users_boundary_and
         message, named = scoped_refusal(env_file, iam, step, [service])
         check(f"ADD USER         {USER} -> {group}" in message and named == others, f"the {step} refusal must name the join and its group: {message}")
     check(plan_and_apply(env_file, iam, [service, *others]) == 0 and principal_effects(iam, [probe]) == ("allow",), "the named run must allow the read")
-
-
-@pytest.mark.parametrize("action", ["plan", "apply"])
-def test_a_scoped_s3_run_also_renders_s3content_and_removes_the_deny_of_a_role_it_bounds(
-    env_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
-) -> None:
-    # s3 keeps a copy of the deny under another Sid, so the project user holds the same statements in both ends; only the role's boundary differs.
-    copied = tmp_path / "policies"
-    shutil.copytree(REPO_ROOT / "infra/iam/policies", copied)
-    content_path, key_path = (copied / f"{render_policy.TEMPLATE_PREFIX}{service}_policy.json" for service in ("s3content", "s3"))
-    content, key = (json.loads(path.read_text(encoding="utf-8")) for path in (content_path, key_path))
-    deny = next(item for item in content["Statement"] if item["Sid"] == "DenyPercentSignInSingleCopyKeys")
-    key["Statement"].append({**deny, "Sid": "RetainedDuplicateDeny"})
-    key_path.write_text(json.dumps(key, indent=2) + "\n", encoding="utf-8")
-    monkeypatch.setattr(manage_policies, "POLICIES_DIRECTORY", copied)
-    iam = applied_iam(env_file)
-    role, grant = "example_boundary_only_role", "example_external_role_grant"
-    live_deny = next(item for item in iam.policies[S3_CONTENT]["document"]["Statement"] if item["Sid"] == deny["Sid"])
-    probe = Request("s3:PutObject", as_list(live_deny["Resource"])[0].replace("*%*", "%" + "a" * 63), {"s3:if-none-match": ("*",)})
-    iam.add_policy(
-        grant, {"Version": "2012-10-17", "Statement": [{"Sid": "ExternalGrant", "Effect": "Allow", "Action": probe.action, "Resource": probe.resource}]}
-    )
-    iam.role_policies[role], iam.role_boundary[role] = {grant}, S3_CONTENT
-    content["Statement"].remove(deny)
-    content_path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
-    check(principal_effects(iam, [probe], "role", role) == ("deny",), "the role must start with the deny of its boundary")
-    if action == "plan":
-        check(planned_digest(env_file, iam, ["s3"]) != "", "the scoped plan selects the split family")
-        return
-    check(plan_and_apply(env_file, iam, ["s3"]) == 0 and principal_effects(iam, [probe], "role", role) == ("allow",), "the s3 run must remove the deny")
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
@@ -2538,37 +2539,36 @@ def scoped_refusal(env_file: Path, iam: FakeIam, action: str, policies: list[str
 
 
 def mlflow_reader(iam: FakeIam) -> tuple[dict[str, Any], Request]:
-    reader = next(statement for statement in iam.policies[SSM]["document"]["Statement"] if statement["Sid"] == MLFLOW_READ)
-    return reader, Request("ssm:GetParameter", as_list(reader["Resource"])[0], {})
+    """A statement that reads the registry reader password, the one name of the ssm policy that the folder grant carries, and a request that it allows."""
+    resource = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter/healthcare_hai_prediction/mlflow_metadata_reader_password"
+    reader = {"Sid": MLFLOW_READ, "Effect": "Allow", "Action": ["ssm:GetParameter"], "Resource": [resource]}
+    return reader, Request("ssm:GetParameter", resource, {})
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
 def test_a_scoped_run_refuses_while_a_stale_deny_in_an_unselected_policy_keeps_a_holders_selected_read_denied(env_file: Path, action: str) -> None:
-    # Round 6 Medium: the role holds the selected reader grant and a stale deny of the same read in sns; a scoped ssm apply reported success while denied.
+    # Round 6 Medium: the user holds the selected reader grant and a stale deny of the same read in sns; a scoped ssm apply reported success while denied.
     iam = applied_iam(env_file)
     reader, read = mlflow_reader(iam)
     iam.policies[SNS]["document"]["Statement"].append({**reader, "Effect": "Deny", "Sid": "StaleReaderDeny"})
-    role = "example_cross_policy_role"
-    iam.role_policies[role] = {SSM, SNS}
-    check(principal_effects(iam, [read], "role", role) == ("deny",), "the role must start with the read denied")
+    check(principal_effects(iam, [read]) == ("deny",), "the user must start with the read denied")
     message, named = scoped_refusal(env_file, iam, action, ["ssm"])
     check(named == ["sns"], f"the refusal must name sns as a --policy value: {message}")
-    check(principal_effects(iam, [read], "role", role) == ("deny",), "a refused run must leave the role as it was")
+    check(principal_effects(iam, [read]) == ("deny",), "a refused run must leave the user as it was")
     check(plan_and_apply(env_file, iam, ["ssm", *named]) == 0, "the run with the named policies must apply the full plan")
-    check(principal_effects(iam, [read], "role", role) == ("allow",), "the full plan must remove the stale deny")
+    check(principal_effects(iam, [read]) == ("allow",), "the full plan must remove the stale deny")
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
 def test_a_scoped_refusal_names_a_stale_boundary_in_the_form_that_policy_accepts(env_file: Path, action: str) -> None:
     # Round 6 Low: the refusal named the boundary by its IAM name, which --policy rejects; it must name the service key.
     iam = applied_iam(env_file)
-    ssmcap = f"{PROJECT}_ssmcap_policy"
     reader, read = mlflow_reader(iam)
-    iam.policies[ssmcap]["document"]["Statement"].append(copy.deepcopy(reader))
-    iam.user_boundary[USER] = ssmcap
+    iam.policies[ECR]["document"]["Statement"].append(copy.deepcopy(reader))
+    iam.user_boundary[USER] = ECR
     check(principal_effects(iam, [read]) == ("allow",), "the stale boundary must start by allowing the read")
     message, named = scoped_refusal(env_file, iam, action, ["ssm"])
-    check(named == ["ssmcap"] and f"--policy {ssmcap}" not in message, f"the refusal must name the boundary as ssmcap: {message}")
+    check(named == ["ecr"] and f"--policy {ECR}" not in message, f"the refusal must name the boundary as ecr: {message}")
     check(plan_and_apply(env_file, iam, ["ssm", *named]) == 0 and principal_effects(iam, [read]) == ("implicit_deny",), "the named run must render it")
 
 
@@ -2588,9 +2588,8 @@ def stale_other_policy(iam: FakeIam) -> None:
 
 
 def stale_boundary(iam: FakeIam) -> None:
-    iam.policies[f"{PROJECT}_ssmcap_policy"]["document"] = EMPTY_DOCUMENT
-    iam.role_boundary["example_boundary_role"] = f"{PROJECT}_ssmcap_policy"
-    iam.role_policies["example_boundary_role"] = {SNS}
+    iam.policies[ECR]["document"] = EMPTY_DOCUMENT
+    iam.user_boundary[USER] = ECR
 
 
 def missing_attachment(iam: FakeIam) -> None:
@@ -2608,7 +2607,7 @@ def two_stale_policies(iam: FakeIam) -> None:
 
 STALE_ELSEWHERE = [
     ("another policy", stale_other_policy, ["ssm"]),
-    ("a boundary", stale_boundary, ["ssmcap"]),
+    ("a boundary", stale_boundary, ["ecr"]),
     ("an attachment", missing_attachment, ["ssm"]),
     ("a join", missing_join, sorted(manage_policies.GROUP_SERVICES["data"])),
     ("two policies", two_stale_policies, ["ecr", "ssm"]),
@@ -2648,8 +2647,6 @@ def test_a_scoped_run_refuses_while_the_full_plan_retires_a_policy(env_file: Pat
         pytest.param(direct_sns_in_the_platform_group, ["sns"], id="sns_redundant_detach"),
         pytest.param(s3_document_old, ["s3"], id="s3_update"),
         pytest.param(s3_attachment_missing, ["s3"], id="s3_attachment"),
-        pytest.param(s3_old_and_s3content_stale, ["s3"], id="s3_and_its_part"),
-        pytest.param(s3content_stale, ["s3content"], id="the_part_selects_its_family"),
     ],
 )
 def test_a_scoped_run_with_nothing_else_stale_applies_exactly_the_selected_steps(
@@ -2658,12 +2655,12 @@ def test_a_scoped_run_with_nothing_else_stale_applies_exactly_the_selected_steps
     iam = scenario(env_file)
     full = planned_lines(env_file, iam, capsys)
     check(planned_lines(env_file, iam, capsys, policies) == full, "a scoped plan is the full plan")
-    family = {member for service in policies for member in manage_policies.split_family(NAMES, NAMES.policy(service))}
+    family = {NAMES.policy(service) for service in policies}
     changing = [line for line in full if not line.startswith("KEEP")]
-    check(changing and all(line.split()[2] in family for line in changing), f"every change must be of the selected family: {changing}")
+    check(changing and all(line.split()[2] in family for line in changing), f"every change must be of the selected policies: {changing}")
     iam.calls.clear()
     check(plan_and_apply(env_file, iam, policies) == 0, "the scoped apply must succeed")
-    check(iam.writes() and all(any(name in call for name in family) for call in iam.writes()), f"only the selected family may be written: {iam.writes()}")
+    check(iam.writes() and all(any(name in call for name in family) for call in iam.writes()), f"only the selected policies may be written: {iam.writes()}")
     iam.calls.clear()
     check(plan_and_apply(env_file, iam) == 0 and iam.writes() == [], f"the scoped apply must reach the full end state: {iam.writes()}")
 
@@ -2713,28 +2710,6 @@ def test_the_final_read_of_a_scoped_apply_compares_each_layer_of_every_principal
     check("role example_layer_role: " in error and "would differ" in error, f"{label}: the final read must name the role's statements:\n{error}")
 
 
-def test_an_update_that_only_adds_an_allow_is_allowed_while_a_split_part_is_a_permissions_boundary(env_file: Path) -> None:
-    # The boundary allows more at the end and loses no allow, so the role keeps everything it could do.
-    iam = applied_iam(env_file)
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    document["Statement"] = [statement for statement in document["Statement"] if statement["Sid"] != "ReadSingleCopyContentObjects"]
-    iam.policies[S3_CONTENT]["document"] = document
-    role_with_the_split_whose_boundary_is_s3content(iam)
-    check(plan_and_apply(env_file, iam) == 0 and "ReadSingleCopyContentObjects" in sids(iam, S3_CONTENT), "an update that removes no allow must run")
-
-
-def test_an_update_that_adds_a_deny_that_overlaps_no_allow_of_the_boundary_is_allowed(env_file: Path) -> None:
-    # The deny of older grants shares no request with an allow of the boundary that the role could use once the allow of the single-copy writes is gone.
-    iam = applied_iam(env_file)
-    stale_s3content(iam)
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    document["Statement"] = [statement for statement in document["Statement"] if statement["Sid"] != "CreateSingleCopyContentObjectsOnce"]
-    iam.policies[S3_CONTENT]["document"] = document
-    role_with_the_split_whose_boundary_is_s3content(iam)
-    # Round 4: a boundary is compared by its statements, not by sampled requests, so any added deny of the boundary refuses the plan.
-    check("example_boundary_role" in refused_plan(env_file, iam), "a deny added to a boundary must refuse the plan")
-
-
 def retired_policy_with_a_copy_of_the_ssm_grant(iam: FakeIam, change: dict[str, Any]) -> str:
     name = f"{PROJECT}_secrets_policy"
     grant = {**copy.deepcopy(password_read_under_another_sid(iam)), **change}
@@ -2757,32 +2732,6 @@ def test_a_retired_effect_is_kept_only_by_a_pattern_that_covers_all_of_it(env_fi
     name = retired_policy_with_a_copy_of_the_ssm_grant(iam, change)
     # Round 4: a retirement keeps each statement as written; a wider pattern that would keep the effect is not evaluated, so both refuse.
     check(name in refused_plan(env_file, iam), f"a retired statement that is not held as written must stop the retirement (wider pattern: {kept})")
-
-
-def test_an_update_that_changes_only_a_sid_removes_no_effect_while_a_split_part_is_a_permissions_boundary(env_file: Path) -> None:
-    iam = applied_iam(env_file)
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    document["Statement"][0]["Sid"] = "AnEarlierName"
-    iam.policies[S3_CONTENT]["document"] = document
-    role_with_the_split_whose_boundary_is_s3content(iam)
-    check(plan_and_apply(env_file, iam) == 0 and "AnEarlierName" not in sids(iam, S3_CONTENT), "a Sid-only update must run: it removes no effect")
-
-
-def test_a_boundary_that_appears_while_s3_gains_an_effect_stops_the_s3_update(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    iam = applied_iam(env_file)
-    document = copy.deepcopy(iam.policies[S3]["document"])
-    document["Statement"].pop()
-    iam.add_policy(S3, document, versions=5)
-    iam.role_policies["example_boundary_role"] = {S3_CONTENT}
-    digest = planned_digest(env_file, iam)
-    iam.on_write[f"delete_policy_version {S3} v1"] = lambda: iam.role_boundary.update({"example_boundary_role": S3})
-    capsys.readouterr()
-    code = manage_policies.run(arguments(env_file, "apply", digest=digest), CONFIRMED, FakeSession(iam))
-    output = capsys.readouterr().out
-    check(not iam.on_write and code == 1 and f"create_policy_version {S3}" not in iam.calls, f"the s3 document must stay: {iam.calls}")
-    check(
-        any(line.startswith("UNCONFIRMED") and "role example_boundary_role" in line for line in output.splitlines()), f"the principal must be named:\n{output}"
-    )
 
 
 REGION_CONTEXT = {"aws:RequestedRegion": (ENV["AWS_REGION"],)}
@@ -2902,11 +2851,14 @@ def test_an_attachment_does_not_give_a_group_member_a_key_policy_that_is_not_yet
 
 
 def test_a_group_the_user_leaves_before_its_join_stops_every_later_write(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # The user holds both S3 policies, the part still stale, through another group, so no earlier proof sees an exposure. It leaves that group before the join.
-    iam = research_read_still_in_s3content(env_file)
+    # The user holds the S3 policy, still stale, through another group, so no earlier proof sees an exposure. It leaves that group before the join.
+    iam = applied_iam(env_file)
+    stale = copy.deepcopy(iam.policies[S3]["document"])
+    stale["Statement"] = [statement for statement in stale["Statement"] if statement["Sid"] != RESEARCH_READ]
+    iam.policies[S3]["document"] = stale
     leave_group(iam)
     other = "example_other_group"
-    iam.groups[other], iam.group_users[other] = {S3, S3_CONTENT}, {USER}
+    iam.groups[other], iam.group_users[other] = {S3}, {USER}
     iam.members[USER].add(other)
     digest = planned_digest(env_file, iam)
     iam.on_write[f"add_user_to_group {DATA_GROUP}"] = lambda: leave_group(iam, other)
@@ -2949,14 +2901,6 @@ def test_a_retired_statement_with_a_policy_variable_is_kept_only_by_an_identical
     check(name in iam.policies and name in iam.user_policies[USER], "the retired policy must stay attached")
 
 
-@pytest.mark.parametrize(("scenario", "policies"), [(s3content_stale, ["s3"]), (s3_document_old, ["s3content"])], ids=["s3", "s3content"])
-def test_a_scoped_run_of_one_split_member_renders_the_other_member(env_file: Path, scenario: Scenario, policies: list[str]) -> None:
-    iam = scenario(env_file)
-    check(plan_and_apply(env_file, iam, policies) == 0, "the scoped run applies the full plan of the family")
-    iam.calls.clear()
-    check(plan_and_apply(env_file, iam) == 0 and iam.writes() == [], f"both members must be rendered: {iam.writes()}")
-
-
 def test_a_scoped_apply_that_leaves_the_data_group_at_its_last_write_does_not_report_success(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The scoped end state is checked on the final read, not only for the selected policy: the user left a group the plan did not touch.
     iam = applied_iam(env_file)
@@ -2972,48 +2916,9 @@ def test_a_full_apply_whose_final_read_shows_a_new_direct_attachment_does_not_re
     iam = applied_iam(env_file)
     sns = changed_sns(iam)
     digest = planned_digest(env_file, iam)
-    iam.on_write[f"create_policy_version {sns}"] = lambda: iam.user_policies[USER].add(S3_CONTENT)
+    iam.on_write[f"create_policy_version {sns}"] = lambda: iam.user_policies[USER].add(S3)
     code, output, error = run_apply(env_file, iam, digest, capsys)
     check(not iam.on_write and code == 1 and "Applied" not in output, f"the run must not report success:\n{output}{error}")
-
-
-def test_a_moved_statement_under_another_sid_is_dropped_by_s3content_before_s3_gains_it(env_file: Path) -> None:
-    # The statement is the same effect with another name: a Sid is never part of what a statement is.
-    iam = research_read_still_in_s3content(env_file)
-    moved = next(item for item in iam.policies[S3_CONTENT]["document"]["Statement"] if item["Sid"] == RESEARCH_READ)
-    moved["Sid"] = "EarlierResearchRead"
-    code, trace = every_state_is_the_start_or_the_end(env_file, iam, [("user", USER)])
-    check(code == 0 and trace, "the run must finish the move")
-    updates = [call for call in iam.calls if call.startswith("create_policy_version")]
-    check(updates == [f"create_policy_version {S3_CONTENT}", f"create_policy_version {S3}"], f"s3 must gain the statement last: {updates}")
-
-
-def without_the_percent_deny(iam: FakeIam) -> None:
-    """The live s3content lacks the deny of keys with a percent sign, which overlaps its own allow of the single-copy writes."""
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    document["Statement"] = [statement for statement in document["Statement"] if statement["Sid"] != "DenyPercentSignInSingleCopyKeys"]
-    iam.policies[S3_CONTENT]["document"] = document
-
-
-@pytest.mark.parametrize("policies", [["s3content"], None])
-def test_an_update_that_adds_a_deny_over_an_allow_of_a_split_part_is_refused_while_it_is_a_permissions_boundary(
-    env_file: Path, policies: list[str] | None
-) -> None:
-    # The role's boundary would stop allowing what it allowed: the split part's effect changes although it removes no statement.
-    iam = applied_iam(env_file)
-    without_the_percent_deny(iam)
-    role_with_the_split_whose_boundary_is_s3content(iam)
-    message = refused_plan(env_file, iam, "plan", policies)
-    check("role example_boundary_role" in message and S3_CONTENT in message, f"the role and the part must be named: {message}")
-
-
-def test_a_user_that_uses_a_split_part_as_its_boundary_is_judged_like_a_role(env_file: Path) -> None:
-    iam = applied_iam(env_file)
-    without_the_percent_deny(iam)
-    iam.user_policies["example_boundary_user"] = {S3, S3_CONTENT}
-    iam.user_boundary["example_boundary_user"] = S3_CONTENT
-    message = refused_plan(env_file, iam)
-    check("user example_boundary_user" in message and S3_CONTENT in message, f"the user and the part must be named: {message}")
 
 
 def test_a_retired_statement_with_a_policy_variable_is_kept_by_an_identical_statement_under_another_sid(env_file: Path) -> None:
@@ -3028,12 +2933,13 @@ def test_a_retired_statement_with_a_policy_variable_is_kept_by_an_identical_stat
 def test_a_group_membership_of_another_principal_is_part_of_the_snapshot(
     env_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Another user holds s3 directly and s3content through a group, so the moved grant stays with it. When it leaves that group after the new plan,
-    # the first write is refused: every group of every affected principal is read.
-    iam = research_read_still_in_s3content(env_file)
+    # Another user holds ecr directly and through a group. When it leaves that group after the new plan, the first write is refused: every group of
+    # every affected principal is read.
+    iam = applied_iam(env_file)
+    changed_sns(iam)
     other = "example_other_user"
-    iam.user_policies[other] = {S3}
-    iam.groups["example_other_group"] = {S3_CONTENT}
+    iam.user_policies[other] = {ECR}
+    iam.groups["example_other_group"] = {ECR}
     iam.members[other], iam.group_users["example_other_group"] = {"example_other_group"}, {other}
     digest = planned_digest(env_file, iam)
     iam.calls.clear()
@@ -3077,13 +2983,16 @@ def test_a_project_policy_that_appears_while_the_state_is_read_refuses_the_plan(
     check(retired in str(error.value), f"the policy that appeared must be named: {error.value}")
 
 
-def test_a_member_of_a_group_that_holds_only_s3content_would_lose_the_moved_grant(env_file: Path) -> None:
-    # The user holds nothing else, so only the members of the group lead to it: the judge asks the evaluator about every user of every holder group.
-    iam = research_read_still_in_s3content(env_file)
-    iam.groups["example_other_group"] = {S3_CONTENT}
-    iam.members["example_other_user"], iam.group_users["example_other_group"] = {"example_other_group"}, {"example_other_user"}
-    message = refused_plan(env_file, iam)
-    check("user example_other_user" in message and "would be lost" in message, f"the member and the lost effect must be named: {message}")
+def test_a_user_that_is_only_a_member_of_a_group_with_a_project_policy_is_part_of_the_snapshot(env_file: Path) -> None:
+    # The user holds nothing directly, so only the members of the group lead to it; an inline policy it gets after the plan stales the digest.
+    iam = applied_iam(env_file)
+    changed_sns(iam)
+    other = "example_other_user"
+    iam.groups["example_other_group"], iam.group_users["example_other_group"] = {ECR}, {other}
+    iam.members[other], iam.user_policies[other] = {"example_other_group"}, set()
+    digest = planned_digest(env_file, iam)
+    iam.user_inline[other] = {"example_inline_policy"}
+    refused_digest(env_file, iam, digest)
 
 
 def test_a_snapshot_that_reaches_more_objects_than_the_limit_stops_the_plan(env_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3115,21 +3024,6 @@ def test_a_retired_deny_with_a_literal_asterisk_in_string_equals_is_kept_unless_
     check(principal_effects(iam, [request]) == ("deny",), "the deny must apply to the request at the start")
     message = refused_plan(env_file, iam)
     check(retired in iam.policies and retired in message and "LegacyConditionalDeny" in message, f"the retirement must be refused and named: {message}")
-
-
-def test_a_stale_s3content_allow_with_a_literal_asterisk_in_string_equals_is_not_given_to_a_member_before_its_repair(env_file: Path) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    iam.groups[DATA_GROUP].discard(S3_CONTENT)
-    resource = f"arn:aws:s3:::{ENV['S3_BUCKET']}/research/example"
-    allow = {"Sid": "StaleConditionalResearchWrite", "Effect": "Allow", "Action": "s3:PutObject", "Resource": resource, "Condition": LITERAL_ANY}
-    iam.policies[S3_CONTENT]["document"]["Statement"].append(allow)
-    request = Request("s3:PutObject", resource, {"s3:if-none-match": ("*",)})
-    check(principal_effects(iam, [request]) == ("implicit_deny",), "the request must be denied at the start")
-    trace = trace_writes(iam, [request], [("user", USER)])
-    check(plan_and_apply(env_file, iam) == 0, "the run must finish")
-    reached = [call for call, seen in trace if any("allow" in effects for effects in seen.values())]
-    check(trace and not reached, f"the stale statement must reach the user in no state: {reached}")
-    check("StaleConditionalResearchWrite" not in sids(iam, S3_CONTENT), "the stale statement must be gone at the end")
 
 
 def test_a_membership_that_ends_during_the_read_after_a_write_stops_the_next_write(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -3237,19 +3131,6 @@ def test_a_retirement_that_loses_a_later_value_of_a_condition_list_is_refused(en
     check(REGIONAL_DESCRIBE in message and "us-east-1" not in message, f"the refusal must name the action and not the condition value: {message}")
 
 
-@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
-def test_a_stale_s3content_allow_of_a_later_condition_value_is_not_given_to_a_member_before_its_repair(env_file: Path, order: int) -> None:
-    iam = research_read_still_in_s3content(env_file)
-    iam.groups[DATA_GROUP].discard(S3_CONTENT)
-    iam.policies[S3_CONTENT]["document"]["Statement"].append(regional_describe("StaleRegionalDescribe", TWO_REGIONS[::order]))
-    check(principal_effects(iam, regional_requests()[1:]) == ("implicit_deny",), "the second region must be denied at the start")
-    trace = trace_writes(iam, regional_requests()[1:], [("user", USER)])
-    check(plan_and_apply(env_file, iam) == 0, "the run must finish")
-    reached = [call for call, seen in trace if any("allow" in effects for effects in seen.values())]
-    check(trace and not reached, f"the stale statement must reach the user in no state: {reached}")
-    check("StaleRegionalDescribe" not in sids(iam, S3_CONTENT), "the stale statement must be gone at the end")
-
-
 def deny_the_first_listing(iam: FakeIam) -> None:
     def refuse(operation: str, target: str, count: int) -> None:
         if operation == "list_policies":
@@ -3292,24 +3173,6 @@ def test_a_read_that_fails_before_the_first_write_is_named_by_its_code_without_t
     output, error = capsys.readouterr()
     check(ACCOUNT not in output + error and "arn:" not in output + error, f"the diagnostics must not show the caller's ARN:\n{output}{error}")
     check(stopped.value.code == 2 and named in error and not iam.writes(), f"the failed read must stop the run and be named:\n{output}{error}")
-
-
-def test_a_boundary_that_loses_an_older_statement_and_gains_a_deny_is_refused_with_both_statements_named(env_file: Path) -> None:
-    # The live s3content part holds the create grant without its condition under an older Sid and lacks a rendered deny: one finding holds a statement
-    # of the live version and one of the rendered version of the same policy.
-    iam = applied_iam(env_file)
-    role = "example_boundary_role"
-    iam.role_policies[role], iam.role_boundary[role] = set(), S3_CONTENT
-    document = copy.deepcopy(iam.policies[S3_CONTENT]["document"])
-    older = next(item for item in document["Statement"] if item["Sid"] == "CreateSingleCopyContentObjectsOnce")
-    older["Sid"] = "LegacyUnconditionalCreate"
-    del older["Condition"]
-    iam.policies[S3_CONTENT]["document"] = document
-    stale_s3content(iam)
-    message = refused_plan(env_file, iam)
-    check(role in message and S3_CONTENT in message and "s3:PutObject" in message, f"the refusal must name the role, the part and the action: {message}")
-    named = ("LegacyUnconditionalCreate", "DenyOlderGrantsInSingleCopyFolders")
-    check(all(sid in message for sid in named), f"the refusal must name the statement the boundary loses and the deny it gains: {message}")
 
 
 # Round 4: every intermediate state is within the start or the end by construction. The property below is the test oracle: the evaluator decides every

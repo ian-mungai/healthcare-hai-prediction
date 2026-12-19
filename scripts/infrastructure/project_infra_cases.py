@@ -236,7 +236,7 @@ def steps() -> list[Step]:
             )
         ),
         *(
-            Step("session document", phase, "ssmforward", f"ssm:{action}", FORWARD_DOCUMENT, "name")
+            Step("session document", phase, "ssm", f"ssm:{action}", FORWARD_DOCUMENT, "name")
             for phase, action in (
                 ("refresh", "DescribeDocument"),
                 ("refresh", "DescribeDocumentPermission"),
@@ -692,15 +692,15 @@ def defects() -> dict[str, tuple[str, pc.Mutation]]:
         ),
         "any document is read": (
             "infra refused: ssm:GetDocument on a document that is no forward document",
-            edit("ssmforward", "ReadProjectForwardDocuments", resource(f"arn:aws:ssm:{R}:{A}:document/*")),
+            edit("ssm", "ReadProjectForwardDocuments", resource(f"arn:aws:ssm:{R}:{A}:document/*")),
         ),
         "the session caller changes a forward document": (
             "infra refused: session caller ssm:UpdateDocument on",
-            edit("ssmforward", "ReadProjectForwardDocuments", lambda s: s["Action"].append("ssm:UpdateDocument")),
+            edit("ssm", "ReadProjectForwardDocuments", lambda s: s["Action"].append("ssm:UpdateDocument")),
         ),
         "the session caller picks the version of a forward document": (
             "infra refused: session caller ssm:UpdateDocumentDefaultVersion on",
-            edit("ssmforward", "ReadProjectForwardDocuments", lambda s: s["Action"].append("ssm:UpdateDocumentDefaultVersion")),
+            edit("ssm", "ReadProjectForwardDocuments", lambda s: s["Action"].append("ssm:UpdateDocumentDefaultVersion")),
         ),
         "tags at a launch go on any resource type": (
             "infra refused: CreateTags while RunInstances on vpc",

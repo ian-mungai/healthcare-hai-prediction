@@ -166,7 +166,7 @@ locals {
   # its tag condition. Only the region condition is added. State is read by key below. A refresh of the storage stack reads bucket
   # configuration and heads the bucket (s3:ListBucket), and the stack has no object resource, so no object read needs an exception.
   # ssm:DescribeParameters and ssm:ListTagsForResource are not in the delivery boundary, so the plan role does not mirror them (owner A, Nov 10 2026:
-  # delivery plan role; the project user's ssmcap policy listed them for the host job cap parameter until Nov 11 2026).
+  # delivery plan role; the project user's ssm policy listed them for the host job cap parameter until Nov 11 2026).
   # sns:GetSubscriptionAttributes returns the alert address of a subscription. The project user may read the subscriptions of the project alert topics, and
   # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI).
   github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes", "autoscaling:DescribeInstanceRefreshes", "autoscaling:DescribeLifecycleHooks", "autoscaling:DescribeNotificationConfigurations", "autoscaling:DescribePolicies", "autoscaling:DescribeScheduledActions", "autoscaling:DescribeTags", "autoscaling:DescribeTrafficSources", "autoscaling:DescribeWarmPool", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags", "iam:ListInstanceProfilesForRole", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags", "iam:GetInstanceProfile", "iam:ListInstanceProfileTags", "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags", "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints"]
@@ -390,11 +390,12 @@ locals {
     if var.github_oidc_enabled
   }
 
-  # What a refresh of the storage stack calls on its bucket: the configuration reads of the project S3 policy. None may fall outside the
-  # plan role's allowed actions or under its object read deny.
+  # What a refresh of the storage stack calls on its bucket: the configuration reads of the project S3 policy (the Get and List actions of the one statement
+  # that reads and manages the bucket configuration). None may fall outside the plan role's allowed actions or under its object read deny.
   github_storage_refresh_actions = toset(flatten([
-    for statement in jsondecode(file("${path.module}/policies/${one([for file in local.approved_policy_files : file if endswith(file, "_s3_policy.json")])}")).Statement :
-    flatten([statement.Action]) if try(statement.Sid, "") == "ReadApprovedBucketConfiguration"
+    for statement in jsondecode(file("${path.module}/policies/${one([for file in local.approved_policy_files : file if endswith(file, "_s3_policy.json")])}")).Statement : [
+      for action in flatten([statement.Action]) : action if can(regex("^s3:(Get|List)", action))
+    ] if try(statement.Sid, "") == "ReadAndManageApprovedBucketConfiguration"
   ]))
   github_plan_denied_actions = toset(flatten([
     for statement in local.github_statements.terraform_plan : flatten([statement.Action]) if statement.Effect == "Deny"

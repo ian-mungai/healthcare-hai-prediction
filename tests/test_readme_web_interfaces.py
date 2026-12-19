@@ -81,7 +81,7 @@ def older_documents() -> dict[str, int]:
 
 def policy_documents() -> set[str]:
     """The keys of the forward documents the project policy allows, and the generic document if it names it."""
-    text = (POLICIES / "healthcare_hai_prediction_ssmforward_policy.json").read_text()
+    text = (POLICIES / "healthcare_hai_prediction_ssm_policy.json").read_text()
     found = set(re.findall(r"document/\$\{PROJECT_NAME\}_(\w+)_forward_\$\{ENVIRONMENT\}", text))
     return found | ({GENERIC_DOCUMENT} if GENERIC_DOCUMENT in text else set())
 

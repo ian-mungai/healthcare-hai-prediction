@@ -112,7 +112,7 @@ locals {
     LOG_GROUP_NAME                  = format(local.platform_name, "jobs")
     DATA_BUCKET_NAME                = var.data_bucket_name
     HOST_LAUNCH_HOLD_PARAMETER_NAME = var.host_launch_hold_parameter_name
-    # The launch role reads the services apply lock (ReadLaunchHoldAndApplyLock); the project user's ssmcap policy grants its create, read and delete.
+    # The launch role reads the services apply lock (ReadLaunchHoldAndApplyLock); the project user's ssm policy grants its create, read and delete.
     SERVICES_APPLY_LOCK_PARAMETER_NAME = var.services_apply_lock_parameter_name
     RECORD_PREFIX                      = var.airflow_launch_record_prefix
     REQUEST_OBJECT_ARNS                = jsonencode(local.airflow_launch_request_arns)

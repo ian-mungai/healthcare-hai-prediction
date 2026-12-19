@@ -88,8 +88,9 @@ def cases() -> list[Case]:
         result.append((f"execution injects {name}", "execution", "ssm:GetParameters", PARAMETER + name, True, {}))
         result.append((f"project collection reads {name}", "project", "ssm:GetParameter", PARAMETER + name, True, {}))
     for name in ("aws_writer_secret", "polaris_root_secret", "aws_bronze_secret"):
-        for actor, action in (("execution", "ssm:GetParameters"), ("project", "ssm:GetParameter")):
-            result.append((f"{actor} excludes {name}", actor, action, PARAMETER + name, False, {}))
+        result.append((f"execution excludes {name}", "execution", "ssm:GetParameters", PARAMETER + name, False, {}))
+        # The folder grant of the project user reads any name in its folder that no deny names, whether or not a variable defines it.
+        result.append((f"project folder grant reads {name}", "project", "ssm:GetParameter", PARAMETER + name, True, {}))
     for image in ("analytics", "quality", "spark"):
         result.append(
             (
@@ -202,6 +203,8 @@ def main() -> int:
             **terraform_names(),
             "TASK_USER_ID": "${aws:userid}",
             "PROJECT_USER": "example_project_dev",
+            # The project user's one parameter grant covers a folder: the test names lie in the folder of the test project.
+            "PARAMETER_FOLDER_NAME": "/example_project",
             "AWS_POLARIS_READER_CLIENT_ID_NAME": "/example_project/aws_reader_id",
             "AWS_POLARIS_READER_CLIENT_SECRET_NAME": "/example_project/aws_reader_secret",
         }

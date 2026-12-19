@@ -75,6 +75,8 @@ def stack_values(stack: Path) -> dict[str, Any]:
             "bronze_namespaces": "local.bronze_namespaces",
             "delivery_roles": "keys(local.github_roles)",
             "environments": "local.supported_environments",
+            "parameter_names": "local.project_parameter_names",
+            "parameter_prefixes": "local.project_parameter_prefixes",
         },
         role_boundary_checks.STACK_VARIABLES,
     )
@@ -121,6 +123,11 @@ def project_names(stack: Path | None = None) -> dict[str, Any]:
         "READ_PARAMETER_NAME": sorted([*(strings[name] for name in secret_store.READ_ONLY_VARIABLES), *managed]),
         "MANAGED_PARAMETER_NAME": managed,
         **{name.upper(): value for name, value in named.items()},
+        # The folder that the one parameter grant covers (the project folder of every managed name) and the names it must never reach.
+        "PARAMETER_FOLDER_NAME": secret_store.PREFIX.removesuffix("/"),
+        "PSEUDONYM_KEY_PREFIX": strings[secret_store.PSEUDONYM_PREFIX_VARIABLE],
+        "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME": variables[secret_store.BOT_TOKEN_VARIABLE]["lineage"],
+        "OPENMETADATA_BOT_INGESTION_TOKEN_NAME": variables[secret_store.BOT_TOKEN_VARIABLE]["ingestion"],
     }
 
 
@@ -148,6 +155,7 @@ DELIVERY_BOUNDARY_FILE = "healthcare_hai_prediction_delivery_boundary_policy.jso
 DEPLOY_BOUNDARY_FILE = "healthcare_hai_prediction_deploy_boundary_policy.json"
 CODE_STAGING_BOUNDARY_FILE = "healthcare_hai_prediction_code_staging_boundary_policy.json"
 ECS_POLICY_FILE = "healthcare_hai_prediction_ecs_policy.json"
+S3_POLICY = "healthcare_hai_prediction_s3_policy"
 BRONZE_TABLES = REPO_ROOT / "config" / "lakehouse" / "bronze_tables.json"
 PERSON_POLICIES = REPO_ROOT / "config" / "lakehouse" / "person_policies.json"
 # The longest values the real deployment can use, to check the managed policy size limit with them.
@@ -403,7 +411,7 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
 
 
 def load_all() -> dict[str, dict[str, Any]]:
-    """The 13 project user policies by template stem, the policies the IAM stack renders, as ``owner_<name>``, the role boundary, the delivery
+    """The project user policies by template stem, the policies the IAM stack renders, as ``owner_<name>``, the role boundary, the delivery
     boundary, every role policy as ``role/<role>/<policy>`` and every delivery role policy as ``delivery/<role>/<policy>``."""
     documents = load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=project_names())
     documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
@@ -636,19 +644,21 @@ def secret_arn(name: str) -> str:
 ROLE_PLACEHOLDERS = ("LAKEHOUSE_READER_ROLE_NAME", "LAKEHOUSE_WRITER_ROLE_NAME")
 EXECUTION_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.EXECUTION_PARAMETERS)
 AWS_POLARIS_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.AWS_POLARIS_PARAMETERS)
-AWS_PAIRS = ("ssm", "SetUpAwsPolarisPairs")
 OPENMETADATA_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.OPENMETADATA_PASSWORDS)
-# The create-once statement holds the two catalog passwords and the Airflow administrator password, each from its own variable.
+# The create-once overwrite deny holds the two catalog passwords and the Airflow administrator password, each from its own variable.
 CREATE_ONCE_PLACEHOLDERS = (*OPENMETADATA_PLACEHOLDERS, "AIRFLOW_ADMIN_SECRET_NAME")
-CREATE_ONCE_GRANT = ("ssm", policy_cases.CREATE_ONCE_STATEMENT)
 CREATE_ONCE_DENY = ("ssm", policy_cases.CREATE_ONCE_DENY)
 MLFLOW_READER_PLACEHOLDER = "MLFLOW_METADATA_READER_PASSWORD_NAME"
-MLFLOW_READER = ("ssm", policy_cases.MLFLOW_READER_STATEMENT)
+FOLDER_PLACEHOLDER = "PARAMETER_FOLDER_NAME"
+PROJECT_FOLDER_GRANT = ("ssm", policy_cases.PROJECT_FOLDER_STATEMENT)
+PROTECTED_DENY = ("ssm", policy_cases.PROTECTED_STATEMENT)
+READ_ONLY_DENY = ("ssm", policy_cases.READ_ONLY_STATEMENT)
 HOST_LAUNCH_HOLD_PLACEHOLDER = "HOST_LAUNCH_HOLD_PARAMETER_NAME"
-HOST_LAUNCH_HOLD = ("ssmcap", policy_cases.HOST_LAUNCH_HOLD_STATEMENT)
+HOST_LAUNCH_HOLD = ("ssm", policy_cases.HOST_LAUNCH_HOLD_STATEMENT)
 SERVICES_APPLY_LOCK_PLACEHOLDER = "SERVICES_APPLY_LOCK_PARAMETER_NAME"
-SERVICES_APPLY_LOCK = ("ssmcap", policy_cases.SERVICES_APPLY_LOCK_STATEMENT)
-SECRET_METADATA = ("ssmcap", policy_cases.OWNED_METADATA_STATEMENT)
+SERVICES_APPLY_LOCK = ("ssm", policy_cases.SERVICES_APPLY_LOCK_STATEMENT)
+SECRET_METADATA = ("ssm", policy_cases.OWNED_METADATA_STATEMENT)
+UNMANAGED_METADATA_DENY = ("ssm", policy_cases.UNMANAGED_METADATA_DENY)
 TASK_EXECUTION = "owner_task_execution"
 STS = ("sts", "AssumeLakehouseRolesOnly")
 INJECT = (TASK_EXECUTION, "InjectNamedParameters")
@@ -662,17 +672,24 @@ def expected_grants(names: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
     """The resources of the statements that carry a name from a variable (secrets, parameters, lakehouse roles), for these names."""
     return {
         ("secretsmanager", "ReadSharedApiKeys"): {secret_arn(name) for name in names["SHARED_SECRET_NAME"]},
-        ("ssm", "ManageProjectParameters"): {parameter_arn(name) for name in names["MANAGED_PARAMETER_NAME"]},
-        ("ssm", "ReadAirflowAdminParameter"): {parameter_arn(names["AIRFLOW_ADMIN_SECRET_NAME"])},
+        PROJECT_FOLDER_GRANT: {parameter_arn(f"{names[FOLDER_PLACEHOLDER]}/*")},
+        PROTECTED_DENY: {
+            parameter_arn(names["PSEUDONYM_KEY_PREFIX"] + "*"),
+            parameter_arn(names["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"]),
+            parameter_arn(names["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"]),
+            parameter_arn(f"/{policy_cases.P}/current_code_run"),
+        },
+        READ_ONLY_DENY: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         STS: {role_arn(names[key]) for key in ROLE_PLACEHOLDERS},
         INJECT: {parameter_arn(names[key]) for key in EXECUTION_PLACEHOLDERS},
-        AWS_PAIRS: {parameter_arn(names[key]) for key in AWS_POLARIS_PLACEHOLDERS},
-        CREATE_ONCE_GRANT: {parameter_arn(names[key]) for key in CREATE_ONCE_PLACEHOLDERS},
         CREATE_ONCE_DENY: {parameter_arn(names[key]) for key in CREATE_ONCE_PLACEHOLDERS},
-        MLFLOW_READER: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         HOST_LAUNCH_HOLD: {parameter_arn(names[HOST_LAUNCH_HOLD_PLACEHOLDER])},
         SERVICES_APPLY_LOCK: {parameter_arn(names[SERVICES_APPLY_LOCK_PLACEHOLDER])},
-        SECRET_METADATA: {parameter_arn(name) for name in names["MANAGED_PARAMETER_NAME"]} | {parameter_arn(names[key]) for key in AWS_POLARIS_PLACEHOLDERS},
+        SECRET_METADATA: {parameter_arn(f"{names[FOLDER_PLACEHOLDER]}/*")},
+        UNMANAGED_METADATA_DENY: {
+            parameter_arn(names[key])
+            for key in (*CREATE_ONCE_PLACEHOLDERS, MLFLOW_READER_PLACEHOLDER, HOST_LAUNCH_HOLD_PLACEHOLDER, SERVICES_APPLY_LOCK_PLACEHOLDER)
+        },
     }
 
 
@@ -757,6 +774,10 @@ def check_names(documents: dict[str, dict[str, Any]], names: dict[str, Any] | No
     for placeholder, name in zip(CREATE_ONCE_PLACEHOLDERS, (*policy_cases.OPENMETADATA_PASSWORDS, *policy_cases.CREATE_ONCE_PARAMETERS), strict=True):
         approved[placeholder] = {folder + name}
     approved[MLFLOW_READER_PLACEHOLDER] = {folder + policy_cases.MLFLOW_READER_PARAMETER}
+    approved[FOLDER_PLACEHOLDER] = {f"/{policy_cases.PARAMETER_FOLDER}"}
+    approved["PSEUDONYM_KEY_PREFIX"] = {folder + policy_cases.PSEUDONYM_KEY_PREFIX}
+    approved["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"] = {folder + "openmetadata_bot_lineage"}
+    approved["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"] = {folder + "openmetadata_bot_ingestion"}
     approved[HOST_LAUNCH_HOLD_PLACEHOLDER] = {folder + policy_cases.HOST_LAUNCH_HOLD}
     approved[SERVICES_APPLY_LOCK_PLACEHOLDER] = {folder + policy_cases.SERVICES_APPLY_LOCK}
     for placeholder, expected_names in approved.items():
@@ -795,14 +816,15 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
         if ":parameter" in resource
     } - public
     allowed = (
-        expected[("ssm", "ManageProjectParameters")]
-        | expected[("ssm", "ReadAirflowAdminParameter")]
+        expected[PROJECT_FOLDER_GRANT]
+        | expected[PROTECTED_DENY]
+        | expected[READ_ONLY_DENY]
         | expected[INJECT]
-        | expected[AWS_PAIRS]
-        | expected[CREATE_ONCE_GRANT]
-        | expected[MLFLOW_READER]
+        | expected[CREATE_ONCE_DENY]
         | expected[HOST_LAUNCH_HOLD]
         | expected[SERVICES_APPLY_LOCK]
+        | expected[SECRET_METADATA]
+        | expected[UNMANAGED_METADATA_DENY]
     )
     problems += difference("parameter resources of all policies against the injected names", granted, allowed)
     named_secrets = {
@@ -824,7 +846,7 @@ def check_roles(directory: Path = ROLE_DIRECTORY, policies: Path = POLICY_DIRECT
     names = names or project_names()
     real = load_policies(policies, policy_cases.VALUES, names=names)
     problems = difference("sts AssumeLakehouseRolesOnly against the role name variables", statement_resources(real, STS), expected_grants(names)[STS])
-    held = allowed_actions([real["healthcare_hai_prediction_s3_policy"], real["healthcare_hai_prediction_s3content_policy"]])
+    held = allowed_actions([real[S3_POLICY]])
     for name in ("reader", "writer"):
         text = (directory / f"{name}.json").read_text(encoding="utf-8")
         actions = {action for block in re.findall(r'"Action":\s*(\[[^\]]*\]|"[^"]*")', text) for action in re.findall(r'"([a-z0-9]+:[A-Za-z0-9*]+)"', block)}
@@ -859,40 +881,54 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         return mutated
 
     record(
-        "a parameter name in the managed list drifts from its variable default",
-        check_names(drift(documents, "ssm", "ManageProjectParameters", "redis_password", "redis_passwd")),
+        "the project folder of the parameter grant drifts from the folder of the managed names",
+        check_names(
+            drift(documents, "ssm", policy_cases.PROJECT_FOLDER_STATEMENT, "parameter/healthcare_hai_prediction/", "parameter/healthcare_hai_predictions/")
+        ),
     )
     record(
-        "another parameter name in the managed list drifts from its variable default",
-        check_names(drift(documents, "ssm", "ManageProjectParameters", "postgres_password", "postgres_passwd")),
-    )
-    record("a managed parameter is missing from the managed list", check_names(dropped(documents, "ssm", "ManageProjectParameters", "redis_password")))
-    record(
-        "another managed parameter is missing from the managed list", check_names(dropped(documents, "ssm", "ManageProjectParameters", "airflow_fernet_key"))
+        "the pseudonym key prefix is missing from the protected names",
+        check_names(dropped(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "pseudonym_key_")),
     )
     record(
-        "the Airflow administrator password is missing from its read grant",
-        check_names(dropped(documents, "ssm", "ReadAirflowAdminParameter", "airflow_admin")),
+        "the pseudonym key prefix of the protected names drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "pseudonym_key_", "pseudonym_keys_")),
     )
     record(
-        "the Airflow administrator password is missing from its create-once grant",
-        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "airflow_admin")),
+        "a catalog bot token is missing from the protected names",
+        check_names(dropped(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "openmetadata_bot_ingestion")),
     )
     record(
-        "a catalog password is missing from its grant",
-        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "openmetadata_db_password")),
+        "the code run parameter is missing from the protected names",
+        check_names(dropped(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "current_code_run")),
     )
     record(
-        "a catalog password name in its grant drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.CREATE_ONCE_STATEMENT, "openmetadata_admin_password", "openmetadata_admin_passwd")),
+        "the Airflow administrator password is missing from its create-once overwrite deny",
+        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "airflow_admin")),
     )
     record(
-        "the registry reader password is missing from its grant",
-        check_names(dropped(documents, "ssm", policy_cases.MLFLOW_READER_STATEMENT, "mlflow_metadata_reader_password")),
+        "the registry reader password is missing from the write deny",
+        check_names(dropped(documents, "ssm", policy_cases.READ_ONLY_STATEMENT, "mlflow_metadata_reader_password")),
     )
     record(
-        "the registry reader password name in its grant drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.MLFLOW_READER_STATEMENT, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
+        "the apply lock is missing from the unmanaged metadata deny",
+        check_names(dropped(documents, "ssm", policy_cases.UNMANAGED_METADATA_DENY, "services_apply_lock")),
+    )
+    record(
+        "the Airflow administrator password name in the unmanaged metadata deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.UNMANAGED_METADATA_DENY, "/airflow_admin", "/airflow_admin_renamed")),
+    )
+    record(
+        "the registry reader password name in the write deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.READ_ONLY_STATEMENT, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
+    )
+    record(
+        "a catalog password is missing from its overwrite deny",
+        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "openmetadata_db_password")),
+    )
+    record(
+        "a catalog password name in its overwrite deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "openmetadata_admin_password", "openmetadata_admin_passwd")),
     )
     record(
         "the Docker read token is missing from the Secrets Manager grant", check_names(dropped(documents, "secretsmanager", "ReadSharedApiKeys", "dhi_token"))
@@ -927,6 +963,23 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             "admin_drift", "variables.tf", '"/healthcare_hai_prediction/airflow_admin"', '"/healthcare_hai_prediction/airflow_admin_renamed"'
         )
         record("the Airflow administrator password is renamed and written as a managed parameter", checked_names(admin_drift))
+
+        def new_parameter_input(label: str, kind: str, default: str) -> Path:
+            """A copy of the stack with one more input that names a parameter under the project folder, in the shape ``kind`` (a string, a map or a list)."""
+            block = f'variable "planted_parameter_input" {{\n  type    = {kind}\n  default = {default}\n}}\n\n'
+            return planted_stack(label, "variables.tf", 'variable "postgres_password_name" {', block + 'variable "postgres_password_name" {')
+
+        for shape, kind, default in (
+            ("a string", "string", '"/healthcare_hai_prediction/planted_scalar"'),
+            ("a map value", "map(string)", '{ one = "/healthcare_hai_prediction/planted_in_map" }'),
+            ("a map key", "map(string)", '{ "/healthcare_hai_prediction/planted_as_map_key" = "one" }'),
+            ("a list item", "list(string)", '["/healthcare_hai_prediction/planted_in_list"]'),
+            ("a map of lists", "map(list(string))", '{ one = ["/healthcare_hai_prediction/planted_in_nested_map"] }'),
+        ):
+            record(
+                f"a new input names a parameter under the project folder as {shape}: no approved list or deny decides it",
+                check_defined_parameters_are_decided(documents, new_parameter_input(f"parameter_input_{kind.split('(')[0]}_{len(shape)}", kind, default)),
+            )
         role_drift = planted_stack(
             "role_drift", "variables.tf", '"healthcare_hai_prediction_lakehouse_writer"', '"healthcare_hai_prediction_lakehouse_writer_two"'
         )
@@ -1012,18 +1065,22 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 
         literal = copied("literal_names")
         template = literal / "healthcare_hai_prediction_ssm_policy.json"
-        names = project_names()["MANAGED_PARAMETER_NAME"]
-        placeholder = '"arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MANAGED_PARAMETER_NAME}"'
-        listed = ",\n        ".join(f'"arn:aws:ssm:${{AWS_REGION}}:${{AWS_ACCOUNT_ID}}:parameter{name}"' for name in names)
+        # The folder grant's resource, by the statement that follows it: the metadata grant names the folder too.
+        following = '"\n    },\n    {\n      "Sid": "DenyProtectedProjectParameters"'
+        placeholder = "parameter${PARAMETER_FOLDER_NAME}/*" + following
+        listed = f"parameter/{policy_cases.PARAMETER_FOLDER}/*" + following
         template.write_text(plant(template.read_text(encoding="utf-8"), placeholder, listed), encoding="utf-8")
         same_values = check_names(load_policies(literal, policy_cases.VALUES, names=project_names()))
-        record("a template lists the parameter names itself, right today (only the injected names show it)", check_name_source(literal))
+        record("a template writes the parameter folder itself, right today (only the injected names show it)", check_name_source(literal))
         results[-1]["right_values_pass_the_names_check"] = not same_values
         drifted = copied("literal_drift")
         template = drifted / "healthcare_hai_prediction_ssm_policy.json"
-        template.write_text(template.read_text(encoding="utf-8").replace(placeholder, listed.replace("redis_password", "redis_passwd")), encoding="utf-8")
+        template.write_text(
+            template.read_text(encoding="utf-8").replace(placeholder, listed.replace(policy_cases.PARAMETER_FOLDER, "healthcare_hai_predictions")),
+            encoding="utf-8",
+        )
         record(
-            "a template lists the parameter names itself and one has drifted", check_names(load_policies(drifted, policy_cases.VALUES, names=project_names()))
+            "a template writes the parameter folder itself and it has drifted", check_names(load_policies(drifted, policy_cases.VALUES, names=project_names()))
         )
         extra = copied("extra_statement")
         template = extra / "healthcare_hai_prediction_ssm_policy.json"
@@ -1036,7 +1093,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         document = json.loads(template.read_text(encoding="utf-8"))
         document["Statement"].append(statement)
         template.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-        record("a statement outside the three names one more parameter", check_name_source(extra))
+        record("a statement outside the named parameters names one more parameter", check_name_source(extra))
         names_now = project_names()
         real_values = {**policy_cases.VALUES, "PROJECT_NAME": "healthcare_hai_prediction"}
 
@@ -1163,26 +1220,23 @@ def check_sizes(boundary_directory: Path = BOUNDARY_DIRECTORY, policy_directory:
 
 
 BASELINE_S3_POLICY = REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_s3_policy_3852222.json"
-S3_SPLIT = ("healthcare_hai_prediction_s3_policy", "healthcare_hai_prediction_s3content_policy")
 
 
 def baseline_documents(documents: dict[str, dict[str, Any]], baseline: Path = BASELINE_S3_POLICY) -> dict[str, dict[str, Any]]:
-    """The documents with the one S3 policy of commit 3852222 in place of the S3 policy and the single-copy policy that replaced it."""
-    old = {name: document for name, document in documents.items() if name != S3_SPLIT[1]}
-    old[S3_SPLIT[0]] = render_template(baseline.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    """The documents with the one S3 policy of commit 3852222 in place of the S3 policy."""
+    old = dict(documents)
+    old[S3_POLICY] = render_template(baseline.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
     return old
 
 
 def check_same_decisions_as_baseline(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case], baseline: Path = BASELINE_S3_POLICY) -> list[str]:
-    """The split S3 policies give the same effect (allow, explicit deny or implicit deny) as the one policy of commit 3852222 did, for every project user
+    """The S3 policy gives the same effect (allow, explicit deny or implicit deny) as the one policy of commit 3852222 did, for every project user
     case and for a request built from each action and resource of every statement of either version."""
     old = baseline_documents(documents, baseline)
     probes = [case for case in cases if case.principal == "user"]
     for version, source in (("new", documents), ("old", old)):
-        for name in S3_SPLIT:
-            if name in source:
-                for statement in source[name]["Statement"]:
-                    probes += [Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True) for item in coverage_requests(statement, {})]
+        for statement in source[S3_POLICY]["Statement"]:
+            probes += [Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True) for item in coverage_requests(statement, {})]
     held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
     return [
         f"{case.label}: {decide(held_new, case.request).effect} now, {decide(held_old, case.request).effect} before"
@@ -1217,11 +1271,11 @@ def statement_rows(documents: Iterable[Mapping[str, Any]]) -> set[str]:
 
 
 def check_same_rows_as_baseline(documents: dict[str, dict[str, Any]], baseline: Path = BASELINE_S3_POLICY) -> list[str]:
-    """The split S3 policies hold the same effect, action, resource and condition rows as the one policy of commit 3852222. The request cases cannot see a
+    """The S3 policy holds the same effect, action, resource and condition rows as the one policy of commit 3852222. The request cases cannot see a
     condition on a key that no case sends, such as one added to a deny with ``BoolIfExists``; the rows can."""
-    now = statement_rows(documents[name] for name in S3_SPLIT if name in documents)
-    before = statement_rows([baseline_documents(documents, baseline)[S3_SPLIT[0]]])
-    return [f"a row only in the split S3 policies: {row}" for row in sorted(now - before)] + [
+    now = statement_rows([documents[S3_POLICY]])
+    before = statement_rows([baseline_documents(documents, baseline)[S3_POLICY]])
+    return [f"a row only in the S3 policy: {row}" for row in sorted(now - before)] + [
         f"a row only in the S3 policy of commit 3852222: {row}" for row in sorted(before - now)
     ]
 
@@ -1411,6 +1465,165 @@ def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: lis
                 f"widened: {probe.action} on {kind} with {sorted(probe.context)}: refused before, allowed now, and the pair is not in the pinned list"
             )
     return sorted(set(problems))
+
+
+SSM_POLICY = "healthcare_hai_prediction_ssm_policy"
+# The three Parameter Store policies of commit 53c9b7a (integrate/round11) that the one ssm policy replaced.
+BASELINE_SSM_FILES = {
+    SSM_POLICY: REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_ssm_policy_53c9b7a.json",
+    "healthcare_hai_prediction_ssmcap_policy": REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_ssmcap_policy_53c9b7a.json",
+    "healthcare_hai_prediction_ssmforward_policy": REPO_ROOT / "tests" / "fixtures" / "healthcare_hai_prediction_ssmforward_policy_53c9b7a.json",
+}
+PARAMETER_ACTION_NAMES = ("GetParameter", "PutParameter", "GetParameters", "GetParametersByPath", "GetParameterHistory", "DeleteParameter", "DeleteParameters")
+
+
+def ssm_baseline_documents(documents: dict[str, dict[str, Any]], baseline: Mapping[str, Path] = BASELINE_SSM_FILES) -> dict[str, dict[str, Any]]:
+    """The documents with the three Parameter Store policies of commit 53c9b7a in place of the one ssm policy."""
+    old = dict(documents)
+    for name, path in baseline.items():
+        old[name] = render_template(path.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
+    return old
+
+
+def parameter_paths(value: Any) -> set[str]:
+    """Every parameter path under the project folder in an input value: a string, or the strings of a list or of a map's keys and values at any depth."""
+    if isinstance(value, str):
+        return {value} if value.startswith(secret_store.PREFIX) else set()
+    if isinstance(value, dict):
+        return {path for key, item in value.items() for path in parameter_paths(key) | parameter_paths(item)}
+    if isinstance(value, list):
+        return {path for item in value for path in parameter_paths(item)}
+    return set()
+
+
+def defined_parameter_names(stack: Path | None = None) -> set[str]:
+    """Every parameter name that Terraform defines under the project folder: the paths of every input (a string, a list or a map) and the pseudonym key
+    versions."""
+    variables = stack_values(stack or initialized_iam_stack())["variables"]
+    names = {path for value in variables.values() for path in parameter_paths(value)}
+    names |= {f"{variables[secret_store.PSEUDONYM_PREFIX_VARIABLE]}{version}" for version in ("v1", "v2")}
+    return names
+
+
+def ssm_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[Case]:
+    """Every project user case, a request for each action and resource of every statement of either version, and each parameter action and each tag action
+    (without tags, with the project tags and with another tag) on each defined name."""
+    probes = [case for case in cases if case.principal == "user"]
+    for version, source, services in (("new", documents, (SSM_POLICY,)), ("old", old, tuple(BASELINE_SSM_FILES))):
+        for name in services:
+            for statement in source[name]["Statement"]:
+                probes += [
+                    Case(
+                        f"{version} {statement['Sid']} {item.action} {item.resource}",
+                        policy_cases.Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}),
+                        True,
+                    )
+                    for item in coverage_requests(statement, {})
+                ]
+    for name in sorted(defined_parameter_names()):
+        for action in PARAMETER_ACTION_NAMES:
+            for flag in (None, "true", "false"):
+                if flag is not None and action != "PutParameter":
+                    continue
+                request = policy_cases.request(f"ssm:{action}", parameter_arn(name), extra={"ssm:Overwrite": flag} if flag else None, region=None)
+                probes.append(Case(f"defined {name} {action} {flag}", request, True))
+        for action in policy_cases.SECRET_METADATA_ACTIONS:
+            for label, tags in (("no tags", None), ("the project tags", policy_cases.SECRET_METADATA_TAGS), ("another tag", policy_cases.OTHER_TAG)):
+                request = policy_cases.request(f"ssm:{action}", parameter_arn(name), tags=tags, region=None)
+                probes.append(Case(f"defined {name} {action} with {label}", request, True))
+    return probes
+
+
+def ssm_decision_differences(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[tuple[Case, bool, bool]]:
+    """The probes that the one ssm policy decides otherwise than the three policies of commit 53c9b7a: the case, the old and the new answer (allowed or not)."""
+    old = ssm_baseline_documents(documents)
+    held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
+    found = []
+    for case in ssm_probes(documents, old, cases):
+        before, after = decide(held_old, case.request).allowed, decide(held_new, case.request).allowed
+        if before != after:
+            found.append((case, before, after))
+    return found
+
+
+def is_widening(case: Case, before: bool, after: bool, defined: set[str]) -> bool:
+    """Whether a difference is the accepted widening: a read, a write or a tag action (with the project tag keys only) on a name under the project folder that
+    no Terraform input defines, now allowed (owner, Dec 18 2026: the tag actions joined the Get and Put widening so that the one ssm policy fits)."""
+    folder = f"parameter/{policy_cases.PARAMETER_FOLDER}/"
+    resource = case.request.resource
+    name = resource.split(":parameter", 1)[-1]
+    return (
+        not before
+        and after
+        and case.request.action in ("ssm:GetParameter", "ssm:PutParameter", *(f"ssm:{action}" for action in policy_cases.SECRET_METADATA_ACTIONS))
+        and f"parameter{name}".startswith(folder)
+        and name not in defined
+        and not name.startswith(f"/{policy_cases.PARAMETER_FOLDER}/{policy_cases.PSEUDONYM_KEY_PREFIX}")
+        and name.rsplit("/", 1)[-1] != "current_code_run"
+    )
+
+
+def check_same_decisions_as_ssm_baseline(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
+    """The one ssm policy decides every probe as the three policies of commit 53c9b7a did, except the intended widening: an undefined name under the folder."""
+    defined = defined_parameter_names()
+    return [
+        f"{case.label}: {'allowed' if after else 'refused'} now, {'allowed' if before else 'refused'} before"
+        for case, before, after in ssm_decision_differences(documents, cases)
+        if not is_widening(case, before, after, defined)
+    ]
+
+
+def ssm_widening(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
+    """The undefined names that the one ssm policy newly allows: the intended widening, one line each (the action and the name)."""
+    defined = defined_parameter_names()
+    return sorted(
+        {
+            f"{case.request.action} {case.request.resource.split(':parameter', 1)[-1]}"
+            for case, before, after in ssm_decision_differences(documents, cases)
+            if is_widening(case, before, after, defined)
+        }
+    )
+
+
+def check_defined_parameters_are_decided(documents: dict[str, dict[str, Any]], stack: Path | None = None) -> list[str]:
+    """Every parameter name that a Terraform input defines is decided as the approved lists say: read and written, read only, or denied, and its tags
+    kept (a managed name or an AWS Polaris pair name, with the project tag keys) or refused (every other name).
+
+    A name that the approved lists place nowhere is a problem: the folder grants would carry it by default, so each new name needs a decision here.
+    """
+    values = stack_values(stack or initialized_iam_stack())
+    names = {*values["parameter_names"], *values["parameter_prefixes"], *defined_parameter_names(stack)}
+    folder = f"/{policy_cases.PARAMETER_FOLDER}/"
+    created_once = (*policy_cases.OPENMETADATA_PASSWORDS, *policy_cases.CREATE_ONCE_PARAMETERS)
+    tagged = {folder + name for name in (*policy_cases.PARAMETERS, *policy_cases.AWS_POLARIS_PARAMETERS)}
+    read_write = tagged | {folder + name for name in created_once}
+    read_write |= {folder + policy_cases.HOST_LAUNCH_HOLD, folder + policy_cases.SERVICES_APPLY_LOCK}
+    read_only = {folder + name for name in (*policy_cases.READ_ONLY_PARAMETERS, policy_cases.MLFLOW_READER_PARAMETER) if name not in created_once}
+    denied = {folder + name for name in policy_cases.PROTECTED_PARAMETERS if not name.startswith(policy_cases.PSEUDONYM_KEY_PREFIX)}
+    actions = ("GetParameter", "PutParameter", *policy_cases.SECRET_METADATA_ACTIONS)
+    held = policy_cases.principals(documents)["user"]
+    problems = []
+    for name in sorted(names):
+        expected: tuple[bool, ...]
+        if name.startswith(f"{folder}{policy_cases.PSEUDONYM_KEY_PREFIX}"):
+            expected = (False, False)
+        elif name in read_write:
+            expected = (True, True)
+        elif name in read_only:
+            expected = (True, False)
+        elif name in denied:
+            expected = (False, False)
+        else:
+            problems.append(f"{name}: a Terraform input defines it and no approved list or deny decides it")
+            continue
+        expected += (name in tagged,) * len(policy_cases.SECRET_METADATA_ACTIONS)
+        got = tuple(
+            decide(held, policy_cases.request(f"ssm:{action}", parameter_arn(name), tags=policy_cases.SECRET_METADATA_TAGS, region=None)).allowed
+            for action in actions
+        )
+        if got != expected:
+            problems.append(f"{name}: {', '.join(actions)} allowed {got}, expected {expected}")
+    return problems
 
 
 def check_cases_repeat(operations: dict[str, list[Any]]) -> list[str]:
@@ -1636,6 +1849,8 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         ("check_same_decisions_as_merge_baseline", lambda: check_same_decisions_as_merge_baseline(documents, cases)),
         ("check_same_rows_as_merge_baseline", lambda: check_same_rows_as_merge_baseline(documents)),
         ("check_ec2_merge_differences", lambda: check_ec2_merge_differences(documents, cases)),
+        ("check_same_decisions_as_ssm_baseline", lambda: check_same_decisions_as_ssm_baseline(documents, cases)),
+        ("check_defined_parameters_are_decided", lambda: check_defined_parameters_are_decided(documents)),
         ("check_boundary_sizes", check_boundary_sizes),
         ("check_precondition_sizes", check_precondition_sizes),
         ("check_ecs_policy_size", check_ecs_policy_size),
@@ -1659,20 +1874,20 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
             boundary_source_defects = role_boundary_shards.role_boundary_defects_pool(workers=boundary_workers)
     with timer.phase("name_defects"):
         name_checks = name_defects(documents)
-    # The comparison with the old one-file policy must see a lost deny, a lost allow, a widened resource and a changed condition of the split policies.
+    # The comparison with the old one-file policy must see a lost deny, a lost allow, a widened resource and a changed condition of the merged policy.
     split_defects = {}
     with timer.phase("baseline_comparison_defects"):
         for description, edit in {
-            "the percent sign deny is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "DenyPercentSignInSingleCopyKeys"),
-            "the single-copy read is lost": lambda copy_: policy_cases.drop(copy_, "s3content", "ReadSingleCopyContentObjects"),
+            "the percent sign deny is lost": lambda copy_: policy_cases.drop(copy_, "s3", "DenyPercentSignInSingleCopyKeys"),
+            "the single-copy read is lost": lambda copy_: policy_cases.drop(copy_, "s3", "ReadSingleCopyContentObjects"),
             "the percent sign deny applies only with the if-none-match header": lambda copy_: policy_cases.by_sid(
-                copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+                copy_, "s3", "DenyPercentSignInSingleCopyKeys"
             ).update(Condition={"Null": {"s3:if-none-match": "false"}}),
-            "a single-copy read widens to the bucket": lambda copy_: policy_cases.by_sid(copy_, "s3content", "ReadSingleCopyContentObjects").update(
+            "a single-copy read widens to the bucket": lambda copy_: policy_cases.by_sid(copy_, "s3", "ReadSingleCopyContentObjects").update(
                 Resource=f"arn:aws:s3:::{policy_cases.B}/*"
             ),
             "the percent sign deny applies only without secure transport": lambda copy_: policy_cases.by_sid(
-                copy_, "s3content", "DenyPercentSignInSingleCopyKeys"
+                copy_, "s3", "DenyPercentSignInSingleCopyKeys"
             ).update(Condition={"BoolIfExists": {"aws:SecureTransport": "false"}}),
         }.items():
             changed = copy.deepcopy(documents)
@@ -1728,6 +1943,43 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
             changed = copy.deepcopy(documents)
             edit(changed)
             ec2_merge_defects[description] = bool(check_ec2_merge_differences(changed, cases))
+    ssm_defects: dict[str, bool] = {}
+    with timer.phase("ssm_baseline_comparison_defects"):
+        for description, edit in {
+            "the folder grant is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.PROJECT_FOLDER_STATEMENT),
+            "the folder grant reaches every project": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.PROJECT_FOLDER_STATEMENT).update(
+                Resource=f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter/*"
+            ),
+            "the pseudonym key deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.PROTECTED_STATEMENT),
+            "the write deny of the read only names is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.READ_ONLY_STATEMENT),
+            "the create-once overwrite deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.CREATE_ONCE_DENY),
+            "the apply lock loses its delete": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.SERVICES_APPLY_LOCK_STATEMENT).update(
+                Action=["ssm:PutParameter", "ssm:GetParameter"]
+            ),
+            "a forward document is lost": lambda copy_: policy_cases.by_sid(copy_, "ssm", "PortForwardDocumentsOnly").update(
+                Resource=as_list(policy_cases.by_sid(copy_, "ssm", "PortForwardDocumentsOnly")["Resource"])[1:]
+            ),
+            "the session policy loses a condition": lambda copy_: policy_cases.by_sid(copy_, "ssm", "PortForwardToProjectHost").pop("Condition"),
+            "the host image read is lost": lambda copy_: policy_cases.drop(copy_, "ssm", "ReadHostImage"),
+            "the metadata listing loses its region condition": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.DESCRIBE_STATEMENT).pop(
+                "Condition"
+            ),
+            "the secret metadata grant loses its tag condition": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.OWNED_METADATA_STATEMENT).pop(
+                "Condition"
+            ),
+            "the secret metadata grant reaches every folder": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.OWNED_METADATA_STATEMENT).update(
+                Resource=f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter/*"
+            ),
+            "the unmanaged metadata deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.UNMANAGED_METADATA_DENY),
+            "the protected deny loses the tag actions": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.PROTECTED_STATEMENT).update(
+                Action=["ssm:GetParameter", "ssm:PutParameter"]
+            ),
+            "the forward document read is lost": lambda copy_: policy_cases.drop(copy_, "ssm", "ReadProjectForwardDocuments"),
+        }.items():
+            changed = copy.deepcopy(documents)
+            edit(changed)
+            ssm_defects[description] = bool(check_same_decisions_as_ssm_baseline(changed, cases) or check_defined_parameters_are_decided(changed))
+    ssm_widened = ssm_widening(documents, cases)
     defects = []
     with timer.phase("planted_defects"):
         for description, (label_prefix, mutation) in policy_cases.planted_defects().items():
@@ -1750,6 +2002,7 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         all(split_defects.values())
         and all(merge_defects.values())
         and all(ec2_merge_defects.values())
+        and all(ssm_defects.values())
         and not failures
         and not problems
         and all(item["caught"] for item in defects)
@@ -1809,6 +2062,8 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         "baseline_comparison_defects_caught": split_defects,
         "merge_comparison_defects_caught": merge_defects,
         "ec2_merge_comparison_defects_caught": ec2_merge_defects,
+        "ssm_baseline_comparison_defects_caught": ssm_defects,
+        "ssm_intended_widening": ssm_widened,
         "role_boundary_activation_cases": input_states.get("activation_cases", {}),
         "planted_role_boundary_defects": boundary_source_defects,
         "role_boundary_tests": boundary_report,

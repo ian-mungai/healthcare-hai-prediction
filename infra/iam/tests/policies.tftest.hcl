@@ -462,7 +462,7 @@ variables {
         Condition = { StringEquals = { "s3:LocationConstraint" = "eu-west-1" } }
       },
       {
-        Sid    = "ReadApprovedBucketConfiguration"
+        Sid    = "ReadAndManageApprovedBucketConfiguration"
         Effect = "Allow"
         Action = [
           "s3:ListBucket",
@@ -484,41 +484,24 @@ variables {
           "s3:GetEncryptionConfiguration",
           "s3:GetLifecycleConfiguration",
           "s3:GetReplicationConfiguration",
+          "s3:PutLifecycleConfiguration",
+          "s3:PutEncryptionConfiguration",
+          "s3:PutBucketPublicAccessBlock",
+          "s3:PutBucketOwnershipControls",
+          "s3:PutBucketPolicy",
+          "s3:PutBucketTagging",
         ]
         Resource = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket-logs"]
       },
       {
-        Sid    = "ManageApprovedBucketSecurity"
+        Sid    = "ManageDataBucketVersioningLoggingAndListings"
         Effect = "Allow"
         Action = [
           "s3:PutBucketVersioning",
-          "s3:PutLifecycleConfiguration",
-          "s3:PutEncryptionConfiguration",
-          "s3:PutBucketPublicAccessBlock",
-          "s3:PutBucketOwnershipControls",
-          "s3:PutBucketPolicy",
-          "s3:PutBucketTagging",
           "s3:PutBucketLogging",
+          "s3:ListBucketVersions",
+          "s3:ListBucketMultipartUploads",
         ]
-        Resource = "arn:aws:s3:::example-project-ci-bucket"
-      },
-      {
-        Sid    = "ManageLogBucketSecurity"
-        Effect = "Allow"
-        Action = [
-          "s3:PutLifecycleConfiguration",
-          "s3:PutEncryptionConfiguration",
-          "s3:PutBucketPublicAccessBlock",
-          "s3:PutBucketOwnershipControls",
-          "s3:PutBucketPolicy",
-          "s3:PutBucketTagging",
-        ]
-        Resource = "arn:aws:s3:::example-project-ci-bucket-logs"
-      },
-      {
-        Sid      = "InspectApprovedAcquisitionBucket"
-        Effect   = "Allow"
-        Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads"]
         Resource = "arn:aws:s3:::example-project-ci-bucket"
       },
       {
@@ -582,6 +565,56 @@ variables {
         Action    = "s3:PutObject"
         Resource  = "arn:aws:s3:::example-project-ci-bucket/promote/*"
         Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+      },
+      {
+        Sid    = "ReadSingleCopyContentObjects"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/sha256/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/sha256/*",
+        ]
+      },
+      {
+        Sid    = "CreateSingleCopyContentObjectsOnce"
+        Effect = "Allow"
+        Action = "s3:PutObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/sha256/????????????????????????????????????????????????????????????????",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/sha256/????????????????????????????????????????????????????????????????",
+        ]
+        Condition = { Null = { "s3:if-none-match" = "false" } }
+      },
+      {
+        Sid    = "DenyOlderGrantsInSingleCopyFolders"
+        Effect = "Deny"
+        Action = [
+          "s3:PutObject",
+          "s3:PutObjectTagging",
+          "s3:PutObjectVersionTagging",
+          "s3:AbortMultipartUpload",
+        ]
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/data/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/references/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/manifests/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/audit/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/*/*/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/data/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/references/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/manifests/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/audit/*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/*/*/*",
+        ]
+      },
+      {
+        Sid    = "DenyPercentSignInSingleCopyKeys"
+        Effect = "Deny"
+        Action = "s3:PutObject"
+        Resource = [
+          "arn:aws:s3:::example-project-ci-bucket/bronze_objects/sha256/*%*",
+          "arn:aws:s3:::example-project-ci-bucket/bronze_evidence/sha256/*%*",
+        ]
       },
     ]
   }
@@ -762,21 +795,30 @@ run "project_user_reads_research_records_and_the_registry_reader_password" {
     error_message = "The project user's S3 policy is exactly var.want_project_s3_policy, statement by statement: only the one read statement names research/ in the project user's S3 policy."
   }
 
+  # The registry reader password is read through the one folder grant of the SSM policy and never written: the explicit write deny names that one parameter.
   assert {
-    condition = one([
-      for statement in jsondecode(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${MLFLOW_METADATA_READER_PASSWORD_NAME}", var.mlflow_metadata_reader_password_name)).Statement : statement
-      if statement.Sid == "ReadMlflowMetadataReaderPassword"
-      ]) == {
-      Sid      = "ReadMlflowMetadataReaderPassword"
-      Effect   = "Allow"
-      Action   = ["ssm:GetParameter"]
-      Resource = ["arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_metadata_reader_password_name}"]
-    }
-    error_message = "The project user's SSM policy reads the registry reader password with ssm:GetParameter on that one parameter ARN, with no write, no listing and no wildcard."
+    condition = anytrue([
+      for statement in jsondecode(replace(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${MLFLOW_METADATA_READER_PASSWORD_NAME}", var.mlflow_metadata_reader_password_name), "$${AIRFLOW_ADMIN_SECRET_NAME}", var.airflow_admin_secret_name)).Statement :
+      statement.Sid == "DenyWritesToReadOnlyParameters" && statement.Effect == "Deny" && statement.Action == "ssm:PutParameter" && contains(statement.Resource, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_metadata_reader_password_name}")
+    ])
+    error_message = "The project user's SSM policy denies ssm:PutParameter on the registry reader password, so the folder grant only reads it."
   }
 
   assert {
-    condition     = toset(flatten([for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json")).Statement : flatten([statement.Action])])) == toset(["ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter", "ssm:ResumeSession", "ssm:StartSession", "ssm:TerminateSession"]) && jsondecode(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name), "$${AWS_REGION}", var.aws_region)) == var.want_project_s3_policy
+    condition = one([
+      for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json")).Statement : statement
+      if statement.Sid == "ManageProjectParameters"
+      ]) == {
+      Sid      = "ManageProjectParameters"
+      Effect   = "Allow"
+      Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+      Resource = "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${PARAMETER_FOLDER_NAME}/*"
+    }
+    error_message = "The project user's SSM policy has one folder grant of ssm:GetParameter and ssm:PutParameter, with no listing, no batch read and no other action."
+  }
+
+  assert {
+    condition     = toset(flatten([for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json")).Statement : flatten([statement.Action])])) == toset(["ssm:AddTagsToResource", "ssm:DeleteParameter", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:DescribeParameters", "ssm:GetDocument", "ssm:GetParameter", "ssm:GetParameters", "ssm:ListTagsForResource", "ssm:PutParameter", "ssm:RemoveTagsFromResource", "ssm:ResumeSession", "ssm:StartSession", "ssm:TerminateSession"]) && jsondecode(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_s3_policy.json"), "$${DATA_BUCKET_NAME}", var.data_bucket_name), "$${AWS_REGION}", var.aws_region)) == var.want_project_s3_policy
     error_message = "The SSM policy's actions are exactly this set and the S3 policy is exactly var.want_project_s3_policy: the registry reader password uses the default Parameter Store key, so neither policy grants a key action."
   }
 }

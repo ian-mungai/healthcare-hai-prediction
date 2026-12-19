@@ -380,7 +380,7 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
         )
 
     # A scoped plan prints the full plan: every other policy appears unchanged, and any other step for another policy stops it.
-    keeps = [f"KEEP POLICY      healthcare_hai_prediction_{service}_policy" for service in ("ecr", "s3", "s3content", "ssm")]
+    keeps = [f"KEEP POLICY      healthcare_hai_prediction_{service}_policy" for service in ("ecr", "s3", "ssm")]
     with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
         scratch = scratch_for(folder, policy_steps=["UPDATE POLICY    healthcare_hai_prediction_sns_policy", *keeps])
         code, output, called = scratch.run(policy_plan)
