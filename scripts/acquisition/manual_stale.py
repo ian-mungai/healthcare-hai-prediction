@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition import capture_mode, completion_record, manual_units, redownload, stale_record
 from scripts.acquisition.collection_layout import load_routes
 from scripts.acquisition.s3_store import StorageError
@@ -227,17 +228,17 @@ def current_manifests(storage: Any, prefix: str) -> list[dict[str, str]]:
     A version that a newer version or a delete marker replaced is not current, so bronze never reads it, and neither does this check.
     """
     found: list[dict[str, str]] = []
-    options: dict[str, str] = {}
-    while True:
+    options: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while options is not None:
         page = capture_mode.listing_page(storage.client.list_object_versions, "list-object-versions", storage, Prefix=prefix, **options)
+        options = s3_listing.following(page, s3_listing.VERSIONS, capture_mode.incomplete("list-object-versions"), seen)
         found += [
             {"key": item["Key"], "version_id": item["VersionId"]}
             for item in page.get("Versions", [])
             if item.get("IsLatest") and item["Key"].endswith("/manifest.json")
         ]
-        if not page.get("IsTruncated"):
-            return sorted(found, key=lambda item: (item["key"], item["version_id"]))
-        options = {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
+    return sorted(found, key=lambda item: (item["key"], item["version_id"]))
 
 
 def manifest_objects(storage: Any, prefix: str, folder: Path) -> set[tuple[str, str, str]]:

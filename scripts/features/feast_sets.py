@@ -33,6 +33,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any, Protocol
 
+from scripts import s3_listing
 from scripts.features import feast_job, feature_schema, feature_sets, historical
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
@@ -140,9 +141,13 @@ class S3HoldStore:
 
     def read(self, name: str, run: str) -> dict[str, Any] | None:
         """The record, or None when the run has none. The features task role may list only the run records of the features layer, not the whole bucket,
-        so S3 answers a read of a missing key with AccessDenied: a listing of the exact key says whether the record is there, and only that is read."""
+        so S3 answers a read of a missing key with AccessDenied: a listing of the exact key says whether the record is there, and only that is read. The key
+        sorts before every longer key it begins, so the first page holds it when it is there; that page is checked first (``s3_listing.following``), so a
+        reply that does not say whether it is complete is refused, never read as no record."""
         key = self.key(name, run)
-        if key not in {item["Key"] for item in self.client.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1).get("Contents", [])}:
+        page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1)
+        s3_listing.following(page, s3_listing.OBJECTS, lambda reason: ReadError(f"the listing of {key} is refused: {reason}"))
+        if key not in {item["Key"] for item in page.get("Contents", [])}:
             return None
         document: dict[str, Any] = json.loads(self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read())
         return document

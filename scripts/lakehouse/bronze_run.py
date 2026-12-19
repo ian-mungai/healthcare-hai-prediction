@@ -56,7 +56,7 @@ from typing import Any
 
 from orchestration import ingestion_schedule
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, compose_run_id, run_id_parts, run_id_pattern
-from scripts import metrics_push, phase_failure, resource_peaks
+from scripts import metrics_push, phase_failure, resource_peaks, s3_listing
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, provenance, task_capacity
 from scripts.lakehouse.bronze_dispatch import NAMESPACES, SKIPPED_REASON, DispatchError, check_dispatch, check_skipped
@@ -542,10 +542,12 @@ def send_dictionary_lineage(job: Job, body: bytes) -> None:
 
 
 def read_run_record(client: Any, bucket: str, key: str) -> dict[str, Any] | None:
-    """One stored run record of an ingestion run (the current version), or None when the key holds none. Any other failure is raised, never read as missing."""
-    latest = [
-        item["VersionId"] for item in client.list_object_versions(Bucket=bucket, Prefix=key).get("Versions", []) if item["Key"] == key and item["IsLatest"]
-    ]
+    """One stored run record of an ingestion run (the current version), or None when the key holds none. Any other failure is raised, never read as missing.
+    The key sorts before every longer key it begins and S3 lists its newest version first, so the first page holds the current version when there is one; that
+    page is checked first (``s3_listing.following``), so a reply that does not say whether it is complete is refused, never read as no record."""
+    page = client.list_object_versions(Bucket=bucket, Prefix=key)
+    s3_listing.following(page, s3_listing.VERSIONS, lambda reason: StepError(f"the version listing of {key} is refused: {reason}"))
+    latest = [item["VersionId"] for item in page.get("Versions", []) if item["Key"] == key and item["IsLatest"]]
     if not latest:
         return None
     record = json.loads(client.get_object(Bucket=bucket, Key=key, VersionId=latest[0])["Body"].read())

@@ -35,7 +35,7 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from scripts import phase_failure, resource_peaks
+from scripts import phase_failure, resource_peaks, s3_listing
 from scripts.acquisition import (
     capture_mode,
     host_inputs,
@@ -255,13 +255,12 @@ def require_latest(s3: Any, reference: dict[str, str] | None, environment: Mappi
     """The ledgers only grow, so an older state or none would hand spent limits back. A writer's extra object can only stop the job, never choose a state."""
     named = {"Bucket": environment["DATA_BUCKET_NAME"], "ExpectedBucketOwner": environment["EXPECTED_ACCOUNT_ID"], "Prefix": state_prefix(environment)}
     keys: list[str] = []
-    options: dict[str, str] = {}
-    while True:
+    options: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while options is not None:
         page = s3.list_objects_v2(**named, **options)
+        options = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: PublisherError(f"The saved state listing is refused: {reason}."), seen)
         keys.extend(item["Key"] for item in page.get("Contents", []))
-        if not page.get("IsTruncated"):
-            break
-        options = {"ContinuationToken": page["NextContinuationToken"]}
     if max(keys, default=None) != (None if reference is None else reference["key"]):
         raise PublisherError("The request does not name the latest saved state of this queue.")
 

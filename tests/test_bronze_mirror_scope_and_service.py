@@ -107,6 +107,10 @@ def truncated_body() -> StreamingBody:
     return StreamingBody(io.BytesIO(b"{"), 10)
 
 
+# A page that says more pages follow and names the next markers of either listing, as S3 does, so the next fetch is the one that fails.
+MORE = {"IsTruncated": True, "NextContinuationToken": "page_2", "NextKeyMarker": "next/key", "NextVersionIdMarker": "next_version"}
+
+
 class Listing:
     """A paginator that fetches as it is iterated, as boto3's does: it gives ``pages`` and the next fetch fails."""
 
@@ -138,20 +142,20 @@ class Listed:
 
 
 def test_a_metadata_file_on_the_first_page_ends_the_listing_before_a_refused_second_page() -> None:
-    listing = RefusedListing([{"Contents": [{"Key": METADATA_KEY}]}])
+    listing = RefusedListing([{**MORE, "Contents": [{"Key": METADATA_KEY}]}])
     report = run_hook(stand_in.FakeGlue(), history_reader(), [TABLE], s3=Listed(listing), read_loader=reader({**SIDE_SNAPSHOTS, TABLE: 5}))
     check(report["status"] == "ok" and report["tables"][TABLE] == "created", f"{report['status']}: {report.get('reason')}")
     check(listing.fetched == 1, f"{listing.fetched} pages were fetched")
 
 
 def test_a_metadata_page_that_fails_while_it_is_fetched_is_named_s3() -> None:
-    report = run_hook(stand_in.FakeGlue(), history_reader(), [TABLE], s3=Listed(Listing([{}])))
+    report = run_hook(stand_in.FakeGlue(), history_reader(), [TABLE], s3=Listed(Listing([dict(MORE)])))
     outcome = report["tables"][TABLE]
     check("the bronze table metadata in S3 cannot be listed: ReadTimeoutError from S3" in outcome, outcome)
 
 
 def test_a_registration_listing_that_fails_on_its_second_page_is_named_s3() -> None:
-    report = glue_mirror.register_from_s3(enabled(), "bronze", ["alpha_data"], Listed(Listing([{}])), stand_in.BUCKET, stand_in.FakeGlue())
+    report = glue_mirror.register_from_s3(enabled(), "bronze", ["alpha_data"], Listed(Listing([dict(MORE)])), stand_in.BUCKET, stand_in.FakeGlue())
     outcome = report["tables"]["alpha_data"]
     check("ReadTimeoutError from S3" in outcome and "Glue" not in outcome, outcome)
 
@@ -187,7 +191,7 @@ class TruncatedRecord(Bucket):
     ("records", "named"),
     [
         (TruncatedRecord({key_of(RUN_A): record(RUN_A, ["alpha"], [TABLE])}), "IncompleteReadError from S3"),
-        (Listed(Listing([{}])), "ReadTimeoutError from S3"),
+        (Listed(Listing([dict(MORE)])), "ReadTimeoutError from S3"),
     ],
     ids=["record body", "record listing"],
 )
@@ -204,7 +208,7 @@ class TruncatedManifest(stand_in.VersionedClient):
 
 class StalledHistory(stand_in.VersionedClient):
     def get_paginator(self, operation: str) -> Any:
-        return Listing([{}])
+        return Listing([dict(MORE)])
 
 
 @pytest.mark.parametrize(
@@ -223,7 +227,7 @@ class MalformedFirstPageRecord:
     """Page one lists a run record whose body is not JSON; fetching page two is refused."""
 
     def __init__(self) -> None:
-        self.listing = RefusedListing([{"Contents": [{"Key": key_of(RUN_A)}]}])
+        self.listing = RefusedListing([{**MORE, "Contents": [{"Key": key_of(RUN_A)}]}])
 
     def get_paginator(self, operation: str) -> Listing:
         return self.listing

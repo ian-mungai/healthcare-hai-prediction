@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import Any
 
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
+from scripts import s3_listing
 from scripts.acquisition.raw_root import RAW_ROOT
 from scripts.infrastructure import openmetadata_host_ingest as host_ingest
 from scripts.lakehouse.dbt_catalog_artifacts import mirror_schemas
@@ -96,20 +97,23 @@ def acquisition_index(s3: Any, bucket: str) -> dict[tuple[str, str], dict[str, A
     found: list[tuple[str, str]] = []
     for root in CAPTURE_ROOTS:
         prefix = f"{root}{records.UNITS_FOLDER}"
-        token: str | None = None
-        while True:
+        options: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
+        while options is not None:
             try:
-                page = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
+                page = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, **options)
             except ClientError as error:
                 raise WriteFailed(f"{prefix}: {error.response.get('Error', {}).get('Code', 'ClientError')}") from None
             except BotoCoreError as error:
                 raise WriteFailed(f"{prefix}: {type(error).__name__}") from None
+
+            def refuse(reason: str, prefix: str = prefix) -> WriteFailed:
+                return WriteFailed(f"{prefix}: {reason}")
+
+            options = s3_listing.following(page, s3_listing.OBJECTS, refuse, seen)
             found += [(root, item["Key"]) for item in page.get("Contents", [])]
             if len(found) > MAX_RECORDS:
                 raise WriteFailed(f"{prefix}: more than {MAX_RECORDS} completion records")
-            if not page.get("IsTruncated"):
-                break
-            token = page["NextContinuationToken"]
     index: dict[tuple[str, str], dict[str, Any]] = {}
     for root, key in sorted(found):
         try:

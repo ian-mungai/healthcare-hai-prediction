@@ -37,6 +37,7 @@ from typing import Any, Protocol
 from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration.training_contract import RUN_ID
+from scripts import s3_listing
 from scripts.lakehouse.catalog_setup_state import hang_up
 
 CATALOG = "hai_lakehouse"
@@ -281,17 +282,17 @@ class LiveStore:
     def names(self, prefix: str) -> list[str]:
         """The keys under the prefix ordered by the time S3 stored them, the newest last. A snapshot is created once and holds no time itself."""
         found: list[tuple[Any, str]] = []
-        token = None
-        while True:
+        options: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
+        while options is not None:
             self.alive()
             try:
-                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
+                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **options)
             except (ClientError, BotoCoreError) as error:
                 raise RestoreError("backup", f"listing {prefix} failed ({refusal_reason(error)})") from None
+            options = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: RestoreError("backup", f"listing {prefix} is refused: {reason}"), seen)
             found += [(item["LastModified"], item["Key"]) for item in page.get("Contents", [])]
-            if not page.get("IsTruncated"):
-                return [key for _, key in sorted(found)]
-            token = page.get("NextContinuationToken")
+        return [key for _, key in sorted(found)]
 
     def read(self, key: str) -> bytes:
         self.alive()

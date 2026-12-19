@@ -40,17 +40,32 @@ class Refused(Exception):
     """A set cannot be used."""
 
 
+class IncompleteListing(Exception):
+    """A page of the marker listing cannot show the listing is complete, so no set is chosen from it."""
+
+
 def marker_keys(client: Any, bucket: str) -> list[str]:
     """The marker keys under ``pg_backups/complete/``, newest first."""
     keys: list[str] = []
     token = None
+    seen: set[str] = set()
     while True:
         arguments = {"Bucket": bucket, "Prefix": f"{PREFIX}/complete/", **({"ContinuationToken": token} if token else {})}
         page = client.list_objects_v2(**arguments)
+        # This file runs alone in its container, so it keeps its own copy of the page check of scripts/s3_listing.py.
+        truncated, token = page.get("IsTruncated"), page.get("NextContinuationToken")
+        if not isinstance(truncated, bool):
+            raise IncompleteListing("a listing page does not say whether it is the last one (no IsTruncated)")
+        if truncated and (not isinstance(token, str) or not token):
+            raise IncompleteListing("a truncated listing page names no NextContinuationToken")
+        if not truncated and token not in (None, ""):
+            raise IncompleteListing("a listing page says it is the last one but names a NextContinuationToken")
+        if truncated and token in seen:
+            raise IncompleteListing("a listing page names a next marker that an earlier page named, so the listing would not end")
+        seen.add(token)
         keys += [item["Key"] for item in page.get("Contents", []) if RUN.fullmatch(item["Key"].rsplit("/", 1)[-1].removesuffix(".json"))]
-        if not page.get("IsTruncated"):
+        if not truncated:
             return sorted(keys, reverse=True)
-        token = page.get("NextContinuationToken")
 
 
 def read_marker(client: Any, bucket: str, key: str, run: str, databases: list[str]) -> dict[str, dict[str, Any]]:

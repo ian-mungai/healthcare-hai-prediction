@@ -24,6 +24,8 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from scripts import s3_listing
+
 PREFIX = "promote"
 RECORD = "promote.json"
 INTENT = "intent.json"
@@ -148,6 +150,7 @@ def list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
     """Every key under the prefix, in listing order. Raises ReceiptError when the listing is refused, fails or never ends."""
     keys: list[str] = []
     token: str | None = None
+    seen: list[dict[str, str]] = []
     for _ in range(MAX_PAGES):
         arguments: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
         if token is not None:
@@ -158,12 +161,11 @@ def list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
             raise ReceiptError(f"{prefix} cannot be listed: {code_of(error)}") from None
         except BotoCoreError as error:
             raise ReceiptError(f"{prefix} cannot be listed: {type(error).__name__}") from None
+        following = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: ReceiptError(f"{prefix}: {reason}"), seen)
         keys.extend(str(item["Key"]) for item in page.get("Contents", []))
-        if not page.get("IsTruncated"):
+        if following is None:
             return keys
-        token = page.get("NextContinuationToken")
-        if not token:
-            raise ReceiptError(f"{prefix} listing is truncated without a continuation token")
+        token = following["ContinuationToken"]
     raise ReceiptError(f"{prefix} lists more than {MAX_PAGES} pages")
 
 

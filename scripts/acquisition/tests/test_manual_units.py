@@ -157,7 +157,7 @@ class Bucket:
         self.calls.append((operation, key))
         if operation == "list-objects-v2":
             found = sorted(name for name in self.versions if name.startswith(options["--prefix"]))
-            return {"Contents": [{"Key": name} for name in found]} if found else {}
+            return {"Contents": [{"Key": name} for name in found], "IsTruncated": False} if found else {"IsTruncated": False}
         if operation == "put-object":
             check(options.get("--if-none-match") == "*", "an object was written without the create-once condition")
             if self.inject:

@@ -52,6 +52,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from scripts import s3_listing
 from scripts.lakehouse import bronze, glue_mirror, version_listing
 from scripts.lakehouse.bronze_dispatch import NAMESPACES
 
@@ -241,6 +242,7 @@ def list_prefix(client: Any, bucket: str, place: Prefix, page_seconds: float) ->
     """
     entries: list[Entry] = []
     markers: dict[str, str] = {}
+    seen: list[dict[str, str]] = []
     for _ in range(LIST_PAGES):
         budget = glue_mirror.Budget(page_seconds)
         try:
@@ -255,19 +257,14 @@ def list_prefix(client: Any, bucket: str, place: Prefix, page_seconds: float) ->
             entries.append(
                 Entry(place, kind, item["Key"], item["VersionId"], item.get("ETag", ""), int(item.get("Size", 0)), item["LastModified"], bool(item["IsLatest"]))
             )
-        truncated = page.get("IsTruncated")
-        if not isinstance(truncated, bool):
-            raise InventoryError(f"{place.prefix}: a listing page does not say whether it is the last one (no IsTruncated), so the listing may be incomplete")
-        if not truncated:
+        following = s3_listing.following(page, s3_listing.VERSIONS, lambda reason: InventoryError(f"{place.prefix}: {reason}"))
+        if following is None:
             break
-        following = {}
-        for marker, field in (("KeyMarker", "NextKeyMarker"), ("VersionIdMarker", "NextVersionIdMarker")):
-            value = page.get(field)
-            if not isinstance(value, str) or not value:
-                raise InventoryError(f"{place.prefix}: a truncated listing page names no {field}, so the listing cannot be continued")
-            following[marker] = value
         if following == markers:
             raise InventoryError(f"{place.prefix}: the version listing answered the same page marker twice")
+        if following in seen:
+            raise InventoryError(f"{place.prefix}: {s3_listing.REPEATED}")
+        seen.append(following)
         markers = following
     else:
         raise InventoryError(f"{place.prefix}: the version listing is larger than {LIST_PAGES} pages")

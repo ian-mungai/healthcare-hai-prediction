@@ -342,7 +342,11 @@ class ListedBucket:
         self.calls.append(f"list {Prefix}")
         if not Prefix.startswith(feast_sets.RUN_PREFIX + "/"):
             raise self.ClientError("AccessDenied")
-        return {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)][:MaxKeys]}
+        found = [key for key in sorted(self.objects) if key.startswith(Prefix)]
+        page: dict[str, Any] = {"Contents": [{"Key": key} for key in found[:MaxKeys]], "IsTruncated": len(found) > MaxKeys}
+        if page["IsTruncated"]:
+            page["NextContinuationToken"] = found[MaxKeys - 1]
+        return page
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         self.calls.append(f"get {Key}")

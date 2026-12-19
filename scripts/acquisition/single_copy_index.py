@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition.s3_store import AwsCli, StorageError, encoded_json, write_once
 from scripts.acquisition.single_copy import reference_scope
 from scripts.acquisition.transport import CaptureError
@@ -418,27 +419,32 @@ def parse_entry(entry: object, marker: bool) -> tuple[Version, bool] | None:
     return Version(key, version_id, size, stored_at), latest
 
 
-def declares_more_results(page: dict[str, Any]) -> bool:
-    """Return True when a page says that more results remain: a truncation flag other than false or a continuation marker other than empty."""
-    flag = page.get("IsTruncated")
-    return (flag is not None and flag is not False) or any(page.get(name) not in (None, "") for name in ("NextKeyMarker", "NextVersionIdMarker"))
-
-
 def read_listing(client: AwsCli, deadline_at: float, tally: Tally, findings: Findings) -> Listing | None:
-    """Read every page of the version listing; return None after the first finding, because a partial listing is never used."""
+    """Read every page of the version listing; return None after the first finding, because a partial listing is never used. Each page is a raw page
+    (``--no-paginate``), so its own IsTruncated and next markers are checked (``s3_listing.following``) before its entries are read."""
     listing = Listing()
     latest_keys: set[str] = set()
-    tokens: set[str] = set()
+    seen: list[dict[str, str]] = []
     lines: list[str] = []
-    token: str | None = None
-    while True:
+    markers: dict[str, str] | None = {}
+    while markers is not None:
+        following = [option for name, value in markers.items() for option in (s3_listing.CLI_OPTIONS[name], value)]
         try:
-            page = client.call("s3api", "list-object-versions", ["--max-items", str(PAGE_SIZE), *(["--starting-token", token] if token else [])])
+            page = client.call("s3api", "list-object-versions", ["--no-paginate", "--max-keys", str(PAGE_SIZE), *following])
         except StorageError as error:
             late = error.code == "request_unconfirmed" and time.monotonic() >= deadline_at
             findings.add("listing_deadline" if late else "listing_failed", "aws", f"page {tally.listing['pages'] + 1} failed ({error.code})")
             return None
         tally.listing["pages"] += 1
+        try:
+            markers = s3_listing.following(page, s3_listing.VERSIONS)
+        except s3_listing.IncompleteListing as error:
+            findings.add("listing_incomplete", "aws", f"page {tally.listing['pages']}: {error}")
+            return None
+        if markers is not None and markers in seen:
+            findings.add("listing_malformed", "aws", f"page {tally.listing['pages']} gives a next marker that an earlier page gave")
+            return None
+        seen.append(markers or {})
         for name, marker in (("Versions", False), ("DeleteMarkers", True)):
             entries = page.get(name, [])
             for entry in entries if isinstance(entries, list) else [None]:
@@ -455,17 +461,8 @@ def read_listing(client: AwsCli, deadline_at: float, tally: Tally, findings: Fin
                     if not marker:
                         listing.current.append(version)
                         listing.identities.add((version.key, version.version_id))
-        token = page.get("NextToken")
-        if token is None:
-            if declares_more_results(page):
-                findings.add("listing_incomplete", "aws", f"page {tally.listing['pages']} has no continuation token and still declares more results")
-                return None
-            tally.listing_sha256 = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
-            return listing
-        if not isinstance(token, str) or token in tokens:
-            findings.add("listing_malformed", "aws", f"page {tally.listing['pages']} gives a continuation token that is not text or repeats an earlier one")
-            return None
-        tokens.add(token)
+    tally.listing_sha256 = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
+    return listing
 
 
 def project_identity_matches(identity: dict[str, Any], settings: dict[str, str]) -> bool:

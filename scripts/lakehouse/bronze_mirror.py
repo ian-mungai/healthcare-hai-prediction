@@ -79,6 +79,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from scripts import s3_listing
 from scripts.lakehouse import glue_mirror
 
 REAL_NAMESPACE = "bronze"
@@ -366,16 +367,15 @@ def attempts(client: Any, bucket: str, run: str) -> list[dict[str, Any]]:
     recorded twice: anything else is refused, so an order is never guessed."""
     prefix = attempt_key(run, 0)[: -len("000.json")]
     numbers: dict[int, str] = {}
-    token: str | None = None
-    while True:
-        page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
+    options: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while options is not None:
+        page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **options)
+        options = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: AttemptError(f"the attempt records of {run}: {reason}"), seen)
         for item in page.get("Contents", []):
             name = ATTEMPT_NAME.fullmatch(item["Key"][len(prefix) - len("mirror_") :])
             if name is not None and item["Key"] == attempt_key(run, int(name["sequence"])):
                 numbers[int(name["sequence"])] = item["Key"]
-        token = page.get("NextContinuationToken") if page.get("IsTruncated") else None
-        if token is None:
-            break
     found: list[dict[str, Any]] = []
     for sequence in range(1, max(numbers, default=0) + 1):
         if sequence not in numbers:

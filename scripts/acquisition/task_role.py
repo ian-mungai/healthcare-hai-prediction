@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition.api_keys import SECRET_NAME_SETTING, SOURCE_NAME, ApiKeyError, number_shaped
 from scripts.acquisition.bls_api_transport import QuotaPause
 from scripts.acquisition.collection_layout import RAW_ROOT, capture_root
@@ -128,13 +129,12 @@ class TaskKeys:
     def _reserve_once(self, s3: Any, identity: str, limit: int) -> bool:
         named = {"Bucket": self.environment["DATA_BUCKET_NAME"], "ExpectedBucketOwner": self.environment["EXPECTED_ACCOUNT_ID"]}
         found: list[dict] = []
-        options: dict[str, str] = {}
-        while True:
+        options: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
+        while options is not None:
             page = s3.list_objects_v2(**named, Prefix=BLS_LEDGER_PREFIX, **options)
+            options = s3_listing.following(page, s3_listing.OBJECTS, seen=seen)
             found.extend(page.get("Contents", []))
-            if not page.get("IsTruncated"):
-                break
-            options = {"ContinuationToken": page["NextContinuationToken"]}
         numbers = []
         for item in found:
             match = BLS_ENTRY.fullmatch(item["Key"])

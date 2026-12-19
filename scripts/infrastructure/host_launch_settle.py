@@ -30,6 +30,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 from orchestration.ecs_adapter import HOST_SUFFIX
 from orchestration.ecs_launch import Clock, HostStopProof, HostStopSettler, LaunchError, S3LaunchStore, SettleResult, launch_record_prefix
+from scripts import s3_listing
 from scripts.infrastructure.host_session import ARN_TEXT, AwsCallFailed, HostSessionError, Session, TerminationRequested
 from scripts.infrastructure.render_project_config import REPO_ROOT
 
@@ -105,7 +106,9 @@ def validated(reply: object, shape: str) -> dict[str, Any]:
 
 class CliS3Client:
     """The three S3 calls of ``S3LaunchStore`` (``get_object``, ``put_object``, ``list_objects_v2``) over the session's AWS CLI calls on its data bucket. An
-    S3 answer with an error code becomes a ``ClientError`` with that code; a call with no confirmed answer becomes a ``BotoCoreError``, as the store expects."""
+    S3 answer with an error code becomes a ``ClientError`` with that code; a call with no confirmed answer becomes a ``BotoCoreError``, as the store expects. A
+    listing page that does not say whether it is the last one, or a truncated one that names no next token, raises ``HostSessionError`` before the store reads
+    it (``s3_listing.following``)."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -137,7 +140,10 @@ class CliS3Client:
         options = ["--prefix", arguments["Prefix"], "--no-paginate"]
         if "ContinuationToken" in arguments:
             options += ["--continuation-token", arguments["ContinuationToken"]]
-        return self.call("list-objects-v2", options)
+        reply = self.call("list-objects-v2", options)
+        prefix = arguments["Prefix"]
+        s3_listing.following(reply, s3_listing.OBJECTS, lambda reason: HostSessionError(f"the launch record listing of {prefix} is refused: {reason}"))
+        return reply
 
 
 def chained_signal(error: BaseException, active: BaseException | None = None) -> BaseException | None:

@@ -44,6 +44,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from scripts import s3_listing
 from scripts.acquisition import (
     bls_api_transport,
     census_acs_api_transport,
@@ -939,25 +940,39 @@ def listing_page(call: Callable[..., dict], operation: str, storage: Any, **argu
         raise failure from None
 
 
+def incomplete(operation: str) -> s3_listing.Refuse:
+    """The refusal of a listing page that cannot show its listing is complete: a ``StorageError`` with the closed code ``listing_incomplete``, caused by
+    the reason (``s3_listing.following``)."""
+
+    def refuse(reason: str) -> StorageError:
+        failure = StorageError(operation, "listing_incomplete")
+        failure.__cause__ = s3_listing.IncompleteListing(reason)
+        return failure
+
+    return refuse
+
+
 def list_objects(storage: Any, prefix: str) -> list[dict]:
     """Every current object under a prefix with its last modified time, from the store's own listing."""
     found: list[dict] = []
-    options: dict[str, str] = {}
-    while True:
+    options: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while options is not None:
         page = listing_page(storage.client.list_objects_v2, "list-objects-v2", storage, Prefix=prefix, **options)
+        options = s3_listing.following(page, s3_listing.OBJECTS, incomplete("list-objects-v2"), seen)
         found.extend(page.get("Contents", []))
-        if not page.get("IsTruncated"):
-            return found
-        options = {"ContinuationToken": page["NextContinuationToken"]}
+    return found
 
 
 def list_versions(storage: Any, prefixes: Iterable[str]) -> list[dict]:
     """Every object version and delete marker under the prefixes, sorted, as plain facts a later listing can be compared with."""
     found: dict[tuple[str, str, str], dict] = {}
     for prefix in prefixes:
-        options: dict[str, str] = {}
-        while True:
+        options: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
+        while options is not None:
             page = listing_page(storage.client.list_object_versions, "list-object-versions", storage, Prefix=prefix, **options)
+            options = s3_listing.following(page, s3_listing.VERSIONS, incomplete("list-object-versions"), seen)
             for item in page.get("Versions", []):
                 found[(item["Key"], item["VersionId"], "version")] = {
                     "key": item["Key"],
@@ -972,9 +987,6 @@ def list_versions(storage: Any, prefixes: Iterable[str]) -> list[dict]:
                     "etag": None,
                     "kind": "delete_marker",
                 }
-            if not page.get("IsTruncated"):
-                break
-            options = {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
     return [found[name] for name in sorted(found)]
 
 
@@ -1745,7 +1757,8 @@ class HostClock:
 
 class ManualClient:
     """The storage calls of the manual-unit handler over the run's storage client. The task storage only heads, puts and reads by version, so a listing goes
-    through the store's own listing and a read of the current version names that version first."""
+    through the store's own listing (``list_objects``, which checks every page) and is answered as one last page, and a read of the current version names
+    that version first."""
 
     def __init__(self, storage: Any) -> None:
         self.storage = storage
@@ -1754,7 +1767,7 @@ class ManualClient:
         given = arguments or []
         if operation == "list-objects-v2":
             found = list_objects(self.storage, given[given.index("--prefix") + 1])
-            return {"Contents": [{"Key": item["Key"]} for item in found]} if found else {}
+            return {"Contents": [{"Key": item["Key"]} for item in found], "IsTruncated": False} if found else {"IsTruncated": False}
         if operation == "get-object" and "--version-id" not in given:
             key = given[given.index("--key") + 1]
             version = str(self.storage.call(service, "head-object", ["--key", key])["VersionId"])

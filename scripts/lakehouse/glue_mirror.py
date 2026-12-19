@@ -44,6 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from scripts import s3_listing
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG = REPO_ROOT / "config/lakehouse/athena_mirror.json"
 # The layers with a publish contract and a publish_runs table: their publishes register tables and ``check`` compares them with Polaris.
@@ -245,7 +247,13 @@ class S3Source:
         if table not in self.listed:
             prefix = f"{self.folder(table)}/metadata/"
             found: list[tuple[int, str]] = []
-            for page in at("S3", lambda: list(self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix))):
+
+            def listing() -> list[Any]:
+                pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+                return list(s3_listing.checked(pages, s3_listing.OBJECTS, lambda reason: MirrorError(f"{table}: {prefix}: {reason}")))
+
+            pages = at("S3", listing)
+            for page in pages:
                 for item in page.get("Contents", []):
                     name = item["Key"][len(prefix) :]
                     if not name.endswith(".metadata.json"):
@@ -734,7 +742,8 @@ def has_metadata(s3: Any, bucket: str, table: str) -> bool:
 
     def any_file() -> bool:
         pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
-        return any(item["Key"].endswith(".metadata.json") for page in pages for item in page.get("Contents", []))
+        checked = s3_listing.checked(pages, s3_listing.OBJECTS, lambda reason: MirrorError(f"{table}: {prefix}: {reason}"))
+        return any(item["Key"].endswith(".metadata.json") for page in checked for item in page.get("Contents", []))
 
     return bool(at("S3", any_file))
 

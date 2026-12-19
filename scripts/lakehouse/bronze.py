@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from orchestration.training_contract import run_id_pattern
+from scripts import s3_listing
 from scripts.acquisition.raw_root import RAW_ROOT, read_roots, strip_root
 from scripts.acquisition.source_registry import reject_constant, unique_object
 from scripts.lakehouse import bronze_consumer_columns, person_fields
@@ -1414,10 +1415,15 @@ class S3Storage:
         storage.client = client
         return storage
 
+    def versions(self, bucket: str, prefix: str) -> Iterator[Any]:
+        """The pages of the version listing of the prefix, each checked to be a page of a complete listing (``s3_listing.checked``)."""
+        pages = self.client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix)
+        return s3_listing.checked(pages, s3_listing.VERSIONS, lambda reason: BronzeError(f"{prefix}: {reason}"))
+
     def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         """Return each current manifest key with its version ID from one paginated version listing."""
         keys = []
-        for page in self.client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
+        for page in self.versions(bucket, prefix):
             for entry in page.get("Versions", []):
                 if entry["IsLatest"] and entry["Key"].endswith("/manifest.json"):
                     keys.append((entry["Key"], entry["VersionId"]))
@@ -1426,7 +1432,7 @@ class S3Storage:
     def list_current(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         """Return every current object key under the prefix with its version ID."""
         keys: list[tuple[str, str]] = []
-        for page in self.client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
+        for page in self.versions(bucket, prefix):
             keys.extend((entry["Key"], entry["VersionId"]) for entry in page.get("Versions", []) if entry["IsLatest"])
         return sorted(keys)
 
@@ -1438,7 +1444,7 @@ class S3Storage:
         A key's versions come newest first, as S3 returns them.
         """
         found: list[tuple[str, str, bool]] = []
-        for page in self.client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
+        for page in self.versions(bucket, prefix):
             found.extend((entry["Key"], entry["VersionId"], False) for entry in page.get("Versions", []))
             found.extend((entry["Key"], entry["VersionId"], True) for entry in page.get("DeleteMarkers", []))
         return found

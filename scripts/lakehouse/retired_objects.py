@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition.raw_root import read_roots, strip_root
 from scripts.lakehouse.bronze import RETIRED, BronzeError
 from scripts.lakehouse.catalog import deployment
@@ -48,7 +49,13 @@ def build(client: Any, bucket: str, collections: Iterable[str], verified: dict[t
         live: set[tuple[str, str]] = set()
         marked: set[str] = set()
         for root in read_roots():
-            for page in client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=f"{root}{collection}/"):
+            prefix = f"{root}{collection}/"
+            pages = client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix)
+
+            def refuse(reason: str, prefix: str = prefix) -> BronzeError:
+                return BronzeError(f"{prefix}: {reason}")
+
+            for page in s3_listing.checked(pages, s3_listing.VERSIONS, refuse):
                 live.update((version["Key"], version["VersionId"]) for version in page.get("Versions", []))
                 marked.update(marker["Key"] for marker in page.get("DeleteMarkers", []))
         manifests = [key for key, _ in live if strip_root(key).startswith(f"{collection}/manifests/") and key.endswith("/manifest.json")]

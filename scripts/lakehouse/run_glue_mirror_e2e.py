@@ -1058,7 +1058,10 @@ class FakeS3:
                 outer.calls.append(("list_objects_v2", Prefix))
                 time.sleep(outer.delay)
                 keys = sorted(key for key in outer.objects if key.startswith(Prefix))
-                return [{"Contents": [{"Key": key} for key in keys[index : index + 2]]} for index in range(0, len(keys), 2)] or [{}]
+                pages: list[dict[str, Any]] = [{"Contents": [{"Key": key} for key in keys[index : index + 2]]} for index in range(0, len(keys), 2)] or [{}]
+                for number, page in enumerate(pages, 1):
+                    page.update({"IsTruncated": True, "NextContinuationToken": f"page_{number + 1}"} if number < len(pages) else {"IsTruncated": False})
+                return pages
 
         return Pages()
 
@@ -1446,7 +1449,7 @@ class VersionedClient:
                     if key.startswith(Prefix)
                 ]
                 markers = [{"Key": key, "VersionId": "delete-marker", "IsLatest": True} for key in sorted(outer.sources.deleted) if key.startswith(Prefix)]
-                return [{"Versions": versions, "DeleteMarkers": markers}]
+                return [{"Versions": versions, "DeleteMarkers": markers, "IsTruncated": False}]
 
         return Pages()
 

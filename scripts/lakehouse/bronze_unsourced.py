@@ -19,6 +19,7 @@ from typing import Any
 
 from orchestration import raw_lineage
 from orchestration.training_contract import run_id_pattern
+from scripts import s3_listing
 from scripts.lakehouse import bronze
 from scripts.lakehouse.bronze_dispatch import SKIPPED_REASON
 from scripts.lakehouse.bronze_source_history import HISTORY_REASON, MANIFEST, READ_ROOTS, HistoryStorage, UnsourcedError, payload_matches, source_evidence
@@ -90,7 +91,8 @@ def read_unsourced(s3: Any, bucket: str) -> frozenset[str]:
     under a run's key that is not a complete record of that run refuses the read."""
 
     # Each page's records are read before the next page is fetched, so a page fault never masks a refused record of an earlier page.
-    pages = iter(at("S3", lambda: s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=RECORD_PREFIX)))
+    listing = at("S3", lambda: s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=RECORD_PREFIX))
+    pages = s3_listing.checked(listing, s3_listing.OBJECTS, lambda reason: UnsourcedError(f"{RECORD_PREFIX}: {reason}"))
     records = []
     while (page := at("S3", next, pages, None)) is not None:
         for item in page.get("Contents", []):

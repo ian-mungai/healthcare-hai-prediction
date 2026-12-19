@@ -9,16 +9,25 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts import s3_listing
 from scripts.acquisition.s3_store import AwsCli, encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import read_json
 from scripts.acquisition.transport import CaptureError
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration, verify_project_identity
 
 
+def inventory(client: AwsCli) -> tuple[dict, dict]:
+    """The whole current object listing and the whole version listing of the bucket, each read page by page (``s3_listing.cli_listing``)."""
+
+    def refuse(reason: str) -> CaptureError:
+        return CaptureError(f"Complete S3 inventories are required: {reason}.")
+
+    listing = s3_listing.cli_listing(lambda options: client.call("s3api", "list-objects-v2", options), s3_listing.OBJECTS, refuse=refuse)
+    return listing, s3_listing.cli_listing(lambda options: client.call("s3api", "list-object-versions", options), s3_listing.VERSIONS, refuse=refuse)
+
+
 def cleanup_keys(baseline: dict, listing: dict, versions: dict) -> list[str]:
-    """Return only legacy object keys whose current versions match the verified baseline."""
-    if listing.get("IsTruncated") or versions.get("IsTruncated"):
-        raise CaptureError("Complete S3 inventories are required before cleanup.")
+    """Return only legacy object keys whose current versions match the verified baseline. Both listings are whole (``inventory``)."""
     keys = sorted(item["Key"] for item in baseline["objects"])
     if not keys or len(keys) != len(set(keys)) or len(keys) > 1000:
         raise CaptureError("Cleanup requires 1-1000 unique, explicitly inventoried old keys.")
@@ -40,7 +49,7 @@ def retire(client: AwsCli, baseline_path: Path, output: Path, execute: bool = Fa
     baseline = read_json(baseline_path)
     if client.call("s3api", "get-bucket-versioning").get("Status") != "Enabled":
         raise CaptureError("Recoverable cleanup requires enabled versioning.")
-    keys = cleanup_keys(baseline, client.call("s3api", "list-objects-v2"), client.call("s3api", "list-object-versions"))
+    keys = cleanup_keys(baseline, *inventory(client))
     plan = {"baseline_sha256": fingerprint(baseline_path)[0], "keys": keys, "permanent_version_deletion": False}
     write_once(output / "cleanup_plan.json", encoded_json(plan))
     if not execute:
@@ -53,9 +62,9 @@ def retire(client: AwsCli, baseline_path: Path, output: Path, execute: bool = Fa
         raise CaptureError("Cleanup is incomplete; inspect the preserved response before any retry.")
     if any(item.get("DeleteMarker") is not True or not item.get("DeleteMarkerVersionId") for item in result["Deleted"]):
         raise CaptureError("Cleanup did not confirm recoverable delete markers for every old key.")
-    listing, versions = client.call("s3api", "list-objects-v2"), client.call("s3api", "list-object-versions")
-    if listing.get("Contents") or listing.get("IsTruncated") or versions.get("IsTruncated"):
-        raise CaptureError("Post-cleanup inventory is incomplete or old current objects remain.")
+    listing, versions = inventory(client)
+    if listing.get("Contents"):
+        raise CaptureError("Old current objects remain after the cleanup.")
     identities = {(item["Key"], item["VersionId"], item["Size"]) for item in baseline["versions"]}
     retained = {(item["Key"], item["VersionId"], item["Size"]) for item in versions.get("Versions", [])}
     if identities != retained or any(item.get("IsLatest") for item in versions.get("Versions", [])):

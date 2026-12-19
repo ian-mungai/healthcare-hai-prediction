@@ -53,7 +53,6 @@ def test_complete_additive_inventory_preserves_original_archive() -> None:
     "mutation",
     [
         "contract",
-        "truncated",
         "missing",
         "changed_old_size",
         "old_not_latest",
@@ -68,8 +67,6 @@ def test_incomplete_or_changed_inventory_is_not_success(mutation: str) -> None:
     reconciliation, baseline, listing, versions = inventory_fixture()
     if mutation == "contract":
         reconciliation["storage_contract_version"] = "1.0.0"
-    elif mutation == "truncated":
-        listing["IsTruncated"] = True
     elif mutation == "missing":
         listing["Contents"].pop()
     elif mutation == "changed_old_size":
@@ -117,9 +114,9 @@ def test_read_only_cli_saves_verified_report(tmp_path: Path, monkeypatch: pytest
         def __init__(self, settings: dict) -> None:
             check(settings == SETTINGS, "settings == SETTINGS")
 
-        def call(self, service: str, operation: str) -> dict:
+        def call(self, service: str, operation: str, arguments: list[str] | None = None) -> dict:
             calls.append(operation)
-            return listing if operation == "list-objects-v2" else versions
+            return {**(listing if operation == "list-objects-v2" else versions), "IsTruncated": False}
 
     monkeypatch.setattr(verification, "AwsCli", Client)
     verification.main()

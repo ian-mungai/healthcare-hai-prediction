@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.s3_store import AwsCli, encoded_json, write_once
 from scripts.acquisition.transport import CaptureError
@@ -247,6 +248,15 @@ def reconcile(
     }
 
 
+def live_listing(client: AwsCli) -> dict[str, Any]:
+    """The whole version listing of the bucket, read live page by page (``s3_listing.cli_listing``)."""
+
+    def refuse(reason: str) -> CaptureError:
+        return CaptureError(f"The S3 version listing is incomplete; storage cannot be reconciled: {reason}.")
+
+    return s3_listing.cli_listing(lambda options: client.call("s3api", "list-object-versions", options), s3_listing.VERSIONS, refuse=refuse)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", required=True, type=Path, help="folder for the run's report and saved listing")
@@ -268,7 +278,7 @@ def main() -> None:
         else:
             settings, _ = load_configuration(REPO_ROOT / ".env")
             verify_project_identity(settings)
-            bucket, listing, source = settings["data_bucket_name"], AwsCli(settings).call("s3api", "list-object-versions"), "live_listing"
+            bucket, listing, source = settings["data_bucket_name"], live_listing(AwsCli(settings)), "live_listing"
         empty_captures = load_empty_captures(args.empty_capture_dispositions, args.evidence_root)
         uploads, observed, walked = collect(args.evidence_root, bucket, empty_captures)
         result = reconcile(uploads, observed, load_retired(retirements), load_replacements(replacements), listing)

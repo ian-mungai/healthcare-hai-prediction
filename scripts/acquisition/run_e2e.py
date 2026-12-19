@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts import s3_listing
 from scripts.acquisition.batch import validate_batch
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
@@ -38,11 +39,13 @@ def evidence(path: Path, value: dict) -> None:
 
 
 def inventory(client: AwsCli) -> dict:
-    """Return complete S3 object and version listings or reject truncated responses."""
-    listing = client.call("s3api", "list-objects-v2")
-    versions = client.call("s3api", "list-object-versions")
-    if listing.get("IsTruncated") or versions.get("IsTruncated"):
-        raise CaptureError("Incomplete S3 inventory cannot verify an E2E run.")
+    """Return complete S3 object and version listings, each read page by page (``s3_listing.cli_listing``); an incomplete page is rejected."""
+
+    def refuse(reason: str) -> CaptureError:
+        return CaptureError(f"Incomplete S3 inventory cannot verify an E2E run: {reason}.")
+
+    listing = s3_listing.cli_listing(lambda options: client.call("s3api", "list-objects-v2", options), s3_listing.OBJECTS, refuse=refuse)
+    versions = s3_listing.cli_listing(lambda options: client.call("s3api", "list-object-versions", options), s3_listing.VERSIONS, refuse=refuse)
     return {"objects": listing.get("Contents", []), "versions": versions.get("Versions", []), "delete_markers": versions.get("DeleteMarkers", [])}
 
 

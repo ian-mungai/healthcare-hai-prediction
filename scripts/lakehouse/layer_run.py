@@ -91,7 +91,7 @@ from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, digest_file, read_record, seal_copy
 from orchestration.training_contract import CODE_RUN
-from scripts import phase_failure, resource_peaks
+from scripts import phase_failure, resource_peaks, s3_listing
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, pins, provenance, task_capacity, version_listing
@@ -427,15 +427,16 @@ def input_listing(client: Any, bucket: str, prefix: str) -> dict[str, Any]:
     by ``LIST_PAGES`` and by the task deadline, and a prefix that does not fit is refused."""
 
     def entries() -> Iterator[version_listing.Entry]:
-        markers: dict[str, str] = {}
+        markers: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
         for _ in range(LIST_PAGES):
-            page = client.list_object_versions(Bucket=bucket, Prefix=prefix, **markers)
+            page = client.list_object_versions(Bucket=bucket, Prefix=prefix, **(markers or {}))
+            markers = s3_listing.following(page, s3_listing.VERSIONS, lambda reason: StepError(f"the version listing of {prefix}: {reason}"), seen)
             found = [("V", item) for item in page.get("Versions", [])] + [("D", item) for item in page.get("DeleteMarkers", [])]
             for kind, item in sorted(found, key=lambda entry: entry[1]["Key"]):
                 yield kind, item["Key"], item["VersionId"], item.get("ETag", ""), item.get("Size", 0)
-            if not page.get("IsTruncated"):
+            if markers is None:
                 return
-            markers = {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
         raise StepError(f"the version listing of {prefix} is larger than {LIST_PAGES} pages: refusing to compare a partial listing")
 
     return version_listing.canonical_digest(prefix, entries())

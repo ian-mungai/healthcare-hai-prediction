@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.robotparser import RobotFileParser
 
+from scripts import s3_listing
 from scripts.acquisition import completion_record, manual_content, raw_root, redownload_controls, stale_record, transport
 from scripts.acquisition.manual_content import ContentRefusal, ManualUnitError, Scopes
 from scripts.acquisition.s3_store import StorageError
@@ -361,14 +362,23 @@ def read_completion(key: str, unit: dict, context: Context, local: Path) -> tupl
     return moment, record
 
 
+def listed_keys(context: Context, prefix: str) -> list[str]:
+    """Every key under the prefix, sorted, from a whole listing (``s3_listing.cli_listing``): a unit's newest record is never chosen from part of one."""
+
+    def refuse(reason: str) -> ManualUnitError:
+        return ManualUnitError(f"The listing of {prefix} is refused: {reason}")
+
+    listing = s3_listing.cli_listing(lambda options: context.client.call("s3api", "list-objects-v2", options), s3_listing.OBJECTS, ["--prefix", prefix], refuse)
+    return sorted(item["Key"] for item in listing.get("Contents", []))
+
+
 def newest_completion(unit: dict, context: Context) -> dict[str, Any] | None:
     """The unit's newest completion record by retrieval time, or None when it has none. Every record is read, so one that is refused stops the unit.
 
     Two records with the same retrieval time have no newest, so the unit stops too.
     """
     unit_key = context.unit_key(unit)
-    listing = context.client.call("s3api", "list-objects-v2", ["--prefix", completion_record.unit_prefix(context.root, unit_key)])
-    keys = sorted(item["Key"] for item in listing.get("Contents", []))
+    keys = listed_keys(context, completion_record.unit_prefix(context.root, unit_key))
     folder = scratch_for(context, unit_key)
     found = sorted(
         ((*read_completion(key, unit, context, folder / f"completion_{number}.json"), key) for number, key in enumerate(keys)), key=lambda item: item[0]
@@ -472,9 +482,7 @@ def mark_stale(unit: dict, spec: dict, reason: str, http_status: int | None, con
 def newest_stale(unit: dict, context: Context) -> dict[str, Any] | None:
     """The unit's newest stale record, read and checked against the unit. Run IDs start with their UTC time, so the last key is the newest."""
     unit_key = context.unit_key(unit)
-    prefix = stale_record.stale_prefix(context.root, unit_key)
-    listing = context.client.call("s3api", "list-objects-v2", ["--prefix", prefix])
-    keys = sorted(item["Key"] for item in listing.get("Contents", []))
+    keys = listed_keys(context, stale_record.stale_prefix(context.root, unit_key))
     if not keys:
         return None
     local = scratch_for(context, unit_key) / "newest.json"

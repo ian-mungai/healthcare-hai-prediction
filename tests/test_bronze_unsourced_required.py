@@ -173,7 +173,7 @@ class Bucket:
         class Pages:
             def paginate(self, Bucket: str, Prefix: str) -> list[dict[str, Any]]:
                 keys = sorted(key for key in outer.objects if key.startswith(Prefix))
-                return [{"Contents": [{"Key": key} for key in keys]}] if keys else [{}]
+                return [{"Contents": [{"Key": key} for key in keys], "IsTruncated": False}] if keys else [{"IsTruncated": False}]
 
         return Pages()
 

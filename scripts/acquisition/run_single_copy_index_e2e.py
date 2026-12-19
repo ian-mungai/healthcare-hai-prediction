@@ -48,6 +48,7 @@ UPLOADED, UNNAMED = b"id,value\n11,12\n", b"%PDF-1.7 synthetic note\n"
 REASON = "synthetic object that only the reasons file explains"
 LAKEHOUSE_KEY = "lakehouse/table/data/file.parquet"
 MAX_PAGES = 200
+POSITION = "position"  # the stand-in's version marker: its key marker alone holds the position of the next entry
 
 
 def digest(content: bytes) -> str:
@@ -239,16 +240,19 @@ class FakeAws:
             return SimpleNamespace(returncode=0, stdout=json.dumps({"Account": self.identity_account_field, "Arn": arn}), stderr="")
         if argv[2] != "list-object-versions":
             return SimpleNamespace(returncode=255, stdout="", stderr="An error occurred (UnexpectedCall) when calling the operation")
-        size = int(argv[argv.index("--max-items") + 1])
-        start = int(argv[argv.index("--starting-token") + 1]) if "--starting-token" in argv else 0
+        if "--no-paginate" not in argv:
+            return SimpleNamespace(returncode=255, stdout="", stderr="An error occurred (UnexpectedCall) when calling the operation: a joined listing")
+        size = int(argv[argv.index("--max-keys") + 1])
+        # The next markers are the position of the next entry, so a case that changes an entry's key or version does not change the paging.
+        start = int(argv[argv.index("--key-marker") + 1]) if "--key-marker" in argv else 0
         number = self.pages
         if self.fail_page == number or number > MAX_PAGES:
             return SimpleNamespace(returncode=254, stdout="", stderr="An error occurred (InternalError) when calling the ListObjectVersions operation: failed")
-        page: dict[str, Any] = {"Versions": [], "DeleteMarkers": []}
+        page: dict[str, Any] = {"Versions": [], "DeleteMarkers": [], "IsTruncated": start + size < len(self.entries)}
         for kind, entry in self.entries[start : start + size]:
             page[kind].append(entry)
-        if start + size < len(self.entries):
-            page["NextToken"] = str(start + size)
+        if page["IsTruncated"]:
+            page.update(NextKeyMarker=str(start + size), NextVersionIdMarker=POSITION)
         if self.after_page:
             self.after_page(number, page)
         return SimpleNamespace(returncode=0, stdout=json.dumps(page), stderr="")
@@ -514,16 +518,24 @@ def refusal_cases() -> list[Refusal]:
             fake=hook(lambda page: page["Versions"].append(next(dict(entry) for entry in page["Versions"] if not entry["IsLatest"]))),
         ),
         Refusal("listing_two_current_versions_of_a_key", "listing_malformed", fake=change_entry("v_d2_old", lambda entry: entry.__setitem__("IsLatest", True))),
-        Refusal("listing_token_repeats", "listing_malformed", fake=hook(lambda page: page.__setitem__("NextToken", "3"), 2), page_size=3),
         Refusal(
-            "listing_token_repeats_on_empty_pages",
+            "listing_marker_repeats", "listing_malformed", fake=hook(lambda page: page.update(NextKeyMarker="3", NextVersionIdMarker=POSITION), 2), page_size=3
+        ),
+        Refusal(
+            "listing_marker_repeats_on_empty_pages",
             "listing_malformed",
             fake=lambda fake: setattr(
-                fake, "after_page", lambda number, page: page.update(Versions=[], DeleteMarkers=[], NextToken="3") if number >= 2 else None
+                fake,
+                "after_page",
+                lambda number, page: (
+                    page.update(Versions=[], DeleteMarkers=[], IsTruncated=True, NextKeyMarker="3", NextVersionIdMarker=POSITION) if number >= 2 else None
+                ),
             ),
             page_size=3,
         ),
-        Refusal("listing_token_empty", "listing_malformed", fake=hook(lambda page: page.__setitem__("NextToken", ""), 1), page_size=3),
+        Refusal("listing_next_key_marker_empty", "listing_incomplete", fake=hook(lambda page: page.__setitem__("NextKeyMarker", ""), 1), page_size=3),
+        Refusal("listing_next_version_marker_missing", "listing_incomplete", fake=hook(lambda page: page.pop("NextVersionIdMarker"), 1), page_size=3),
+        Refusal("listing_page_without_truncation_flag", "listing_incomplete", fake=hook(lambda page: page.pop("IsTruncated"), 1), page_size=3),
         Refusal("listing_terminal_page_is_truncated", "listing_incomplete", fake=mark_page(1, IsTruncated=True), shows=lambda w: ["page 1"]),
         Refusal("listing_terminal_page_is_truncated_as_text", "listing_incomplete", fake=mark_page(1, IsTruncated="true"), shows=lambda w: ["page 1"]),
         Refusal("listing_terminal_page_has_a_next_key_marker", "listing_incomplete", fake=mark_page(1, NextKeyMarker="next/key"), shows=lambda w: ["page 1"]),
@@ -1048,10 +1060,8 @@ def valid_variation_scenarios(root: Path, good: dict[str, Any]) -> list[dict[str
 
     def end_of_listing(fake: FakeAws) -> None:
         def mark(number: int, page: dict[str, Any]) -> None:
-            if "NextToken" in page:
-                page["IsTruncated"] = True
-            else:
-                page.update(IsTruncated=False, NextKeyMarker="", NextVersionIdMarker=None)
+            if not page["IsTruncated"]:
+                page.update(NextKeyMarker="", NextVersionIdMarker=None)
 
         fake.after_page = mark
 
@@ -1280,7 +1290,7 @@ def launcher_scenario(
 def launcher_scenarios(root: Path) -> list[dict[str, Any]]:
     objects = good_objects()
     page_file = root / "one_page.json"
-    page_file.write_text(json.dumps({"Versions": [obj.entry() for obj in objects if obj.listed], "DeleteMarkers": []}))
+    page_file.write_text(json.dumps({"Versions": [obj.entry() for obj in objects if obj.listed], "DeleteMarkers": [], "IsTruncated": False}))
     return [
         launcher_scenario(root, "launcher_listing_answers", "now", f"cat '{page_file}'", 5.0, limit=4.0, reasons=[], listing_requests=1),
         launcher_scenario(

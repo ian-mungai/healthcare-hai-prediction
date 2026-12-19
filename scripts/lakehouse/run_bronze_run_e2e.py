@@ -80,7 +80,7 @@ class FakeClient:
         self.puts: dict[str, bytes] = {}
 
     def list_object_versions(self, **arguments: str) -> dict[str, Any]:
-        return {"Versions": []}
+        return {"Versions": [], "IsTruncated": False}
 
     def put_object(self, **arguments: Any) -> dict[str, Any]:
         if arguments.get("IfNoneMatch") == "*" and arguments["Key"] in self.puts:
@@ -187,7 +187,7 @@ class NoMetadata:
 
     def get_paginator(self, operation: str) -> Any:
         require(operation == "list_objects_v2", operation)
-        return SimpleNamespace(paginate=lambda **_: [{}])
+        return SimpleNamespace(paginate=lambda **_: [{"IsTruncated": False}])
 
 
 class MirrorSource:

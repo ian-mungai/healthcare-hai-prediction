@@ -31,9 +31,9 @@ class CleanupClient(FakeS3):
         if operation == "get-bucket-versioning":
             return {"Status": "Enabled"}
         if operation == "list-objects-v2":
-            return {"Contents": self.state["objects"]}
+            return {"Contents": self.state["objects"], "IsTruncated": False}
         if operation == "list-object-versions":
-            return {"Versions": self.state["versions"], "DeleteMarkers": self.state["delete_markers"]}
+            return {"Versions": self.state["versions"], "DeleteMarkers": self.state["delete_markers"], "IsTruncated": False}
         check(operation == "delete-objects" and arguments is not None, 'operation == "delete-objects" and arguments is not None')
         if arguments is None:
             raise ValueError("Missing deletion arguments")
@@ -69,7 +69,7 @@ def test_cleanup_is_explicit_and_retains_versions(tmp_path: Path, execute: bool)
         check(report["s3_deletes"] == 0, 'report["s3_deletes"] == 0')
 
 
-@pytest.mark.parametrize("mutation", ["empty", "duplicate", "new_layout", "truncated", "changed_size", "changed_version", "delete_marker"])
+@pytest.mark.parametrize("mutation", ["empty", "duplicate", "new_layout", "changed_size", "changed_version", "delete_marker"])
 def test_unsafe_cleanup_is_rejected(mutation: str) -> None:
     baseline = inventory()
     listing = {"Contents": copy.deepcopy(baseline["objects"])}
@@ -80,8 +80,6 @@ def test_unsafe_cleanup_is_rejected(mutation: str) -> None:
         baseline["objects"] *= 2
     elif mutation == "new_layout":
         baseline["objects"][0]["Key"] = "cms/hospitals/datasets/hai/file.csv"
-    elif mutation == "truncated":
-        listing["IsTruncated"] = True
     elif mutation == "changed_size":
         listing["Contents"][0]["Size"] += 1
     elif mutation == "changed_version":

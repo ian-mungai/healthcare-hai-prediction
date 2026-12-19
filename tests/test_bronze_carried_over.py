@@ -71,7 +71,8 @@ class Bucket:
     def list_object_versions(self, **arguments: str) -> dict[str, Any]:
         self.listed += 1
         self.fail("list_object_versions")
-        return {"Versions": [{"Key": key, "VersionId": f"v-{key}", "IsLatest": True} for key in self.objects if key.startswith(arguments["Prefix"])]}
+        versions = [{"Key": key, "VersionId": f"v-{key}", "IsLatest": True} for key in self.objects if key.startswith(arguments["Prefix"])]
+        return {"Versions": versions, "IsTruncated": False}
 
     def get_object(self, **arguments: str) -> dict[str, Any]:
         key = arguments["Key"]

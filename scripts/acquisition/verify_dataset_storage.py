@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts import s3_listing
 from scripts.acquisition.s3_store import AwsCli, encoded_json, write_once
 from scripts.acquisition.source_registry import read_json
 from scripts.acquisition.transport import CaptureError
@@ -19,8 +20,6 @@ def reconcile(reconciliation: dict, baseline: dict, listing: dict, versions: dic
     """Compare current storage listings with reconciled and baseline records; return verification counts."""
     if reconciliation.get("storage_contract_version") != "4.0.0" or not reconciliation.get("manifests"):
         raise CaptureError("Collection-layout reconciliation with completed dataset manifests is required.")
-    if listing.get("IsTruncated") or versions.get("IsTruncated"):
-        raise CaptureError("Incomplete S3 listing cannot prove storage completion.")
     records = [entry["object"] for entry in reconciliation["objects"] + reconciliation["manifests"]]
     expected: dict[str, dict] = {}
     for record in records:
@@ -78,6 +77,17 @@ def reconcile(reconciliation: dict, baseline: dict, listing: dict, versions: dic
     }
 
 
+def inventory(client: AwsCli) -> tuple[dict, dict]:
+    """The whole current object listing and the whole version listing of the bucket, each read page by page (``s3_listing.cli_listing``): an incomplete
+    listing cannot prove storage completion."""
+
+    def refuse(reason: str) -> CaptureError:
+        return CaptureError(f"Incomplete S3 listing cannot prove storage completion: {reason}.")
+
+    listing = s3_listing.cli_listing(lambda options: client.call("s3api", "list-objects-v2", options), s3_listing.OBJECTS, refuse=refuse)
+    return listing, s3_listing.cli_listing(lambda options: client.call("s3api", "list-object-versions", options), s3_listing.VERSIONS, refuse=refuse)
+
+
 def main() -> None:
     """Run the command-line workflow with the supplied arguments and report its outcome."""
     parser = argparse.ArgumentParser(description="Read-only project-profile S3 inventory reconciliation; no uploads or deletions.")
@@ -89,9 +99,7 @@ def main() -> None:
         settings, _ = load_configuration(REPO_ROOT / ".env")
         verify_project_identity(settings)
         client = AwsCli(settings)
-        report = reconcile(
-            read_json(args.reconciliation), read_json(args.baseline), client.call("s3api", "list-objects-v2"), client.call("s3api", "list-object-versions")
-        )
+        report = reconcile(read_json(args.reconciliation), read_json(args.baseline), *inventory(client))
         write_once(args.output, encoded_json(report))
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.error(str(error))

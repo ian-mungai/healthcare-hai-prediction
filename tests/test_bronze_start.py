@@ -131,7 +131,8 @@ def test_the_bronze_run_record_names_the_carried_over_files_and_the_notice(monke
             self.published: list[Any] = []
 
         def list_object_versions(self, **arguments: str) -> dict[str, Any]:
-            return {"Versions": [{"Key": key, "VersionId": f"v-{key}", "IsLatest": True} for key in self.objects if key.startswith(arguments["Prefix"])]}
+            versions = [{"Key": key, "VersionId": f"v-{key}", "IsLatest": True} for key in self.objects if key.startswith(arguments["Prefix"])]
+            return {"Versions": versions, "IsTruncated": False}
 
         def get_object(self, **arguments: str) -> dict[str, Any]:
             if arguments["Key"] not in self.objects:
