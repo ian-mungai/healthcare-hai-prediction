@@ -46,6 +46,8 @@ RUN_2 = "serving_aaaaaaa2"
 RUN_3 = "serving_aaaaaaa3"
 RESEARCH = "research_bbbbbbb1"
 PRODUCTION, CANDIDATE = "3", "4"
+# A synthetic Docker ID and token secret name: a plan prints the sign-in command and reads no secret.
+DHI_LOGIN = push_images.DhiLogin(docker_id="exampleowner", credential_id="dhi_token")
 # The wall clock the serving worlds start at (epoch seconds) and the canary lifetime the deploys of these cases ask for.
 NOW = 1_800_000_000
 TTL_HOURS = 24
@@ -1623,11 +1625,14 @@ def case_images(c: Checker) -> None:
         entry = config["images"].get(name, {})
         c.check(f"{name} is a build with its Dockerfile named", entry.get("kind") == "build" and entry.get("dockerfile") == f"services/{name}/Dockerfile")
         c.check(f"{name} runs only behind its flag", f"{name}_enabled" in str(entry.get("runs_as", "")))
-        lines = push_images.plan(config, urls, "example_profile", "us-west-2", [name]) if name in config["images"] else []
+        lines = push_images.plan(config, urls, "example_profile", "us-west-2", [name], DHI_LOGIN) if name in config["images"] else []
         c.check(
             f"the plan builds {name} from the repository root with its Dockerfile",
             any(line.startswith("docker build") and f"-f services/{name}/Dockerfile ." in line for line in lines),
         )
+        signs_in = [index for index, line in enumerate(lines) if "docker login dhi.io --username exampleowner --password-stdin" in line]
+        builds = [index for index, line in enumerate(lines) if line.startswith("docker build")]
+        c.check(f"the plan of {name} signs in to dhi.io before it builds", len(signs_in) == 1 and bool(builds) and signs_in[0] < builds[0])
     platform = (ROOT / "infra/platform/main.tf").read_text()
     c.check(
         "the platform stack keeps the serving group of images.json only behind serving_enabled",

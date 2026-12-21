@@ -10,11 +10,14 @@ skipped, a targeted plan, no refresh) against ``tests/fixtures/bronze_writer_pol
 policies as they were applied (their descriptions and documents, with synthetic names, account and ARNs). The plan must:
 
 1. update ``run_record_writes`` in place (its document gained the mirror attempt keys), update the three source read policies in place (their documents list
-   the collections of the bronze table map, which now holds the tables that silver reads) and leave the three other policies untouched;
+   the collections of the bronze table map, which now holds the tables that silver reads), update ``pseudonym_key`` in place (its document gained the
+   create-once statements of the key version) and leave the two other policies untouched, with no other policy in the plan;
 2. destroy, create or replace nothing, and name no ``replace_paths`` anywhere.
 
-A second plan targets the Glue mirror grants: the bronze writer's two inline policies (the bronze and the bronze_dictionary database) are created, the three
-applied layer grants are untouched and no other inline policy is planned.
+A second plan targets the Glue mirror grants: the bronze writer's two inline policies (the bronze and the bronze_dictionary database) and the grants of the
+silver_dictionary and gold_dictionary databases are created, the three applied layer grants are untouched and no other inline policy is planned.
+
+The planted change must show as a replacement: the check that nothing is destroyed, created or replaced fails on it.
 
 It then plants a changed description and the plan must show the replacement, which proves that the check can see it.
 
@@ -59,7 +62,15 @@ TIMEOUT_SECONDS = 900.0
 TARGET = "aws_iam_policy.bronze_writer"
 GRANT_TARGET = "aws_iam_role_policy.athena_mirror_writer"
 GRANT_ADDRESS = 'aws_iam_role_policy.athena_mirror_writer["{layer}"]'
-CHANGED = tuple(f'aws_iam_policy.bronze_writer["{name}"]' for name in ("run_record_writes", "source_lists", "source_objects_raw", "source_objects_root"))
+CHANGED = tuple(
+    f'aws_iam_policy.bronze_writer["{name}"]' for name in ("pseudonym_key", "run_record_writes", "source_lists", "source_objects_raw", "source_objects_root")
+)
+UNTOUCHED = tuple(f'aws_iam_policy.bronze_writer["{name}"]' for name in ("owner_notice", "run_records_read"))
+GRANTS = {
+    **{GRANT_ADDRESS.format(layer=layer): ["create"] for layer in ("bronze", "bronze_dictionary", "silver_dictionary", "gold_dictionary")},
+    **{GRANT_ADDRESS.format(layer=layer): ["no-op"] for layer in ("silver", "gold", "features")},
+}
+REPLACEMENT_CHECK = "nothing is destroyed, created or replaced"
 OFFLINE_PROVIDER = """provider "aws" {
   profile                     = null
   allowed_account_ids         = null
@@ -157,25 +168,28 @@ def plan(stack: Path, target: str) -> list[dict[str, Any]]:
 
 
 def grant_verdict(changes: list[dict[str, Any]]) -> Mapping[str, bool]:
-    """The Glue grants: the bronze writer's two are created (the bronze database and the bronze_dictionary database), the three applied ones are untouched.
-    The roles that the target pulls in are not under test."""
+    """The Glue grants: the bronze writer's two are created (the bronze database and the bronze_dictionary database), the silver and gold dictionary grants are
+    created and the three applied ones are untouched. The roles that the target pulls in are not under test."""
     actions = {change["address"]: change["change"]["actions"] for change in changes if change["type"] == "aws_iam_role_policy"}
     applied = [GRANT_ADDRESS.format(layer=layer) for layer in ("silver", "gold", "features")]
     return {
         "the bronze writer's Glue grant is created": actions.get(GRANT_ADDRESS.format(layer="bronze")) == ["create"],
         "the bronze writer's dictionary Glue grant is created": actions.get(GRANT_ADDRESS.format(layer="bronze_dictionary")) == ["create"],
+        "the silver and gold dictionary Glue grants are created": all(
+            actions.get(GRANT_ADDRESS.format(layer=layer)) == ["create"] for layer in ("silver_dictionary", "gold_dictionary")
+        ),
         "the three applied Glue grants are untouched": all(actions.get(address) == ["no-op"] for address in applied),
-        "no other inline policy is planned": len(actions) == 5,
+        "no other inline policy is planned": actions == GRANTS,
     }
 
 
 def verdict(changes: list[dict[str, Any]]) -> Mapping[str, bool]:
     """The two rules over the planned changes."""
     actions = {change["address"]: change["change"]["actions"] for change in changes}
-    others = [address for address in actions if address not in CHANGED]
     return {
-        "the four changed policies are updated in place": all(actions.get(address) == ["update"] for address in CHANGED),
-        "the three other policies are untouched": len(others) == 3 and all(actions[address] == ["no-op"] for address in others),
+        "the five changed policies are updated in place": all(actions.get(address) == ["update"] for address in CHANGED),
+        "the two other policies are untouched": all(actions.get(address) == ["no-op"] for address in UNTOUCHED),
+        "no other policy is planned": set(actions) == {*CHANGED, *UNTOUCHED},
         "nothing is destroyed, created or replaced": not any(action in ("delete", "create") for value in actions.values() for action in value),
         "no resource names a replace path": not any(change["change"].get("replace_paths") for change in changes),
     }
@@ -186,8 +200,9 @@ def launch_plan(stack: Path, families: list[str], targets: tuple[str, ...], stat
     stays as plan.bin, and the state is the folder's own, because ``terraform graph -plan`` reads no other."""
     variables = {
         **VARIABLES,
-        "project_name": "healthcare_hai_prediction",
-        "aws_profile": "healthcare_hai_prediction_dev",
+        # A synthetic name as long as the real one, so the inline policies measure the characters of the real stack.
+        "project_name": "example_project_long_name",
+        "aws_profile": "example_project_long_name_dev",
         "data_bucket_name": GUARD_BUCKET,
         "airflow_launch_prepared": True,
         "airflow_launch_families": families,
@@ -444,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         move_checks, report["lineage_move"] = lineage_move(Path(temporary), plugin)
     current, planted_checks = report["current_stack"]["checks"], report["planted_description_change"]["checks"]
     current.update(move_checks)
-    report["planted_description_change"]["caught"] = not all(planted_checks.values())
+    report["planted_description_change"]["caught"] = not planted_checks[REPLACEMENT_CHECK]
     for name, ok in current.items():
         sys.stdout.write(f"{'PASS' if ok else 'FAIL'} current stack: {name}\n")
     for label in ("current_stack", "planted_without_the_dependency"):

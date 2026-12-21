@@ -14,7 +14,7 @@ import pytest
 
 from monitoring import aws_run as drift_run
 from scripts.infrastructure import openmetadata_host_ingest, startup_check
-from scripts.lakehouse import bronze_run, layer_run
+from scripts.lakehouse import bronze_run, layer_run, source_objects_run
 from scripts.serving import deploy_job
 from scripts.training import aws_run as training_run
 from tests.startup_check_support import MLFLOW_URI, POLARIS_HOST, SERVICE_HOSTS, Network, host_environment, install_network
@@ -104,6 +104,12 @@ def run_features_phase(phase: str) -> Callable[[pytest.MonkeyPatch, Path], int]:
 
 
 run_feast = run_features_phase("feast")
+
+
+def run_inventory(monkeypatch: pytest.MonkeyPatch, _work: Path) -> int:
+    monkeypatch.setattr(source_objects_run.task_capacity, "apply", lambda: None)
+    monkeypatch.setattr(source_objects_run.source_objects, "main", lambda _argv: 0)
+    return source_objects_run.main(["inventory", "--run", BRONZE_RUN])
 
 
 # Each job: its runner, the environment it needs and the connect that fails, as (host, port) with the cause named in the log.
@@ -248,3 +254,25 @@ def test_the_first_container_of_each_job_receives_every_service_address_it_check
                 if service in variables and phase in containers and variables[service] not in containers[phase]
             ]
     check(not missing, f"containers whose startup check needs an address they are not given: {missing}")
+
+
+def test_the_inventory_job_checks_its_own_row_and_reaches_its_code(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    host_environment(monkeypatch)
+    network = install_network(monkeypatch, Network())
+    code = run_inventory(monkeypatch, tmp_path)
+    err = capsys.readouterr().err
+    check(code == 0, f"the inventory job passes its check and runs: {err}")
+    check({host for host, _ in network.seen} == {POLARIS_HOST, *SERVICE_HOSTS} and (POLARIS_HOST, 8181) in network.seen, f"it probes Polaris: {network.seen}")
+    check("startup_check: source_objects environment:" in err, f"the check runs under the source_objects row: {err.splitlines()}")
+
+
+def test_an_unreachable_catalog_stops_the_inventory_job_with_the_cause_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host_environment(monkeypatch)
+    install_network(monkeypatch, Network(refuse={(POLARIS_HOST, 8181): TimeoutError("timed out")}))
+    code = run_inventory(monkeypatch, tmp_path)
+    lines = capsys.readouterr().err.splitlines()
+    check(code == 1, "the inventory job stops with a failure code")
+    check(lines[0].startswith("startup_check:"), f"the check speaks first: {lines[:1]}")
+    check(f"polaris_unreachable {POLARIS_HOST}:8181" in "\n".join(lines[:4]), f"the first lines name the address: {lines[:4]}")

@@ -1755,6 +1755,8 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         "scripts.resource_peaks",
         "scripts.phase_failure",
         "scripts.metrics_push",
+        # catalog_restore lists S3 through it (the S3 listing truncation fix); it imports only the standard library.
+        "scripts.s3_listing",
     }
     standard = sys.stdlib_module_names
     seen: set[str] = set()

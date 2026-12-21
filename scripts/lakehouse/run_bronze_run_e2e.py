@@ -1633,7 +1633,7 @@ def case_the_source_objects_task_checks_and_limits_the_task_before_the_job_and_f
         ):
             code = source_objects_run.main(argv)
         require(code == expected, f"{outcome}: exited {code}")
-        require(calls == [("bronze", "load"), "limits", argv], f"{outcome}: {calls}")
+        require(calls == [("source_objects", "inventory"), "limits", argv], f"{outcome}: {calls}")
         require(("phase_failure" in printed.getvalue()) is bool(expected), f"{outcome}: {printed.getvalue()}")
 
 

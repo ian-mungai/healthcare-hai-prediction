@@ -18,7 +18,7 @@ terraform_replace_proofs() {
   touch "$AWS_CONFIG_FILE" "$AWS_SHARED_CREDENTIALS_FILE"
   # Every task definition of the jobs plan, child modules included, is an EC2 bridge task, and a task definition planted through each way of writing one is caught.
   timed "terraform_replace_proofs: jobs host-only proof" "$python_bin" -m scripts.infrastructure.run_jobs_host_only_e2e --out "$e2e_output/jobs_host_only"
-  # A jobs apply that replaces a task definition registers the new revision before it retires the old one: the plan of a replacement of all sixteen host and publisher definitions
+  # A jobs apply that replaces a task definition registers the new revision before it retires the old one: the plan of a replacement of every host and publisher definition
   # creates first, and the old revision stays registered (skip_destroy), so a registration that ECS refuses keeps the old definition.
   timed "terraform_replace_proofs: jobs replace order proof" "$python_bin" -m scripts.infrastructure.run_jobs_replace_order_e2e --out "$e2e_output/jobs_replace_order"
   # A services apply that replaces a task definition registers the new revision before it retires the old one: the plan of a replacement of all twelve service and four one-shot definitions

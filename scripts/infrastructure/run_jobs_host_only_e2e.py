@@ -201,7 +201,7 @@ def run(output: Path, plugin_dir: Path | None) -> dict[str, dict[str, bool]]:
         definitions = task_definitions(events)
         stack = {
             "the fixture plan passes its own test": code == 0,
-            "the plan holds the twenty-one host definitions and the publisher": len(definitions) == 22,
+            "the plan holds the twenty-two host definitions and the publisher": len(definitions) == 23,
             "every planned task definition of every module is an EC2 bridge task": bool(definitions) and not foreign_definitions(definitions),
         }
         planted = plant_checks(folder / "plants", plugin_dir)

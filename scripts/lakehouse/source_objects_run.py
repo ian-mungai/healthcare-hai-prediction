@@ -2,7 +2,7 @@
 
     python -m scripts.lakehouse.source_objects_run inventory --run <bronze run ID>
 
-It checks the task as the bronze load phase does (the same catalog, image and role), derives the engine limits of the task and runs
+It runs the startup check of the ``source_objects`` row (the bronze catalog, under the bronze image and role), derives the engine limits of the task and runs
 ``scripts.lakehouse.source_objects`` in this process. A failure is reported under the phase ``inventory`` and exits 1.
 """
 
@@ -18,7 +18,7 @@ from scripts.lakehouse import source_objects, task_capacity
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
-        startup_check.check_phase("bronze", "load")
+        startup_check.check_phase("source_objects", source_objects.PHASE)
         task_capacity.apply()
         code = source_objects.main(argv)
     except Exception as error:

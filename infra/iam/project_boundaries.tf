@@ -237,6 +237,11 @@ output "project_role_boundaries" {
   value       = local.project_role_boundaries
 }
 
+locals {
+  project_boundary_unprintable_keys  = join(", ", sort([for key, names in local.project_boundary_names : key if !alltrue([for name in names : can(regex("^[ -~]*$", name)) && !can(regex("[\\\\\"&<>]", name))])]))
+  project_boundary_oversize_families = join(", ", sort([for key, size in local.project_boundary_size : key if size > local.managed_policy_characters]))
+}
+
 # No input limit keeps every boundary under the limit (each parameter name may sit in its own folder of up to 512 characters), so the plan refuses an input
 # set whose boundary does not fit. The message names the families, never an input value.
 output "project_boundary_size" {
@@ -247,11 +252,11 @@ output "project_boundary_size" {
   # it and this count equals the administrator's. The message names the placeholders, never a value.
   precondition {
     condition     = alltrue([for names in values(local.project_boundary_names) : alltrue([for name in names : can(regex("^[ -~]*$", name)) && !can(regex("[\\\\\"&<>]", name))])])
-    error_message = "The names for ${join(", ", sort([for key, names in local.project_boundary_names : key if !alltrue([for name in names : can(regex("^[ -~]*$", name)) && !can(regex("[\\\\\"&<>]", name))])]))} must be printable ASCII without a backslash, quote, ampersand or angle bracket."
+    error_message = "The names for ${local.project_boundary_unprintable_keys} must be printable ASCII without a backslash, quote, ampersand or angle bracket."
   }
 
   precondition {
     condition     = alltrue([for size in values(local.project_boundary_size) : size <= local.managed_policy_characters])
-    error_message = "The ${join(", ", sort([for key, size in local.project_boundary_size : key if size > local.managed_policy_characters]))} family boundary is over the 6,144 characters IAM allows for one managed policy. Shorten the names that the boundaries take from the inputs, or keep the parameters in fewer folders."
+    error_message = "The ${local.project_boundary_oversize_families} family boundary is over the 6,144 characters IAM allows for one managed policy. Shorten the names that the boundaries take from the inputs, or keep the parameters in fewer folders."
   }
 }
