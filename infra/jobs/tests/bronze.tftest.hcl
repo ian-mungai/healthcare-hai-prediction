@@ -45,7 +45,7 @@ run "the_bronze_job_is_one_host_task_with_the_bronze_writer_role" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["bronze"].family == "example_project_dev_job_bronze_host" &&
+      aws_ecs_task_definition.host["bronze"].family == "example_project_job_bronze_host_dev" &&
       aws_ecs_task_definition.host["bronze"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev" &&
       aws_ecs_task_definition.host["bronze"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["bronze"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["bronze"].network_mode == "bridge" &&

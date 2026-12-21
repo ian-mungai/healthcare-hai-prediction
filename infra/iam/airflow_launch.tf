@@ -6,7 +6,7 @@ variable "airflow_launch_prepared" {
 }
 
 variable "airflow_launch_families" {
-  description = "The job families the launch role may start. Each family is one host task definition <project>_<environment>_job_<family>_host and one task role. The Airflow DAG launches need train, promote, serve and drift."
+  description = "The job families the launch role may start. Each family is one host task definition <project>_job_<family>_host_<environment> and one task role. The Airflow DAG launches need train, promote, serve and drift."
   type        = list(string)
   default     = ["train"]
   nullable    = false
@@ -117,7 +117,7 @@ locals {
     RECORD_PREFIX                      = var.airflow_launch_record_prefix
     REQUEST_OBJECT_ARNS                = jsonencode(local.airflow_launch_request_arns)
     FAMILIES                           = jsonencode(local.airflow_launch_families_sorted)
-    TASK_DEFINITION_ARNS               = jsonencode([for family in local.airflow_launch_families_sorted : "${local.ecs_arn}:task-definition/${var.project_name}_${var.environment}_job_${family}_host:*"])
+    TASK_DEFINITION_ARNS               = jsonencode([for family in local.airflow_launch_families_sorted : "${local.ecs_arn}:task-definition/${var.project_name}_job_${family}_host_${var.environment}:*"])
     ROLE_ARNS = jsonencode(sort(distinct(concat(
       ["arn:aws:iam::${var.expected_account_id}:role/${format(local.platform_name, "job_execution")}"],
       [for family in local.airflow_launch_families_sorted : "arn:aws:iam::${var.expected_account_id}:role/${format(local.platform_name, local.airflow_launch_family_roles[family])}"]

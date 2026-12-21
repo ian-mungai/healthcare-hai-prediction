@@ -295,7 +295,7 @@ def airflow_launch_inputs(infra: Path, values: Mapping[str, str], names: Mapping
         "PROJECT_TAG": project,
         "RECORD_PREFIX": names["AIRFLOW_LAUNCH_RECORD_PREFIX"],
         "FAMILIES": json.dumps(families),
-        "TASK_DEFINITION_ARNS": json.dumps([f"arn:aws:ecs:{region}:{account}:task-definition/{project}_{environment}_job_{f}_host:*" for f in families]),
+        "TASK_DEFINITION_ARNS": json.dumps([f"arn:aws:ecs:{region}:{account}:task-definition/{project}_job_{f}_host_{environment}:*" for f in families]),
         "ROLE_ARNS": json.dumps([f"arn:aws:iam::{account}:role/{project}_job_{kind}_{environment}" for kind in ("execution", "train_task")]),
     }
 

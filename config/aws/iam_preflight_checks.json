@@ -573,7 +573,7 @@
     {
       "role": "airflow_launch",
       "action": "ecs:RunTask",
-      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_job_train_host:1",
+      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_job_train_host_${ENVIRONMENT}:1",
       "context": {
         "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}",
         "aws:RequestTag/Project": "${PROJECT_NAME}",
@@ -1127,7 +1127,7 @@
     {
       "role": "project_user",
       "action": "ecs:RunTask",
-      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_job_silver:1",
+      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_job_silver_${ENVIRONMENT}:1",
       "context": {
         "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}",
         "aws:RequestTag/Project": "${PROJECT_NAME}",
@@ -1891,7 +1891,7 @@
     {
       "role": "project_user",
       "action": "ecs:RunTask",
-      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_job_features:1",
+      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_job_features_${ENVIRONMENT}:1",
       "context": {
         "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}",
         "aws:RequestTag/Project": "${PROJECT_NAME}",

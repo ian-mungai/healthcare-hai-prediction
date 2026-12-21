@@ -50,7 +50,7 @@ run "serve_definition_shape" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["serve"].family == "example_project_dev_job_serve_host" &&
+      aws_ecs_task_definition.host["serve"].family == "example_project_job_serve_host_dev" &&
       aws_ecs_task_definition.host["serve"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev" &&
       aws_ecs_task_definition.host["serve"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["serve"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["serve"].network_mode == "bridge" &&

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+from orchestration.ecs_adapter import FamilyNames
 from orchestration.ecs_launch import launch_record_prefix
 from scripts.infrastructure import host_session_restore_cases as restore
 from scripts.infrastructure.host_session import Session, TerminationRequested
@@ -22,7 +23,7 @@ from scripts.infrastructure.host_session_stop_cases import on_wall_time
 from scripts.process import CompletedProcess, LaunchesNotStopped
 
 PREFIX = launch_record_prefix()
-JOB_PREFIX = "stand_in_dev_job_"
+JOB_NAMES = FamilyNames.deployment("stand_in", "dev")
 RUN = "gold_abcdef01"
 OTHER_RUN = "silver_abcdef02"
 JOBS = ("gold", "silver")
@@ -171,7 +172,7 @@ def build(faults: set[str] | None = None) -> tuple[LaunchHost, Session, list[str
     host = LaunchHost(faults)
     host.handlers[("s3api", "list-objects-v2")] = host.s3_list_objects
     _, session, lines = restore.build(host=host, faults=faults)
-    session.job_prefix = JOB_PREFIX
+    session.job_names = JOB_NAMES
     on_wall_time(host, session)
     session.launch_settle = HostLaunchSettle(session, lambda: JOBS)
     session.start()
@@ -277,7 +278,7 @@ def an_unstopped_task_of_the_family_holds_only_that_family() -> dict[str, bool]:
     host, session, lines = build()
     host.add_launch(RUN, "gold", OLD, saved=True)
     host.add_launch(OTHER_RUN, "silver", OLD, send_token=True)
-    host.add_task(f"{JOB_PREFIX}gold_host")
+    host.add_task(JOB_NAMES.of("gold"))
     session.stop(force_stop=True)
     other = host.end_of(OTHER_RUN, "silver")
     return {
@@ -447,7 +448,7 @@ def incomplete_ecs_replies_never_authorize_a_cancel() -> dict[str, bool]:
     ):
         host, session, lines = after_stop()
         if task:
-            host.add_task(f"{JOB_PREFIX}gold_host")
+            host.add_task(JOB_NAMES.of("gold"))
         host.faults.add(fault)
         rerun(session, "stop")
         checks[f"{label}: nothing was written"] = host.store_writes() == 0 and host.end_of(RUN, "gold") is None
@@ -555,7 +556,7 @@ MALFORMED: dict[tuple[str, str], dict[str, Callable[[dict[str, Any]], dict[str, 
 def a_stopped_host_with_a_stopped_task() -> tuple[LaunchHost, Session, list[str]]:
     """A stopped host with a stale launch and one task that has stopped, so that every valid reply lets the settle write."""
     host, session, lines = after_stop()
-    arn = host.add_task(f"{JOB_PREFIX}gold_host")
+    arn = host.add_task(JOB_NAMES.of("gold"))
     host.tasks[arn]["status"], host.tasks[arn]["desired"] = "STOPPED", "STOPPED"
     return host, session, lines
 
@@ -582,7 +583,7 @@ def a_task_that_ecs_cannot_identify_is_reported_as_unverifiable() -> dict[str, b
 
 def an_unknown_family_holds_every_job() -> dict[str, bool]:
     host, session, lines = after_stop()
-    host.add_task("stand_in_dev_other_thing")
+    host.add_task("stand_in_other_thing_dev")
     rerun(session, "stop")
     return {"nothing was written": host.store_writes() == 0 and host.end_of(RUN, "gold") is None}
 
@@ -633,7 +634,7 @@ def a_project_service_task_holds_no_job() -> dict[str, bool]:
 def a_job_task_under_a_service_group_holds_every_job() -> dict[str, bool]:
     host, session, lines = after_stop()
     service = next(iter(session.names.services.values()))
-    arn = host.add_task(f"{JOB_PREFIX}gold_host", group=f"service:{service}")
+    arn = host.add_task(JOB_NAMES.of("gold"), group=f"service:{service}")
     host.tasks[arn]["status"] = "PROVISIONING"
     rerun(session, "stop")
     return {"nothing was written": host.store_writes() == 0 and host.end_of(RUN, "gold") is None}
@@ -641,7 +642,7 @@ def a_job_task_under_a_service_group_holds_every_job() -> dict[str, bool]:
 
 def a_service_named_like_a_job_family_holds_every_job() -> dict[str, bool]:
     host, session, lines = after_stop()
-    family = f"{JOB_PREFIX}gold_host"
+    family = JOB_NAMES.of("gold")
     session.names = replace(session.names, services={**session.names.services, "lookalike": family})
     host.add_task(family, group=f"service:{family}")
     rerun(session, "stop")
@@ -650,14 +651,14 @@ def a_service_named_like_a_job_family_holds_every_job() -> dict[str, bool]:
 
 def a_task_of_an_unknown_service_holds_every_job() -> dict[str, bool]:
     host, session, lines = after_stop()
-    host.add_task("stand_in_dev_other_service", group="service:not-a-project-service")
+    host.add_task("stand_in_other_service_dev", group="service:not-a-project-service")
     rerun(session, "stop")
     return {"nothing was written": host.store_writes() == 0 and host.end_of(RUN, "gold") is None}
 
 
 def a_deleted_task_holds_no_job() -> dict[str, bool]:
     host, session, lines = after_stop()
-    arn = host.add_task(f"{JOB_PREFIX}gold_host")
+    arn = host.add_task(JOB_NAMES.of("gold"))
     host.tasks[arn]["status"], host.tasks[arn]["desired"] = "DELETED", "STOPPED"
     rerun(session, "stop")
     return {"the launch is settled": host.end_of(RUN, "gold") is not None}

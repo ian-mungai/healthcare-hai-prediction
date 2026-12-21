@@ -114,12 +114,12 @@ variables {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -316,7 +316,7 @@ run "default_family_is_the_train_hosts_only" {
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Sid == "RunNamedHostJobs" &&
-      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*"] &&
+      jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*", "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*"] &&
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"]
     )
     error_message = "Without other families the run grant names the training host definitions (train and the five training families beside it) and their tags only, and no Fargate definition."
@@ -343,14 +343,14 @@ run "named_families_widen_the_grant_by_name_only" {
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_gold_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_silver_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
       ] &&
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Condition.StringEquals["aws:RequestTag/HaiJob"] == ["gold", "silver", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6"] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
@@ -375,26 +375,26 @@ run "every_family_passes_its_own_role_and_no_other" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_metadata_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_bronze_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_drift_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m3_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m6_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_gold_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_metadata_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_promote_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_serve_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_silver_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -508,26 +508,26 @@ run "the_launch_role_never_passes_itself_or_a_control_role" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_metadata_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_silver_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_bronze_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_drift_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m3_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m6_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_gold_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_metadata_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_promote_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_serve_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_silver_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -978,13 +978,13 @@ run "the_publisher_family_starts_its_host_task_and_reads_its_staged_request" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_publisher_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_publisher_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -1048,13 +1048,13 @@ run "the_bronze_stage_family_starts_its_host_task_and_adds_no_object_grant" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_bronze_stage_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_bronze_stage_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -1156,7 +1156,7 @@ run "the_source_objects_family_starts_its_host_task_under_the_bronze_writer_role
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement[0].Resource == [
-        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_source_objects_host:*",
+        "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_source_objects_host_dev:*",
       ] &&
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Resource if statement.Sid == "PassNamedJobRoles"][0] == [
         "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
@@ -1431,15 +1431,15 @@ run "the_promote_family_reads_only_the_research_records" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_drift_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_promote_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_serve_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_drift_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_promote_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_serve_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -1508,19 +1508,19 @@ run "the_features_and_train_families_bring_their_model_families" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m3_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_features_m6_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m3_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_features_m6_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
@@ -1602,7 +1602,7 @@ run "without_the_train_family_no_training_family_is_granted" {
         Sid      = "RunNamedHostJobs"
         Effect   = "Allow"
         Action   = "ecs:RunTask"
-        Resource = ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*"]
+        Resource = ["arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_gold_host_dev:*"]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "HaiJob"] }
@@ -1646,13 +1646,13 @@ run "without_the_features_family_no_model_set_is_granted" {
         Effect = "Allow"
         Action = "ecs:RunTask"
         Resource = [
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_gold_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m1_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m2_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m4_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m5_host:*",
-          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_dev_job_train_m6_host:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_gold_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m1_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m2_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m4_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m5_host_dev:*",
+          "arn:aws:ecs:eu-west-1:111111111111:task-definition/example_project_job_train_m6_host_dev:*",
         ]
         Condition = {
           ArnEquals                   = { "ecs:cluster" = "arn:aws:ecs:eu-west-1:111111111111:cluster/example_project_cluster_dev" }

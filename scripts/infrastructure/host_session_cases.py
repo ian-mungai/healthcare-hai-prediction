@@ -56,7 +56,7 @@ from scripts.process import TimeoutExpired
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REVIEWED_SCRIPT = host_session_code_cases.REVIEWED_SCRIPT
-JOB_PREFIX = host_session_refresh_cases.JOB_PREFIX
+JOB_NAMES = host_session_refresh_cases.JOB_NAMES
 IDENTIFY_SCRIPT = REPO_ROOT / "infra" / "services" / "scripts" / "code_identify.py"
 ARN_OR_ACCOUNT = re.compile(r"arn:aws|\b\d{12}\b|\bi-[0-9a-f]{8,}\b")
 CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, OSError, HostSessionError)
@@ -115,7 +115,7 @@ def build(
     host, lines = StandInHost(faults, openmetadata=openmetadata, code_fetch=code_fetch, checkout=checkout, code_run=code_run), list[str]()
     cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
     marker = marker or Path(tempfile.mkdtemp(prefix="host_session_case_")) / "polaris_bootstrap.launched"
-    session = Session(cli, names(openmetadata, code_fetch, reload), Clock(lambda: host.now, host.advance), marker, lines.append, job_prefix=JOB_PREFIX)
+    session = Session(cli, names(openmetadata, code_fetch, reload), Clock(lambda: host.now, host.advance), marker, lines.append, job_names=JOB_NAMES)
     return host, session, lines
 
 

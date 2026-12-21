@@ -363,7 +363,7 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
     repository = f"arn:aws:ecr:{policy_cases.R}:{policy_cases.A}:repository/{policy_cases.P}_*_{policy_cases.E}"
     plans = f"{policy_cases.BUCKET}/{policy_cases.PLAN_PREFIX}/*"
     families = [
-        f"arn:aws:ecs:{policy_cases.R}:{policy_cases.A}:task-definition/{policy_cases.P}_{policy_cases.E}_{name}:*" for name in policy_cases.SERVING_SERVICES
+        f"arn:aws:ecs:{policy_cases.R}:{policy_cases.A}:task-definition/{policy_cases.P}_{name}_{policy_cases.E}:*" for name in policy_cases.SERVING_SERVICES
     ]
     statements = {
         "image_push": [

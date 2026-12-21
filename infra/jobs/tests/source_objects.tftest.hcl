@@ -39,7 +39,7 @@ run "the_inventory_job_is_one_host_task_under_the_bronze_writer_role" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["source_objects"].family == "example_project_dev_job_source_objects_host" &&
+      aws_ecs_task_definition.host["source_objects"].family == "example_project_job_source_objects_host_dev" &&
       aws_ecs_task_definition.host["source_objects"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev" &&
       aws_ecs_task_definition.host["source_objects"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       aws_ecs_task_definition.host["source_objects"].network_mode == "bridge" && aws_ecs_task_definition.host["source_objects"].skip_destroy

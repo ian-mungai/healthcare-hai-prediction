@@ -15,8 +15,11 @@ from pathlib import Path
 MODULE = "scripts.infrastructure.aws_tasks"
 SOURCE = Path(__file__).with_name("aws_tasks.py")
 PLANTS: dict[str, tuple[str, str]] = {
-    "C2 stops tasks of every family": ("if family is not None and family.startswith(self.prefix)", "if family is not None"),
-    "C2 accepts the prefix of another project": ("family.startswith(self.prefix)]", 'family.startswith("other")]'),
+    "C2 stops tasks of every family": ("if family is not None and self.names.job_of(family) is not None]", "if family is not None]"),
+    "C2 accepts the prefix of another project": (
+        "self.names.job_of(family) is not None]",
+        '(self.names.job_of(family) or type(self.names)("other_job_", self.names.suffix).job_of(family)) is not None]',
+    ),
     "T14 lists only the desired status RUNNING": ('DESIRED_STATUSES = ("RUNNING", "STOPPED")', 'DESIRED_STATUSES = ("RUNNING",)'),
     "T14 lists only the desired status STOPPED": ('DESIRED_STATUSES = ("RUNNING", "STOPPED")', 'DESIRED_STATUSES = ("STOPPED",)'),
     "T14 reads only the first page of the second status": (
@@ -24,7 +27,7 @@ PLANTS: dict[str, tuple[str, str]] = {
         "            arns |= dict.fromkeys(self.page_status(desired)[:2])",
     ),
     "T15 takes the family from the group": ("else None\n            ours", "else grouped\n            ours"),
-    "T15 does not compare group and definition": ("grouped != defined)", "False)"),
+    "T15 does not compare group and definition": ("mismatch=grouped != defined", "mismatch=False"),
     "T15 stops a mismatched task": (
         "                if task.mismatch:\n                    problems.append",
         "                if False:\n                    problems.append",
@@ -33,7 +36,15 @@ PLANTS: dict[str, tuple[str, str]] = {
         "                if task.mismatch:\n",
         "                if task.mismatch and task.suffix not in confirmed:\n",
     ),
-    "T15 prints the group text": ("shown = family if FAMILY_FORM.fullmatch(family) else UNNAMED", "shown = family"),
+    "T15 prints the group text": ("shown = UNNAMED if malformed or ACCOUNT_DIGITS.search(family) else family", "shown = family"),
+    "T15 prints an account-like number in a valid family": (
+        "UNNAMED if malformed or ACCOUNT_DIGITS.search(family) else family",
+        "UNNAMED if malformed else family",
+    ),
+    "T15 stops a task with no valid family": (
+        "                if task.malformed:\n                    problems.append",
+        "                if False:\n                    problems.append",
+    ),
     "T16 does not describe a task whose stop call failed": (
         "                    failed[task] = str(error)\n                sent.append(task)",
         "                    failed[task] = str(error)\n                    continue\n                sent.append(task)",
@@ -55,7 +66,10 @@ PLANTS: dict[str, tuple[str, str]] = {
         "                    failed[task] = str(error)\n                    break\n                sent.append(task)",
     ),
     "T7 ends the loop at a refused writer": ("                    continue\n                reason =", "                    break\n                reason ="),
-    "C6 prints the task ARN": ('f"{task.family} {task.suffix}" + (" (writer)"', 'f"{task.family} {task.suffix} {task.arn}" + (" (writer)"'),
+    "C6 prints the task ARN": (
+        'f"{task.family} {task.suffix}"\n                + (" (writer)"',
+        'f"{task.family} {task.suffix} {task.arn}"\n                + (" (writer)"',
+    ),
     "C6 prints the full task ID": ('return self.arn.rsplit("/", 1)[-1][-SUFFIX_LENGTH:]', 'return self.arn.rsplit("/", 1)[-1]'),
     "C6 prints the ARN of a task not stopped": ('+ "not STOPPED" for task in left', '+ f"{task.arn} not STOPPED" for task in left'),
     "deadline gives the whole command no bound": ("self.session.deadline = begin + CLEANUP_SECONDS", "pass"),

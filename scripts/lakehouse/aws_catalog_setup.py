@@ -65,6 +65,7 @@ from typing import Any, Protocol
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts import resource_peaks
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import bronze_writer, catalog_restore, polaris_writer, principal_credentials
@@ -845,7 +846,15 @@ def check_principals(request: Request, access: str, state: CatalogState) -> dict
     return found
 
 
-SETTINGS = ("DATA_BUCKET_NAME", "AWS_REGION", "CATALOG_SETUP_ROLE_ARN", "CATALOG_SETUP_LOCK_PARAMETER", "CATALOG_SETUP_CLUSTER", "CATALOG_SETUP_FAMILY_PREFIX")
+SETTINGS = (
+    "DATA_BUCKET_NAME",
+    "AWS_REGION",
+    "CATALOG_SETUP_ROLE_ARN",
+    "CATALOG_SETUP_LOCK_PARAMETER",
+    "CATALOG_SETUP_CLUSTER",
+    "CATALOG_SETUP_FAMILY_PREFIX",
+    "CATALOG_SETUP_FAMILY_SUFFIX",
+)
 ROLE_ARN = re.compile(r"arn:aws:iam::([0-9]{12}):role/([A-Za-z0-9_+=,.@-]{1,64})")
 
 
@@ -898,7 +907,11 @@ class HostServices:
 
     @functools.cached_property
     def guard(self) -> LaunchGuard:
-        spec = LaunchSpec(self.settings["CATALOG_SETUP_LOCK_PARAMETER"], self.settings["CATALOG_SETUP_CLUSTER"], self.settings["CATALOG_SETUP_FAMILY_PREFIX"])
+        spec = LaunchSpec(
+            self.settings["CATALOG_SETUP_LOCK_PARAMETER"],
+            self.settings["CATALOG_SETUP_CLUSTER"],
+            FamilyNames(self.settings["CATALOG_SETUP_FAMILY_PREFIX"], self.settings["CATALOG_SETUP_FAMILY_SUFFIX"]),
+        )
         return LaunchGuard(self.bounded_client, spec)
 
     def verify_identity(self, deadline: Deadline) -> None:

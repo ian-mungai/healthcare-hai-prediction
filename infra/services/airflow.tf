@@ -70,7 +70,8 @@ locals {
     HAI_LAUNCH_CLUSTER             = var.cluster_name
     # The host auto scaling group that the evidence task of a silver or gold DAG describes for the host check of the acceptance report.
     HAI_LAUNCH_HOST_GROUP    = "${var.project_name}_host_${var.environment}"
-    HAI_LAUNCH_FAMILY_PREFIX = "${var.project_name}_${var.environment}_job_"
+    HAI_LAUNCH_FAMILY_PREFIX = "${var.project_name}_job_"
+    HAI_LAUNCH_FAMILY_SUFFIX = "_host_${var.environment}"
     HAI_LAUNCH_PROJECT_TAG   = var.project_tag
     HAI_LAUNCH_LOG_GROUP     = "${var.project_name}_jobs_${var.environment}"
     HAI_LAUNCH_HOST_PROVIDER = var.ec2_capacity_provider_name

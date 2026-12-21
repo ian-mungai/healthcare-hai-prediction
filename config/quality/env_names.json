@@ -132,6 +132,7 @@
     "HAI_LAUNCH_BUCKET": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
     "HAI_LAUNCH_CLUSTER": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
     "HAI_LAUNCH_FAMILY_PREFIX": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
+    "HAI_LAUNCH_FAMILY_SUFFIX": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
     "HAI_LAUNCH_HOST_CAPACITY": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
     "HAI_LAUNCH_HOST_GROUP": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},
     "HAI_LAUNCH_HOST_JOB_CAP_MIB": {"category": "container", "reason": "Set by every Airflow task definition on AWS for the launch library."},

@@ -52,7 +52,7 @@ import fastavro
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 
-from orchestration.ecs_adapter import EcsAdapter
+from orchestration.ecs_adapter import EcsAdapter, FamilyNames
 from scripts.lakehouse import publish_fault_test as pf
 from scripts.orchestration import airflow_api, ecs_fake, trigger_dag
 from scripts.orchestration.airflow_api import AirflowApi, AirflowApiError
@@ -61,7 +61,7 @@ from scripts.process import CompletedProcess
 
 BUCKET = "synthetic-bucket"
 ACCOUNT = "111111111111"
-FAMILY = "hai_dev_job_gold_host"
+FAMILY = "hai_job_gold_host_dev"
 TABLES = ("dim_a", "dim_b", "fct_c", "bridge_d")
 RUNS_TABLE = "publish_runs"
 X, Y, SILVER = "gold_0a1b2c3d", "gold_1b2c3d4e", "silver_2c3d4e5f"
@@ -72,7 +72,7 @@ STEP_SECONDS = 30.0  # simulated seconds that one step of the world's job takes
 DEADLINE = 21600  # the gold job's deadline: ecs_broker_jobs.json
 GRACE = 60 + 120  # layer_run.STEP_GRACE_SECONDS + LEASE_STOP_MARGIN_SECONDS
 LEASE_KEY = "lakehouse/publish_locks/gold.json"
-DEPLOYMENT = pf.Deployment("stand-in-profile", REGION, BUCKET, "gold", TABLES, RUNS_TABLE, "hai_dev_job_")
+DEPLOYMENT = pf.Deployment("stand-in-profile", REGION, BUCKET, "gold", TABLES, RUNS_TABLE, FamilyNames.deployment("hai", "dev"))
 ECS_READS = frozenset({"list_tasks", "describe_tasks"})
 S3_READS = frozenset({"get_object", "head_object", "list_object_versions"})
 API_READS = frozenset({"dag", "runs", "events", "newest_event_id", "window_start", "clock_readings"})
@@ -3719,7 +3719,7 @@ WRITE_CALLS = frozenset(
     }
 )
 FORBIDDEN_MODULES = frozenset({"subprocess", "requests", "urllib.request", "http.client", "socket", "shutil", "tempfile", "fcntl"})
-IMPORTED_NAMES = {"orchestration.ecs_adapter": {"EcsAdapter", "HOST_SUFFIX"}, "scripts.process": {"CompletedProcess", "run_command"}}
+IMPORTED_NAMES = {"orchestration.ecs_adapter": {"EcsAdapter", "FamilyNames"}, "scripts.process": {"CompletedProcess", "run_command"}}
 OPEN_FLAGS = [
     "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
     "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW",
@@ -5242,7 +5242,7 @@ def round_eleven() -> Check:
 
 
 FOREIGN_ACCOUNT = "222222222222"
-OTHER_FAMILY = "hai_dev_job_silver_host"
+OTHER_FAMILY = "hai_job_silver_host_dev"
 # The identity values of the genuine stop and a conflicting value for each, by the identity field they belong to. ``conflicting`` finds them in a source's
 # value by their text, so it does not depend on how the verifier parses a source.
 CONFLICTS = {

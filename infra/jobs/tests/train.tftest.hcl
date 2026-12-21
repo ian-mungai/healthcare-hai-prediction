@@ -46,7 +46,7 @@ run "train_definition_shape" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["train"].family == "example_project_dev_job_train_host" &&
+      aws_ecs_task_definition.host["train"].family == "example_project_job_train_host_dev" &&
       aws_ecs_task_definition.host["train"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_train_task_dev" &&
       aws_ecs_task_definition.host["train"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["train"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["train"].network_mode == "bridge" &&

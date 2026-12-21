@@ -3894,6 +3894,86 @@ def literal_cases() -> list[Case]:
 LITERAL_CASES = literal_cases()
 
 
+NAME_ORDER_LIST = "config/quality/name_order_exceptions.json"
+NAME_ORDER_REASON = "puts the environment before more name"
+
+
+def joined(*parts: str) -> str:
+    """A name form built from parts, so that this file holds no old-order form of its own."""
+    return "".join(parts)
+
+
+def name_order_list(*extra: dict[str, str]) -> str:
+    """The exception list of the scratch repository: the entries of the real list for the files copied there, and the case's own entries."""
+    entries = json.loads((ROOT / NAME_ORDER_LIST).read_text(encoding="utf-8"))["exceptions"]
+    copied = [entry for entry in entries if entry["path"].startswith("scripts/") or entry["path"] in (*COPIED, "orchestration/launcher.py")]
+    return json.dumps({"exceptions": [*copied, *extra]}, indent=2) + "\n"
+
+
+# One environment-first name in each syntax that the name-order check refuses, in a file of the kind that would hold it.
+NAME_ORDER_SAMPLES = {
+    "a Terraform name": ("infra/stack/main.tf", 'name = "' + joined("${var.project_name}_", "${var.environment}_worker") + '"\n'),
+    "a policy template name": ("config/aws/checks.json", '{"resource": "' + joined("${PROJECT_NAME}_", "${ENVIRONMENT}_worker") + '"}\n'),
+    "a shell name": (".github/scripts/release.sh", 'family="' + joined("${project}_", "${environment}_worker") + '"\n'),
+    "a format string": ("orchestration/names.py", 'NAME = "' + joined("{project}_", "{environment}_worker") + '"\n'),
+    "a case name": ("scripts/infrastructure/names_cases.py", 'NAME = f"' + joined("{P}_", "{E}_worker") + '"\n'),
+    "a capital format string": ("monitoring/names.py", 'NAME = "' + joined("{PROJECT}_", "{ENVIRONMENT}_worker") + '"\n'),
+    "a settings name": ("scripts/infrastructure/names.py", 'NAME = f"' + joined("{settings['project_name']}_", "{settings['environment']}_worker") + '"\n'),
+    "a documented name": ("docs/names.md", "The worker is " + joined("<project>_", "<environment>_worker") + ".\n"),
+    "a short documented name": ("infra/README.md", "The worker is " + joined("<project>_", "<env>_worker") + ".\n"),
+    "a Terraform prefix": ("infra/stack/locals.tf", 'locals {\n  worker = "${local.' + joined("name_", "prefix") + '}_worker"\n}\n'),
+    "a stand-in name": ("tests/test_names.py", 'NAME = "' + joined("example_", "dev_job_worker") + '"\n'),
+}
+NAME_ORDER_CASES = [
+    *(
+        Case(f"name order: {label}", "name-order", False, {NAME_ORDER_LIST: name_order_list(), path: text}, reasons=(NAME_ORDER_REASON, path))
+        for label, (path, text) in NAME_ORDER_SAMPLES.items()
+    ),
+    Case(
+        "name order: the new order passes",
+        "name-order",
+        True,
+        {
+            NAME_ORDER_LIST: name_order_list(),
+            "infra/stack/main.tf": 'name = "${var.project_name}_worker_${var.environment}"\n',
+            "tests/test_names.py": 'NAME = "example_job_worker_host_dev"\n',
+        },
+    ),
+    Case(
+        "name order: a data column name outside the resource folders passes",
+        "name-order",
+        True,
+        {NAME_ORDER_LIST: name_order_list(), "dbt/models/schema.yml": "columns:\n  - name: " + joined("intermediate_care_", "dev_dis_count") + "\n"},
+    ),
+    Case(
+        "name order: an excepted line with its reason passes",
+        "name-order",
+        True,
+        {
+            NAME_ORDER_LIST: name_order_list({"path": "infra/stack/main.tf", "text": "_boundary", "reason": "a recorded exception"}),
+            "infra/stack/main.tf": 'name = "' + joined("${var.project_name}_", "${var.environment}_role_boundary") + '"\n',
+        },
+    ),
+    Case(
+        "name order: an exception entry without a reason",
+        "name-order",
+        False,
+        {
+            NAME_ORDER_LIST: name_order_list({"path": "infra/stack/main.tf", "text": "_boundary", "reason": ""}),
+            "infra/stack/main.tf": 'name = "' + joined("${var.project_name}_", "${var.environment}_role_boundary") + '"\n',
+        },
+        reasons=("an entry needs exactly a path, a text and a reason",),
+    ),
+    Case(
+        "name order: an exception entry that matches no line",
+        "name-order",
+        False,
+        {NAME_ORDER_LIST: name_order_list({"path": "infra/stack/main.tf", "text": "_boundary", "reason": "a recorded exception"})},
+        reasons=("matches no line",),
+    ),
+]
+
+
 CASES = [
     Case("clean file", "gitleaks", True, {"notes.md": "Nothing secret here.\n"}),
     Case("GitHub token", "gitleaks", False, {"config.py": f'GITHUB = "{FAKE_PAT}"\n'}),
@@ -5185,6 +5265,7 @@ CASES = [
     ),
     Case("list names a file that is not tracked", "temporary-code", False, {TEMPORARY_LIST: TEMPORARY_LIST_SOURCE}),
     Case("list is missing", "temporary-code", False, {"scripts/lakehouse/perm.py": "VALUE = 2\n"}),
+    *NAME_ORDER_CASES,
     Case("used Terraform variable", "terraform-unused", True, {"infra/main.tf": USED_TF}),
     Case("unused Terraform variable", "terraform-unused", False, {"infra/main.tf": f'variable "{UNUSED_TF_VARIABLE}" {{}}\n'}),
     # Only folders that hold a tracked .tf file are checked; an ignored folder is out of scope, as in CI.

@@ -1,11 +1,12 @@
 """List and stop the project's job tasks before the host is stopped: ``list`` and ``stop``.
 
 Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.aws_tasks list``. The profile and region come from ``.env`` through
-``load_configuration``, the cluster from the platform Terraform output. Only tasks of the families ``<project>_<environment>_job_*`` are listed or stopped;
+``load_configuration``, the cluster from the platform Terraform output. Only tasks of the families ``<project>_job_*_host_<environment>`` are listed or stopped;
 service tasks, one-shot tasks and tasks of other projects are never touched. The family comes from the task definition, and a task whose ECS group and task
-definition disagree is refused. A writer task (family ``..._job_write_*``) is stopped only when the owner names its ID suffix with
-``--confirm-writer-stop``. A task that is already stopping (desired status STOPPED, not yet STOPPED) counts as running. Every call and wait ends at one
-deadline and fails visibly. Output shows only the family and the last 8 characters of the task ID, never an ARN, an account ID or a provider reason.
+definition disagree, or whose family is no valid task definition family, is refused. A writer task (family ``<project>_job_write_*_host_<environment>``) is
+stopped only when the owner names its ID suffix with ``--confirm-writer-stop``. A task that is already stopping (desired status STOPPED, not yet STOPPED)
+counts as running. Every call and wait ends at one deadline and fails visibly. Output shows only the family and the last 8 characters of the task ID, never an
+ARN, an account ID or a provider reason; a family that holds a 12-digit number is shown as unnamed.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Session, TerminationRequested, install_termination_handler, load_names
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
@@ -39,6 +41,7 @@ DESIRED_STATUSES = ("RUNNING", "STOPPED")
 SUFFIX_FORM = re.compile(r"[0-9a-f]{8}")
 FAMILY_FORM = re.compile(r"[A-Za-z0-9_-]{1,255}")
 UNNAMED = "unnamed"
+ACCOUNT_DIGITS = re.compile(r"[0-9]{12}")
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class JobTask:
     writer: bool
     mismatch: bool = False
     started_at: float | None = None
+    malformed: bool = False
 
     @property
     def suffix(self) -> str:
@@ -74,10 +78,10 @@ def started_epoch(value: object) -> float | None:
 class TaskCleanup:
     """The job tasks of one project and environment in the project cluster."""
 
-    def __init__(self, session: Session, prefix: str, started: float | None = None) -> None:
+    def __init__(self, session: Session, names: FamilyNames, started: float | None = None) -> None:
         """``started`` is the clock time at which the command began, before its setup lookups, and the cleanup deadline counts from it.
         When absent, the deadline counts from the start of each cleanup command."""
-        self.session, self.prefix, self.started = session, prefix, started
+        self.session, self.names, self.started = session, names, started
 
     @contextlib.contextmanager
     def bounded(self) -> Iterator[None]:
@@ -140,13 +144,15 @@ class TaskCleanup:
             group, definition = item.get("group"), item.get("taskDefinitionArn")
             grouped = group.removeprefix(GROUP_PREFIX) if isinstance(group, str) and group.startswith(GROUP_PREFIX) else None
             defined = definition.rsplit("/", 1)[-1].rsplit(":", 1)[0] if isinstance(definition, str) and "/" in definition else None
-            ours = [family for family in (grouped, defined) if family is not None and family.startswith(self.prefix)]
+            ours = [family for family in (grouped, defined) if family is not None and self.names.job_of(family) is not None]
             if not ours or item.get("lastStatus") == STOPPED:
                 continue
             family = ours[-1]
-            shown = family if FAMILY_FORM.fullmatch(family) else UNNAMED
-            writer = family.removeprefix(self.prefix).startswith(WRITER_MARK)
-            tasks.append(JobTask(str(item["taskArn"]), shown, writer, started_at=started_epoch(item.get("startedAt")), mismatch=grouped != defined))
+            malformed = not FAMILY_FORM.fullmatch(family)
+            shown = UNNAMED if malformed or ACCOUNT_DIGITS.search(family) else family
+            writer = str(self.names.job_of(family)).startswith(WRITER_MARK)
+            started = started_epoch(item.get("startedAt"))
+            tasks.append(JobTask(str(item["taskArn"]), shown, writer, started_at=started, mismatch=grouped != defined, malformed=malformed))
         return tasks
 
     def not_stopped(self, tasks: list[JobTask]) -> list[JobTask]:
@@ -160,7 +166,11 @@ class TaskCleanup:
             tasks = self.discover()
         for task in tasks:
             self.session.step(
-                "task", f"{task.family} {task.suffix}" + (" (writer)" if task.writer else "") + (" (group and task definition differ)" if task.mismatch else "")
+                "task",
+                f"{task.family} {task.suffix}"
+                + (" (writer)" if task.writer else "")
+                + (" (group and task definition differ)" if task.mismatch else "")
+                + (" (no valid task definition family)" if task.malformed else ""),
             )
         self.session.step("tasks", f"{len(tasks)} job task(s) running" if tasks else "no job task is running")
         return tasks
@@ -178,6 +188,9 @@ class TaskCleanup:
                 if task.mismatch:
                     problems.append(f"{task.family} {task.suffix} not stopped: its group and its task definition differ")
                     continue
+                if task.malformed:
+                    problems.append(f"{task.family} {task.suffix} not stopped: its family is no valid task definition family")
+                    continue
                 if task.writer and task.suffix not in confirmed:
                     problems.append(
                         f"writer {task.family} {task.suffix} not stopped: its intent may be open; to stop it add --confirm-writer-stop {task.suffix}"
@@ -191,7 +204,7 @@ class TaskCleanup:
                 sent.append(task)
             problems += [
                 f"confirmation {value} matches no running writer"
-                for value in sorted(confirmed - {task.suffix for task in tasks if task.writer and not task.mismatch})
+                for value in sorted(confirmed - {task.suffix for task in tasks if task.writer and not task.mismatch and not task.malformed})
             ]
             if sent:
                 try:
@@ -253,7 +266,7 @@ def main(argv: list[str] | None = None, clock: Clock | None = None) -> int:
     try:
         settings, _ = load_configuration(REPO_ROOT / ".env")
         session = Session(AwsCli(settings), load_names(settings, lambda: started + CLEANUP_SECONDS - clock.now()), clock)
-        cleanup = TaskCleanup(session, f"{settings['project_name']}_{settings['environment']}_job_", started)
+        cleanup = TaskCleanup(session, FamilyNames.deployment(settings["project_name"], settings["environment"]), started)
     except ConfigurationError as error:
         sys.stderr.write(f"configuration: {error}\n")
         return 2

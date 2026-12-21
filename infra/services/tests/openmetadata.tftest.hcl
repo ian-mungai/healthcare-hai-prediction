@@ -165,7 +165,7 @@ run "flag_on_adds_one_service_and_one_bootstrap_task" {
   }
 
   assert {
-    condition     = output.service_names["openmetadata"] == "example_project_dev_openmetadata"
+    condition     = output.service_names["openmetadata"] == "example_project_openmetadata_dev"
     error_message = "The service name follows the project naming."
   }
 }

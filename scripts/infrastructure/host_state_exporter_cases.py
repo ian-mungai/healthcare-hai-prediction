@@ -446,32 +446,50 @@ def catalog_has_a_help_text_and_closed_labels(root: Path) -> dict[str, bool]:
 
 
 def service(name: str, desired: int = 1, running: int = 1, pending: int = 0) -> dict[str, Any]:
-    return {"serviceName": f"example_project_dev_{name}", "desiredCount": desired, "runningCount": running, "pendingCount": pending}
+    return {"serviceName": SERVICE_NAMES.full(name), "desiredCount": desired, "runningCount": running, "pendingCount": pending}
 
 
 def stopped(group: str, code: str = "EssentialContainerExited", minutes_ago: int = 10) -> dict[str, Any]:
     return {"group": group, "stopCode": code, "stoppedAt": datetime.now(UTC) - timedelta(minutes=minutes_ago)}
 
 
-PREFIX = "example_project_dev_"
+PREFIX, SUFFIX = "example_project_", "_dev"
+SERVICE_NAMES = host_state_exporter.ServiceNames(PREFIX, SUFFIX)
 
 
 def services_report_desired_running_and_pending(root: Path) -> dict[str, bool]:
     ecs = FakeEcs([], services=[service("postgres"), service("airflow", 1, 0, 1), service("model_api", 0, 0, 0), service("other", 1, 1, 0)])
-    found = values(host_state_exporter.service_samples(ecs, CLUSTER, PREFIX))
+    found = values(host_state_exporter.service_samples(ecs, CLUSTER, SERVICE_NAMES))
     return {
         "a healthy service has desired and running equal": found[("hai_service_tasks_desired", (("service", "postgres"),))] == 1
         and found[("hai_service_tasks_running", (("service", "postgres"),))] == 1,
         "a service that is starting shows pending and no running task": found[("hai_service_tasks_running", (("service", "airflow"),))] == 0
         and found[("hai_service_tasks_pending", (("service", "airflow"),))] == 1,
         "a service switched off has desired zero": found[("hai_service_tasks_desired", (("service", "model_api"),))] == 0,
-        "the project prefix is cut from the name": ("hai_service_tasks_desired", (("service", "example_project_dev_postgres"),)) not in found,
+        "the project and environment are cut from the name": ("hai_service_tasks_desired", (("service", "example_project_postgres_dev"),)) not in found,
+    }
+
+
+def names_are_cut_only_when_both_ends_match(root: Path) -> dict[str, bool]:
+    """The service label is the short name only when the name starts with the project and ends with the environment, so the series of a service keep their
+    label across the name order change; a name with only one of the two ends, of the old order or of another environment keeps its whole name."""
+    kept = ("example_project_onlyprefix", "onlysuffix_dev", "example_project_dev_postgres", "example_project_postgres_prod", "example_project_dev")
+    ecs = FakeEcs([], services=[service("postgres"), *({"serviceName": name, "desiredCount": 1, "runningCount": 1, "pendingCount": 0} for name in kept)])
+    found = {
+        dict(labels)["service"]
+        for name, labels in values(host_state_exporter.service_samples(ecs, CLUSTER, SERVICE_NAMES))
+        if name == "hai_service_tasks_desired"
+    }
+    return {
+        "the service label is the short name": "postgres" in found,
+        **{f"{name} keeps its whole name": name in found for name in kept},
+        "the one-shot family is built with both ends": SERVICE_NAMES.full("code_fetch") == "example_project_code_fetch_dev",
     }
 
 
 def services_are_described_ten_at_a_time(root: Path) -> dict[str, bool]:
     ecs = FakeEcs([], services=[service(f"svc_{index}") for index in range(25)])
-    found = values(host_state_exporter.service_samples(ecs, CLUSTER, PREFIX))
+    found = values(host_state_exporter.service_samples(ecs, CLUSTER, SERVICE_NAMES))
     return {
         "all 25 services are reported": sum(1 for name, _ in found if name == "hai_service_tasks_desired") == 25,
         "the description is split into batches of ten": ecs.calls.count("describe_services") == 3,
@@ -483,15 +501,15 @@ def stopped_tasks_are_counted_per_service_and_stop_code_for_the_last_hour(root: 
         [],
         services=[service("airflow_scheduler"), service("mlflow")],
         stopped=[
-            stopped("service:example_project_dev_airflow_scheduler"),
-            stopped("service:example_project_dev_airflow_scheduler"),
-            stopped("service:example_project_dev_airflow_scheduler", "TaskFailedToStart", 5),
-            stopped("service:example_project_dev_mlflow", "SomethingNew"),
-            stopped("service:example_project_dev_mlflow", "EssentialContainerExited", 120),
-            stopped("family:example_project_dev_job_silver_host", "UserInitiated"),
+            stopped("service:example_project_airflow_scheduler_dev"),
+            stopped("service:example_project_airflow_scheduler_dev"),
+            stopped("service:example_project_airflow_scheduler_dev", "TaskFailedToStart", 5),
+            stopped("service:example_project_mlflow_dev", "SomethingNew"),
+            stopped("service:example_project_mlflow_dev", "EssentialContainerExited", 120),
+            stopped("family:example_project_job_silver_host_dev", "UserInitiated"),
         ],
     )
-    found = values(host_state_exporter.service_samples(ecs, CLUSTER, PREFIX))
+    found = values(host_state_exporter.service_samples(ecs, CLUSTER, SERVICE_NAMES))
     key = "hai_service_tasks_stopped_recent"
     return {
         "two exits of one service are counted together": found[(key, (("service", "airflow_scheduler"), ("stop_code", "EssentialContainerExited")))] == 2,
@@ -503,8 +521,8 @@ def stopped_tasks_are_counted_per_service_and_stop_code_for_the_last_hour(root: 
 
 
 def too_many_stopped_tasks_are_read_in_bounded_batches(root: Path) -> dict[str, bool]:
-    ecs = FakeEcs([], services=[service("airflow")], stopped=[stopped("service:example_project_dev_airflow") for _ in range(250)])
-    found = values(host_state_exporter.service_samples(ecs, CLUSTER, PREFIX))
+    ecs = FakeEcs([], services=[service("airflow")], stopped=[stopped("service:example_project_airflow_dev") for _ in range(250)])
+    found = values(host_state_exporter.service_samples(ecs, CLUSTER, SERVICE_NAMES))
     return {
         "every stop is counted when the batches stay within the API limit of 100": found[
             ("hai_service_tasks_stopped_recent", (("service", "airflow"), ("stop_code", "EssentialContainerExited")))
@@ -620,7 +638,7 @@ def the_real_disk_reader_reads_a_real_folder(root: Path) -> dict[str, bool]:
 def settings_gain_the_prefix_and_the_two_disk_paths(root: Path) -> dict[str, bool]:
     base = {"ECS_CLUSTER": CLUSTER, "AWS_REGION": "us-west-2"}
     configured = host_state_exporter.settings(
-        {**base, "ECS_SERVICE_PREFIX": PREFIX, "HOST_DATA_PATH": "/host/data", "HOST_SCRATCH_PATH": "/host/data/job_scratch"}
+        {**base, "ECS_SERVICE_PREFIX": PREFIX, "ECS_SERVICE_SUFFIX": SUFFIX, "HOST_DATA_PATH": "/host/data", "HOST_SCRATCH_PATH": "/host/data/job_scratch"}
     )
     default = host_state_exporter.settings(base)
 
@@ -632,11 +650,12 @@ def settings_gain_the_prefix_and_the_two_disk_paths(root: Path) -> dict[str, boo
         return False
 
     return {
-        "the values are read": configured.service_prefix == PREFIX
+        "the values are read": configured.service_names == SERVICE_NAMES
         and configured.data_path == "/host/data"
         and configured.scratch_path == "/host/data/job_scratch",
-        "without them the services, probes and disk sources are still built from defaults": default.service_prefix == "" and default.data_path == "",
-        "a prefix with a bad character is refused": refused({"ECS_SERVICE_PREFIX": "bad prefix!"}),
+        "without them the services, probes and disk sources are still built from defaults": default.service_names == host_state_exporter.ServiceNames()
+        and default.data_path == "",
+        "a prefix or a suffix with a bad character is refused": refused({"ECS_SERVICE_PREFIX": "bad prefix!"}) and refused({"ECS_SERVICE_SUFFIX": "_dev!"}),
         "a relative or climbing path is refused": refused({"HOST_DATA_PATH": "host/data"}) and refused({"HOST_DATA_PATH": "/host/../etc"}),
     }
 
@@ -647,6 +666,7 @@ def the_command_builds_every_source(root: Path) -> dict[str, bool]:
             "ECS_CLUSTER": CLUSTER,
             "AWS_REGION": "us-west-2",
             "ECS_SERVICE_PREFIX": PREFIX,
+            "ECS_SERVICE_SUFFIX": SUFFIX,
             "HOST_DATA_PATH": "/host/data",
             "HOST_SCRATCH_PATH": "/host/data/job_scratch",
         }
@@ -820,6 +840,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "exporter_catalog_has_a_help_text_and_closed_labels": catalog_has_a_help_text_and_closed_labels,
     "exporter_services_report_desired_running_and_pending": services_report_desired_running_and_pending,
     "exporter_services_are_described_ten_at_a_time": services_are_described_ten_at_a_time,
+    "exporter_names_are_cut_only_when_both_ends_match": names_are_cut_only_when_both_ends_match,
     "exporter_stopped_tasks_are_counted_per_service_and_stop_code_for_the_last_hour": stopped_tasks_are_counted_per_service_and_stop_code_for_the_last_hour,
     "exporter_too_many_stopped_tasks_are_read_in_bounded_batches": too_many_stopped_tasks_are_read_in_bounded_batches,
     "exporter_probes_report_up_for_an_accepted_status_and_down_otherwise": probes_report_up_for_an_accepted_status_and_down_otherwise,

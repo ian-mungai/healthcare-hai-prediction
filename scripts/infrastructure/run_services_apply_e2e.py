@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.process import CompletedProcess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -387,17 +388,18 @@ def registration_problem_expects_a_model_set_at_its_own_memory() -> None:
     def definition(label: str, memory: str) -> dict[str, Any]:
         return {"status": "ACTIVE", "memory": memory, "containerDefinitions": [{"name": "init", "dockerLabels": {"hai.host_capacity": label}}, {"name": "job"}]}
 
-    base = {"example_dev_job_silver_host": definition(binding, "26816"), "example_dev_job_features_host": definition(binding, "26816")}
-    good = {**base, "example_dev_job_features_m1_host": definition(set_binding, "4096"), "example_dev_job_features_m6_host": definition(set_binding, "4096")}
+    base = {"example_job_silver_host_dev": definition(binding, "26816"), "example_job_features_host_dev": definition(binding, "26816")}
+    good = {**base, "example_job_features_m1_host_dev": definition(set_binding, "4096"), "example_job_features_m6_host_dev": definition(set_binding, "4096")}
     require(
-        module.registration_problem(good, binding) is None, f"a registered model set at its own memory is refused: {module.registration_problem(good, binding)}"
+        module.registration_problem(good, binding, EXAMPLE_NAMES) is None,
+        f"a registered model set at its own memory is refused: {module.registration_problem(good, binding, EXAMPLE_NAMES)}",
     )
     for label, bad, named in (
-        ("a set at the whole room", {**good, "example_dev_job_features_m1_host": definition(binding, "26816")}, "features_m1_host"),
-        ("a set bound to the unchanged binding", {**good, "example_dev_job_features_m1_host": definition(binding, "4096")}, "features_m1_host"),
-        ("a base family at the set's memory", {**good, "example_dev_job_silver_host": definition(set_binding, "4096")}, "silver_host"),
+        ("a set at the whole room", {**good, "example_job_features_m1_host_dev": definition(binding, "26816")}, "features_m1_host"),
+        ("a set bound to the unchanged binding", {**good, "example_job_features_m1_host_dev": definition(binding, "4096")}, "features_m1_host"),
+        ("a base family at the set's memory", {**good, "example_job_silver_host_dev": definition(set_binding, "4096")}, "silver_host"),
     ):
-        problem = module.registration_problem(bad, binding)
+        problem = module.registration_problem(bad, binding, EXAMPLE_NAMES)
         require(problem is not None and named in problem, f"{label} was not named: {problem}")
 
 
@@ -533,22 +535,23 @@ def registration_problem_reads_every_host_revision() -> None:
         init = {"name": "init", "dockerLabels": {"hai.host_capacity": label} if label else {}}
         return {"status": status, "memory": memory, "containerDefinitions": [init, {"name": "job"}]}
 
-    good = {"example_dev_job_silver_host": definition(binding), "example_dev_job_gold_host": definition(binding)}
-    require(module.registration_problem(good, binding) is None, "a registered set at the current binding is refused")
-    require("no host" in str(module.registration_problem({}, binding)), "no registered host family is not named")
+    good = {"example_job_silver_host_dev": definition(binding), "example_job_gold_host_dev": definition(binding)}
+    require(module.registration_problem(good, binding, EXAMPLE_NAMES) is None, "a registered set at the current binding is refused")
+    require("no host" in str(module.registration_problem({}, binding, EXAMPLE_NAMES)), "no registered host family is not named")
     for label, bad, named in (
-        ("a stale binding", {**good, "example_dev_job_gold_host": definition(old, "23552")}, "gold_host"),
-        ("a missing label", {**good, "example_dev_job_gold_host": definition(None)}, "gold_host"),
-        ("a stale task memory", {**good, "example_dev_job_silver_host": definition(binding, "23552")}, "silver_host"),
-        ("an inactive revision", {**good, "example_dev_job_silver_host": definition(binding, status="INACTIVE")}, "silver_host"),
+        ("a stale binding", {**good, "example_job_gold_host_dev": definition(old, "23552")}, "gold_host"),
+        ("a missing label", {**good, "example_job_gold_host_dev": definition(None)}, "gold_host"),
+        ("a stale task memory", {**good, "example_job_silver_host_dev": definition(binding, "23552")}, "silver_host"),
+        ("an inactive revision", {**good, "example_job_silver_host_dev": definition(binding, status="INACTIVE")}, "silver_host"),
     ):
-        problem = module.registration_problem(bad, binding)
+        problem = module.registration_problem(bad, binding, EXAMPLE_NAMES)
         require(problem is not None and named in problem, f"{label} is not named: {problem}")
 
 
 BINDING = "job_memory_mib=22528 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
 PENDING = MIGRATION + " by services_apply at 2026-11-11T00:00:00Z: jobs apply pending"
-PREFIX = "example_project_dev_job_"
+NAMES = FamilyNames.deployment("example_project", "dev")
+EXAMPLE_NAMES = FamilyNames.deployment("example", "dev")  # the registration cases name the families of the project example
 SET_FAMILIES = [f"features_m{number}" for number in range(1, 7)]
 TRAINING_FAMILIES = [f"train_m{number}" for number in (1, 2, 4, 5, 6)]
 ALL_FAMILIES = [
@@ -677,9 +680,9 @@ def jobs_registration_reads_the_project_host_families() -> None:
                 return {"families": self.listed}
             return {"taskDefinition": revision}
 
-    everything = ["example_dev_job_silver_host", "example_dev_job_silver", "example_dev_job_gold_host", "example_dev_job_train_host"]
+    everything = ["example_job_silver_host_dev", "example_job_silver_dev", "example_job_gold_host_dev", "example_job_train_host_dev"]
     settings = {"project_name": "example", "environment": "dev"}
-    frozen = frozen_dict(["example_dev_job_gold_host", "example_dev_job_silver_host"], project="example")
+    frozen = frozen_dict(["example_job_gold_host_dev", "example_job_silver_host_dev"], project="example")
     with (
         mock.patch("scripts.infrastructure.render_jobs_config.host_job_room", lambda: (22528, BINDING)),
         rendered_jobs_inputs(rendered_values({"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": False}, project="example")),
@@ -687,15 +690,15 @@ def jobs_registration_reads_the_project_host_families() -> None:
         problem = module.jobs_registration_problem(Cli(everything), settings, frozen)
         require(problem is None, f"matching revisions are refused: {problem}")
         require(
-            asked[0] == ("ecs list-task-definition-families", ["--family-prefix", "example_dev_job_", "--status", "ACTIVE"]),
+            asked[0] == ("ecs list-task-definition-families", ["--family-prefix", "example_job_", "--status", "ACTIVE"]),
             f"the families were not listed by prefix: {asked}",
         )
         described = [arguments[1] for operation, arguments in asked if operation == "ecs describe-task-definition"]
         require(
-            described == ["example_dev_job_gold_host", "example_dev_job_silver_host"],
+            described == ["example_job_gold_host_dev", "example_job_silver_host_dev"],
             f"not every selected host family was described, or an unselected or a non-host one was: {described}",
         )
-        problem = module.jobs_registration_problem(Cli(["example_dev_job_silver_host", "example_dev_job_silver"]), settings, frozen)
+        problem = module.jobs_registration_problem(Cli(["example_job_silver_host_dev", "example_job_silver_dev"]), settings, frozen)
         require(problem is not None and "gold_host" in problem, f"a selected family that ECS does not list is not named: {problem}")
         revision["memory"] = "23552"
         problem = module.jobs_registration_problem(Cli(everything), settings, frozen)
@@ -728,7 +731,7 @@ def finish_over_ecs(
     """The real ``finish`` command over the stand-in ECS and the given rendered jobs inputs, with stable services and a pending host job cap change
     whose frozen record holds ``frozen_names`` (family names without the project prefix and the ``_host`` suffix)."""
     module = importlib.import_module("scripts.infrastructure.services_apply")
-    value = pending_value(frozen_dict([f"{PREFIX}{name}_host" for name in frozen_names]))
+    value = pending_value(frozen_dict([NAMES.of(name) for name in frozen_names]))
     aws = EcsStandIn(families, value=value, lock=OWN_LOCK)
     with (
         rendered_jobs_inputs(rendered),
@@ -746,16 +749,16 @@ def finish_needs_every_expected_host_family() -> None:
     names = ["gold", "publisher", "silver"]
     selected = rendered_values({"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": True})
     everything = {
-        f"{PREFIX}silver_host": host_revision(),
-        f"{PREFIX}gold_host": host_revision(),
-        f"{PREFIX}publisher_host": host_revision(*set_revision("publisher")),
+        NAMES.of("silver"): host_revision(),
+        NAMES.of("gold"): host_revision(),
+        NAMES.of("publisher"): host_revision(*set_revision("publisher")),
     }
     for label, families, named in (
-        ("only silver registered", {f"{PREFIX}silver_host": host_revision()}, "gold_host"),
-        ("an expected family missing", {**everything, f"{PREFIX}gold_host": None}, "gold_host"),
-        ("an expected family inactive", {**everything, f"{PREFIX}gold_host": host_revision(status="INACTIVE")}, "gold_host"),
-        ("the publisher missing", {**everything, f"{PREFIX}publisher_host": None}, "publisher_host"),
-        ("an expected family stale", {**everything, f"{PREFIX}gold_host": host_revision(memory="23552")}, "gold_host"),
+        ("only silver registered", {NAMES.of("silver"): host_revision()}, "gold_host"),
+        ("an expected family missing", {**everything, NAMES.of("gold"): None}, "gold_host"),
+        ("an expected family inactive", {**everything, NAMES.of("gold"): host_revision(status="INACTIVE")}, "gold_host"),
+        ("the publisher missing", {**everything, NAMES.of("publisher"): None}, "publisher_host"),
+        ("an expected family stale", {**everything, NAMES.of("gold"): host_revision(memory="23552")}, "gold_host"),
     ):
         code, err, aws = finish_over_ecs(selected, families, names)
         require(code == 1 and named in err, f"finish with {label}: exit {code} {err}")
@@ -763,19 +766,19 @@ def finish_needs_every_expected_host_family() -> None:
     code, err, aws = finish_over_ecs(selected, everything, names)
     require(code == 0 and aws.value == "clear" and aws.lock is None, f"finish with every expected family did not clear both: exit {code} {err} {aws.value!r}")
     default_families = [name for name in ALL_FAMILIES if name not in ("bronze", "bronze_stage", "source_objects")] + ["publisher"]
-    nine = {f"{PREFIX}{name}_host": host_revision(*set_revision(name)) for name in default_families}
+    nine = {NAMES.of(name): host_revision(*set_revision(name)) for name in default_families}
     default = rendered_values({})
-    code, err, aws = finish_over_ecs(default, {**nine, f"{PREFIX}train_host": None}, default_families)
+    code, err, aws = finish_over_ecs(default, {**nine, NAMES.of("train"): None}, default_families)
     require(code == 1 and "train_host" in err and is_pending(aws.value), f"finish with the default selection and one family missing: exit {code} {err}")
     code, err, aws = finish_over_ecs(default, nine, default_families)
     require(code == 0 and aws.value == "clear", f"finish with the default selection and every committed family registered: exit {code} {err}")
     code, err, aws = finish_over_ecs(
         rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False}),
-        {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}gold_host": host_revision(memory="23552")},
+        {NAMES.of("silver"): host_revision(), NAMES.of("gold"): host_revision(memory="23552")},
         ["silver"],
     )
     require(code == 0 and aws.value == "clear", f"finish refused over a family the frozen selection does not hold: exit {code} {err}")
-    code, err, aws = finish_over_ecs(None, {f"{PREFIX}silver_host": host_revision()}, ["silver"])
+    code, err, aws = finish_over_ecs(None, {NAMES.of("silver"): host_revision()}, ["silver"])
     require(code == 1 and is_pending(aws.value) and aws.lock == OWN_LOCK, f"finish with no rendered inputs: exit {code} {err}")
 
 
@@ -815,7 +818,7 @@ def the_migration_start_freezes_the_selection_binding_and_identity() -> None:
         inputs, digest = reviewed_jobs_inputs(Path(directory), selection)
         code, _, err = run_command_path(["hold", "--reason", "a services apply", "--migration", "--jobs-inputs", str(inputs), "--jobs-sha256", digest], aws)
         require(code == 0 and is_pending(aws.value) and "a services apply" in str(aws.value), f"the start hold: exit {code} {aws.value!r} {err}")
-        families = [f"{PREFIX}gold_host", f"{PREFIX}publisher_host", f"{PREFIX}silver_host"]
+        families = [NAMES.of("gold"), NAMES.of("publisher"), NAMES.of("silver")]
         frozen = frozen_record(aws.value)
         require(
             frozen == {"jobs_sha256": digest, "families": families, "project": "example_project", "environment": "dev"},
@@ -842,7 +845,7 @@ def the_migration_start_freezes_the_selection_binding_and_identity() -> None:
         replaced = frozen_record(aws.value)
         require(
             code == 0
-            and replaced["families"] == sorted([*families, *(f"{PREFIX}{family}_host" for family in ("train", *TRAINING_FAMILIES))])
+            and replaced["families"] == sorted([*families, *(NAMES.of(family) for family in ("train", *TRAINING_FAMILIES))])
             and replaced["jobs_sha256"] == other_digest
             and "binding" not in replaced,
             f"a continued hold with a wider selection did not replace the record: {replaced} {err}",
@@ -941,10 +944,10 @@ def finish_refuses_a_bound_hold_with_an_incomplete_group() -> None:
     complete = {**BASE_SELECTION, "host_jobs": [*BASE_SELECTION["host_jobs"], *TRAINING_FAMILIES]}
 
     def finish(selection: dict[str, Any]) -> tuple[int, str, str | None, str | None, str | None]:
-        families = module.selected_host_families(selection, PREFIX)
+        families = module.selected_host_families(selection, NAMES)
         record = {"jobs_sha256": "0" * 64, "families": families, "project": "example_project", "environment": "dev", "binding": BINDING}
         value = module.hold_value(module.MIGRATION_HOLD, "jobs apply pending", "2026-11-11T00:00:00Z", record)
-        registered = {family: host_revision(*set_revision(family.removeprefix(PREFIX).removesuffix("_host"))) for family in families}
+        registered = {family: host_revision(*set_revision(str(NAMES.job_of(family)))) for family in families}
         aws = EcsStandIn(registered, value=value, lock=OWN_LOCK)
         code, _, err = run_command_path(["finish", "--token", OWN_LOCK, "--statement", "jobs applied at the new cap"], aws, rendered_values(selection))
         return code, err, aws.value, value, aws.lock
@@ -967,7 +970,7 @@ def finish_checks_the_frozen_selection_not_a_later_render() -> None:
     complete registration with the matching render clears both, and a deselection that was frozen stays ignored."""
     both = {"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": False}
     silver_only = rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False})
-    registered = {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}gold_host": host_revision()}
+    registered = {NAMES.of("silver"): host_revision(), NAMES.of("gold"): host_revision()}
 
     def finish(
         frozen_variables: dict[str, Any], families: Mapping[str, dict[str, Any] | None], rendered: dict[str, Any] | None, binding: str = BINDING
@@ -980,8 +983,8 @@ def finish_checks_the_frozen_selection_not_a_later_render() -> None:
         return code, err, aws, before
 
     for label, families in (
-        ("gold stale after the partial update", {**registered, f"{PREFIX}gold_host": host_revision(memory="23552")}),
-        ("gold missing after the partial update", {**registered, f"{PREFIX}gold_host": None}),
+        ("gold stale after the partial update", {**registered, NAMES.of("gold"): host_revision(memory="23552")}),
+        ("gold missing after the partial update", {**registered, NAMES.of("gold"): None}),
     ):
         code, err, aws, before = finish(both, families, silver_only)
         require(code == 1 and "gold_host" in err, f"finish with {label} and a narrower render: exit {code} {err}")
@@ -1003,12 +1006,12 @@ def finish_checks_the_frozen_selection_not_a_later_render() -> None:
     require(code == 0 and aws.value == "clear" and aws.lock is None, f"finish with the frozen selection fully registered did not clear both: exit {code} {err}")
     code, err, aws, _ = finish(
         {"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False},
-        {**registered, f"{PREFIX}gold_host": host_revision(memory="23552")},
+        {**registered, NAMES.of("gold"): host_revision(memory="23552")},
         silver_only,
     )
     require(code == 0 and aws.value == "clear", f"a frozen deselection was not ignored: exit {code} {err}")
     publisher = {"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": True}
-    code, err, aws, before = finish(publisher, {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}publisher_host": None}, rendered_values(publisher))
+    code, err, aws, before = finish(publisher, {NAMES.of("silver"): host_revision(), NAMES.of("publisher"): None}, rendered_values(publisher))
     require(code == 1 and "publisher_host" in err and aws.value == before, f"a frozen publisher that is not registered: exit {code} {err}")
 
 
@@ -1017,7 +1020,7 @@ def finish_refuses_a_change_that_froze_nothing() -> None:
     leaves gold stale, and a render that selects silver alone follows. Finish refuses and says what the change lacks, instead of taking the render as the
     selection, and leaves the hold and the lock."""
     both = {"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": False}
-    stale_gold = {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}gold_host": host_revision(memory="23552")}
+    stale_gold = {NAMES.of("silver"): host_revision(), NAMES.of("gold"): host_revision(memory="23552")}
     narrower = rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False})
     for label, value in (("a legacy marker", PENDING), ("a change started without inputs", None)):
         aws = EcsStandIn(stale_gold, value=value, lock=OWN_LOCK)
@@ -1039,8 +1042,8 @@ def a_continued_hold_cannot_drop_a_pending_family() -> None:
     lock with inputs that select silver alone is refused and leaves the original frozen record, so after settle and a silver-only render finish still
     refuses and names gold. A wider or an equal selection may replace the record, and the complete registration then ends the change."""
     both = {"host_jobs_enabled": True, "host_jobs": ["gold", "silver"], "publisher_job_enabled": False}
-    registered = {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}gold_host": host_revision()}
-    stale_gold = {**registered, f"{PREFIX}gold_host": host_revision(memory="23552")}
+    registered = {NAMES.of("silver"): host_revision(), NAMES.of("gold"): host_revision()}
+    stale_gold = {**registered, NAMES.of("gold"): host_revision(memory="23552")}
     silver_only = rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False})
     finish_arguments = ["finish", "--token", OWN_LOCK, "--statement", "jobs applied at the new cap"]
     with tempfile.TemporaryDirectory() as directory:
@@ -1085,7 +1088,7 @@ def a_reason_can_never_become_the_frozen_record() -> None:
     leading space, with a leading newline or Unicode space, overlapping forms, a reason that is itself record-shaped JSON) are stored as data: the
     hold carries no record, settle --keep-hold adds none, and finish refuses for the missing frozen selection with the hold and the lock unchanged.
     Over a hold that holds a genuine record the reason changes nothing else. A hold of earlier code, written as text, is never read as authority."""
-    record = json.dumps(frozen_dict([f"{PREFIX}silver_host"], binding=None, digest="a" * 64), separators=(",", ":"))
+    record = json.dumps(frozen_dict([NAMES.of("silver")], binding=None, digest="a" * 64), separators=(",", ":"))
     reasons = (
         f"| frozen {record}",
         f"\n| frozen {record}",
@@ -1097,10 +1100,10 @@ def a_reason_can_never_become_the_frozen_record() -> None:
         "| frozen",
         "retry | frozen ",
         "x" * 150 + " | frozen " + "y" * 80,
-        json.dumps({"state": MIGRATION, "frozen": frozen_dict([f"{PREFIX}silver_host"])}),
+        json.dumps({"state": MIGRATION, "frozen": frozen_dict([NAMES.of("silver")])}),
         '", "frozen": {"families": []}, "x": "',
     )
-    stale_gold = {f"{PREFIX}silver_host": host_revision(), f"{PREFIX}gold_host": host_revision(memory="23552")}
+    stale_gold = {NAMES.of("silver"): host_revision(), NAMES.of("gold"): host_revision(memory="23552")}
     narrower = rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False})
     finish_arguments = ["finish", "--token", OWN_LOCK, "--statement", "jobs applied at the new cap"]
     for reason in reasons:
@@ -1121,7 +1124,7 @@ def a_reason_can_never_become_the_frozen_record() -> None:
         before = aws.value
         code, _, err = run_command_path(finish_arguments, aws, narrower)
         require(code == 1 and "frozen" in err and aws.value == before and aws.lock == OWN_LOCK, f"finish trusted the reason {reason[:40]!r}: exit {code} {err}")
-        genuine = EcsStandIn(stale_gold, value=pending_value(frozen_dict([f"{PREFIX}silver_host"], digest="b" * 64)), lock=OWN_LOCK)
+        genuine = EcsStandIn(stale_gold, value=pending_value(frozen_dict([NAMES.of("silver")], digest="b" * 64)), lock=OWN_LOCK)
         code, _, err = run_command_path(["hold", "--reason", reason], genuine)
         kept = hold_fields(genuine.value)
         require(
@@ -1147,15 +1150,15 @@ def a_malformed_frozen_record_is_refused_with_the_hold_unchanged() -> None:
     of a complete lowercase SHA-256, full sorted family names of the record's own project and environment, a valid project, environment and binding, with
     only strings as family names and no other keys) is never read as authority: a plain hold, settle --keep-hold and finish each refuse and leave the hold
     and the lock. Fresh reviewed jobs inputs repair every invalid shape."""
-    good = frozen_dict([f"{PREFIX}silver_host"], digest="a" * 64)
-    silver = f"{PREFIX}silver_host"
+    good = frozen_dict([NAMES.of("silver")], digest="a" * 64)
+    silver = NAMES.of("silver")
     bad_records: list[tuple[str, Any]] = [
         ("an empty digest", {**good, "jobs_sha256": ""}),
         ("a short digest", {**good, "jobs_sha256": "a" * 63}),
         ("an uppercase digest", {**good, "jobs_sha256": "A" * 64}),
         ("a short family name", {**good, "families": ["silver"]}),
-        ("a family of another project", {**good, "families": ["other_project_dev_job_silver_host"]}),
-        ("a family without the host suffix", {**good, "families": [f"{PREFIX}silver"]}),
+        ("a family of another project", {**good, "families": ["other_project_job_silver_host_dev"]}),
+        ("a family without the host suffix", {**good, "families": [f"{NAMES.prefix}silver"]}),
         ("families that are not a list", {**good, "families": silver}),
         ("an object as a family", {**good, "families": [{}]}),
         ("an array as a family", {**good, "families": [[]]}),
@@ -1163,7 +1166,7 @@ def a_malformed_frozen_record_is_refused_with_the_hold_unchanged() -> None:
         ("a null family", {**good, "families": [None]}),
         ("a boolean family", {**good, "families": [True]}),
         ("duplicate families", {**good, "families": [silver, silver]}),
-        ("unsorted families", {**good, "families": [f"{PREFIX}train_host", silver]}),
+        ("unsorted families", {**good, "families": [NAMES.of("train"), silver]}),
         ("an invalid project", {**good, "project": "Example Project"}),
         ("an invalid environment", {**good, "environment": "stage"}),
         ("a malformed binding", {**good, "binding": "job_memory_mib=22528"}),
@@ -1208,8 +1211,8 @@ def a_duplicate_json_member_makes_the_hold_malformed() -> None:
     """A hold value that repeats a member name at any object depth (the outer state, the frozen record, or a field inside the record) is malformed, not
     read from the last repeat: json would keep the final member and could turn a pending change into a plain hold or swap its selection. So a plain hold,
     both settle modes, both resolve forms and finish each refuse with the hold and the lock unchanged, and fresh reviewed jobs inputs repair each value."""
-    silver = f"{PREFIX}silver_host"
-    both = json.dumps(frozen_dict([f"{PREFIX}gold_host", silver]))
+    silver = NAMES.of("silver")
+    both = json.dumps(frozen_dict([NAMES.of("gold"), silver]))
     only = json.dumps(frozen_dict([silver]))
     head = '"by":"services_apply","at":"x","reason":"pending"'
     values = [
@@ -1218,7 +1221,7 @@ def a_duplicate_json_member_makes_the_hold_malformed() -> None:
         ("a duplicate frozen member", f'{{"state":"{MIGRATION}",{head},"frozen":{both},"frozen":{only}}}'),
         (
             "a duplicate field inside the frozen record",
-            pending_value(frozen_dict([f"{PREFIX}gold_host", silver])).replace('"families": [', '"families": ["' + silver + '"], "families": [', 1),
+            pending_value(frozen_dict([NAMES.of("gold"), silver])).replace('"families": [', '"families": ["' + silver + '"], "families": [', 1),
         ),
         (
             "a repeated digest with the same value",
@@ -1234,7 +1237,7 @@ def a_duplicate_json_member_makes_the_hold_malformed() -> None:
         ["resolve", "--statement", "checked stable"],
         ["finish", "--token", OWN_LOCK, "--statement", "jobs applied at the new cap"],
     )
-    registered = {silver: host_revision(), f"{PREFIX}gold_host": host_revision(memory="23552")}
+    registered = {silver: host_revision(), NAMES.of("gold"): host_revision(memory="23552")}
     rendered = rendered_values({"host_jobs_enabled": True, "host_jobs": ["silver"], "publisher_job_enabled": False})
     for label, value in values:
         require(value.count("{") >= 1 and json.loads(value, object_pairs_hook=lambda pairs: dict(pairs)) is not None, f"{label}: the test value is not JSON")
@@ -1259,7 +1262,7 @@ def the_launch_preflight_blocks_every_structured_hold() -> None:
     value holds every launch and shows its first 120 characters) needs no parser. The values the commands write are not ``clear``, and the first 120
     characters name the state, so the refusal stays readable."""
     preflight = importlib.import_module("orchestration.ecs_preflight")
-    values = [pending_value(frozen_dict([f"{PREFIX}silver_host"])), pending_value(reason="clear"), json.dumps({"state": "held", "reason": "clear"}), '"clear"']
+    values = [pending_value(frozen_dict([NAMES.of("silver")])), pending_value(reason="clear"), json.dumps({"state": "held", "reason": "clear"}), '"clear"']
     aws = AwsStandIn(lock=OWN_LOCK)
     code, _, err = run_command_path(["hold", "--reason", "clear"], aws)
     require(code == 0, f"a plain hold with the reason clear: exit {code} {err}")

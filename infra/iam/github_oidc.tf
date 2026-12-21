@@ -87,9 +87,9 @@ locals {
   github_state_prefix = "terraform_state"
   github_state_keys   = [for stack in local.github_state_stacks : "${local.github_state_prefix}/${stack}/terraform.tfstate"]
   github_state_bucket = "arn:aws:s3:::${var.data_bucket_name}"
-  # D18 model releases: the families the deploy role registers, and the roles it passes. The names follow the services stack (<project>_<environment>_<service>)
+  # D18 model releases: the families the deploy role registers, and the roles it passes. The names follow the services stack (<project>_<service>_<environment>)
   # and this stack (the serving task roles in model_api.tf and the serving execution role in serving_execution.tf).
-  github_serving_services = [for service in ["model_api", "streamlit"] : "${var.project_name}_${var.environment}_${service}"]
+  github_serving_services = [for service in ["model_api", "streamlit"] : "${var.project_name}_${service}_${var.environment}"]
   github_serving_families = [for service in local.github_serving_services : "arn:aws:ecs:${var.aws_region}:${var.expected_account_id}:task-definition/${service}:*"]
   # The services the deploy role may update: the two serving services unless the switch is off, then the extra names, each once.
   github_deploy_services = distinct(concat(var.github_oidc_deploy_serving_enabled ? local.github_serving_services : [], var.github_oidc_deploy_services))

@@ -122,12 +122,28 @@ class Sample:
 
 
 @dataclass(frozen=True)
+class ServiceNames:
+    """The ECS name of a service or one-shot family is ``<prefix><name><suffix>``, ``<project>_<name>_<environment>``. The label of a series is the short
+    name, cut only when the name has both ends and something between them, so another project, another environment or the old order keeps its whole name."""
+
+    prefix: str = ""
+    suffix: str = ""
+
+    def full(self, name: str) -> str:
+        return f"{self.prefix}{name}{self.suffix}"
+
+    def short(self, name: str) -> str:
+        middle = len(name) - len(self.prefix) - len(self.suffix)
+        return name[len(self.prefix) : len(name) - len(self.suffix)] if middle > 0 and name.startswith(self.prefix) and name.endswith(self.suffix) else name
+
+
+@dataclass(frozen=True)
 class Settings:
     cluster: str
     region: str
     job_cap_mib: int | None
     om_url: str
-    service_prefix: str = ""
+    service_names: ServiceNames = ServiceNames()
     data_path: str = ""
     scratch_path: str = ""
     evidently_ui: bool = False
@@ -148,14 +164,16 @@ def settings(environ: Mapping[str, str]) -> Settings:
     url = environ.get("OM_HEALTH_URL", DEFAULT_OM_URL)
     if not OM_URL.fullmatch(url):
         raise ValueError("OM_HEALTH_URL must be a plain http address on 127.0.0.1 ending in /healthcheck")
-    prefix = environ.get("ECS_SERVICE_PREFIX", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{0,100}", prefix):
-        raise ValueError("ECS_SERVICE_PREFIX may hold letters, digits, dashes and underscores only")
+    ends = {name: environ.get(name, "") for name in ("ECS_SERVICE_PREFIX", "ECS_SERVICE_SUFFIX")}
+    for name, value in ends.items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]{0,100}", value):
+            raise ValueError(f"{name} may hold letters, digits, dashes and underscores only")
+    names = ServiceNames(ends["ECS_SERVICE_PREFIX"], ends["ECS_SERVICE_SUFFIX"])
     paths = {name: environ.get(name, "") for name in ("HOST_DATA_PATH", "HOST_SCRATCH_PATH")}
     for name, value in paths.items():
         if value and (not PATH.fullmatch(value) or ".." in value.split("/")):
             raise ValueError(f"{name} must be an absolute path without a parent step")
-    return Settings(cluster, region, int(cap) if cap else None, url, prefix, paths["HOST_DATA_PATH"], paths["HOST_SCRATCH_PATH"], *gap_settings(environ))
+    return Settings(cluster, region, int(cap) if cap else None, url, names, paths["HOST_DATA_PATH"], paths["HOST_SCRATCH_PATH"], *gap_settings(environ))
 
 
 def gap_settings(environ: Mapping[str, str]) -> tuple[bool, str, tuple[str, ...]]:
@@ -248,11 +266,7 @@ def openmetadata_samples(url: str, timeout: float = OM_TIMEOUT_SECONDS) -> list[
     return samples
 
 
-def short_name(name: str, prefix: str) -> str:
-    return name[len(prefix) :] if prefix and name.startswith(prefix) else name
-
-
-def service_samples(ecs: Any, cluster: str, prefix: str, now: datetime | None = None) -> list[Sample]:
+def service_samples(ecs: Any, cluster: str, names: ServiceNames, now: datetime | None = None) -> list[Sample]:
     """The desired, running and pending tasks of each ECS service, and the stopped tasks that ECS still lists (about an hour), by service and stop code."""
     arns = paged(ecs.list_services, "serviceArns", cluster=cluster)
     samples: list[Sample] = []
@@ -261,7 +275,7 @@ def service_samples(ecs: Any, cluster: str, prefix: str, now: datetime | None = 
         if reply.get("failures"):
             raise SourceError("ECS reported a failure describing a service")
         for item in reply.get("services", []):
-            name = short_name(str(item["serviceName"]), prefix)
+            name = names.short(str(item["serviceName"]))
             for metric, field_name in (
                 ("hai_service_tasks_desired", "desiredCount"),
                 ("hai_service_tasks_running", "runningCount"),
@@ -281,7 +295,7 @@ def service_samples(ecs: Any, cluster: str, prefix: str, now: datetime | None = 
             if not group.startswith("service:") or not isinstance(stopped_at, datetime) or stopped_at < cutoff:
                 continue
             code = str(task.get("stopCode", ""))
-            key = (short_name(group.removeprefix("service:"), prefix), code if code in STOP_CODES else "other")
+            key = (names.short(group.removeprefix("service:")), code if code in STOP_CODES else "other")
             counts[key] = counts.get(key, 0) + 1
     samples += [
         Sample("hai_service_tasks_stopped_recent", float(count), {"service": name, "stop_code": code}) for (name, code), count in sorted(counts.items())
@@ -421,10 +435,10 @@ def exit_code_of(task: Mapping[str, Any]) -> int:
     return -1 if not codes or any(not isinstance(code, int) for code in codes) else 0
 
 
-def bootstrap_samples(ecs: Any, cluster: str, prefix: str, names: Sequence[str], memory: BootstrapMemory) -> list[Sample]:
+def bootstrap_samples(ecs: Any, cluster: str, service_names: ServiceNames, names: Sequence[str], memory: BootstrapMemory) -> list[Sample]:
     """The last exit code and stop time of each one-shot task, from ListTasks and DescribeTasks of the task definition family, read-only."""
     for name in names:
-        arns = paged(ecs.list_tasks, "taskArns", cluster=cluster, family=f"{prefix}{name}", desiredStatus="STOPPED")[:STOPPED_LIMIT]
+        arns = paged(ecs.list_tasks, "taskArns", cluster=cluster, family=service_names.full(name), desiredStatus="STOPPED")[:STOPPED_LIMIT]
         found: list[Mapping[str, Any]] = []
         for start in range(0, len(arns), 100):
             reply = ecs.describe_tasks(cluster=cluster, tasks=arns[start : start + 100])
@@ -514,7 +528,7 @@ def collectors(configured: Settings, ecs: Any) -> dict[str, Callable[[], list[Sa
     """The sources of one exporter: the disk source exists only when both folders are named."""
     found: dict[str, Callable[[], list[Sample]]] = {
         "host": lambda: host_samples(ecs, configured.cluster, configured.job_cap_mib),
-        "services": lambda: service_samples(ecs, configured.cluster, configured.service_prefix),
+        "services": lambda: service_samples(ecs, configured.cluster, configured.service_names),
         "probes": lambda: probe_samples(probe_table(configured.evidently_ui)) + disabled_probe_samples(configured.evidently_ui),
         "openmetadata": lambda: openmetadata_samples(configured.om_url),
     }
@@ -522,7 +536,7 @@ def collectors(configured: Settings, ecs: Any) -> dict[str, Callable[[], list[Sa
         found["opensearch"] = lambda: opensearch_samples(configured.opensearch_url)
     if configured.bootstrap_tasks:
         memory = BootstrapMemory()
-        found["bootstrap"] = lambda: bootstrap_samples(ecs, configured.cluster, configured.service_prefix, configured.bootstrap_tasks, memory)
+        found["bootstrap"] = lambda: bootstrap_samples(ecs, configured.cluster, configured.service_names, configured.bootstrap_tasks, memory)
     if configured.data_path and configured.scratch_path:
         found["disk"] = lambda: disk_samples({"data": configured.data_path, "scratch": configured.scratch_path})
     return found

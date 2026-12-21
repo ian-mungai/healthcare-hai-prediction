@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.infrastructure.host_session import HostSessionError
 from scripts.infrastructure.host_session_refresh_cases import CASE_ERRORS, CODE_FETCH_FAMILY, FAMILIES, OPENMETADATA_FAMILY, failure, families_run
 from scripts.infrastructure.host_session_stand_in import StandInHost
@@ -106,7 +107,7 @@ def a_stack_without_the_one_shot_starts_as_before_and_says_so() -> dict[str, boo
 def refresh_leaves_the_history_alone() -> dict[str, bool]:
     host, session, _ = build()
     session.start()
-    session.job_prefix = "stand_in_dev_job_"
+    session.job_names = FamilyNames.deployment("stand_in", "dev")
     session.names = replace(session.names, state_serial=241)
     count = len(host.log)
     session.refresh()
@@ -199,7 +200,7 @@ def refresh_sets_the_held_services_back_to_one() -> dict[str, bool]:
     session.start()
     for name in HELD.values():
         host.services[name].update(desired=0, running=0, state="COMPLETED")
-    session.job_prefix = "stand_in_dev_job_"
+    session.job_names = FamilyNames.deployment("stand_in", "dev")
     session.names = replace(session.names, state_serial=241)
     session.refresh()
     return {"a refresh after a held start brings both services back to desired 1": all(host.services[name]["desired"] == 1 for name in HELD.values())}

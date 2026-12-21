@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Session
 from scripts.infrastructure.host_session_cases import ARN_OR_ACCOUNT, REPO_ROOT, names
@@ -25,9 +26,8 @@ from scripts.process import CompletedProcess, TimeoutExpired
 
 __all__ = ["CASES", "CASE_ERRORS", "REPO_ROOT"]
 
-PREFIX = "standin_dev_job_"
-READ = f"{PREFIX}read_silver"
-WRITER = f"{PREFIX}write_bronze"
+NAMES = FamilyNames.deployment("standin", "dev")
+WRITER = NAMES.of("write_bronze")
 RUNAWAY_SECONDS = 3600
 CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, KeyError, HostSessionError)
 STOP_CALLS = {"stop-task"}
@@ -56,7 +56,7 @@ def build(faults: set[str] | None = None) -> tuple[StandInHost, Any, list[str]]:
     cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
     marker = Path(tempfile.mkdtemp(prefix="aws_tasks_case_")) / "unused.launched"
     session = Session(cli, names(), Clock(lambda: host.now, runaway_sleep(host)), marker, lines.append)
-    return host, tasks_module().TaskCleanup(session, PREFIX), lines
+    return host, tasks_module().TaskCleanup(session, NAMES), lines
 
 
 def run_main(host: StandInHost, arguments: list[str], setup_seconds: float) -> int:
@@ -137,6 +137,23 @@ def run_main_with_lookups(host: StandInHost, arguments: list[str], durations: Se
         return int(module.main(arguments, clock)), timeouts
 
 
+OTHER_PROJECT = "other_job_read_silver_host_dev"
+# Families that are no job of this project and environment, though each holds its project name, its environment or the job part.
+OTHER_FORMS = {
+    "the old name order": "standin_dev_job_read_silver_host",
+    "another environment": "standin_job_read_silver_host_prod",
+    "another project": OTHER_PROJECT,
+    "text after the environment": "standin_job_read_silver_host_dev_x",
+    "a project whose name extends this one": FamilyNames.deployment("standin_job_aux", "dev").of("write_silver"),
+    "an environment whose name extends this one": FamilyNames.deployment("standin", "x_host_dev").of("read_silver"),
+}
+
+
+def reader(index: int | str) -> str:
+    """The family of one stand-in reader job."""
+    return NAMES.of(f"read_silver_{index}")
+
+
 def suffix(arn: str) -> str:
     """The last 8 characters of a task ID."""
     return arn.rsplit("/", 1)[-1][-8:]
@@ -145,10 +162,10 @@ def suffix(arn: str) -> str:
 def populate(host: StandInHost, writer: bool = False) -> dict[str, str]:
     """Three job tasks (and a writer task when asked) beside a service task, a one-shot task and a task of another project."""
     found = {"writer": host.add_task(WRITER)} if writer else {}
-    found |= {f"read{index}": host.add_task(f"{READ}_{index}") for index in range(3)}
+    found |= {f"read{index}": host.add_task(reader(index)) for index in range(3)}
     found["service"] = host.add_task(SERVICES["polaris"], group=f"service:{SERVICES['polaris']}")
     found["one_shot"] = host.add_task(FAMILIES["host_prepare"])
-    found["other_project"] = host.add_task("other_dev_job_read_silver")
+    found["other_project"] = host.add_task(OTHER_PROJECT)
     return found
 
 
@@ -175,7 +192,7 @@ def listing_follows_pages() -> dict[str, bool]:
     host, cleanup, lines = build({"page_size:2"})
     found = populate(host)
     for index in range(2):
-        found[f"extra{index}"] = host.add_task(f"{READ}_extra{index}")
+        found[f"extra{index}"] = host.add_task(reader(f"extra{index}"))
     listed = cleanup.list_tasks()
     calls = [call for call in operations(host, {"list-tasks"}) if call["options"].get("--desired-status") == ["RUNNING"]]
     return {
@@ -198,7 +215,23 @@ def listing_skips_other_tasks() -> dict[str, bool]:
         "a one-shot task is not listed": suffix(found["one_shot"]) not in suffixes,
         "a task of another project is not listed": suffix(found["other_project"]) not in suffixes,
         "the writer is marked": {item.suffix for item in listed if item.writer} == {suffix(found["writer"])},
-        "a listing reports no skipped family": not any("service" in line or "host-prepare" in line or "other_dev" in line for line in lines),
+        "a listing reports no skipped family": not any("service" in line or "host-prepare" in line or "other_job" in line for line in lines),
+    }
+
+
+def other_name_forms_untouched() -> dict[str, bool]:
+    """Only a family that reads back as a job of this project and environment is listed or stopped: the old name order, another environment, another
+    project and a name with text after the environment are left running."""
+    host, cleanup, _ = build()
+    job = host.add_task(reader(0))
+    others = {label: host.add_task(family) for label, family in OTHER_FORMS.items()}
+    listed = {item.suffix for item in cleanup.list_tasks()}
+    cleanup.stop(frozenset())
+    return {
+        "the job task is listed": listed == {suffix(job)},
+        "the job task is stopped": status(host, job) == "STOPPED",
+        **{f"{label} is not listed": suffix(arn) not in listed for label, arn in others.items()},
+        **{f"{label} keeps running": status(host, arn) == "RUNNING" for label, arn in others.items()},
     }
 
 
@@ -215,7 +248,7 @@ def listing_is_read_only() -> dict[str, bool]:
 def listing_in_chunks() -> dict[str, bool]:
     host, cleanup, _ = build()
     for index in range(101):
-        host.add_task(f"{READ}_{index}")
+        host.add_task(reader(index))
     listed = cleanup.list_tasks()
     describes = operations(host, {"describe-tasks"})
     return {
@@ -264,7 +297,7 @@ def stop_not_stopped_fails_in_bound() -> dict[str, bool]:
     message = failure(lambda: cleanup.stop(frozenset())) or ""
     return {
         "the command fails": bool(message),
-        "the message names each task by family and suffix": all(suffix(found[key]) in message for key in ("read0", "read1", "read2")) and READ in message,
+        "the message names each task by family and suffix": all(suffix(found[key]) in message for key in ("read0", "read1", "read2")) and reader(0) in message,
         "the wait ends within the stop grace": host.now <= 90 + 5,
         "the wait polled": len(operations(host, {"describe-tasks"})) >= 3,
         "no ARN or account ID in the message": not ARN_OR_ACCOUNT.search(message) and ACCOUNT_MARK not in message,
@@ -403,7 +436,7 @@ def listing_pages_both_statuses() -> dict[str, bool]:
     host, cleanup, _ = build({"page_size:2", "never_stop_task"})
     populate(host)
     for index in range(3):
-        host.add_task(f"{READ}_more{index}")
+        host.add_task(reader(f"more{index}"))
     failure(lambda: cleanup.stop(frozenset()))
     host.log.clear()
     listed = cleanup.list_tasks()
@@ -419,7 +452,7 @@ def listing_pages_both_statuses() -> dict[str, bool]:
 def writer_classified_by_definition() -> dict[str, bool]:
     host, cleanup, _ = build()
     found = populate(host)
-    disguised = host.add_task(WRITER, group=f"family:{READ}_0")
+    disguised = host.add_task(WRITER, group=f"family:{reader(0)}")
     message = failure(lambda: cleanup.stop(frozenset({suffix(disguised)}))) or ""
     stopped_arns = [call["options"]["--task"][0] for call in operations(host, STOP_CALLS)]
     return {
@@ -433,9 +466,9 @@ def writer_classified_by_definition() -> dict[str, bool]:
 def mismatch_refused_every_way() -> dict[str, bool]:
     host, cleanup, lines = build()
     populate(host)
-    reader_in_writer_group = host.add_task(f"{READ}_9", group=f"family:{WRITER}")
-    job_in_service_group = host.add_task(f"{READ}_8", group=f"service:{SERVICES['polaris']}")
-    foreign_definition = host.add_task("other_dev_job_read_silver", group=f"family:{READ}_7")
+    reader_in_writer_group = host.add_task(reader(9), group=f"family:{WRITER}")
+    job_in_service_group = host.add_task(reader(8), group=f"service:{SERVICES['polaris']}")
+    foreign_definition = host.add_task(OTHER_PROJECT, group=f"family:{reader(7)}")
     listed = cleanup.list_tasks()
     message = failure(lambda: cleanup.stop(frozenset())) or ""
     refused = (reader_in_writer_group, job_in_service_group, foreign_definition)
@@ -457,13 +490,49 @@ def missing_definition_refuses() -> dict[str, bool]:
 
 def mismatch_output_privacy() -> dict[str, bool]:
     host, cleanup, lines = build()
-    leak = f"{PREFIX}x {ACCOUNT_MARK}task/leak i-0123456789abcdef0 111111111111"
+    leak = NAMES.of(f"x {ACCOUNT_MARK}task/leak i-0123456789abcdef0 111111111111")
     host.add_task(WRITER, group=f"family:{leak}")
-    host.add_task("other_dev_job_read_silver", group=f"family:{leak}")
+    host.add_task(OTHER_PROJECT, group=f"family:{leak}")
+    overlong = NAMES.of("x_111111111111" + "_pad" * 70)
+    host.add_task(OTHER_PROJECT, group=f"family:{overlong}")
     cleanup.list_tasks()
     message = failure(lambda: cleanup.stop(frozenset())) or ""
     text = "\n".join([*lines, message])
-    return {"no ARN, account ID or instance ID from the group": not ARN_OR_ACCOUNT.search(text) and ACCOUNT_MARK not in text and "111111111111" not in text}
+    return {
+        "no ARN, account ID or instance ID from the group": not ARN_OR_ACCOUNT.search(text) and ACCOUNT_MARK not in text and "111111111111" not in text,
+        "a job family over 255 characters from the group is shown as unnamed": len(overlong) > 255 and overlong not in text and "unnamed" in text,
+    }
+
+
+def malformed_family_refused() -> dict[str, bool]:
+    """A task whose group and definition both name a family that ECS could not register (over 255 characters) is listed as unnamed and never stopped."""
+    host, cleanup, lines = build()
+    overlong = NAMES.of("x" * 256)
+    task = host.add_task(overlong)
+    listed = cleanup.list_tasks()
+    message = failure(lambda: cleanup.stop(frozenset())) or ""
+    return {
+        "the family is longer than ECS allows": len(overlong) > 255,
+        "the task is listed as unnamed": [item.family for item in listed] == ["unnamed"],
+        "the task is not stopped": not operations(host, STOP_CALLS) and status(host, task) == "RUNNING",
+        "the command fails and names the task by its suffix": suffix(task) in message,
+        "the family is not printed": overlong not in "\n".join([*lines, message]),
+    }
+
+
+def mismatch_short_family_privacy() -> dict[str, bool]:
+    """An account-like number in a family that fits the family form is still not printed, in the listing or in the refusal."""
+    host, cleanup, lines = build()
+    numbered = NAMES.of("x_111111111111")
+    host.add_task(OTHER_PROJECT, group=f"family:{numbered}")
+    cleanup.list_tasks()
+    message = failure(lambda: cleanup.stop(frozenset())) or ""
+    text = "\n".join([*lines, message])
+    return {
+        "the family fits the family form": len(numbered) <= 255,
+        "no account-like number is printed": "111111111111" not in text,
+        "the refusal is shown": "differ" in text,
+    }
 
 
 def stop_failed_call_is_described() -> dict[str, bool]:
@@ -587,7 +656,7 @@ def output_privacy() -> dict[str, bool]:
         "no account marker": ACCOUNT_MARK not in text,
         "no full task ID": "ababababab" not in text,
         "no provider reason text": "Essential container" not in text and "111111111111" not in text,
-        "family and suffix are shown": READ in text and suffix(found["writer"]) in text,
+        "family and suffix are shown": WRITER in text and suffix(found["writer"]) in text,
     }
 
 
@@ -595,6 +664,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "listing_follows_pages": listing_follows_pages,
     "listing_skips_other_tasks": listing_skips_other_tasks,
     "listing_is_read_only": listing_is_read_only,
+    "other_name_forms_untouched": other_name_forms_untouched,
     "listing_in_chunks": listing_in_chunks,
     "listing_token_loop": listing_token_loop,
     "listing_ghost_task": listing_ghost_task,
@@ -616,6 +686,8 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "mismatch_refused_every_way": mismatch_refused_every_way,
     "missing_definition_refuses": missing_definition_refuses,
     "mismatch_output_privacy": mismatch_output_privacy,
+    "malformed_family_refused": malformed_family_refused,
+    "mismatch_short_family_privacy": mismatch_short_family_privacy,
     "stop_failed_call_is_described": stop_failed_call_is_described,
     "stop_lost_reply_is_confirmed": stop_lost_reply_is_confirmed,
     "setup_counts_toward_the_deadline": setup_counts_toward_the_deadline,

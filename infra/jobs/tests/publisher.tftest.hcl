@@ -1,6 +1,6 @@
 mock_provider "aws" {}
 
-# The Run 3 publisher runs only on the host: one EC2 bridge definition <project>_<environment>_job_publisher_host that the direct ECS launch starts
+# The Run 3 publisher runs only on the host: one EC2 bridge definition <project>_job_publisher_host_<environment> that the direct ECS launch starts
 # (orchestration/publisher_launch.py). It has no public IP; the host firewall and the approved hosts file bound
 # where it connects.
 
@@ -58,14 +58,14 @@ run "publisher_is_a_bridge_task_on_the_host_with_its_own_role" {
   }
   assert {
     condition = (
-      aws_ecs_task_definition.publisher_host[0].family == "example_project_dev_job_publisher_host" &&
+      aws_ecs_task_definition.publisher_host[0].family == "example_project_job_publisher_host_dev" &&
       aws_ecs_task_definition.publisher_host[0].requires_compatibilities == toset(["EC2"]) &&
       aws_ecs_task_definition.publisher_host[0].network_mode == "bridge" &&
       aws_ecs_task_definition.publisher_host[0].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev" &&
       aws_ecs_task_definition.publisher_host[0].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       length(aws_ecs_task_definition.publisher_host[0].ephemeral_storage) == 0
     )
-    error_message = "The publisher is an EC2 bridge task named <project>_<environment>_job_publisher_host with its own task role and no ephemeral storage block."
+    error_message = "The publisher is an EC2 bridge task named <project>_job_publisher_host_<environment> with its own task role and no ephemeral storage block."
   }
   assert {
     condition     = aws_ecs_task_definition.publisher_host[0].cpu == "2048" && aws_ecs_task_definition.publisher_host[0].memory == "8192"
@@ -299,7 +299,7 @@ run "publisher_launch_names_the_variables_the_launch_request_sets" {
   }
   assert {
     condition = output.publisher_host_run_task == {
-      task_definition   = "example_project_dev_job_publisher_host"
+      task_definition   = "example_project_job_publisher_host_dev"
       task_role_key     = "publisher_task"
       capacity_provider = "example_project_host_dev"
       network_mode      = "bridge"

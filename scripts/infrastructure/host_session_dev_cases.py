@@ -17,7 +17,7 @@ from unittest import mock
 
 from scripts.infrastructure.host_session import HostSessionError, Session, TerminationRequested
 from scripts.infrastructure.host_session_entry_cases import clean, entry, host_is_off
-from scripts.infrastructure.host_session_refresh_cases import JOB_PREFIX, OLD_SHA, SERIAL, build, failure
+from scripts.infrastructure.host_session_refresh_cases import JOB_NAMES, OLD_SHA, SERIAL, build, failure
 from scripts.infrastructure.host_session_stand_in import HOST_ADDRESS, StandInHost
 
 HOLD_SECONDS = 120
@@ -110,7 +110,7 @@ def jobs_running_at_the_end_refuse_the_stop_and_the_record_says_so() -> dict[str
 
     def sleeping(seconds: float) -> None:
         if ready(lines) and not started["task"]:
-            started["task"] = host.add_task(f"{JOB_PREFIX}read_silver")
+            started["task"] = host.add_task(JOB_NAMES.of("read_silver"))
         sleep(seconds)
 
     session.clock = replace(session.clock, sleep=sleeping)
@@ -118,7 +118,7 @@ def jobs_running_at_the_end_refuse_the_stop_and_the_record_says_so() -> dict[str
     found = records(directory)
     record = found[0] if found else {}
     return {
-        "the stop is refused with the job task named": message is not None and "stop refused" in message and f"{JOB_PREFIX}read_silver" in message,
+        "the stop is refused with the job task named": message is not None and "stop refused" in message and JOB_NAMES.of("read_silver") in message,
         "the host stays on and says so": host.desired == 1 and any(line.startswith("session_host_left_on") for line in lines),
         "the record names the refusal": record.get("stop") == "refused" and "stop refused" in str(record.get("stop_error")),
         "the status after the refusal shows the host on": record.get("after_stop", {}).get("desired_capacity") == 1,
@@ -133,7 +133,7 @@ def the_stop_waits_for_a_job_task_when_asked() -> dict[str, bool]:
 
     def sleeping(seconds: float) -> None:
         if ready(lines) and not added["arn"]:
-            added["arn"] = host.add_task(f"{JOB_PREFIX}read_silver")
+            added["arn"] = host.add_task(JOB_NAMES.of("read_silver"))
             host.tasks[added["arn"]]["stops_at"] = host.now + HOLD_SECONDS + 100
         sleep(seconds)
 

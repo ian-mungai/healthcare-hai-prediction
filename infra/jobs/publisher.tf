@@ -1,5 +1,5 @@
 variable "publisher_job_enabled" {
-  description = "Register the Run 3 publisher host task definition <project>_<environment>_job_publisher_host, which the direct ECS launch starts on the host (orchestration/publisher_launch.py). It needs the analytics image digest, the execution role, the publisher task role and the jobs log group."
+  description = "Register the Run 3 publisher host task definition <project>_job_publisher_host_<environment>, which the direct ECS launch starts on the host (orchestration/publisher_launch.py). It needs the analytics image digest, the execution role, the publisher task role and the jobs log group."
   type        = bool
   default     = true
   nullable    = false
@@ -149,7 +149,7 @@ locals {
 resource "aws_ecs_task_definition" "publisher_host" {
   count = length(local.publisher_selected)
 
-  family                   = "${var.project_name}_${var.environment}_job_publisher_host"
+  family                   = format(local.name, "job_publisher_host")
   requires_compatibilities = ["EC2"]
   network_mode             = "bridge"
   cpu                      = tostring(local.publisher_cpu)

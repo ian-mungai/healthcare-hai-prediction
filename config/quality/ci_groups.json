@@ -401,6 +401,7 @@
       "command-modules",
       "layer-glossary",
       "temporary-code",
+      "name-order",
       "unused-code",
       "unused-dependencies",
       "dependency-lock",

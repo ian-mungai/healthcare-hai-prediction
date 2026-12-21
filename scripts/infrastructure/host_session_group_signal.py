@@ -22,6 +22,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure import host_session_fake_aws as fake_aws
 from scripts.infrastructure.host_session_fake_aws import GROUP, STATE_ENV
@@ -49,7 +50,7 @@ def drive_stop(module: ModuleType, root: Path, bin_directory: Path) -> int:
     names = module.Names("group-signal-cluster", GROUP, "group-signal-provider", "group-signal-project", {"postgres": "group-signal-postgres"}, {})
     cli = AwsCli({"aws_profile": "group-signal-profile", "aws_region": "group-signal-region"}, module.tolerant_runner)
     try:
-        module.Session(cli, names, module.Clock(), root / "marker", report, job_prefix="group_signal_dev_job_").stop()
+        module.Session(cli, names, module.Clock(), root / "marker", report, job_names=FamilyNames.deployment("group_signal", "dev")).stop()
     except (module.HostSessionError, KeyboardInterrupt, module.TerminationRequested) as error:
         (root / "failure.txt").write_text(type(error).__name__, encoding="utf-8")
         return 1

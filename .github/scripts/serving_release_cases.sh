@@ -35,8 +35,8 @@ definition() { # service
     model_api)
       jq -n --arg role "$(role example_project_model_api_task_dev)" --arg execution "$(role example_project_serving_execution_dev)" --arg image "$registry/example_project_model_api_dev@$digest" \
         --arg hashes "$(parameter /healthcare_hai_prediction/model_api_key_hashes)" --arg user "$(parameter /healthcare_hai_prediction/model_api_mlflow_user)" \
-        '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_dev_model_api:3", revision: 3, status: "ACTIVE", registeredAt: "2026-11-01T00:00:00Z", registeredBy: "x",
-          requiresAttributes: [{name: "x"}], compatibilities: ["EC2"], family: "example_project_dev_model_api", taskRoleArn: $role, executionRoleArn: $execution,
+        '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_model_api_dev:3", revision: 3, status: "ACTIVE", registeredAt: "2026-11-01T00:00:00Z", registeredBy: "x",
+          requiresAttributes: [{name: "x"}], compatibilities: ["EC2"], family: "example_project_model_api_dev", taskRoleArn: $role, executionRoleArn: $execution,
           networkMode: "host", requiresCompatibilities: ["EC2"], volumes: [],
           containerDefinitions: [{name: "model_api", image: $image, memory: 1280, secrets: [{name: "MODEL_API_KEY_HASHES", valueFrom: $hashes}, {name: "MLFLOW_TRACKING_USERNAME", valueFrom: $user}],
             logConfiguration: {logDriver: "awslogs", options: {"awslogs-group": "example_project_model_api_dev"}}}]}'
@@ -44,7 +44,7 @@ definition() { # service
     streamlit)
       jq -n --arg role "$(role example_project_streamlit_task_dev)" --arg execution "$(role example_project_serving_execution_dev)" --arg image "$registry/example_project_streamlit_dev@$digest" \
         --arg key "$(parameter /healthcare_hai_prediction/streamlit_model_api_key)" \
-        '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_dev_streamlit:2", revision: 2, status: "ACTIVE", family: "example_project_dev_streamlit",
+        '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_streamlit_dev:2", revision: 2, status: "ACTIVE", family: "example_project_streamlit_dev",
           taskRoleArn: $role, executionRoleArn: $execution, networkMode: "host", requiresCompatibilities: ["EC2"], volumes: [],
           containerDefinitions: [{name: "streamlit", image: $image, memory: 512, secrets: [{name: "MODEL_API_KEY", valueFrom: $key}]}]}'
       ;;
@@ -118,7 +118,8 @@ check "registry credentials are refused" refusal model_api "$(vary model_api '.c
 check "environment files are refused" refusal model_api "$(vary model_api '.containerDefinitions[0].environmentFiles = [{value: "arn:aws:s3:::example-data-bucket/env.txt", type: "s3"}]')"
 
 # --- check: family and input -----------------------------------------------------------------------------------------------------------------
-for family in example_project_dev_airflow example_project_prod_model_api other_project_dev_model_api example_project_dev_streamlit example_project_dev_model_api_x; do
+for family in example_project_airflow_dev example_project_model_api_prod other_project_model_api_dev example_project_streamlit_dev example_project_model_api_dev_x \
+  example_project_dev_model_api; do
   check "the family $family is refused for the model API" refusal model_api "$(vary model_api '.family = env.V' "$family")"
 done
 check "a service that is not served is refused" refusal airflow "$good_api"
@@ -132,7 +133,7 @@ check "a missing environment variable is refused" test "$(printf '%s' "$good_api
 rendered_api="$(printf '%s' "$good_api" | bash "$script" render model_api "$other_digest" 2> /dev/null || true)"
 check "render sets the new image digest on the named container" test "$(jq -r '.containerDefinitions[0].image' <<< "${rendered_api:-null}" 2> /dev/null)" = "$registry/example_project_model_api_dev@$other_digest"
 check "render drops the read-only fields" test -n "$rendered_api" -a "$(jq -c '[has("taskDefinitionArn"), has("revision"), has("status"), has("registeredAt"), has("registeredBy"), has("requiresAttributes"), has("compatibilities")] | any' <<< "${rendered_api:-null}" 2> /dev/null)" = "false"
-check "render keeps the family and the task role" test "$(jq -r '[.family, .taskRoleArn] | join(",")' <<< "${rendered_api:-null}" 2> /dev/null)" = "example_project_dev_model_api,$(role example_project_model_api_task_dev)"
+check "render keeps the family and the task role" test "$(jq -r '[.family, .taskRoleArn] | join(",")' <<< "${rendered_api:-null}" 2> /dev/null)" = "example_project_model_api_dev,$(role example_project_model_api_task_dev)"
 check "render sets the serving execution role" test "$(jq -r '.executionRoleArn' <<< "${rendered_api:-null}" 2> /dev/null)" = "$(role example_project_serving_execution_dev)"
 check "render keeps the container settings" test "$(jq -c '.containerDefinitions[0] | del(.image) == ($ARGS.named.good.containerDefinitions[0] | del(.image))' --argjson good "$good_api" <<< "${rendered_api:-null}" 2> /dev/null)" = "true"
 check "render tags the revision with the project, which the deploy role's registration requires" test "$(jq -c '.tags' <<< "${rendered_api:-null}" 2> /dev/null)" = '[{"key":"Project","value":"example_project"}]'

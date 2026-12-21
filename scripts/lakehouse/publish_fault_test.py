@@ -219,7 +219,7 @@ import fastavro
 from botocore import parsers
 from botocore.exceptions import ClientError
 
-from orchestration.ecs_adapter import HOST_SUFFIX, EcsAdapter
+from orchestration.ecs_adapter import EcsAdapter, FamilyNames
 from scripts.lakehouse import layer_acceptance
 from scripts.lakehouse.date_header import HTTP_DATE, http_date
 from scripts.lakehouse.gold_publish import SNAPSHOT_IDS, SnapshotRow
@@ -1177,11 +1177,11 @@ class Deployment:
     namespace: str
     tables: Sequence[str]
     runs_table: str
-    family_prefix: str
+    names: FamilyNames
 
     @property
     def family(self) -> str:
-        return f"{self.family_prefix}{LAYER}{HOST_SUFFIX}"
+        return self.names.of(LAYER)
 
 
 @dataclass(frozen=True)
@@ -4575,7 +4575,7 @@ def live_context(target: Target) -> Context:
         str(contract["namespaces"]["real"]),
         sorted(contract["tables"]),
         str(contract["runs_table"]),
-        f"{settings['project_name']}_{settings['environment']}_job_",  # the family prefix of the deployment (infra/services/airflow.tf)
+        FamilyNames.deployment(str(settings["project_name"]), str(settings["environment"])),  # the job families of the deployment (infra/services/airflow.tf)
     )
     session = boto3.Session(profile_name=deployment.profile, region_name=deployment.region)
     strict_answers(session)

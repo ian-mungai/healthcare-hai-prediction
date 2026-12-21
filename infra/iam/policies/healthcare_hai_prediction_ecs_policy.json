@@ -78,7 +78,7 @@
       "Action": [
         "ecs:CreateService"
       ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "${PROJECT_NAME}",
@@ -104,7 +104,10 @@
         "ecs:ListServices",
         "ecs:ListTagsForResource"
       ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*"
+      "Resource": [
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*"
+      ]
     },
     {
       "Sid": "ListSvcTask",
@@ -128,8 +131,8 @@
         "ecs:ListServiceDeployments"
       ],
       "Resource": [
-        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*",
-        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service-deployment/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*/*"
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service-deployment/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}/*"
       ]
     },
     {
@@ -138,7 +141,7 @@
       "Action": [
         "ecs:RegisterTaskDefinition"
       ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_*:*",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_*_${ENVIRONMENT}:*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "${PROJECT_NAME}"
@@ -156,7 +159,7 @@
       "Action": [
         "ecs:RunTask"
       ],
-      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_*:*",
+      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_*_${ENVIRONMENT}:*",
       "Condition": {
         "ArnEquals": {
           "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
@@ -189,8 +192,8 @@
       "Resource": [
         "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}",
         "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:capacity-provider/${PROJECT_NAME}_host_${ENVIRONMENT}",
-        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*",
-        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_*:*",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}",
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_*_${ENVIRONMENT}:*",
         "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task/${PROJECT_NAME}_cluster_${ENVIRONMENT}/*"
       ],
       "Condition": {
@@ -209,10 +212,8 @@
       "Sid": "DenyNoTag",
       "Effect": "Deny",
       "Action": [
-        "ecs:CreateCluster",
-        "ecs:CreateCapacityProvider",
-        "ecs:CreateService",
-        "ecs:RegisterTaskDefinition",
+        "ecs:Create*",
+        "ecs:Register*",
         "ecs:RunTask"
       ],
       "Resource": "*",
@@ -226,10 +227,8 @@
       "Sid": "DenyBadKey",
       "Effect": "Deny",
       "Action": [
-        "ecs:CreateCluster",
-        "ecs:CreateCapacityProvider",
-        "ecs:CreateService",
-        "ecs:RegisterTaskDefinition",
+        "ecs:Create*",
+        "ecs:Register*",
         "ecs:RunTask"
       ],
       "Resource": "*",
@@ -261,8 +260,6 @@
       "Sid": "DenyOtherTag",
       "Effect": "Deny",
       "Action": [
-        "ecs:RunTask",
-        "ecs:CreateService",
         "ecs:TagResource"
       ],
       "Resource": "*",

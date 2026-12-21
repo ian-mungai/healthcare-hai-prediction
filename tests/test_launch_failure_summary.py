@@ -510,7 +510,7 @@ def train_rig() -> Rig:
     from dataclasses import replace
 
     rig = Rig()
-    rig.ecs.register("example_dev_job_train_host", ecs_launch_cases.NEED.memory_mib, None)
+    rig.ecs.register("example_job_train_host_dev", ecs_launch_cases.NEED.memory_mib, None)
     rig.adapter = ecs_launch_cases.EcsAdapter(rig.ecs, rig.logs, replace(ecs_launch_cases.SETTINGS, families=frozenset({"gold", "drift", "train"})))
     return rig
 

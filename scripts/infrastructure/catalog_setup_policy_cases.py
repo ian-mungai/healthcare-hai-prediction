@@ -132,7 +132,7 @@ def cases() -> list[Case]:
         ("lists no other cluster's tasks", "ecs:ListTasks", "*", False, {"ecs:cluster": (CLUSTER + "_other",)}),
         ("describes the project's tasks", "ecs:DescribeTasks", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/example_project_cluster_dev/abc", True, {}),
         ("describes no other cluster's tasks", "ecs:DescribeTasks", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/other_cluster/abc", False, {}),
-        ("starts no task", "ecs:RunTask", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/example_project_dev_job_bronze_host:1", False, {}),
+        ("starts no task", "ecs:RunTask", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/example_project_job_bronze_host_dev:1", False, {}),
         ("stops no task", "ecs:StopTask", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/example_project_cluster_dev/abc", False, {}),
         ("passes no role", "iam:PassRole", f"arn:aws:iam::{ACCOUNT}:role/example_project_job_write_bronze_task_dev", False, {}),
         ("reads no secret in Secrets Manager", "secretsmanager:GetSecretValue", f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:example", False, {}),

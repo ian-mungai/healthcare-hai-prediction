@@ -34,7 +34,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from orchestration.ecs_adapter import end_reason, stored_failure
+from orchestration.ecs_adapter import FamilyNames, end_reason, stored_failure
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
 from scripts.lakehouse import layer_acceptance as acceptance
@@ -71,7 +71,7 @@ class ReportAccess:
     ecs: Any
     autoscaling: Any
     cluster: str
-    family_prefix: str
+    names: FamilyNames
     host_group: str
     directory: Path
 
@@ -315,7 +315,7 @@ def running_facts(access: ReportAccess, layer: str, deadline: float) -> dict[str
     token: dict[str, str] = {}
     while True:
         try:
-            reply = access.ecs.list_tasks(cluster=access.cluster, family=f"{access.family_prefix}{layer}_host", desiredStatus="RUNNING", **token)
+            reply = access.ecs.list_tasks(cluster=access.cluster, family=access.names.of(layer), desiredStatus="RUNNING", **token)
         except (ClientError, BotoCoreError) as error:
             raise aws_error("the ECS task list", error) from None
         arns += [str(arn) for arn in reply.get("taskArns") or []]

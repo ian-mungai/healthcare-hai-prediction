@@ -238,7 +238,7 @@ def bronze_launch(record: Any, outcome: str = "succeeded") -> tuple[Rig, Any, ec
     """A rig whose bronze job has run and holds the run record (and failed, when ``outcome`` says so), the job, and the lineage source of its step."""
     rig = Rig()
     rig.adapter.settings = replace(rig.adapter.settings, families=frozenset({"gold", "bronze"}))
-    revision = rig.ecs.register("example_dev_job_bronze_host", NEED.memory_mib, None)  # the host definition revision the preflight checks for the bronze family
+    revision = rig.ecs.register("example_job_bronze_host_dev", NEED.memory_mib, None)  # the host definition revision the preflight checks for the bronze family
     rig.bucket.allowed_prefix = ""
     rig.bucket.objects[RECORD_KEY] = json.dumps(record).encode()
     job = spec(job="bronze", log_container="bronze", log_prefix="bronze", bound={**BOUND, "input_run": "latest"}, task_definition=revision)

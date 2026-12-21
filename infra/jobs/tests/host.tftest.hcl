@@ -114,11 +114,11 @@ run "flag_on_plans_the_eleven_host_definitions_the_six_model_sets_and_the_traini
 
   assert {
     condition = alltrue([for family, task in aws_ecs_task_definition.host : (
-      task.family == "example_project_dev_job_${family}_host" && task.requires_compatibilities == toset(["EC2"]) && task.network_mode == "bridge" &&
+      task.family == "example_project_job_${family}_host_dev" && task.requires_compatibilities == toset(["EC2"]) && task.network_mode == "bridge" &&
       task.skip_destroy && length(task.ephemeral_storage) == 0 && one(task.runtime_platform).cpu_architecture == "ARM64" &&
       one(task.runtime_platform).operating_system_family == "LINUX"
     )])
-    error_message = "A host definition is an EC2 bridge task named <project>_<environment>_job_<family>_host on ARM64, with no scratch block of its own."
+    error_message = "A host definition is an EC2 bridge task named <project>_job_<family>_host_<environment> on ARM64, with no scratch block of its own."
   }
 
   assert {
@@ -419,7 +419,7 @@ run "run_task_and_dispatch_contract" {
 
   assert {
     condition = alltrue([for family, task in output.host_run_tasks : (
-      task.task_definition == "example_project_dev_job_${family}_host" && task.capacity_provider == "example_project_host_dev" && task.network_mode == "bridge" &&
+      task.task_definition == "example_project_job_${family}_host_dev" && task.capacity_provider == "example_project_host_dev" && task.network_mode == "bridge" &&
       task.propagate_tags == "TASK_DEFINITION" && task.network == merge(jsondecode(file("${path.module}/../../config/orchestration/ecs_broker_jobs.json")).jobs, jsondecode(file("${path.module}/../../config/orchestration/direct_jobs.json")).jobs)[startswith(family, "features_m") ? "features" : (startswith(family, "train_m") ? "train" : family)].network
     )])
     error_message = "Every host run-task entry names its _host definition, the host capacity provider, bridge mode and the network class of the job table."

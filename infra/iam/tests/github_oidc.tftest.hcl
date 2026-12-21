@@ -111,8 +111,8 @@ variables {
         Effect = "Allow"
         Action = ["ecs:RegisterTaskDefinition"]
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
         ]
         Condition = {
           "ForAnyValue:StringEquals" = { "aws:TagKeys" = ["Project"] }
@@ -124,8 +124,8 @@ variables {
         Effect = "Allow"
         Action = ["ecs:TagResource"]
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
         ]
         Condition = { StringEquals = { "ecs:CreateAction" = "RegisterTaskDefinition" } }
       },
@@ -145,8 +145,8 @@ variables {
         Effect = "Allow"
         Action = ["ecs:UpdateService"]
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_model_api_dev",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_streamlit_dev",
         ]
       },
     ]
@@ -309,7 +309,7 @@ variables {
         Sid       = "ReadecsServices"
         Effect    = "Allow"
         Action    = ["ecs:DescribeServices", "ecs:ListServices", "ecs:ListTagsForResource"]
-        Resource  = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*"]
+        Resource  = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev", "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*"]
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
       {
@@ -327,8 +327,8 @@ variables {
         Effect = "Allow"
         Action = ["ecs:DescribeServiceDeployments", "ecs:ListServiceDeployments"]
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
-          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
+          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_*_dev/*",
         ]
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
@@ -531,7 +531,7 @@ variables {
           "ecs:DescribeServices",
         ]
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
         ]
       },
       {
@@ -539,8 +539,8 @@ variables {
         Effect = "Allow"
         Action = "ecs:UpdateService"
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_model_api_dev",
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_streamlit_dev",
         ]
       },
       {
@@ -572,8 +572,8 @@ variables {
         Effect = "Allow"
         Action = "ecs:RegisterTaskDefinition"
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
         ]
         Condition = {
           "ForAnyValue:StringEquals" = {
@@ -591,8 +591,8 @@ variables {
         Effect = "Allow"
         Action = "ecs:TagResource"
         Resource = [
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+          "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
         ]
         Condition = {
           StringEquals = {
@@ -706,13 +706,6 @@ variables {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "GetRegistryToken"
-        Effect    = "Allow"
-        Action    = "ecr:GetAuthorizationToken"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
-      },
-      {
         Sid    = "PushAndReadProjectImages"
         Effect = "Allow"
         Action = [
@@ -759,8 +752,9 @@ variables {
           "ecs:ListTagsForResource",
         ]
         Resource = [
+          "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
           "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
-          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+          "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_*_dev/*",
         ]
       },
       {
@@ -769,13 +763,6 @@ variables {
         Action    = ["ecs:ListServices", "ecs:ListTasks"]
         Resource  = "*"
         Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
-      },
-      {
-        Sid       = "DescribeTaskDefinitions"
-        Effect    = "Allow"
-        Action    = "ecs:DescribeTaskDefinition"
-        Resource  = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
       {
         Sid    = "RegionalReads"
@@ -802,6 +789,8 @@ variables {
           "ec2:DescribeVolumesModifications",
           "ec2:DescribeVpcAttribute",
           "ec2:DescribeVpcs",
+          "ecr:GetAuthorizationToken",
+          "ecs:DescribeTaskDefinition",
           "ecs:ListClusters",
           "ecs:ListTaskDefinitionFamilies",
           "ecs:ListTaskDefinitions",
@@ -972,12 +961,13 @@ variables {
     "arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev",
     "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
     "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
-    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_*_dev/*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
     "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
-    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
-    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_model_api_dev",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_streamlit_dev",
+    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+    "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
     "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
     "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
     "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
@@ -1093,7 +1083,8 @@ variables {
     "arn:aws:ecs:us-west-2:111111111111:capacity-provider/example_project_host_dev",
     "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
     "arn:aws:ecs:us-west-2:111111111111:container-instance/example_project_cluster_dev/*",
-    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_dev_*/*",
+    "arn:aws:ecs:us-west-2:111111111111:service-deployment/example_project_cluster_dev/example_project_*_dev/*",
+    "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
     "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
     "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
     "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
@@ -1662,7 +1653,7 @@ run "no_delivery_role_can_apply_or_write_state" {
   variables {
     github_oidc_enabled           = true
     github_oidc_plan_role_enabled = true
-    github_oidc_deploy_services   = ["example_project_dev_model_api"]
+    github_oidc_deploy_services   = ["example_project_model_api_dev"]
   }
 
   # D18: GitHub runs Terraform plans with the read-only plan role and the owner applies them. No role may write state or hold a lock.
@@ -1683,13 +1674,13 @@ run "deploy_role_is_limited_to_named_services" {
   variables {
     github_oidc_enabled                = true
     github_oidc_deploy_serving_enabled = false
-    github_oidc_deploy_services        = ["example_project_dev_model_api"]
+    github_oidc_deploy_services        = ["example_project_model_api_dev"]
     deploy_changes = {
       UpdateNamedServices = {
         Sid      = "UpdateNamedServices"
         Effect   = "Allow"
         Action   = ["ecs:UpdateService"]
-        Resource = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api"]
+        Resource = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_model_api_dev"]
       }
     }
   }
@@ -1736,7 +1727,7 @@ run "extra_service_names_join_the_derived_ones_without_a_duplicate" {
   command = plan
 
   variables {
-    github_oidc_deploy_services = ["example_project_dev_model_api"]
+    github_oidc_deploy_services = ["example_project_model_api_dev"]
   }
 
   assert {
@@ -2222,11 +2213,11 @@ run "the_deploy_boundary_holds_only_the_deploy_work" {
     condition = join(",", output.github_oidc_boundary_resources.deploy) == join(",", sort([
       "*",
       "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev",
-      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
-      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_model_api",
-      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_streamlit",
-      "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_model_api:*",
-      "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_streamlit:*",
+      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
+      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_model_api_dev",
+      "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_streamlit_dev",
+      "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_model_api_dev:*",
+      "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_streamlit_dev:*",
       "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
       "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
       "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
@@ -2261,7 +2252,7 @@ run "the_delivery_boundary_allows_every_action_of_the_delivery_roles" {
 
   variables {
     github_oidc_enabled         = true
-    github_oidc_deploy_services = ["example_project_dev_model_api"]
+    github_oidc_deploy_services = ["example_project_model_api_dev"]
   }
 
   assert {
@@ -2275,7 +2266,7 @@ run "the_delivery_boundary_allows_every_named_resource_of_the_delivery_roles" {
 
   variables {
     github_oidc_enabled         = true
-    github_oidc_deploy_services = ["example_project_dev_model_api"]
+    github_oidc_deploy_services = ["example_project_model_api_dev"]
   }
 
   assert {
@@ -2332,7 +2323,7 @@ run "the_deploy_role_updates_the_serving_services" {
 
   variables {
     github_oidc_enabled         = true
-    github_oidc_deploy_services = ["example_project_dev_model_api", "example_project_dev_streamlit"]
+    github_oidc_deploy_services = ["example_project_model_api_dev", "example_project_streamlit_dev"]
   }
 
   assert {
@@ -2346,7 +2337,7 @@ run "the_deploy_role_cannot_name_a_service_that_is_not_served" {
 
   variables {
     github_oidc_enabled         = true
-    github_oidc_deploy_services = ["example_project_dev_airflow"]
+    github_oidc_deploy_services = ["example_project_airflow_dev"]
   }
 
   expect_failures = [aws_iam_role_policy.github]
@@ -2541,7 +2532,7 @@ run "the_deploy_role_registers_only_the_serving_families" {
   variables {
     github_oidc_enabled           = true
     github_oidc_plan_role_enabled = true
-    github_oidc_deploy_services   = ["example_project_dev_model_api"]
+    github_oidc_deploy_services   = ["example_project_model_api_dev"]
   }
 
   assert {
@@ -2561,7 +2552,7 @@ run "the_deploy_role_passes_only_the_serving_roles" {
   variables {
     github_oidc_enabled           = true
     github_oidc_plan_role_enabled = true
-    github_oidc_deploy_services   = ["example_project_dev_model_api"]
+    github_oidc_deploy_services   = ["example_project_model_api_dev"]
   }
 
   assert {
@@ -2580,7 +2571,7 @@ run "the_delivery_boundary_allows_registering_and_passing_for_the_serving_tasks_
 
   variables {
     github_oidc_enabled         = true
-    github_oidc_deploy_services = ["example_project_dev_model_api"]
+    github_oidc_deploy_services = ["example_project_model_api_dev"]
   }
 
   assert {

@@ -621,7 +621,7 @@ def described_task() -> dict[str, Any]:
     containers = layer_acceptance.read_json(layer_acceptance.JOBS_FILE)["jobs"]["bronze"]["containers"]
     task = {
         "taskArn": "arn:aws:ecs:us-west-2:111111111111:task/example_cluster/" + "a" * 32,
-        "taskDefinitionArn": "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_job_bronze_host:7",
+        "taskDefinitionArn": "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_job_bronze_host_dev:7",
         "lastStatus": "STOPPED",
         "containers": [{"name": name, "exitCode": 0} for name in ("init", *containers)],
         "overrides": {

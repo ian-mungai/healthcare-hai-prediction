@@ -36,7 +36,8 @@ ACCOUNT = "111111111111"
 CLUSTER = "stand-in-cluster"
 REGION = "stand-in-region"
 FINISH_AFTER = 3
-HOST_SUFFIX = "_host"
+# A host job family, <project>_job_<job>_host_<environment>: the only kind of definition that runs as a bridge task of the host provider here.
+HOST_FAMILY = re.compile(r"[a-z0-9_]+_job_(?P<job>[a-z0-9_]+)_host_[a-z0-9]+")
 STOPPED = "STOPPED"
 STAND_IN_CREDENTIAL = "stand-in"  # signs the requests of SdkStub, which never leave the process
 
@@ -145,7 +146,7 @@ class FakeEcs:
 
     def _check_shape(self, arguments: Mapping[str, Any]) -> None:
         """Refuse what ECS refuses for the task definition's shape: only a bridge task of the host provider can run in this cluster."""
-        on_host = str(arguments["taskDefinition"]).endswith(HOST_SUFFIX)
+        on_host = HOST_FAMILY.fullmatch(str(arguments["taskDefinition"])) is not None
         strategy = arguments.get("capacityProviderStrategy") or [{"capacityProvider": self.host_provider, "weight": 1}]
         providers = {str(item["capacityProvider"]) for item in strategy}
         if providers != {self.host_provider}:
@@ -175,7 +176,8 @@ class FakeEcs:
         if self.run_task_hook is not None:
             self.run_task_hook("before")
         names = [item["name"] for item in arguments.get("overrides", {}).get("containerOverrides", [])]
-        names = ["init", *names] if str(arguments["taskDefinition"]).removesuffix(HOST_SUFFIX).endswith("_train") else names
+        family = HOST_FAMILY.fullmatch(str(arguments["taskDefinition"]))
+        names = ["init", *names] if family is not None and family.group("job") == "train" else names
         digest = hashlib.sha256(token.encode() + (b"again%d" % len(self.tasks) if token in self.tokens else b"")).hexdigest()[:32]
         arn = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/{CLUSTER}/{digest}"
         task = {

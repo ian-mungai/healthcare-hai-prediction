@@ -30,7 +30,7 @@ from unittest import mock
 from botocore.exceptions import ClientError
 
 from orchestration import airflow_steps, layer_report
-from orchestration.ecs_adapter import end_reason
+from orchestration.ecs_adapter import FamilyNames, end_reason
 from orchestration.ecs_launch import LaunchUnavailable
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
@@ -39,7 +39,7 @@ from scripts.lakehouse import run_layer_acceptance_e2e as fixtures
 
 BUCKET = "example-project-data-dev"
 CLUSTER = "example_project_cluster_dev"
-PREFIX = "example_project_dev_job_"
+FAMILY_NAMES = FamilyNames.deployment("example_project", "dev")
 GROUP = "example_project_host_dev"
 OTHER_INSTANCE = "i-0fedcba9876543210"
 UNRESOLVED_INSTANCE = "i-0aaaabbbbccccdddd"
@@ -104,7 +104,7 @@ class FakeEcs:
 
     def list_tasks(self, **arguments: Any) -> dict[str, Any]:
         expect(arguments["cluster"] == CLUSTER and arguments["desiredStatus"] == "RUNNING")
-        expect(arguments["family"] == f"{PREFIX}{self.box.current.spec.layer}_host")
+        expect(arguments["family"] == FAMILY_NAMES.of(self.box.current.spec.layer))
         return {"taskArns": [*json.loads((self.box.current.root / "running.json").read_text())["taskArns"], *self.box.later_tasks]}
 
     def list_container_instances(self, **arguments: Any) -> dict[str, Any]:
@@ -155,7 +155,7 @@ class Box:
             ecs=FakeEcs(self),
             autoscaling=FakeAutoscaling(self),
             cluster=CLUSTER,
-            family_prefix=PREFIX,
+            names=FAMILY_NAMES,
             host_group=GROUP,
             directory=work / name / "reports",
         )

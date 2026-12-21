@@ -26,7 +26,7 @@ import yaml
 
 from monitoring import host_state_exporter as exporter
 from scripts import metrics_push
-from scripts.infrastructure.host_state_exporter_cases import CLUSTER, PREFIX, OpenMetadataStandIn, ProbeStandIn, address, values
+from scripts.infrastructure.host_state_exporter_cases import CLUSTER, SERVICE_NAMES, OpenMetadataStandIn, ProbeStandIn, address, values
 from scripts.infrastructure.metrics_push_cases import quiet, valid_exposition
 
 RUN = "features_0a1b2c3d"
@@ -37,7 +37,7 @@ def stopped_task(name: str, minutes_ago: int, *exit_codes: int | None, stop_code
     containers = [{"name": f"c{index}", **({} if code is None else {"exitCode": code})} for index, code in enumerate(exit_codes)]
     return {
         "taskArn": TASK_ARN.format(f"{name}-{minutes_ago}"),
-        "group": f"family:{PREFIX}{name}",
+        "group": f"family:{SERVICE_NAMES.full(name)}",
         "stoppedAt": datetime.now(UTC) - timedelta(minutes=minutes_ago),
         "stopCode": stop_code,
         "containers": containers,
@@ -53,7 +53,7 @@ class BootstrapEcs:
 
     def list_tasks(self, **arguments: Any) -> dict[str, Any]:
         self.calls.append(("list_tasks", arguments))
-        family = str(arguments.get("family", "")).removeprefix(PREFIX)
+        family = SERVICE_NAMES.short(str(arguments.get("family", "")))
         found = self.tasks.get(family, []) if arguments.get("desiredStatus") == "STOPPED" else []
         return {"taskArns": [task["taskArn"] for task in found]}
 
@@ -67,7 +67,7 @@ NAMES = ("code_fetch", "polaris_bootstrap", "openmetadata_bootstrap")
 
 
 def read(ecs: BootstrapEcs, memory: Any = None, names: tuple[str, ...] = NAMES) -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
-    return values(exporter.bootstrap_samples(ecs, CLUSTER, PREFIX, names, exporter.BootstrapMemory() if memory is None else memory))
+    return values(exporter.bootstrap_samples(ecs, CLUSTER, SERVICE_NAMES, names, exporter.BootstrapMemory() if memory is None else memory))
 
 
 def base_settings(**extra: str) -> exporter.Settings:
@@ -250,7 +250,7 @@ def the_bootstrap_reads_are_read_only_and_scoped_to_the_cluster(root: Path) -> d
         "only ListTasks and DescribeTasks are called": methods == {"list_tasks", "describe_tasks"},
         "every call names the cluster": all(arguments.get("cluster") == CLUSTER for _, arguments in ecs.calls),
         "each family is listed by its own task definition family": {arguments["family"] for method, arguments in ecs.calls if method == "list_tasks"}
-        == {PREFIX + name for name in NAMES},
+        == {SERVICE_NAMES.full(name) for name in NAMES},
         "only stopped tasks are listed": all(arguments.get("desiredStatus") == "STOPPED" for method, arguments in ecs.calls if method == "list_tasks"),
         "the policy already grants both actions": {"ecs:ListTasks", "ecs:DescribeTasks"} <= granted,
         "both are scoped with the same ecs:cluster condition": all(
@@ -289,7 +289,7 @@ def the_new_series_render_as_valid_closed_exposition(root: Path) -> dict[str, bo
     with OpenMetadataStandIn(body={"status": "yellow"}) as stand_in:
         built = exporter.Exporter(
             {
-                "bootstrap": lambda: exporter.bootstrap_samples(ecs, CLUSTER, PREFIX, ("code_fetch",), exporter.BootstrapMemory()),
+                "bootstrap": lambda: exporter.bootstrap_samples(ecs, CLUSTER, SERVICE_NAMES, ("code_fetch",), exporter.BootstrapMemory()),
                 "opensearch": lambda: exporter.opensearch_samples(stand_in.url),
                 "probes": lambda: exporter.disabled_probe_samples(False),
             }

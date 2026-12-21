@@ -15,8 +15,8 @@ from unittest import mock
 from scripts.infrastructure import host_session_refresh_cases as refresh
 from scripts.infrastructure.host_session_stand_in import EPOCH, StandInHost
 
-READER = f"{refresh.JOB_PREFIX}read_silver"
-WRITER = f"{refresh.JOB_PREFIX}write_gold"
+READER = refresh.JOB_NAMES.of("read_silver")
+WRITER = refresh.JOB_NAMES.of("write_gold")
 POLL = 15
 
 
@@ -53,7 +53,13 @@ def host_is_on(host: StandInHost) -> bool:
 
 def stop_with_no_job_task_proceeds_as_before() -> dict[str, bool]:
     host, session, lines, _ = scene()
-    host.add_task("other_dev_job_read_silver")
+    for family in (
+        "other_job_read_silver_host_dev",
+        "stand_in_dev_job_read_silver_host",
+        "stand_in_job_read_silver_host_prod",
+        "stand_in_job_read_silver_host_dev_x",
+    ):
+        host.add_task(family)
     host.add_task(refresh.SERVICES["polaris"], group=f"service:{refresh.SERVICES['polaris']}")
     count = len(host.log)
     session.stop()
@@ -64,7 +70,7 @@ def stop_with_no_job_task_proceeds_as_before() -> dict[str, bool]:
         "the host is off and verified": host.desired == 0 and host.instance_up_at is None,
         "the job tasks are listed before the catalog service or the host is touched": listings(calls[:first_write]) == 1,
         "the check says that no job task runs": any(line.startswith("job_tasks") and "no job task" in line for line in lines),
-        "service tasks and the tasks of another project do not count": "set-desired-capacity" in operations,
+        "service tasks and tasks of another project, environment or name order do not count": "set-desired-capacity" in operations,
         "the catalog stops first, then the host": refresh.writes(calls) == ["update-service", "set-desired-capacity"],
         "stop never stops a task itself": "stop-task" not in operations,
     }
@@ -90,7 +96,7 @@ def stop_refuses_while_a_job_task_runs() -> dict[str, bool]:
             f"{label}: the host is not reported off": not any(line.startswith("host_off") for line in lines),
             f"{label}: the output names no ARN": not any("arn:aws" in line for line in lines) and "arn:aws" not in (message or ""),
         }
-    host, session, lines, _ = scene(READER, WRITER, f"{refresh.JOB_PREFIX}read_gold")
+    host, session, lines, _ = scene(READER, WRITER, refresh.JOB_NAMES.of("read_gold"))
     host.advance(3725)
     message = refresh.failure(session.stop)
     checks["every running task is named and a long run time is shown in hours"] = (
@@ -201,9 +207,9 @@ def stop_refuses_when_the_listing_fails() -> dict[str, bool]:
     session.stop(wait_seconds=600)
     checks["with a wait, one failed listing is retried and the stop then goes on"] = host.desired == 0 and host.instance_up_at is None
     host, session, _, _ = scene()
-    session.job_prefix = None
+    session.job_names = None
     message = refresh.failure(session.stop)
-    checks["a session without a job family prefix refuses and changes nothing"] = message is not None and "prefix" in message and host_is_on(host)
+    checks["a session without job family names refuses and changes nothing"] = message is not None and "family names" in message and host_is_on(host)
     return checks
 
 

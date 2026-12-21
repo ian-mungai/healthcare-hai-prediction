@@ -277,7 +277,8 @@ def launch_environment(rig: Any, endpoint: str, scratch: str) -> dict[str, str]:
         "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
         "AWS_EC2_METADATA_DISABLED": "true",
         "HAI_LAUNCH_CLUSTER": fake.CLUSTER,
-        "HAI_LAUNCH_FAMILY_PREFIX": "example_dev_job_",
+        "HAI_LAUNCH_FAMILY_PREFIX": "example_job_",
+        "HAI_LAUNCH_FAMILY_SUFFIX": "_host_dev",
         "HAI_LAUNCH_PROJECT_TAG": "example",
         "HAI_LAUNCH_LOG_GROUP": LOG_GROUP,
         "HAI_LAUNCH_HOST_PROVIDER": "stand-in_host",
@@ -437,12 +438,12 @@ def check_run(rig: Any, step: Step, facts: dict[str, Any], calls: list[dict[str,
         f"{where}: the RunTask call is not a host (bridge) launch: {first}",
     )
     names = {item["name"] for item in first["overrides"]["containerOverrides"]}
-    planned = set(rig_modules().cases.host_planned_containers()[str(family).removeprefix("example_dev_job_").removesuffix("_host")]["containers"])
+    planned = set(rig_modules().cases.host_planned_containers()[str(rig_modules().cases.NAMES.job_of(str(family)))]["containers"])
     require(bool(names) and names <= planned - {"init"}, f"{where}: overrides for containers {names} that the host definition {planned} does not run")
     run_id = launch_run_id(step)
     environment = {pair["name"]: pair["value"] for item in first["overrides"]["containerOverrides"] for pair in item["environment"]}
     require(environment.get("RUN_ID", run_id) == run_id or run_id in environment.values(), f"{where}: no override carries the run id: {environment}")
-    job = str(family).removeprefix("example_dev_job_").removesuffix("_host")
+    job = str(rig_modules().cases.NAMES.job_of(str(family)))
     records = launch_records(rig, run_id, job)
     require({"claim", "intent", "started", "end"} <= set(records), f"{where}: the launch records are {sorted(records)}")
     outcome = step.end or "succeeded"
@@ -625,7 +626,7 @@ def bridge_conformance(rig: Any) -> None:
         ecs, ssm, logs, s3 = client("ecs"), client("ssm"), client("logs"), client("s3")
         base = {
             "cluster": fake.CLUSTER,
-            "taskDefinition": "example_dev_job_publisher_host",
+            "taskDefinition": "example_job_publisher_host_dev",
             "count": 1,
             "clientToken": "x" * 40,
             "startedBy": "conformance",
@@ -653,7 +654,7 @@ def bridge_conformance(rig: Any) -> None:
                 ("InvalidParameterException",),
             ),
             "RunTask with a task definition that is not registered": (
-                lambda: ecs.run_task(**{**base, "taskDefinition": "example_dev_job_unknown_host"}),
+                lambda: ecs.run_task(**{**base, "taskDefinition": "example_job_unknown_host_dev"}),
                 ("ClientException",),
             ),
             "RunTask with a malformed task definition": (lambda: ecs.run_task(**{**base, "taskDefinition": "no good"}), ("InvalidParameterException",)),
@@ -916,7 +917,7 @@ def cases_catalog() -> dict[str, Scenario]:
         rig.stage_runs(importlib.import_module("orchestration.ingestion_schedule").retry_run_id(c.PUBLISHER_RUN, 2))
 
     def family(job: str) -> str:
-        return f"example_dev_job_{job}_host"
+        return str(rig_modules().cases.NAMES.of(job))
 
     def joined(rig: Any, facts: dict[str, Any]) -> None:
         require(not facts["task_definitions"], f"a joined run sent task definitions: {facts['task_definitions']}")
@@ -1529,7 +1530,7 @@ def cases_catalog() -> dict[str, Scenario]:
 
     def unbound() -> Any:
         rig = make_rig()
-        rig.ecs.register("example_dev_job_publisher_host", 25600, None)
+        rig.ecs.register("example_job_publisher_host_dev", 25600, None)
         return rig
 
     def no_digest() -> Any:

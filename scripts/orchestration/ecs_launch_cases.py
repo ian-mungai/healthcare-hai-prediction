@@ -20,7 +20,7 @@ from typing import Any
 
 from botocore.exceptions import ReadTimeoutError
 
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, SendWithheld, TaskRefused
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, SendWithheld, TaskRefused
 from orchestration.ecs_launch import (
     CANCEL_EXIT,
     FIT_WAIT_SECONDS,
@@ -53,7 +53,7 @@ BUCKET = "example-private-bucket"
 PREFIX = launch_record_prefix()
 SETTINGS = EcsSettings(
     cluster=CLUSTER,
-    family_prefix="example_dev_job_",
+    names=FamilyNames.deployment("example", "dev"),
     project_tag="example",
     log_group="example_jobs_dev",
     families=frozenset({"gold", "drift"}),
@@ -63,7 +63,7 @@ NEED = Resources(cpu_units=3072, memory_mib=16384, scratch_bytes=100 * 2**30)
 BOUND = {"code_digest": "a" * 64, "request_hash": "b" * 64, "input_run": "silver_12345678"}
 ENVIRONMENT = {"gold": {"RUN_ID": RUN}, "verify": {"RUN_ID": RUN}}
 # The revision of each family's host definition that the preflight checked (registered as revision 1 by every rig).
-REVISIONS = {family: f"arn:aws:ecs:stand-in-region:{ACCOUNT}:task-definition/example_dev_job_{family}_host:1" for family in ("gold", "drift")}
+REVISIONS = {family: f"arn:aws:ecs:stand-in-region:{ACCOUNT}:task-definition/example_job_{family}_host_dev:1" for family in ("gold", "drift")}
 EVENT_ORDER = ("intent", "started", "end")
 THROTTLE = client_error("ThrottlingException", "DescribeTasks")
 
@@ -78,7 +78,7 @@ class Rig:
     def __init__(self) -> None:
         self.ecs, self.logs = RevisionEcs(), FakeLogs()
         for family in REVISIONS:
-            self.ecs.register(f"example_dev_job_{family}_host", NEED.memory_mib, None)
+            self.ecs.register(f"example_job_{family}_host_dev", NEED.memory_mib, None)
         self.bucket = FakeLaunchBucket(BUCKET, f"{PREFIX}/")
         self.time = FakeClock()
         self.ecs.clock = lambda: self.time.now
@@ -873,7 +873,7 @@ def validation_failure() -> None:
         spec(need=Resources(-1, 1, 1)),
         spec(environment=wrong_type),
         spec(task_definition=""),
-        spec(task_definition="example_dev_job_gold_host"),
+        spec(task_definition="example_job_gold_host_dev"),
         spec(task_definition=REVISIONS["drift"]),
         spec(task_definition=REVISIONS["gold"].replace(":1", ":1x")),
         spec(task_definition=REVISIONS["gold"].replace("_gold_host", "_gold")),
@@ -887,7 +887,7 @@ def runs_the_checked_revision() -> None:
     """Host launch capacity binding (owner A, Nov 10 2026): the task runs the exact revision the preflight checked, never the family name, so a revision
     registered after the check cannot run in its place."""
     rig = Rig()
-    rig.ecs.register("example_dev_job_gold_host", NEED.memory_mib, None)  # a later revision, now the latest active one
+    rig.ecs.register("example_job_gold_host_dev", NEED.memory_mib, None)  # a later revision, now the latest active one
     done = rig.launcher().run(spec())
     require(done.ok, f"the checked revision did not run: {done}")
     require(rig.ecs.sent == [REVISIONS["gold"]], f"RunTask did not name the checked revision: {rig.ecs.sent}")
@@ -1331,7 +1331,7 @@ def family_busy_while_a_task_of_the_family_runs() -> None:
     rig.ecs.hold = True
     die_while_running(rig, spec())
     error = refuses(FamilyBusy, lambda: rig.launcher().run(spec(1, run_id=OTHER_RUN)))
-    require("has not stopped" in str(error) and "example_dev_job_gold_host" in str(error), f"the refusal names the unstopped task of the family: {error}")
+    require("has not stopped" in str(error) and "example_job_gold_host_dev" in str(error), f"the refusal names the unstopped task of the family: {error}")
     require(not claim_of(rig, OTHER_RUN) and family_key(OTHER_RUN) not in rig.bucket.objects, "the refused run was claimed or indexed, so it is burned")
     require(rig.ecs.count("run_task") == 1, "a second task of the family was started")
     rig.ecs.hold = False

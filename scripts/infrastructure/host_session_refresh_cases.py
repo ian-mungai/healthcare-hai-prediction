@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Names, Session
 from scripts.infrastructure.host_session_stand_in import (
@@ -35,7 +36,7 @@ from scripts.infrastructure.host_session_stand_in import (
 from scripts.process import CompletedProcess, TimeoutExpired
 
 CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, HostSessionError)
-JOB_PREFIX = "stand_in_dev_job_"
+JOB_NAMES = FamilyNames.deployment("stand_in", "dev")
 SERIAL = 241
 CODE_RUN = "20261115T120000Z-abcdef01"
 OLD_RUN = "20261114T120000Z-abcdef00"
@@ -57,7 +58,7 @@ def build(faults: set[str] | None = None, code_fetch: bool = True, checkout: str
     cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
     names = replace(importlib.import_module("scripts.infrastructure.host_session_cases").names(True, code_fetch, True), state_serial=SERIAL)
     marker = Path(tempfile.mkdtemp(prefix="host_session_refresh_case_")) / "polaris_bootstrap.launched"
-    session = Session(cli, names, Clock(lambda: host.now, host.advance), marker, lines.append, job_prefix=JOB_PREFIX)
+    session = Session(cli, names, Clock(lambda: host.now, host.advance), marker, lines.append, job_names=JOB_NAMES)
     return host, session, lines
 
 
@@ -171,7 +172,7 @@ def refresh_refuses_a_host_that_is_not_one_registered_instance() -> dict[str, bo
 
 def refresh_refuses_while_a_job_task_runs() -> dict[str, bool]:
     checks: dict[str, bool] = {}
-    for label, family in (("a reader", f"{JOB_PREFIX}read_silver"), ("a writer", f"{JOB_PREFIX}write_gold")):
+    for label, family in (("a reader", JOB_NAMES.of("read_silver")), ("a writer", JOB_NAMES.of("write_gold"))):
         host, session, lines = running()
         arn = host.add_task(family)
         count = len(host.log)
@@ -182,7 +183,7 @@ def refresh_refuses_while_a_job_task_runs() -> dict[str, bool]:
             f"{label} task: the output names no ARN": not any("arn:aws" in line for line in lines) and "arn:aws" not in (message or ""),
         }
     other, session, _ = running()
-    other.add_task("other_dev_job_read_silver")
+    other.add_task("other_job_read_silver_host_dev")
     other.add_task(SERVICES["polaris"], group=f"service:{SERVICES['polaris']}")
     session.refresh()
     checks["service tasks and the tasks of another project do not refuse it"] = all(service["state"] == "COMPLETED" for service in other.services.values())
@@ -464,7 +465,7 @@ def refresh_command_line() -> dict[str, bool]:
         "refresh without code reaches the session with no code": plain == 0 and called[0] == {"code": None},
         "a well-formed pair reaches refresh as the code to place": pair == 0 and called[1] == {"code": (CODE_RUN, CODE_SHA)},
         "a refused refresh exits 1": failed == 1,
-        "the session knows the job family prefix of the project and environment": opened.job_prefix == "stand_in_dev_job_",
+        "the session knows the job family names of the project and environment": opened.job_names == JOB_NAMES,
     }
 
 

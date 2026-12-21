@@ -39,7 +39,7 @@ run "the_stage_job_is_one_small_host_task_under_the_bronze_writer_role" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["bronze_stage"].family == "example_project_dev_job_bronze_stage_host" &&
+      aws_ecs_task_definition.host["bronze_stage"].family == "example_project_job_bronze_stage_host_dev" &&
       aws_ecs_task_definition.host["bronze_stage"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev" &&
       aws_ecs_task_definition.host["bronze_stage"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       aws_ecs_task_definition.host["bronze_stage"].network_mode == "bridge" && aws_ecs_task_definition.host["bronze_stage"].skip_destroy &&

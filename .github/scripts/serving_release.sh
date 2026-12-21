@@ -65,7 +65,7 @@ case "$mode" in
     ;;
   check)
     printf '%s' "$definition" | jq -e \
-      --arg family "${project}_${environment}_${service}" --arg task_role "$(role_arn "$task_role")" --arg execution_role "$(role_arn "$execution_role")" \
+      --arg family "${project}_${service}_${environment}" --arg task_role "$(role_arn "$task_role")" --arg execution_role "$(role_arn "$execution_role")" \
       --arg registry "$registry" --arg repository "$repository_name" --argjson parameters "$allowed_parameters" '
       def image_ok: type == "string" and startswith($registry + "/" + $repository + "@sha256:") and (ltrimstr($registry + "/" + $repository + "@sha256:") | test("^[0-9a-f]{64}$"));
       .family == $family

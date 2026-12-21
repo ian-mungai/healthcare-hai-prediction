@@ -128,6 +128,14 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: name-order
+        # AWS resource names follow <project>_<component>_<environment>; the kept forms and their reasons are config/quality/name_order_exceptions.json.
+        # The check reads every tracked file (about a second), so the entry always runs.
+        name: No tracked file names an AWS resource with the environment before more name
+        entry: .venv/bin/python -m scripts.quality.repo_checks name-order
+        language: system
+        pass_filenames: false
+        always_run: true
       # Cleanup checks: they block; exceptions go in .cleanup_allowlist or scripts/quality/vulture_whitelist.py.
       - id: unused-code
         name: No unused functions, classes or variables (vulture)

@@ -26,7 +26,7 @@ from tests.test_bronze_mirror_attempts import BUCKET, FAILED, OK, RUN, Client, r
 JOBS = json.loads((Path(__file__).resolve().parents[1] / "config/orchestration/ecs_broker_jobs.json").read_text(encoding="utf-8"))["jobs"]["bronze"]
 # The loader report of the last attempt that ``chain`` stored for a client: what the latest task would have written.
 LATEST: weakref.WeakKeyDictionary[Client, bytes] = weakref.WeakKeyDictionary()
-DEFINITION = "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_job_bronze_host:7"
+DEFINITION = "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_job_bronze_host_dev:7"
 TASK = "arn:aws:ecs:us-west-2:111111111111:task/example_cluster/" + "a" * 32
 
 
@@ -120,7 +120,7 @@ def test_an_unavailable_mirror_record_refuses_the_signoff(tmp_path: Path, capsys
         (described(exits={"load": 1}), "container load did not exit 0"),
         (described(tasks=2), "exactly one task"),
         (
-            described(definition="arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_dev_job_silver_host:7"),
+            described(definition="arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_job_silver_host_dev:7"),
             "not the bronze job's task definition",
         ),
         (described(run="bronze_0a1b2c3d"), "does not carry this run's ID"),

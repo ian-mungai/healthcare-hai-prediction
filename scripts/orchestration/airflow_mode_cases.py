@@ -86,7 +86,7 @@ import jinja2
 from botocore.exceptions import ClientError, ReadTimeoutError
 
 from orchestration import graph, training_contract
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, TaskUnavailable
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, TaskUnavailable
 from orchestration.ecs_launch import EcsFitProbe, Launcher, LaunchError, LaunchRefused, LaunchUnavailable, S3LaunchStore, launch_record_prefix
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.ecs_preflight import HeldCapProbe, InputNotReady, S3CodeRuns
@@ -148,6 +148,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TRAIN_LAUNCH = {key: TRAIN_PARAMS[key] for key in ("features_run", "population", "hai_types", "trigger", "mlflow")}
 BUCKET = "example-private-bucket"
 PREFIX = launch_record_prefix()
+NAMES = FamilyNames.deployment("example", "dev")
 SCRATCH_FREE = 400 * 2**30
 FEATURES_RUN = "features_feed5eed"
 SET_FEATURES_RUN = "features_ols_feed5eed"
@@ -218,7 +219,7 @@ def host_planned_containers() -> dict[str, dict[str, Any]]:
 def planned_binding(family: str) -> tuple[int, str | None]:
     """The task memory and the capacity label of the init container of a host revision as the rig registers it: the pinned plan where it names them (the
     publisher's), the shared job memory and binding for the other families."""
-    name = family.removeprefix("example_dev_job_").removesuffix("_host")
+    name = str(NAMES.job_of(family))
     planned = host_planned_containers()[name]
     need = json.loads((ROOT / "config/orchestration/host_jobs.json").read_text())["jobs"][name]
     if need.get("reserve"):  # a model set: its row's memory, and the binding with that job memory (infra/jobs/host_sets.tf reads the same row)
@@ -228,7 +229,7 @@ def planned_binding(family: str) -> tuple[int, str | None]:
 
 def host_definitions() -> dict[str, frozenset[str]]:
     """The containers of each host task definition the rig's fake ECS knows, by the family name ECS sees."""
-    return {f"example_dev_job_{family}_host": frozenset(planned["containers"]) for family, planned in host_planned_containers().items()}
+    return {NAMES.of(family): frozenset(planned["containers"]) for family, planned in host_planned_containers().items()}
 
 
 class Rig:
@@ -249,7 +250,7 @@ class Rig:
         self.bound = {family: self.ecs.register(family, *planned_binding(family)) for family in self.ecs.definitions}
         settings = EcsSettings(
             cluster=CLUSTER,
-            family_prefix="example_dev_job_",
+            names=NAMES,
             project_tag="example",
             log_group="example_jobs_dev",
             families=frozenset(table["jobs"]),
@@ -286,7 +287,7 @@ class Rig:
                 ecs=None,
                 autoscaling=None,
                 cluster=CLUSTER,
-                family_prefix="",
+                names=FamilyNames("", ""),
                 host_group="stand_in_host",
                 directory=Path("stand_in_reports"),
             ),
@@ -1174,7 +1175,7 @@ def job_runs_once_and_steps_join() -> None:
     with world(rig, "silver_transform_dag", SILVER) as current:
         require(current.step("pin_bronze") == "succeeded", "the first silver step did not pass")
         sent = [arguments for name, arguments in rig.ecs.calls if name == "run_task"][0]
-        require(sent["taskDefinition"] == "example_dev_job_silver_host" and "networkConfiguration" not in sent, "silver did not run as a host task")
+        require(sent["taskDefinition"] == "example_job_silver_host_dev" and "networkConfiguration" not in sent, "silver did not run as a host task")
         require(sent["capacityProviderStrategy"] == [{"capacityProvider": "stand-in_host", "weight": 1}], "the capacity provider is wrong")
         values = rig.environment()
         require(values["fetch"] == {"RUN_ID": SILVER_RUN, "CODE_RUN_ID": SILVER_RUN, "CODE_SHA256": DIGEST}, f"fetch variables: {values['fetch']}")
@@ -1205,18 +1206,18 @@ def unbound_revision_is_refused() -> None:
     recorded and no task starts. An empty label is refused the same way."""
     for label in (None, ""):
         rig = Rig()
-        old = rig.ecs.register("example_dev_job_silver_host", 25600, label)
+        old = rig.ecs.register("example_job_silver_host_dev", 25600, label)
         with world(rig, "silver_transform_dag", SILVER) as current:
             error = refuses(LaunchRefused, lambda: current.step("pin_bronze"))
         require(
-            "carries no host capacity binding" in str(error) and f"example_dev_job_silver_host:{old.rsplit(':', 1)[1]}" in str(error),
+            "carries no host capacity binding" in str(error) and f"example_job_silver_host_dev:{old.rsplit(':', 1)[1]}" in str(error),
             f"the unbound revision is not named: {error}",
         )
         require("000000000000" not in str(error) and "arn:" not in str(error), f"the refusal shows an ARN or an account: {error}")
         require(rig.tasks_started() == 0 and not rig.records.calls, "an unbound revision launched or wrote a record")
     rig = Rig()
     _, run = model_chain_passed(rig, "m2")
-    rig.ecs.register("example_dev_job_drift_host", 25600, None)
+    rig.ecs.register("example_job_drift_host_dev", 25600, None)
     started = rig.tasks_started()
     writes = len([call for call in rig.aws_calls() if call.startswith("s3:Put")])
     params = {"run_id": drift_run_of(run), "mode": "real", "mlflow": "aws", "model": "m2", "features_run": run}
@@ -1237,7 +1238,7 @@ def revision_bound_to_another_capacity_is_refused() -> None:
         (25600, BINDING, ("25600 MiB", f"{JOB_MEMORY} MiB")),
     ):
         rig = Rig()
-        rig.ecs.register("example_dev_job_silver_host", memory, label)
+        rig.ecs.register("example_job_silver_host_dev", memory, label)
         with world(rig, "silver_transform_dag", SILVER) as current:
             error = refuses(LaunchRefused, lambda: current.step("pin_bronze"))
         require(all(part in str(error) for part in named), f"the refusal does not name {named}: {error}")
@@ -1304,7 +1305,7 @@ def revision_within_the_host_job_cap_runs() -> None:
             require(current.step("pin_bronze") == "succeeded", f"a revision within the cap {cap} did not run")
         require(rig.tasks_started() == 1 and rig.cap_reads == 1, f"the cap {cap} was not read once: {rig.cap_reads}")
     rig = Rig()
-    rig.ecs.register("example_dev_job_silver_host", 20480, BINDING.replace(f"job_memory_mib={JOB_MEMORY}", "job_memory_mib=20480"))
+    rig.ecs.register("example_job_silver_host_dev", 20480, BINDING.replace(f"job_memory_mib={JOB_MEMORY}", "job_memory_mib=20480"))
     with world(rig, "silver_transform_dag", SILVER) as current:
         require(current.step("pin_bronze") == "succeeded", "a revision sized to a cap below the room did not run")
 
@@ -1437,7 +1438,7 @@ def migration_states_launch_nothing_and_the_procedure_is_written() -> None:
         with tempfile.TemporaryDirectory() as scratch:
             built = production_services(RecordingSsm(), launch_environment(scratch, cap))
         rig = Rig()
-        rig.ecs.register("example_dev_job_silver_host", JOB_MEMORY, old_revision)
+        rig.ecs.register("example_job_silver_host_dev", JOB_MEMORY, old_revision)
         rig.preflight.host_job_cap = built.preflight.host_job_cap
         with world(rig, "silver_transform_dag", SILVER) as current:
             if runs:
@@ -1696,11 +1697,11 @@ def bound_revision_runs_by_its_exact_arn() -> None:
     """A bound revision is described once and runs by its exact ARN. A revision registered after the check (here an unbound one, made latest while
     the task starts) never runs in its place: the RunTask call names the checked revision, not the family."""
     rig = Rig()
-    checked = rig.bound["example_dev_job_silver_host"]
+    checked = rig.bound["example_job_silver_host_dev"]
 
     def register_late(operation: str) -> None:
         if operation == "list_tasks" and rig.ecs.count("describe_task_definition") == 1:
-            rig.ecs.register("example_dev_job_silver_host", 25600, None)
+            rig.ecs.register("example_job_silver_host_dev", 25600, None)
             rig.ecs.call_hook = None
 
     rig.ecs.call_hook = register_late
@@ -1708,7 +1709,7 @@ def bound_revision_runs_by_its_exact_arn() -> None:
         require(current.step("pin_bronze") == "succeeded", "the bound revision did not run")
     require(rig.ecs.sent == [checked], f"the task did not run the checked revision: {rig.ecs.sent}")
     require(rig.ecs.count("describe_task_definition") == 1, "the revision was not resolved exactly once")
-    require(rig.ecs.revisions["example_dev_job_silver_host"]["taskDefinitionArn"] != checked, "the case did not register a later revision")
+    require(rig.ecs.revisions["example_job_silver_host_dev"]["taskDefinitionArn"] != checked, "the case did not register a later revision")
 
 
 def unavailable_is_bounded() -> None:
@@ -2594,7 +2595,7 @@ def model_sets_launch_in_their_own_task_definitions() -> None:
         with world(rig, dag_id, {"run_id": model_run(base, model), "mode": "real", BASE_RUN_PARAMETER: base}) as current:
             current.run_dag(f"{dag_id}.py")
         sent = rig.ecs.sent[before:]
-        require(len(sent) == 1 and sent[0].rsplit("/", 1)[-1].rsplit(":", 1)[0] == f"example_dev_job_features_{model}_host", f"{dag_id} sent {sent}")
+        require(len(sent) == 1 and sent[0].rsplit("/", 1)[-1].rsplit(":", 1)[0] == f"example_job_features_{model}_host_dev", f"{dag_id} sent {sent}")
         claim = rig.launcher.store.run_record(model_run(base, model), f"features_{model}", "claim")
         need = (claim or {}).get("need")
         size = SET_SIZES[model]
@@ -2759,7 +2760,7 @@ def trainings_launch_in_their_own_families() -> None:
             require(not violations, f"training_dag breaks the graph rules: {violations}")
         require(len(rig.ecs.sent) == 1, f"{model} sent {len(rig.ecs.sent)} tasks, not one")
         sent = rig.ecs.sent[0].rsplit("/", 1)[-1].rsplit(":", 1)[0]
-        require(sent == f"example_dev_job_{family}_host", f"{model} sent {sent}, not the definition of {family}")
+        require(sent == f"example_job_{family}_host_dev", f"{model} sent {sent}, not the definition of {family}")
         claim = rig.launcher.store.run_record(run, family, "claim") or {}
         size = TRAINING_SIZES[model]
         want = {"cpu_units": size["cpu_units"], "memory_mib": size["memory_mib"], "scratch_bytes": size["scratch_gib"] * 2**30}
@@ -3927,7 +3928,10 @@ def services_build_the_session_adapter() -> None:
         built.launcher.adapter.sender is fake and built.cluster == environment["HAI_LAUNCH_CLUSTER"] and not fake.calls,
         "the adapter or the cluster is wrong, or a cloud call was made",
     )
-    require(built.definition("silver") == "example-hai_launch_family_prefixsilver_host", f"the host definition is wrong: {built.definition('silver')}")
+    require(
+        built.definition("silver") == "example-hai_launch_family_prefixsilverexample-hai_launch_family_suffix",
+        f"the host definition is wrong: {built.definition('silver')}",
+    )
     usage = built.launcher.scratch_usage
     require(usage is not None, "the launcher has no reader of the scratch folders, so a family's own leftovers block it")
 
@@ -3936,12 +3940,12 @@ def metadata_uses_the_host_containers() -> None:
     """The host metadata definition has one client container, ``ingest``. The launch sends overrides for it alone and reads its log, and the fake ECS
     refuses an override for a container the definition lacks, as ECS does. The job table names the same one container."""
     probe = FakeEcs()
-    probe.definitions = {"example_dev_job_metadata_host": frozenset({"ingest"})}
+    probe.definitions = {"example_job_metadata_host_dev": frozenset({"ingest"})}
     error = refuses(
         ClientError,
         lambda: probe.run_task(
             cluster=CLUSTER,
-            taskDefinition="example_dev_job_metadata_host",
+            taskDefinition="example_job_metadata_host_dev",
             count=1,
             clientToken="stand-in-token",
             capacityProviderStrategy=[{"capacityProvider": "stand-in_host", "weight": 1}],
@@ -4019,7 +4023,7 @@ def host_definitions_hold_the_init_step_and_the_layer_guards() -> None:
             f"the {job} host definition does not start with its scratch wipe in the init step: {planned[job]}",
         )
     require(
-        host_definitions()["example_dev_job_metadata_host"] == frozenset({"init", "ingest"}),
+        host_definitions()["example_job_metadata_host_dev"] == frozenset({"init", "ingest"}),
         "the metadata host definition is not the init step and its one client",
     )
 
@@ -4042,7 +4046,7 @@ def ingestion_dag_runs_the_publisher_on_the_host() -> None:
         started = [(dag, run_id) for dag, run_id, _ in current.dag_runs]
         require(started == [], f"the ingestion DAG started {started} under {root}")
         sent = [arguments for name, arguments in rig.ecs.calls if name == "run_task"]
-        require(len(sent) == 1 and sent[0]["taskDefinition"] == "example_dev_job_publisher_host", f"the publisher did not run once on the host: {sent}")
+        require(len(sent) == 1 and sent[0]["taskDefinition"] == "example_job_publisher_host_dev", f"the publisher did not run once on the host: {sent}")
         run = rig.environment()["run"]
         require(
             run
@@ -4206,7 +4210,7 @@ def publisher_host_definition_passes_the_launch_preflight() -> None:
     refused the first live launch are refused: a revision without the label, and one whose task memory is not the job memory of its binding."""
     planned = json.loads(PUBLISHER_HOST_DEFINITION.read_text())["publisher"]
     memory, label = planned["memory_mib"], planned["init_labels"]["hai.host_capacity"]
-    family = "example_dev_job_publisher_host"
+    family = "example_job_publisher_host_dev"
     own = OWN_SIZES["publisher"]["memory_mib"]  # the publisher keeps its own size: its row in the host table is the one source
     require(
         label == BINDING.replace(f"job_memory_mib={JOB_MEMORY}", f"job_memory_mib={own}") and memory == own,

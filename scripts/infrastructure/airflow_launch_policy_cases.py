@@ -134,8 +134,8 @@ def as_list(value: Any) -> list[Any]:
 
 
 def definition(family: str, revision: str = "7") -> str:
-    """A host task definition: the family name with the host suffix."""
-    return f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:{revision}"
+    """A host task definition of the job: <project>_job_<job>_host_<environment>."""
+    return f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_job_{family}_host_{ENVIRONMENT}:{revision}"
 
 
 def container_instance(cluster: str = CLUSTER, identifier: str = "0123456789abcdef0123456789abcdef") -> str:
@@ -170,7 +170,7 @@ def values(families: list[str]) -> dict[str, str]:
         "REQUEST_OBJECT_ARNS": json.dumps(requests),
         "FAMILIES": json.dumps(granted(families)),
         "TASK_DEFINITION_ARNS": json.dumps(
-            [f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:*" for family in granted(families)]
+            [f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_job_{family}_host_{ENVIRONMENT}:*" for family in granted(families)]
         ),
         "ROLE_ARNS": json.dumps(sorted({role("job_execution"), *(role(family_role(family)) for family in granted(families))})),
     }
@@ -197,17 +197,29 @@ def job_cases() -> list[Case]:
         add(f"run the {family} host definition", "ecs:RunTask", definition(family), True, run_context(family))
     add("run another revision of train", "ecs:RunTask", definition("train", "12"), True, run_context("train"))
     for family in FAMILIES:
-        add(f"run the Fargate {family} definition", "ecs:RunTask", definition(family).replace("_host:", ":"), False, run_context(family))
+        add(
+            f"run the Fargate {family} definition",
+            "ecs:RunTask",
+            definition(family).replace(f"_host_{ENVIRONMENT}:", f"_{ENVIRONMENT}:"),
+            False,
+            run_context(family),
+        )
     for family in ("features", "drift", "metadata", "plain_silver", "write_gold"):
         add(f"run the unnamed {family} host definition", "ecs:RunTask", definition(family), False, run_context("train"))
     add("run a host definition of a longer name", "ecs:RunTask", definition("train").replace("train_host", "train_host_extra"), False, run_context("train"))
     add(
         "run a service definition",
         "ecs:RunTask",
-        f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_polaris:1",
+        f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_polaris_{ENVIRONMENT}:1",
         False,
         run_context("train"),
     )
+    for label, name in (
+        ("of the old name order", f"{PROJECT}_{ENVIRONMENT}_job_train_host"),
+        ("of another environment", f"{PROJECT}_job_train_host_prod"),
+        ("with text after the environment", f"{PROJECT}_job_train_host_{ENVIRONMENT}_x"),
+    ):
+        add(f"run the train host definition {label}", "ecs:RunTask", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{name}:1", False, run_context("train"))
     add("run in another cluster", "ecs:RunTask", definition("train"), False, run_context("train", **{"ecs:cluster": (OTHER_CLUSTER_ARN,)}))
     add("run without a cluster", "ecs:RunTask", definition("train"), False, {k: v for k, v in run_context("train").items() if k != "ecs:cluster"})
     add(
@@ -375,7 +387,7 @@ def job_cases() -> list[Case]:
     add("read a sibling of the current code run", "ssm:GetParameter", f"{code_run}_extra", False)
     add("read the MLflow password", "ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/healthcare_hai_prediction/mlflow_admin_password", False)
     for action in ("ecs:UpdateService", "ecs:DeleteService", "ecs:CreateService", "ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition"):
-        add(f"no {action}", action, f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{PROJECT}_{ENVIRONMENT}_polaris", False)
+        add(f"no {action}", action, f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{CLUSTER}/{PROJECT}_polaris_{ENVIRONMENT}", False)
     add("no role creation", "iam:CreateRole", role("anything"), False)
     return rows
 
@@ -600,7 +612,7 @@ DECISION = f"{RECORDS}silver_abcdef01/train/decision.json"
 NONE: frozenset[str] = frozenset()
 RESOURCES = (
     Resource("host definition of a named family", definition("train"), frozenset({"ecs:RunTask"}), NONE),
-    Resource("Fargate definition of a named family", definition("train").replace("_host:", ":"), NONE, NONE),
+    Resource("Fargate definition of a named family", definition("train").replace(f"_host_{ENVIRONMENT}:", f"_{ENVIRONMENT}:"), NONE, NONE),
     Resource("host definition of an unnamed family", definition("features"), NONE, NONE),
     Resource("task of the cluster", task(), frozenset({"ecs:TagResource", "ecs:StopTask", "ecs:DescribeTasks"}), NONE),
     Resource("task of another cluster", task("another_cluster"), NONE, NONE),
@@ -862,7 +874,10 @@ def planted(documents: Role) -> list[tuple[str, str, dict[str, Any]]]:
     jobs, records, requests, bronze_record = documents["jobs"], documents["records"], documents["requests"], documents["bronze_record"]
     ssm = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter"
     pass_roles = next(item for item in jobs["Statement"] if item["Sid"] == "PassNamedJobRoles")["Resource"]
-    definitions = [name.replace("_host:*", ":*") for name in next(item for item in jobs["Statement"] if item["Sid"] == "RunNamedHostJobs")["Resource"]]
+    definitions = [
+        name.replace(f"_host_{ENVIRONMENT}:*", f"_{ENVIRONMENT}:*")
+        for name in next(item for item in jobs["Statement"] if item["Sid"] == "RunNamedHostJobs")["Resource"]
+    ]
     request_resource = next(item for item in requests["Statement"])["Resource"]
     bucket = f"arn:aws:s3:::{BUCKET}"
     return [
@@ -1087,7 +1102,7 @@ def allowed_grants(families: list[str]) -> list[Grant]:
     cluster: Conditions = {"ArnEquals": {"ecs:cluster": [CLUSTER_ARN]}}
     tasks = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task/{CLUSTER}/*"
     named = granted(families)
-    definitions = tuple(f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_{ENVIRONMENT}_job_{family}_host:*" for family in named)
+    definitions = tuple(f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{PROJECT}_job_{family}_host_{ENVIRONMENT}:*" for family in named)
     roles = tuple(sorted({role("job_execution"), *(role(family_role(family)) for family in named)}))
     stage = f"arn:aws:s3:::{BUCKET}/lakehouse/run_stage/*/inputs"
     staged = (f"{stage}/code.sha256", *(f"{stage}/{REQUEST_FILES[family]}" for family in named if family in REQUEST_FILES))

@@ -47,7 +47,7 @@ run "promote_definition_shape" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["promote"].family == "example_project_dev_job_promote_host" &&
+      aws_ecs_task_definition.host["promote"].family == "example_project_job_promote_host_dev" &&
       aws_ecs_task_definition.host["promote"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_train_task_dev" &&
       aws_ecs_task_definition.host["promote"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["promote"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["promote"].network_mode == "bridge" &&

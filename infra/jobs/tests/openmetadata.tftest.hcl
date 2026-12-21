@@ -44,7 +44,7 @@ run "the_metadata_job_is_one_host_task_with_the_catalog_roles" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["metadata"].family == "example_project_dev_job_metadata_host" &&
+      aws_ecs_task_definition.host["metadata"].family == "example_project_job_metadata_host_dev" &&
       aws_ecs_task_definition.host["metadata"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev" &&
       aws_ecs_task_definition.host["metadata"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["metadata"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["metadata"].network_mode == "bridge" &&

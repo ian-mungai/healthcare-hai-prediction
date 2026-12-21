@@ -47,7 +47,7 @@ run "drift_definition_shape" {
 
   assert {
     condition = (
-      aws_ecs_task_definition.host["drift"].family == "example_project_dev_job_drift_host" &&
+      aws_ecs_task_definition.host["drift"].family == "example_project_job_drift_host_dev" &&
       aws_ecs_task_definition.host["drift"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev" &&
       aws_ecs_task_definition.host["drift"].execution_role_arn == "arn:aws:iam::111111111111:role/example_project_job_execution_dev" &&
       toset(aws_ecs_task_definition.host["drift"].requires_compatibilities) == toset(["EC2"]) && aws_ecs_task_definition.host["drift"].network_mode == "bridge" &&

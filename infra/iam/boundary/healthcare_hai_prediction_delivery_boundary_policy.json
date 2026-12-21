@@ -2,17 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "GetRegistryToken",
-      "Effect": "Allow",
-      "Action": "ecr:GetAuthorizationToken",
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "${AWS_REGION}"
-        }
-      }
-    },
-    {
       "Sid": "PushAndReadProjectImages",
       "Effect": "Allow",
       "Action": [
@@ -59,8 +48,9 @@
         "ecs:ListTagsForResource"
       ],
       "Resource": [
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}",
         "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*",
-        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service-deployment/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}_*/*"
+        "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:service-deployment/${PROJECT_NAME}_cluster_${ENVIRONMENT}/${PROJECT_NAME}_*_${ENVIRONMENT}/*"
       ]
     },
     {
@@ -74,17 +64,6 @@
       "Condition": {
         "ArnEquals": {
           "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
-        }
-      }
-    },
-    {
-      "Sid": "DescribeTaskDefinitions",
-      "Effect": "Allow",
-      "Action": "ecs:DescribeTaskDefinition",
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "${AWS_REGION}"
         }
       }
     },
@@ -113,6 +92,8 @@
         "ec2:DescribeVolumesModifications",
         "ec2:DescribeVpcAttribute",
         "ec2:DescribeVpcs",
+        "ecr:GetAuthorizationToken",
+        "ecs:DescribeTaskDefinition",
         "ecs:ListClusters",
         "ecs:ListTaskDefinitionFamilies",
         "ecs:ListTaskDefinitions",

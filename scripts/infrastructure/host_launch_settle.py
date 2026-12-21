@@ -28,7 +28,6 @@ from typing import Any
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from orchestration.ecs_adapter import HOST_SUFFIX
 from orchestration.ecs_launch import Clock, HostStopProof, HostStopSettler, LaunchError, S3LaunchStore, SettleResult, launch_record_prefix
 from scripts import s3_listing
 from scripts.infrastructure.host_session import ARN_TEXT, AwsCallFailed, HostSessionError, Session, TerminationRequested
@@ -201,9 +200,9 @@ class HostLaunchSettle:
         from scripts.infrastructure.aws_tasks import DESCRIBE_LIMIT
 
         session = self.session
-        if session.job_prefix is None:
-            raise HostSessionError("the session has no job task family prefix")
-        definitions = {f"{session.job_prefix}{job}{HOST_SUFFIX}": job for job in jobs}
+        if session.job_names is None:
+            raise HostSessionError("the session has no job task family names")
+        definitions = {session.job_names.of(job): job for job in jobs}
         services = set(session.names.services.values())  # a project service task holds no job family's scratch folder
         arns = self.listed_tasks()
         busy: set[str] = set()

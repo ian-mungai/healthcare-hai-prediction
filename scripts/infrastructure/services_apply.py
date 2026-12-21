@@ -119,6 +119,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orchestration.ecs_adapter import FamilyNames
 from orchestration.ecs_preflight import LAUNCH_HOLD_CLEAR
 from scripts.acquisition.s3_store import AwsCli, StorageError
 from scripts.infrastructure.host_session import tolerant_runner
@@ -167,15 +168,14 @@ def finish_command(token: str) -> str:
     return f"python -m scripts.infrastructure.services_apply finish --token '{token}' --statement '{FINISH_STATEMENT}'"
 
 
-def reserved_memory(family: str) -> int | None:
+def reserved_memory(family: str, names: FamilyNames) -> int | None:
     """The task memory in MiB that the host table gives a family that reserves its own size (such as a model set or a training), or None for a family that
-    reserves the whole job room. ``family`` is the full definition family name, ``<project>_<environment>_job_<job>_host``."""
-    found = re.search(r"_job_([a-z][a-z0-9_]*)_host$", family)
-    need = json.loads(HOST_TABLE.read_text())["jobs"].get(found.group(1) if found else "", {})
+    reserves the whole job room. ``family`` is the full definition family name, ``<project>_job_<job>_host_<environment>``."""
+    need = json.loads(HOST_TABLE.read_text())["jobs"].get(names.job_of(family) or "", {})
     return int(need["memory_mib"]) if need.get("reserve") else None
 
 
-def registration_problem(definitions: dict[str, dict[str, Any]], binding: str) -> str | None:
+def registration_problem(definitions: dict[str, dict[str, Any]], binding: str, names: FamilyNames) -> str | None:
     """None when the latest revision of every given host family is active, carries ``binding`` on its init container and has the job memory of
     ``binding`` as its task memory; else a sentence naming the first family that does not. No host family at all is a problem."""
     job = JOB_MEMORY.match(binding)
@@ -189,7 +189,7 @@ def registration_problem(definitions: dict[str, dict[str, Any]], binding: str) -
         label = str(labels.get(HOST_CAPACITY_LABEL) or "") if isinstance(labels, dict) else ""
         if found.get("status") != "ACTIVE":
             return f"{family} has no active revision"
-        own = reserved_memory(family)  # a family with its own row reserves that memory; every other family the whole job room
+        own = reserved_memory(family, names)  # a family with its own row reserves that memory; every other family the whole job room
         expected = binding if own is None else JOB_MEMORY.sub(f"job_memory_mib={own} ", binding, count=1)
         if label != expected:
             return f"{family} is bound to {label[:120] or 'no capacity binding'}, but the services give {expected}"
@@ -207,11 +207,11 @@ def committed_switch(source: Path, name: str) -> bool:
     return match.group(1) == "true"
 
 
-def selected_host_families(values: dict[str, Any], prefix: str) -> list[str]:
-    """The host task definition families that jobs inputs select, each as ``<prefix><family>_host``: ``host_jobs`` while ``host_jobs_enabled`` is true, and
+def selected_host_families(values: dict[str, Any], names: FamilyNames) -> list[str]:
+    """The host task definition families that jobs inputs select, each as ``names.of(job)``: ``host_jobs`` while ``host_jobs_enabled`` is true, and
     the publisher while ``publisher_job_enabled`` is true. An input that the jobs overrides do not name keeps its committed default in the jobs stack."""
     bad = "the host_jobs of the jobs inputs are not a list of family names"
-    names: list[Any] = []
+    jobs: list[Any] = []
     if values.get("host_jobs_enabled", committed_switch(JOBS_HOST_VARIABLES, "host_jobs_enabled")) is True:
         selected = values.get("host_jobs")
         if selected is None:
@@ -221,19 +221,19 @@ def selected_host_families(values: dict[str, Any], prefix: str) -> list[str]:
             selected = re.findall(r'"([^"]+)"', match.group(1))
         if not isinstance(selected, list):
             raise ServicesApplyError(bad)
-        names.extend(selected)
+        jobs.extend(selected)
     if values.get("publisher_job_enabled", committed_switch(JOBS_PUBLISHER_VARIABLES, "publisher_job_enabled")) is True:
-        names.append("publisher")
-    if not all(isinstance(name, str) and FAMILY_NAME.fullmatch(name) for name in names):
+        jobs.append("publisher")
+    if not all(isinstance(job, str) and FAMILY_NAME.fullmatch(job) for job in jobs):
         raise ServicesApplyError(bad)
-    return sorted({f"{prefix}{name}_host" for name in names})
+    return sorted({names.of(job) for job in jobs})
 
 
-def left_out_families(families: list[str], prefix: str) -> list[str]:
+def left_out_families(families: list[str], names: FamilyNames) -> list[str]:
     """The jobs that a selection leaves out of a group it names. A group is a parent and the families that the host table makes like it (train and the
     training families, features and the model sets), and it counts as named when its parent or any alias is selected. The DAGs launch every family of such a
     group, so a change that registers only some of them breaks the runs of the others. Terraform still registers one family at a time outside a cap change."""
-    selected = {family.removeprefix(prefix).removesuffix("_host") for family in families}
+    selected = {job for family in families if (job := names.job_of(family)) is not None}
     groups: dict[str, set[str]] = {}
     for name, row in json.loads(HOST_TABLE.read_text())["jobs"].items():
         parent = row.get("like")
@@ -281,8 +281,8 @@ def valid_frozen(record: Any) -> bool:
         return False
     if families != sorted(set(families)):
         return False
-    name = re.compile(f"{re.escape(project)}_{environment}_job_[a-z][a-z0-9_]*_host")
-    if not all(name.fullmatch(family) for family in families):
+    names = FamilyNames.deployment(project, environment)
+    if not all(names.job_of(family) is not None for family in families):
         return False
     return "binding" not in record or (isinstance(record["binding"], str) and BINDING_FORM.fullmatch(record["binding"]) is not None)
 
@@ -346,8 +346,8 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
             "the host job cap change has no frozen jobs selection (a hold that earlier code wrote as text carries none that is trusted), so finish has "
             "nothing to check. Run hold --migration with --jobs-inputs and --jobs-sha256, then settle --keep-hold with the lock token, then the jobs apply"
         )
-    prefix = f"{settings['project_name']}_{settings['environment']}_job_"
-    if missing := left_out_families(frozen["families"], prefix):
+    names = FamilyNames.deployment(settings["project_name"], settings["environment"])
+    if missing := left_out_families(frozen["families"], names):
         raise ServicesApplyError(incomplete_group_refusal(missing, "the families that the change froze") + ". The launch hold stays set")
     binding = frozen.get("binding")
     if not binding:
@@ -361,7 +361,7 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
         return f"the services now give {current}, but the change froze {binding}"
     expected = sorted(frozen["families"])
     try:
-        listed = cli.call_bounded("ecs", "list-task-definition-families", ["--family-prefix", prefix, "--status", "ACTIVE"], timeout=CALL_SECONDS)
+        listed = cli.call_bounded("ecs", "list-task-definition-families", ["--family-prefix", names.prefix, "--status", "ACTIVE"], timeout=CALL_SECONDS)
         active = {str(name) for name in listed.get("families", [])}
         definitions = {
             name: cli.call_bounded("ecs", "describe-task-definition", ["--task-definition", name], timeout=CALL_SECONDS).get("taskDefinition", {})
@@ -371,13 +371,13 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
         }
     except StorageError as error:
         raise ServicesApplyError(f"the registered host revisions could not be read ({error.code})") from None
-    problem = registration_problem(definitions, binding)
+    problem = registration_problem(definitions, binding, names)
     if problem is not None:
         return problem
     rendered = rendered_jobs_values()
     if (rendered.get("project_name"), rendered.get("environment")) != (settings["project_name"], settings["environment"]):
         return "the rendered jobs inputs belong to another project identity than the change froze"
-    selected = selected_host_families(rendered, prefix)
+    selected = selected_host_families(rendered, names)
     if selected != expected:
         differing = sorted(set(selected) ^ set(expected))
         return f"the rendered jobs inputs select other host families than the change froze (they differ on {', '.join(differing)})"
@@ -772,9 +772,9 @@ def open_steps() -> Steps:
             values = preparation_values(Path(path), sha256, "jobs")
         except CaptureError as error:
             raise ConfigurationError(str(error)) from None
-        prefix = f"{settings['project_name']}_{settings['environment']}_job_"
-        families = selected_host_families(values, prefix)
-        if missing := left_out_families(families, prefix):
+        names = FamilyNames.deployment(settings["project_name"], settings["environment"])
+        families = selected_host_families(values, names)
+        if missing := left_out_families(families, names):
             raise ServicesApplyError(incomplete_group_refusal(missing, "the jobs inputs"))
         return {
             "jobs_sha256": sha256,

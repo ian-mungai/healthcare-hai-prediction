@@ -34,7 +34,8 @@ PENDING_STATUSES = frozenset({"PROVISIONING", "PENDING", "ACTIVATING"})
 STOPPED = "STOPPED"
 NO_EXIT_CODE = 125
 USER_STOP_CODE = 143
-HOST_SUFFIX = "_host"
+JOB_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+RESERVED_JOB_WORDS = frozenset({"job", "host"})
 GUARD = "guard"  # the container of a layer task that ends the task when a phase fails (services/hai/task_guard.py)
 REASON_LIMIT = 200
 ARN = re.compile(r"arn:[^\s,;]+")
@@ -391,12 +392,39 @@ class LogsClient(Protocol):
 
 
 @dataclass(frozen=True)
+class FamilyNames:
+    """The task definition family of each job, ``<project>_job_<job>_host_<environment>``: ``prefix`` is ``<project>_job_`` and ``suffix`` is
+    ``_host_<environment>``. The one place that builds a family name from a job or reads the job back from a family name."""
+
+    prefix: str
+    suffix: str
+
+    @classmethod
+    def deployment(cls, project: str, environment: str) -> FamilyNames:
+        """The family names of one project and environment."""
+        return cls(f"{project}_job_", f"_host_{environment}")
+
+    def of(self, job: str) -> str:
+        """The family that runs the job."""
+        return f"{self.prefix}{job}{self.suffix}"
+
+    def job_of(self, family: str) -> str | None:
+        """The job that the family runs, or None when the family is no job family of this project and environment: another prefix or suffix (another
+        project, another environment, the old name order, text after the environment) or a middle that is no job name. A middle with the word ``job`` or
+        ``host`` is refused, because it would also read as the family of a project or environment whose name extends this one."""
+        if not family.startswith(self.prefix) or not family.endswith(self.suffix):
+            return None
+        job = family[len(self.prefix) : len(family) - len(self.suffix)]
+        return job if JOB_NAME.fullmatch(job) and not RESERVED_JOB_WORDS & set(job.split("_")) else None
+
+
+@dataclass(frozen=True)
 class EcsSettings:
-    """Where a job runs. ``family_prefix`` is ``<project>_<environment>_job_``, so a job named ``train`` runs the definition ``<prefix>train_host`` on the
-    capacity provider ``host_capacity_provider``. An empty provider refuses every start."""
+    """Where a job runs. ``names`` gives the family of each job, so a job named ``train`` runs the definition ``names.of("train")`` on the capacity
+    provider ``host_capacity_provider``. An empty provider refuses every start."""
 
     cluster: str
-    family_prefix: str
+    names: FamilyNames
     project_tag: str
     log_group: str
     families: frozenset[str]
@@ -707,7 +735,7 @@ class EcsAdapter:
 
     def definition(self, family: str) -> str:
         """The task definition that runs the family."""
-        return f"{self.settings.family_prefix}{family}{HOST_SUFFIX}"
+        return self.settings.names.of(family)
 
     def is_revision(self, family: str, arn: str) -> bool:
         """True when ``arn`` names one revision of the task definition that runs the family."""

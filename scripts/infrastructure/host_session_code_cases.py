@@ -21,12 +21,13 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Names, Session
 from scripts.infrastructure.host_session_stand_in import OVERRIDES_LIMIT, PROFILE, REGION, SERVICES, StandInHost
 from scripts.infrastructure.run_code_fetch_e2e import BUCKET, RUN_A, RUN_B, StandInS3, archive, archive_files
 
-JOB_PREFIX = "stand_in_dev_job_"  # the job family prefix of the session; stop checks it for running job tasks
+JOB_NAMES = FamilyNames.deployment("stand_in", "dev")  # the job families of the session; stop checks them for running job tasks
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BEFORE = REPO_ROOT / "scripts" / "infrastructure" / "code_installer_before"
@@ -136,7 +137,7 @@ def session_on(host: ScriptedHost) -> tuple[Session, list[str]]:
         Clock(lambda: host.now, host.advance),
         Path(tempfile.mkdtemp(prefix="host_session_code_")) / "launched",
         lines.append,
-        job_prefix=JOB_PREFIX,
+        job_names=JOB_NAMES,
     ), lines
 
 

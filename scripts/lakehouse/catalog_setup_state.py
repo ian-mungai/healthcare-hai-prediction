@@ -38,6 +38,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, ReadTimeoutError
 
+from orchestration.ecs_adapter import FamilyNames
 from scripts.lakehouse import object_lease
 from scripts.lakehouse.object_lease import utc
 
@@ -311,11 +312,11 @@ class PendingMark:
 
 @dataclass(frozen=True)
 class LaunchSpec:
-    """What the launch guard names: the lock parameter, the cluster and the family prefix of the project's job tasks."""
+    """What the launch guard names: the lock parameter, the cluster and the family names of the project's job tasks."""
 
     lock_parameter: str
     cluster: str
-    family_prefix: str
+    names: FamilyNames
 
 
 @dataclass
@@ -478,6 +479,6 @@ class LaunchGuard:
         group, definition = task.get("group"), task.get("taskDefinitionArn")
         grouped = group.removeprefix(GROUP_PREFIX) if isinstance(group, str) and group.startswith(GROUP_PREFIX) else ""
         defined = definition.rsplit("/", 1)[-1].rsplit(":", 1)[0] if isinstance(definition, str) and "/" in definition else ""
-        if grouped.startswith(self.spec.family_prefix) or defined.startswith(self.spec.family_prefix):
+        if self.spec.names.job_of(grouped) is not None or self.spec.names.job_of(defined) is not None:
             return "job"
         return "other" if grouped or defined else None

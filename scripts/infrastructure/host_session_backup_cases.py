@@ -44,7 +44,7 @@ def build(faults: set[str] | None = None, backup: bool = True, started: bool = T
             services={**session.names.services, "postgres_backup": BACKUP_SERVICE},
             one_shot={**session.names.one_shot, "postgres_final_backup": BACKUP_FAMILY},
         )
-    session.job_prefix = refresh.JOB_PREFIX
+    session.job_names = refresh.JOB_NAMES
     if started:
         session.start()
         on_wall_time(host, session)

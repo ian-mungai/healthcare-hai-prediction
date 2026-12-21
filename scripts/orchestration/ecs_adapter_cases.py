@@ -18,13 +18,14 @@ from botocore.config import Config
 from botocore.exceptions import ClientError, ReadTimeoutError
 
 from orchestration import ecs_adapter
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, TaskRefused, TaskUnavailable
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, TaskRefused, TaskUnavailable
 from scripts.orchestration.ecs_fake import ACCOUNT, CLUSTER, FakeEcs, FakeLogs, SdkStub, client_error
 
 JOBS_FILE = Path(__file__).resolve().parents[2] / "config/orchestration/ecs_broker_jobs.json"
+NAMES = FamilyNames.deployment("example", "dev")
 SETTINGS = EcsSettings(
     cluster=CLUSTER,
-    family_prefix="example_dev_job_",
+    names=NAMES,
     project_tag="example",
     log_group="example_jobs_dev",
     families=frozenset({"train"}),
@@ -88,7 +89,7 @@ def run_task_request() -> None:
     adapter.start("train", KEY, ENVIRONMENT)
     request = next(arguments for name, arguments in ecs.calls if name == "run_task")
     names = [item["name"] for item in request["overrides"]["containerOverrides"]]
-    require(request["taskDefinition"] == "example_dev_job_train_host" and request["count"] == 1, "wrong task definition or count")
+    require(request["taskDefinition"] == "example_job_train_host_dev" and request["count"] == 1, "wrong task definition or count")
     require(request["capacityProviderStrategy"] == [{"capacityProvider": ecs.host_provider, "weight": 1}], "the capacity provider is not the host")
     require("networkConfiguration" not in request, "a bridge task was given an awsvpc network")
     require("launchType" not in request, "a launch type was sent beside the capacity provider strategy")
@@ -309,8 +310,34 @@ def host_family_map() -> None:
     jobs = json.loads(JOBS_FILE.read_text())["jobs"]
     require(set(jobs) == NINE_FAMILIES, f"the job table names other families than the nine: {sorted(jobs)}")
     for family in jobs:
-        require(adapter.definition(family) == f"example_dev_job_{family}_host", f"{family}: the host definition is not <prefix><family>_host")
+        require(
+            adapter.definition(family) == f"example_job_{family}_host_dev", f"{family}: the host definition is not <project>_job_<family>_host_<environment>"
+        )
     require(len({adapter.definition(family) for family in jobs}) == len(jobs), "two definitions share a name")
+
+
+def family_names_are_inverse() -> None:
+    """``of`` and ``job_of`` are exact inverses over every job the launch and the host session name, and a family of the old name order, another
+    environment, another project, with text after the environment or with no job reads as no job of this deployment."""
+    jobs = [*json.loads(JOBS_FILE.read_text())["jobs"], "publisher", "bronze_stage", "source_objects"]
+    for job in jobs:
+        family = NAMES.of(job)
+        require(family == f"example_job_{job}_host_dev", f"{job}: the family is {family}, not <project>_job_<job>_host_<environment>")
+        require(NAMES.job_of(family) == job, f"{family}: job_of gives {NAMES.job_of(family)!r}, not {job!r}")
+    others = {
+        "the old name order": "example_dev_job_train_host",
+        "another environment": "example_job_train_host_prod",
+        "another project": "other_job_train_host_dev",
+        "a longer project": "example_x_job_train_host_dev",
+        "text after the environment": "example_job_train_host_dev_x",
+        "a revision": "example_job_train_host_dev:3",
+        "no job": "example_job__host_dev",
+        "prefix and suffix only": "example_job_host_dev",
+        "a service family": "example_polaris_dev",
+        "a capital letter": "example_job_Train_host_dev",
+    }
+    for label, family in others.items():
+        require(NAMES.job_of(family) is None, f"{label}: {family} reads as the job {NAMES.job_of(family)!r}")
 
 
 def host_provider_required() -> None:
@@ -404,7 +431,7 @@ def unknown_reply_is_told_from_an_unsent_call() -> None:
     require(ecs2.count("run_task") == 0, "and no RunTask call was made")
 
 
-TRAIN_HOST = "example_dev_job_train_host"
+TRAIN_HOST = "example_job_train_host_dev"
 
 
 def lookup_finds_running_and_stopped_tasks() -> None:
@@ -476,7 +503,7 @@ def fake_refuses_a_wrong_shape() -> None:
     fargate = [{"capacityProvider": "FARGATE", "weight": 1}]
     awsvpc = {"awsvpcConfiguration": {"subnets": ["subnet-0example"], "securityGroups": ["sg-0lake"], "assignPublicIp": "DISABLED"}}
     base = {"cluster": CLUSTER, "count": 1, "startedBy": "hai-example"}
-    host_definition, fargate_definition = "example_dev_job_train_host", "example_dev_job_train"
+    host_definition, fargate_definition = "example_job_train_host_dev", "example_job_train_dev"
     wrong: dict[str, tuple[dict[str, Any], str]] = {
         "bridge task with an awsvpc network": (
             {"taskDefinition": host_definition, "capacityProviderStrategy": host, "networkConfiguration": awsvpc},
@@ -553,6 +580,7 @@ CASES: dict[str, Callable[[], None]] = {
     "tail_reads_the_container_stream": tail_reads_the_container_stream,
     "client_timeouts": client_timeouts,
     "host_family_map": host_family_map,
+    "family_names_are_inverse": family_names_are_inverse,
     "host_provider_required": host_provider_required,
     "host_start_twice_one_task": host_start_twice_one_task,
     "host_task_shape": host_task_shape,

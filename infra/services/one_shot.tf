@@ -123,7 +123,7 @@ resource "aws_ecs_task_definition" "one_shot" {
   # revision registered (it stays active until deregistered separately) instead of failing the apply.
   skip_destroy = true
 
-  family                   = "${local.name_prefix}_${each.key}"
+  family                   = format(local.name, each.key)
   requires_compatibilities = ["EC2"]
   network_mode             = each.value.network_mode
   execution_role_arn       = var.execution_role_arn

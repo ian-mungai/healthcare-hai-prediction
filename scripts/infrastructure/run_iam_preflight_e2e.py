@@ -192,9 +192,9 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         (
             "policies/healthcare_hai_prediction_ecs_policy.json",
             '"Sid": "RunTask",\n      "Effect": "Allow",\n      "Action": [\n        "ecs:RunTask"\n      ],\n'
-            '      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_*:*"',
+            '      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_*_${ENVIRONMENT}:*"',
             '"Sid": "RunTask",\n      "Effect": "Allow",\n      "Action": [\n        "ecs:RunTask"\n      ],\n'
-            '      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_${ENVIRONMENT}_job_train:*"',
+            '      "Resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_job_train_${ENVIRONMENT}:*"',
         )
     ]
     self_simulation_removed = [("policies/healthcare_hai_prediction_iam_policy.json", '        "arn:aws:iam::${AWS_ACCOUNT_ID}:user/${aws:username}",\n', "")]

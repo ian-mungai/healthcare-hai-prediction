@@ -62,9 +62,13 @@ def arn(service: str, rest: str, region: bool = True, account: bool = True) -> s
 REPOSITORY = arn("ecr", f"repository/{P}_spark_{E}")
 CLUSTER = arn("ecs", f"cluster/{P}_cluster_{E}")
 CAPACITY_PROVIDER = arn("ecs", f"capacity-provider/{P}_host_{E}")
-SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_airflow")
-DEPLOYMENT = arn("ecs", f"service-deployment/{P}_cluster_{E}/{P}_{E}_airflow/0123456789abcdef")
-TASK_DEFINITION = arn("ecs", f"task-definition/{P}_{E}_airflow:3")
+# ECS services and task definition families are named <project>_<name>_<environment> (owner B, Dec 19 2026). The old order <project>_<environment>_<name>
+# keeps only the Services statement until the cleanup commit, so the one services apply can delete the services of that order.
+SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_airflow_{E}")
+DEPLOYMENT = arn("ecs", f"service-deployment/{P}_cluster_{E}/{P}_airflow_{E}/0123456789abcdef")
+TASK_DEFINITION = arn("ecs", f"task-definition/{P}_airflow_{E}:3")
+OLD_SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_airflow")
+OLD_TASK_DEFINITION = arn("ecs", f"task-definition/{P}_{E}_airflow:3")
 TASK = arn("ecs", f"task/{P}_cluster_{E}/0123456789abcdef0123456789abcdef")
 CONTAINER_INSTANCE = arn("ecs", f"container-instance/{P}_cluster_{E}/0123456789abcdef0123456789abcdef")
 LOG_GROUP = arn("logs", f"log-group:{P}_jobs_{E}")
@@ -998,6 +1002,51 @@ def tag_cases() -> Iterator[Case]:
     yield Case("ecs:UpdateService keeps propagation", request("ecs:UpdateService", SERVICE, extra={"ecs:propagate-tags": "SERVICE"}, region=None), True)
     yield Case("ecs:UpdateService leaves propagation as it is", request("ecs:UpdateService", SERVICE, region=None), True)
     yield from run_task_cases()
+    yield from name_order_cases()
+    yield from create_pattern_cases()
+
+
+def create_pattern_cases() -> Iterator[Case]:
+    """The tag denies name the create and register actions by pattern (ecs:Create*, ecs:Register*), so an action the project user has no Allow for is
+    refused by them too, not only for want of an Allow: a request without the Project tag by DenyNoTag, one with another tag key by DenyBadKey."""
+    task_set = arn("ecs", f"task-set/{P}_cluster_{E}/{P}_airflow_{E}/ecs-svc-0123456789")
+    for action, resource in (("ecs:CreateTaskSet", task_set), ("ecs:RegisterContainerInstance", CLUSTER)):
+        yield Case(f"create pattern: {action} with no tag", request(action, resource, region=None), False, "DenyNoTag")
+        yield Case(f"create pattern: {action} with the key project", request(action, resource, tags={"project": P}, region=None), False, "DenyBadKey")
+
+
+def name_order_cases() -> Iterator[Case]:
+    """The project user creates, registers, runs and changes only ECS services and task definition families of the order <project>_<name>_<environment>
+    in the project cluster. A service of the old order keeps update, delete and describe (the Services statement) until the cleanup commit, so the services
+    apply can delete it, and nothing of the old order can be created, registered or run."""
+    propagate, run = {"ecs:propagate-tags": "TASK_DEFINITION"}, {"ecs:cluster": CLUSTER}
+
+    def case(label: str, action: str, resource: str, allowed: bool, tags: dict[str, str] | None = None, extra: dict[str, str] | None = None) -> Case:
+        return Case(f"name order: {action} {label}", request(action, resource, tags=tags, extra=extra, region=None), allowed)
+
+    yield case("creates a service of the new order", "ecs:CreateService", SERVICE, True, TAG, propagate)
+    yield case("updates a service of the new order", "ecs:UpdateService", SERVICE, True)
+    yield case("creates a service of the old order", "ecs:CreateService", OLD_SERVICE, False, TAG, propagate)
+    yield case("tags a service of the old order at its creation", "ecs:TagResource", OLD_SERVICE, False, TAG, {"ecs:CreateAction": "CreateService"})
+    yield case("registers a family of the old order", "ecs:RegisterTaskDefinition", OLD_TASK_DEFINITION, False, TAG)
+    yield case("runs a family of the old order", "ecs:RunTask", OLD_TASK_DEFINITION, False, TAG, run)
+    for action in ("ecs:UpdateService", "ecs:DeleteService", "ecs:DescribeServices"):
+        yield case("on a service of the old order until the cleanup commit", action, OLD_SERVICE, True)
+    for label, name in (
+        ("of another environment", f"{P}_airflow_prod"),
+        ("of another project", f"other_project_airflow_{E}"),
+        ("with text after the environment", f"{P}_airflow_{E}_extra"),
+    ):
+        service, family = arn("ecs", f"service/{P}_cluster_{E}/{name}"), arn("ecs", f"task-definition/{name}:3")
+        yield case(f"creates a service {label}", "ecs:CreateService", service, False, TAG, propagate)
+        for action in ("ecs:UpdateService", "ecs:DeleteService"):
+            yield case(f"on a service {label}", action, service, False)
+        yield case(f"registers a family {label}", "ecs:RegisterTaskDefinition", family, False, TAG)
+        yield case(f"runs a family {label}", "ecs:RunTask", family, False, TAG, run)
+    elsewhere = arn("ecs", f"service/other_cluster/{P}_airflow_{E}")
+    yield case("creates a service in another cluster", "ecs:CreateService", elsewhere, False, TAG, propagate)
+    for action in ("ecs:UpdateService", "ecs:DeleteService"):
+        yield case("on a service in another cluster", action, elsewhere, False)
 
 
 def run_task_cases() -> Iterator[Case]:
@@ -2345,7 +2394,7 @@ def family_boundary_scope_cases() -> Iterator[Case]:
         return Case(f"bounded {family} family: {label}", request(action, resource, extra=extra, tags=tags), allowed, None, WIDE_FAMILY_ROLES[family])
 
     cluster = {"ecs:cluster": CLUSTER}
-    task_definition = arn("ecs", f"task-definition/{P}_{E}_train:3")
+    task_definition = arn("ecs", f"task-definition/{P}_job_train_host_{E}:3")
     yield family_case("launch", "runs a project task on the project cluster", "ecs:RunTask", task_definition, True, cluster)
     yield family_case("launch", "runs a project task on another cluster", "ecs:RunTask", task_definition, False, {"ecs:cluster": arn("ecs", "cluster/other")})
     yield family_case("launch", "runs a task definition of another project", "ecs:RunTask", arn("ecs", "task-definition/other_x:1"), False, cluster)
@@ -2427,10 +2476,10 @@ LOCK_KEYS = tuple(f"{key}.tflock" for key in STATE_KEYS)
 PLAN_PREFIX = "terraform_plans"
 PLAN_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 PLAN_OBJECTS = tuple(f"{BUCKET}/{PLAN_PREFIX}/{stack}/{PLAN_COMMIT}/{name}" for stack in STATE_STACKS for name in ("plan.bin", "plan.sha256"))
-DEPLOY_SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_model_api")
-DEPLOY_STREAMLIT = arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_streamlit")
+DEPLOY_SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_model_api_{E}")
+DEPLOY_STREAMLIT = arn("ecs", f"service/{P}_cluster_{E}/{P}_streamlit_{E}")
 # Services of the cluster that no delivery role may update: they serve no user and hold the data stores or the orchestration.
-UNSERVED_SERVICES = tuple(arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_{name}") for name in ("airflow", "postgres", "polaris", "mlflow"))
+UNSERVED_SERVICES = tuple(arn("ecs", f"service/{P}_cluster_{E}/{P}_{name}_{E}") for name in ("airflow", "postgres", "polaris", "mlflow"))
 # D18 model releases: the deploy role registers the serving families and passes the two serving task roles and the dedicated serving execution role. The shared
 # task execution role reads the PostgreSQL and Polaris root secrets for the tasks that name them, so it stays out of reach.
 SERVING_SERVICES = ("model_api", "streamlit")
@@ -2447,7 +2496,7 @@ REFUSED_PASS_ROLE_NAMES = (
     "gh_terraform_plan",
     "snapshots",
 )
-SERVING_REVISIONS = tuple(arn("ecs", f"task-definition/{P}_{E}_{name}:7") for name in SERVING_SERVICES)
+SERVING_REVISIONS = tuple(arn("ecs", f"task-definition/{P}_{name}_{E}:7") for name in SERVING_SERVICES)
 DEPLOY_TASK_ROLES = SERVING_ROLES
 # D18 model releases: GitHub registers serving revisions that name a dedicated execution role. It must read none of the control-plane secrets.
 SERVING_PARAMETERS = (
@@ -2512,13 +2561,15 @@ def delivery_cases() -> Iterator[Case]:
         yield from allowed_link(f"registers {family}", "ecs:RegisterTaskDefinition", revision, tags=TAG)
         yield from allowed_link(f"tags {family} while registering", "ecs:TagResource", revision, {"ecs:CreateAction": "RegisterTaskDefinition"})
     for name in ("airflow", "postgres", "polaris", "mlflow", "model_api_extra", "streamlit_extra", "control_plane"):
-        yield from chain(f"registers the family {name}", "ecs:RegisterTaskDefinition", arn("ecs", f"task-definition/{P}_{E}_{name}:7"), None)
+        yield from chain(f"registers the family {name}", "ecs:RegisterTaskDefinition", arn("ecs", f"task-definition/{P}_{name}_{E}:7"), None)
         yield from chain(
-            f"registers the family {name} with the Project tag", "ecs:RegisterTaskDefinition", arn("ecs", f"task-definition/{P}_{E}_{name}:7"), tags=TAG
+            f"registers the family {name} with the Project tag", "ecs:RegisterTaskDefinition", arn("ecs", f"task-definition/{P}_{name}_{E}:7"), tags=TAG
         )
     for label, revision in (
-        ("a family of another environment", arn("ecs", f"task-definition/{P}_prod_model_api:7")),
-        ("a family of another project", arn("ecs", f"task-definition/other_project_{E}_model_api:7")),
+        ("a family of another environment", arn("ecs", f"task-definition/{P}_model_api_prod:7")),
+        ("a family of another project", arn("ecs", f"task-definition/other_project_model_api_{E}:7")),
+        ("a family with text after the environment", arn("ecs", f"task-definition/{P}_model_api_{E}_x:7")),
+        ("a family of the old name order", arn("ecs", f"task-definition/{P}_{E}_model_api:7")),
         ("a family in another account", SERVING_REVISIONS[0].replace(A, "222222222222")),
     ):
         yield from chain(f"registers {label}", "ecs:RegisterTaskDefinition", revision, tags=TAG)
@@ -2533,7 +2584,7 @@ def delivery_cases() -> Iterator[Case]:
     yield from chain(
         "tags another family while registering",
         "ecs:TagResource",
-        arn("ecs", f"task-definition/{P}_{E}_airflow:7"),
+        arn("ecs", f"task-definition/{P}_airflow_{E}:7"),
         {"ecs:CreateAction": "RegisterTaskDefinition"},
     )
     for action in ("ecs:DeregisterTaskDefinition", "ecs:RunTask", "ecs:CreateService"):
@@ -2554,6 +2605,12 @@ def delivery_cases() -> Iterator[Case]:
     )
     for service in UNSERVED_SERVICES:
         yield from chain(f"updates a service that is not served: {service.rsplit('/', 1)[-1]}", "ecs:UpdateService", service)
+    for label, name in (
+        ("of another environment", f"{P}_model_api_prod"),
+        ("with text after the environment", f"{P}_model_api_{E}_x"),
+        ("of the old name order", f"{P}_{E}_model_api"),
+    ):
+        yield from chain(f"updates a serving service {label}", "ecs:UpdateService", arn("ecs", f"service/{P}_cluster_{E}/{name}"))
 
     def wide(label: str, action: str, resource: str, extra: dict[str, str] | None = None, sid: str | None = None) -> Iterator[Case]:
         for principal in WIDE_PRINCIPALS:
@@ -2642,9 +2699,9 @@ def delivery_cases() -> Iterator[Case]:
     ):
         yield from wide(f"ecs:{action}", f"ecs:{action}", SERVICE if "Service" in action else CLUSTER)
     for label, resource in (
-        ("a service of another cluster", arn("ecs", f"service/other_cluster/{P}_{E}_model_api")),
+        ("a service of another cluster", arn("ecs", f"service/other_cluster/{P}_model_api_{E}")),
         ("a service outside the project service names", arn("ecs", f"service/{P}_cluster_{E}/other_service")),
-        ("a service of another environment", arn("ecs", f"service/{P}_cluster_prod/{P}_prod_model_api")),
+        ("a service of another environment", arn("ecs", f"service/{P}_cluster_prod/{P}_model_api_prod")),
     ):
         yield from wide(f"ecs:UpdateService on {label}", "ecs:UpdateService", resource)
     for role in (
@@ -3407,7 +3464,7 @@ def code_staging_cases() -> Iterator[Case]:
             yield refused(f"uses {action} on the code run parameter", action, CODE_RUN_PARAMETER)
         for action, resource in (
             ("ecr:PutImage", REPOSITORY),
-            ("ecs:RunTask", arn("ecs", f"task-definition/{P}_{E}_job_publisher_host:1")),
+            ("ecs:RunTask", arn("ecs", f"task-definition/{P}_job_publisher_host_{E}:1")),
             ("ecs:UpdateService", DEPLOY_SERVICE),
             ("iam:PassRole", SERVING_ROLES[0]),
             ("iam:CreateRole", arn("iam", f"role/{P}_other_{E}", region=False)),
@@ -4009,7 +4066,6 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "ecs", "Instances")["Resource"] = f"arn:aws:ecs:{R}:{A}:container-instance/*"
 
     def another_project_tag_on_run_task_only(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ecs", "DenyOtherTag")["Action"] = ["ecs:CreateService", "ecs:TagResource"]
         remove_run_task_from_deny(documents, "DenyNoTag")
         del by_sid(documents, "ecs", "RunTask")["Condition"]["StringEquals"]
 
@@ -4018,7 +4074,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         drop(documents, "ecs", "DenyOtherTag")
 
     def another_project_tag_on_tagging_only(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ecs", "DenyOtherTag")["Action"] = ["ecs:RunTask", "ecs:CreateService"]
+        drop(documents, "ecs", "DenyOtherTag")
 
     def own_project_tag_refused(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "ecs", "DenyOtherTag")["Condition"] = {"Null": {"aws:RequestTag/Project": "false"}}
@@ -4481,10 +4537,10 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del joined["Condition"]
 
     def deregister_too(documents: dict[str, dict[str, Any]]) -> None:
-        families = [arn("ecs", f"task-definition/{P}_{E}_{name}:*") for name in SERVING_SERVICES]
+        families = [arn("ecs", f"task-definition/{P}_{name}_{E}:*") for name in SERVING_SERVICES]
         deploy_policy_extra_statement("DeregisterServingTaskDefinitions", "ecs:DeregisterTaskDefinition", families)(documents)
 
-    serving_families = [arn("ecs", f"task-definition/{P}_{E}_*:*")]
+    serving_families = [arn("ecs", f"task-definition/{P}_*_{E}:*")]
     pass_wildcard = [f"arn:aws:iam::{A}:role/{P}_*_task_{E}", SERVING_ROLES[2]]
     serving_release_defects: dict[str, tuple[str, Mutation]] = {
         "serving release: the deploy role cannot register": ("delivery allowed: serving release: registers", deploy_drops("RegisterServingTaskDefinitions")),
@@ -4502,9 +4558,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "serving release: the deploy role registers a family that only starts like a serving one": (
             "delivery refused: crafted task definition chain: registers the family model_api_extra",
-            deploy_resource(
-                "RegisterServingTaskDefinitions", [arn("ecs", f"task-definition/{P}_{E}_model_api*"), arn("ecs", f"task-definition/{P}_{E}_streamlit*")]
-            ),
+            deploy_resource("RegisterServingTaskDefinitions", [arn("ecs", f"task-definition/{P}_model_api*"), arn("ecs", f"task-definition/{P}_streamlit*")]),
         ),
         "serving release: registration without the Project tag condition": (
             "delivery refused: crafted task definition chain: registers a serving family without the Project tag",
@@ -4592,7 +4646,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "delivery defect: UpdateService reaches every service the project names": (
             "delivery refused: crafted task definition chain: updates a service that is not served",
-            delivery_resource("UpdateProjectServices", arn("ecs", f"service/{P}_cluster_{E}/{P}_{E}_*"), DEPLOY_BOUNDARY),
+            delivery_resource("UpdateProjectServices", arn("ecs", f"service/{P}_cluster_{E}/{P}_*_{E}"), DEPLOY_BOUNDARY),
         ),
         "delivery defect: the boundary allows task definition registration": (
             "delivery refused: crafted task definition chain: registers the family airflow",
@@ -5299,7 +5353,10 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "ecs:TagResource sets Project to another project while CreateService",
             another_project_tag_on_tagging_only,
         ),
-        "the Project tag of a run task is refused even with the project's value": ("ecs:RunTask with the project's own Project tag", own_project_tag_refused),
+        "a tag request is refused even with the project's own Project tag": (
+            "ecs:TagResource later on a cluster with the project value",
+            own_project_tag_refused,
+        ),
         "the snapshot role accepts a lowercase project key (review round 4 finding 1)": (
             "dlm: ec2:CreateSnapshot with the key 'project'",
             snapshot_lowercase_key,

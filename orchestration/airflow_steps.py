@@ -29,7 +29,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration import layer_report, promotion_chain
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, client_config, end_reason
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, client_config, end_reason
 from orchestration.ecs_launch import Clock, EcsFitProbe, JobSpec, Launcher, LaunchError, LaunchRefused, S3LaunchStore, iso, launch_record_prefix
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.ecs_lineage import (
@@ -72,6 +72,7 @@ SETTINGS = (
     "AWS_REGION",
     "HAI_LAUNCH_CLUSTER",
     "HAI_LAUNCH_FAMILY_PREFIX",
+    "HAI_LAUNCH_FAMILY_SUFFIX",
     "HAI_LAUNCH_PROJECT_TAG",
     "HAI_LAUNCH_LOG_GROUP",
     "HAI_LAUNCH_HOST_PROVIDER",
@@ -127,11 +128,12 @@ def services() -> LaunchServices:
     table, host = load_tables(ROOT)
     session = boto3.session.Session(region_name=values["AWS_REGION"])
     s3, ssm = (session.client(name, config=client_config()) for name in ("s3", "ssm"))
+    names = FamilyNames(values["HAI_LAUNCH_FAMILY_PREFIX"], values["HAI_LAUNCH_FAMILY_SUFFIX"])
     adapter = EcsAdapter.from_session(
         session,
         EcsSettings(
             cluster=values["HAI_LAUNCH_CLUSTER"],
-            family_prefix=values["HAI_LAUNCH_FAMILY_PREFIX"],
+            names=names,
             project_tag=values["HAI_LAUNCH_PROJECT_TAG"],
             log_group=values["HAI_LAUNCH_LOG_GROUP"],
             families=frozenset(table["jobs"]),
@@ -145,7 +147,7 @@ def services() -> LaunchServices:
         ecs=adapter.ecs,
         autoscaling=session.client("autoscaling", config=client_config()),
         cluster=values["HAI_LAUNCH_CLUSTER"],
-        family_prefix=values["HAI_LAUNCH_FAMILY_PREFIX"],
+        names=names,
         host_group=os.environ.get("HAI_LAUNCH_HOST_GROUP", ""),
         directory=Path(os.environ.get("HAI_LAUNCH_REPORT_DIR") or layer_report.DEFAULT_DIRECTORY),
     )

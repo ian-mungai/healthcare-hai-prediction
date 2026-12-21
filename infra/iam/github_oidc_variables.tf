@@ -58,14 +58,14 @@ variable "github_oidc_plan_role_enabled" {
 }
 
 variable "github_oidc_deploy_serving_enabled" {
-  description = "Let the deploy role update the two serving services of the project cluster, named <project>_<environment>_model_api and <project>_<environment>_streamlit as the services stack names them. False removes that grant. github_oidc_deploy_services adds further names."
+  description = "Let the deploy role update the two serving services of the project cluster, named <project>_model_api_<environment> and <project>_streamlit_<environment> as the services stack names them. False removes that grant. github_oidc_deploy_services adds further names."
   type        = bool
   default     = true
   nullable    = false
 }
 
 variable "github_oidc_deploy_services" {
-  description = "Names of further ECS services in the project cluster that the deploy role may update, besides the two serving services that github_oidc_deploy_serving_enabled grants. The deploy boundary allows only <project>_<environment>_model_api and <project>_<environment>_streamlit, so any other name fails the plan."
+  description = "Names of further ECS services in the project cluster that the deploy role may update, besides the two serving services that github_oidc_deploy_serving_enabled grants. The deploy boundary allows only <project>_model_api_<environment> and <project>_streamlit_<environment>, so any other name fails the plan."
   type        = list(string)
   default     = []
   nullable    = false

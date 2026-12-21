@@ -58,9 +58,9 @@ run "each_layer_is_one_host_task_with_its_own_writer_role" {
   assert {
     condition = (
       toset(keys(aws_ecs_task_definition.host)) == toset(["silver", "gold", "features"]) &&
-      aws_ecs_task_definition.host["silver"].family == "example_project_dev_job_silver_host" &&
-      aws_ecs_task_definition.host["gold"].family == "example_project_dev_job_gold_host" &&
-      aws_ecs_task_definition.host["features"].family == "example_project_dev_job_features_host" &&
+      aws_ecs_task_definition.host["silver"].family == "example_project_job_silver_host_dev" &&
+      aws_ecs_task_definition.host["gold"].family == "example_project_job_gold_host_dev" &&
+      aws_ecs_task_definition.host["features"].family == "example_project_job_features_host_dev" &&
       aws_ecs_task_definition.host["silver"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev" &&
       aws_ecs_task_definition.host["gold"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev" &&
       aws_ecs_task_definition.host["features"].task_role_arn == "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev" &&
@@ -375,7 +375,7 @@ run "run_task_contract" {
 
   assert {
     condition = (
-      output.host_run_tasks["gold"].task_definition == "example_project_dev_job_gold_host" && output.host_run_tasks["gold"].task_role_key == "write_gold_task" &&
+      output.host_run_tasks["gold"].task_definition == "example_project_job_gold_host_dev" && output.host_run_tasks["gold"].task_role_key == "write_gold_task" &&
       output.host_run_tasks["gold"].capacity_provider == "example_project_host_dev" && output.host_run_tasks["gold"].network_mode == "bridge" &&
       output.host_run_tasks["gold"].network == "lakehouse" && output.host_run_tasks["gold"].propagate_tags == "TASK_DEFINITION" &&
       output.host_run_tasks["gold"].container_environment["pin"] == ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256", "POLARIS_URI", "INPUT_RUN_ID", "LINEAGE_INVOCATION", "HAI_DEADLINE_UTC"] &&

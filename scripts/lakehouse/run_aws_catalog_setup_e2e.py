@@ -29,7 +29,7 @@ from unittest import mock
 
 from botocore.exceptions import ClientError
 
-from orchestration.ecs_adapter import EcsAdapter
+from orchestration.ecs_adapter import EcsAdapter, FamilyNames
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.secret_store_stand_in import CIPHERTEXT_MARKER, StandIn, StandInHandler
 from scripts.lakehouse import aws_catalog_setup as setup
@@ -48,7 +48,7 @@ CASE_SECONDS = 60.0
 STALL_SECONDS = 3.0
 LOCK_PARAMETER = "/example_project/services_apply_lock"
 CLUSTER = "example_cluster"
-FAMILY_PREFIX = "example_project_dev_job_"
+FAMILY_NAMES = FamilyNames.deployment("example_project", "dev")
 ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/example_project_catalog_setup_task_dev"
 # The suite's work folder; main sets it and removes it at the end.
 STATE_ROOT = Path(tempfile.gettempdir())
@@ -251,7 +251,7 @@ class Services:
         self.time = FakeClock()
         self.clients = TimedClients(s3=self.s3, ssm=self.hold, ecs=self.ecs)
         self.state = CatalogState(self.clients, BUCKET)
-        self.guard = LaunchGuard(self.clients, LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_PREFIX), drain=drain, clock=self.time, sleep=self.time.sleep)
+        self.guard = LaunchGuard(self.clients, LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_NAMES), drain=drain, clock=self.time, sleep=self.time.sleep)
         self.decryption: list[bool] = []
         self.refused: list[str] = []
         self.verified: list[bool] = []
@@ -423,7 +423,8 @@ def host_environment() -> dict[str, str]:
         "CATALOG_SETUP_ROLE_ARN": ROLE_ARN,
         "CATALOG_SETUP_LOCK_PARAMETER": LOCK_PARAMETER,
         "CATALOG_SETUP_CLUSTER": CLUSTER,
-        "CATALOG_SETUP_FAMILY_PREFIX": FAMILY_PREFIX,
+        "CATALOG_SETUP_FAMILY_PREFIX": FAMILY_NAMES.prefix,
+        "CATALOG_SETUP_FAMILY_SUFFIX": FAMILY_NAMES.suffix,
         "POLARIS_ROOT_SECRET": "root-" + secrets.token_hex(8),
     }
 
@@ -908,13 +909,13 @@ def case_live_writer_try(_: Path) -> dict[str, bool]:
         first = principal(services, root, "bronze")
         held = live_pair(polaris, "bronze")
         del ssm.values[setup.configured_pairs()["bronze"][1]]
-        services.ecs.add(FAMILY_PREFIX + "bronze_host", "RUNNING")
-        services.ecs.add("example_project_dev_airflow_scheduler", "RUNNING")
+        services.ecs.add(FAMILY_NAMES.of("bronze"), "RUNNING")
+        services.ecs.add("example_project_airflow_scheduler_dev", "RUNNING")
         live = principal(services, root, "bronze")
         kept = live_pair(polaris, "bronze") == held
         released = LOCK_PARAMETER not in services.hold.values
         services.ecs.tasks.clear()
-        services.ecs.add(FAMILY_PREFIX + "gold_host", "RUNNING", desired="STOPPED")
+        services.ecs.add(FAMILY_NAMES.of("gold"), "RUNNING", desired="STOPPED")
         draining = principal(services, root, "bronze")
         services.ecs.tasks.clear()
         services.ecs.fail = True
@@ -925,8 +926,8 @@ def case_live_writer_try(_: Path) -> dict[str, bool]:
         foreign_kept = services.hold.values.get(LOCK_PARAMETER) == "apply-token"
         kept = kept and live_pair(polaris, "bronze") == held
         del services.hold.values[LOCK_PARAMETER]
-        services.ecs.add(FAMILY_PREFIX + "silver_host", "STOPPED", desired="STOPPED")
-        services.ecs.add("example_project_dev_airflow_scheduler", "RUNNING")
+        services.ecs.add(FAMILY_NAMES.of("silver"), "STOPPED", desired="STOPPED")
+        services.ecs.add("example_project_airflow_scheduler_dev", "RUNNING")
         ended = principal(services, root, "bronze")
         return {
             "the first run succeeds": first[0] == 0,
@@ -1331,7 +1332,7 @@ def case_launch_hold(_: Path) -> dict[str, bool]:
     from scripts.infrastructure import services_apply
 
     hold, ecs, clock = FakeHold(), FakeEcs(), FakeClock()
-    guard = LaunchGuard(TimedClients(ssm=hold, ecs=ecs), LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_PREFIX), drain=0.0, clock=clock, sleep=clock.sleep)
+    guard = LaunchGuard(TimedClients(ssm=hold, ecs=ecs), LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_NAMES), drain=0.0, clock=clock, sleep=clock.sleep)
     deadline = Deadline.after(600)
     checks: dict[str, bool] = {}
     with guard.no_live_writer_try(deadline) as held:
@@ -1425,7 +1426,7 @@ def case_launch_race(_: Path) -> dict[str, bool]:
         force_reset(ssm)
 
         def launch_appears() -> None:
-            services.ecs.add(FAMILY_PREFIX + "bronze_host", "RUNNING")
+            services.ecs.add(FAMILY_NAMES.of("bronze"), "RUNNING")
 
         services.time.at(10.0, launch_appears)
         with mock.patch.object(principal_credentials, "ensure_credentials", note_ensure), mock.patch.object(services.hold, "put_parameter", note_put):
@@ -1449,10 +1450,33 @@ def case_launch_race(_: Path) -> dict[str, bool]:
         }
 
 
+def case_job_family_names(_: Path) -> dict[str, bool]:
+    """P5: a task is a job of the project when its family reads back as a job of this project and environment. A service task, a family of another
+    environment, of the old name order or with text after the environment is no job, so a family that only starts like a job family never counts."""
+    guard = LaunchGuard(TimedClients(ssm=None, ecs=None), LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_NAMES), drain=0.0)
+
+    def task(family: str, group: str | None = None) -> dict[str, Any]:
+        return {"group": group or f"family:{family}", "taskDefinitionArn": f"arn:aws:ecs:us-west-2:{ACCOUNT}:task-definition/{family}:3"}
+
+    others = {
+        "a service task": task("example_project_airflow_scheduler_dev", "service:example_project_airflow_scheduler_dev"),
+        "a family of another environment": task("example_project_job_bronze_host_prod"),
+        "a family of the old name order": task("example_project_dev_job_bronze_host"),
+        "a family with text after the environment": task("example_project_job_bronze_host_dev_x"),
+        "a family of another project": task("other_project_job_bronze_host_dev"),
+    }
+    return {
+        "a running task of a job family is a job": guard.kind(task(FAMILY_NAMES.of("bronze"))) == "job",
+        "a job family named only by the group is a job": guard.kind({"group": f"family:{FAMILY_NAMES.of('gold')}"}) == "job",
+        **{f"{label} is no job": guard.kind(item) == "other" for label, item in others.items()},
+        "a task that names neither group nor definition is unknown": guard.kind({}) is None,
+    }
+
+
 def case_unconfirmed_describe(_: Path) -> dict[str, bool]:
     """P5: a job task that ECS lists but cannot describe, answers with no state or names no family is unknown, and unknown is never safe: the step waits a
     bound for it and then stops before any reset. A task that is described as ended, or that becomes describable, lets the reset go ahead."""
-    family = FAMILY_PREFIX + "bronze_host"
+    family = FAMILY_NAMES.of("bronze")
     with catalog_world() as (ssm, polaris, root):
         polaris.namespaces |= set(setup.namespace_set("bronze"))
         services = Services(ssm, polaris, drain=0.0)
@@ -1618,7 +1642,7 @@ def case_absolute_deadline(_: Path) -> dict[str, bool]:
     checks["work that no socket timeout bounds ends at the deadline"] = stalled == "deadline" and time.monotonic() - began < 0.8
     hold, ecs, clock = FakeHold(), FakeEcs(), FakeClock()
     clients = TimedClients(ssm=hold, ecs=ecs)
-    guard = LaunchGuard(clients, LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_PREFIX), drain=0.0, clock=time.monotonic, sleep=clock.sleep)
+    guard = LaunchGuard(clients, LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_NAMES), drain=0.0, clock=time.monotonic, sleep=clock.sleep)
     hold.values[LOCK_PARAMETER] = "catalog-setup:1:20261117T200000Z:0123abcd"
     clients.hang["ssm"] = 3.0
     began = time.monotonic()
@@ -1674,7 +1698,7 @@ def case_launch_refresh_race(_: Path) -> dict[str, bool]:
     credentials = json.dumps({"AccessKeyId": "stand-in", "SecretAccessKey": "stand-in", "Token": "stand-in", "Expiration": expiry(3600)}).encode()
     hold, ecs = FakeHold(), FakeEcs()
     hold.values["launch_hold"] = "clear"
-    guard = LaunchGuard(TimedClients(ssm=hold, ecs=ecs), LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_PREFIX), drain=1.0)
+    guard = LaunchGuard(TimedClients(ssm=hold, ecs=ecs), LaunchSpec(LOCK_PARAMETER, CLUSTER, FAMILY_NAMES), drain=1.0)
     probe = HeldCapProbe(None, ssm_launch_hold_reader(hold, "launch_hold", LOCK_PARAMETER), lambda: "4096")
     observed: dict[str, Any] = {"hold_at_send": [], "region_open": threading.Event()}
     done = threading.Event()
@@ -1713,7 +1737,7 @@ def case_launch_refresh_race(_: Path) -> dict[str, bool]:
             return AWSResponse(request.url, 200, headers, Body(payload))
 
         sender.meta.events.register("before-send.ecs.RunTask", sends)
-        settings = EcsSettings(CLUSTER, FAMILY_PREFIX, "example_project", "example_log", frozenset({"train"}), "stand-in_host")
+        settings = EcsSettings(CLUSTER, FAMILY_NAMES, "example_project", "example_log", frozenset({"train"}), "stand-in_host")
         lists: Any = ListsNothing()
         adapter = EcsAdapter(lists, lists, settings, sender=sender)
         worker = threading.Thread(target=setup_run, name="setup-reset", daemon=True)
@@ -1746,6 +1770,7 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         "scripts.lakehouse.catalog_setup_state",
         "scripts.lakehouse.object_lease",
         "orchestration.training_contract",
+        "orchestration.ecs_adapter",  # the family names of the job tasks; stdlib and botocore only
         "scripts.lakehouse.polaris_writer",
         "scripts.lakehouse.principal_credentials",
         "scripts.lakehouse.bronze_writer",
@@ -1837,6 +1862,7 @@ CASES: dict[str, Case] = {
     "principal_lock": case_principal_lock,
     "check_grants": case_check_grants,
     "live_writer_try": case_live_writer_try,
+    "job_family_names": case_job_family_names,
     "extra_role_membership": case_extra_role_membership,
     "request_expiry": case_request_expiry,
     "late_credential_write": case_late_credential_write,

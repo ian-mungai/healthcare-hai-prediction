@@ -667,7 +667,7 @@ run "secrets_come_from_parameter_store" {
   }
 
   assert {
-    condition     = toset(flatten([for service in merge(aws_ecs_service.service, aws_ecs_service.serving) : service.name])) == toset([for key in keys(merge(aws_ecs_service.service, aws_ecs_service.serving)) : "example_project_dev_${key}"])
+    condition     = toset(flatten([for service in merge(aws_ecs_service.service, aws_ecs_service.serving) : service.name])) == toset([for key in keys(merge(aws_ecs_service.service, aws_ecs_service.serving)) : "example_project_${key}_dev"])
     error_message = "Service names follow the project, environment and service naming."
   }
 }
@@ -1160,17 +1160,17 @@ run "container_definitions_match_the_approved_versions" {
 
   assert {
     condition = output.execution_digests == {
-      "airflow_apiserver/airflow_apiserver"         = "ae95b22001c49466136357870eb80cde9156e62ad4f224364406cceeb7e00472"
-      "airflow_apiserver/airflow_migrate"           = "22f125818c2d4f5eab048e24d1f8ba1c44b94d2d8b45bc2f8fa6ef1784357e8b"
-      "airflow_dag_processor/airflow_dag_processor" = "6b22523c697075c73ebbc4825c83011f5b0ec9ff6cce997a58627839f071f588"
-      "airflow_scheduler/airflow_scheduler"         = "5c9f9fa4ab07bff2beccb77431dc78153c78f25ac5c403af1ebfb8fc675b4e43"
-      "airflow_triggerer/airflow_triggerer"         = "621cf569084f1970fd3048a7f437edd243b3158aabf2d73b581e4e857a748f27"
-      "host_prepare/host_prepare"                   = "33fff97f60bfc76a31264008e7107cb8d780ac4987afbcdff6404991f6a300bf"
-      "polaris/polaris"                             = "de7a7450aa4985626aad46bb62da2920caab4877b4a2dbbe43ab306074ed05a0"
-      "polaris_bootstrap/polaris_bootstrap"         = "1a0bffac42991a144cec7b17cc7809f2316317c916bd9af2f3271f62ec7899c5"
-      "postgres/postgres"                           = "84ffdb77ff2045be5b3abcf4437443a9a14b42cd406a155da052da8c5c4d860f"
-      "postgres/postgres_databases"                 = "2737d7a550bf057c21d55056fad6fee406dd747c6d63c070ec4ece6c13e1de9d"
-      "redis/redis"                                 = "65ca3d65c4cf5e89cb31edbdbbc2eda34fb067c7ed8b58bfc4c078ff25f447be"
+      "airflow_apiserver/airflow_apiserver"         = "c1e52521d3279a48a3c86fd36c1a770242ff1878ef082f6581af33a3d3863862"
+      "airflow_apiserver/airflow_migrate"           = "c0d0f6cfd0e3d61f18698fc9e4cd10f3ac117b9486597e256bf28cc3b536bd24"
+      "airflow_dag_processor/airflow_dag_processor" = "65f07e7a19eeb28fa69f48b7dc20a02b754b843515f4691fd30a88076d7ef9d5"
+      "airflow_scheduler/airflow_scheduler"         = "5cb68981b30cd8dbd4d8ccc525a004b41819e4d02708fba83da427a6176505e9"
+      "airflow_triggerer/airflow_triggerer"         = "782468f629bf06bb6488104e4fc4ecb293f95d0b2c20e04cccc20bae11e59af3"
+      "host_prepare/host_prepare"                   = "04e82c8c6d1002ef579bb5cb62413a564f7a8a961c34dbb787b818c6e4776aa7"
+      "polaris/polaris"                             = "a81c00a769c6bfe277ff1e59fc18d6eb8e4d54e5f5daa22a86a6fcd9041eba8e"
+      "polaris_bootstrap/polaris_bootstrap"         = "8bf0a015255ac1132d0aa033067d450d64d196d96c59fb496052dfc2a8d669a8"
+      "postgres/postgres"                           = "7639c75f9b978dcf33e7b1534cfdcf999d9d8d6f215f7b0ddcc0fe207eec894f"
+      "postgres/postgres_databases"                 = "aa2cc6597d98594f06c16a09ab8dba66c61175cbd2d9bc66be12f2f05f781c6e"
+      "redis/redis"                                 = "5b83036609f93c0efe28832e42c0da59ae1aefc7bbf837e57dc975ff78a8b485"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"
   }
@@ -2111,7 +2111,7 @@ run "serving_services_are_their_own_resource" {
   assert {
     condition = alltrue([
       for key, service in aws_ecs_service.serving :
-      service.name == "example_project_dev_${key}" && service.desired_count == 1 && service.propagate_tags == "TASK_DEFINITION" && service.enable_ecs_managed_tags &&
+      service.name == "example_project_${key}_dev" && service.desired_count == 1 && service.propagate_tags == "TASK_DEFINITION" && service.enable_ecs_managed_tags &&
       service.deployment_minimum_healthy_percent == 0 && service.deployment_maximum_percent == 100 && one(service.deployment_circuit_breaker).rollback
     ])
     error_message = "A serving service keeps the name, count, tag propagation and deployment settings it had in the shared resource, or the move would replace it."
@@ -2438,9 +2438,9 @@ run "serving_container_definitions_match_the_approved_versions" {
   assert {
     condition = alltrue([
       for pin in [
-        { id = "model_api/model_api", digest = "832769e0a9d427730035f759becc4f57ffeff7ccfb3d67dc3df08fe6715f1477" },
-        { id = "redis/redis", digest = "ff7acaae269a76eb99036e341d3e586f0da7db52a4adb517cd674cb56a489e08" },
-        { id = "streamlit/streamlit", digest = "f8e2c6e9514fc5a6205c06cbfed1d52950ddcce9fe60e33034de38c25a0438af" },
+        { id = "model_api/model_api", digest = "a4213555983046a3e9d054e8068c61f9f81ac0867fbbd637afeb3c3b18d34854" },
+        { id = "redis/redis", digest = "7cdedb39fa789768b97a4c405a86826e2d522af62fc2c46157155cc0247d261a" },
+        { id = "streamlit/streamlit", digest = "6824fb45d6fa7134abe5e221c4fd95dcf1f4fe6088add70c3633eea2893b226b" },
       ] : output.execution_digests[pin.id] == pin.digest
     ])
     error_message = "A serving container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"
@@ -2665,7 +2665,8 @@ run "launch_settings_come_from_the_stack_variables" {
           for expected in [
             "AWS_REGION=us-west-2",
             "HAI_LAUNCH_CLUSTER=example-project-dev",
-            "HAI_LAUNCH_FAMILY_PREFIX=example_project_dev_job_",
+            "HAI_LAUNCH_FAMILY_PREFIX=example_project_job_",
+            "HAI_LAUNCH_FAMILY_SUFFIX=_host_dev",
             "HAI_LAUNCH_PROJECT_TAG=example_project",
             "HAI_LAUNCH_LOG_GROUP=example_project_jobs_dev",
             "HAI_LAUNCH_HOST_PROVIDER=example-project-dev-host",

@@ -156,6 +156,15 @@ COPIED = (
     "scripts/lakehouse/run_feature_columns_e2e.py",
     "scripts/quality/ci_hooks.py",
     "config/quality/docker_calls_reviewed.json",
+    # Files that copied checks read: the Docker-call entries bind these sources, the name-order hook reads its exception list and the shard
+    # cases read the saved costs.
+    "scripts/infrastructure/host_session.py",
+    "scripts/infrastructure/services_apply.py",
+    "scripts/infrastructure/aws_tasks.py",
+    "scripts/infrastructure/host_launch_settle.py",
+    "orchestration/ecs_adapter.py",
+    "config/quality/name_order_exceptions.json",
+    "config/quality/shard_costs.json",
     "config/quality/mypy_runtimes.json",
     "config/quality_tools.json",
     "dbt/models/silver/intermediate/_intermediate__models.yml",
@@ -3228,8 +3237,8 @@ HOOK_SHARD_LABELS = [f"repository hooks: samples shard {index}/{HOOK_SAMPLE_SHAR
 HOOK_COMBINE_LABEL = f"repository hooks: samples combine/{HOOK_SAMPLE_SHARDS}"
 HOOK_EXCLUSIVE_LABELS = [*HOOK_SHARD_LABELS, "repository hooks: lock"]
 CHECKS_SUITE = "run_checks_e2e"
-# The saved costs are hosted seconds of runs 44930295246 and 48651851039 and local-run seconds of the removed-names, task ID and image cases (6,202.1 s in all,
-# about 886 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
+# The saved costs are hosted seconds of runs 44930295246 and 48651851039 and local-run seconds of the removed-names, task ID, image and name-order cases
+# (6,240.1 s in all, about 891 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
 CHECKS_SHARD_BUDGET_SECONDS = 1050
 
 # A pre-commit stand-in for the sharded samples group: it records each call with the shard environment that the hook entry reads, takes a second, and then
@@ -5250,6 +5259,7 @@ FAST_COMMIT_HOOKS = frozenset(
         "collector-code-versions",
         "launcher-list",
         "temporary-code",
+        "name-order",
         "privacy-scan",
         "writing-check",
         "front-matter",
@@ -5308,6 +5318,7 @@ MANUAL_FINGERPRINTS = {
     "task-ids": "af8e2f11a070",
     "command-modules": "aa5699cf839f",
     "temporary-code": "9ee83ad12203",
+    "name-order": "60650c56f36b",
     "unused-code": "fec61cf0a373",
     "unused-dependencies": "3e0448836624",
     "orphan-files": "0c7fc958a22e",

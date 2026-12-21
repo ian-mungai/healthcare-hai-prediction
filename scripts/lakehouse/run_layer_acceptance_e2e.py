@@ -394,7 +394,7 @@ def write_describe(env: Env, overrides: dict[str, Any], definition: str | None =
             "tasks": [
                 {
                     "taskArn": task_arn(env),
-                    "taskDefinitionArn": definition or f"arn:aws:ecs:us-west-2:{ACCOUNT}:task-definition/example_project_dev_job_{layer}_host:7",
+                    "taskDefinitionArn": definition or f"arn:aws:ecs:us-west-2:{ACCOUNT}:task-definition/example_project_job_{layer}_host_dev:7",
                     "createdAt": "2026-10-31T10:00:00.000000-07:00",
                     "lastStatus": "STOPPED",
                     "stopCode": "EssentialContainerExited",
@@ -911,7 +911,7 @@ def cases(work: Path, layer: str) -> dict[str, bool]:
 
 
 def host_twin_cases(work: Path) -> dict[str, bool]:
-    """A run of the host twin (``<project>_<env>_job_<layer>_host``) that the direct ECS launch started from a DAG step: its definition and its launch
+    """A run of the host twin (``<project>_job_<layer>_host_<environment>``) that the direct ECS launch started from a DAG step: its definition and its launch
     records under ``lakehouse/launch_records/<run>/`` pass, while any other family suffix and any write outside the run's prefixes stay refused."""
 
     def definition(suffix: str) -> Callable[[Env, Env], None]:
@@ -919,7 +919,7 @@ def host_twin_cases(work: Path) -> dict[str, bool]:
             edit(
                 env.root / "describe.json",
                 lambda d: d["tasks"][0].update(
-                    taskDefinitionArn=re.sub(r"_job_([a-z]+)(?:_host)?:[0-9]+$", rf"_job_\1{suffix}:3", d["tasks"][0]["taskDefinitionArn"])
+                    taskDefinitionArn=re.sub(r"_job_([a-z]+)(?:_host)?_dev:[0-9]+$", rf"_job_\1{suffix}:3", d["tasks"][0]["taskDefinitionArn"])
                 ),
             )
 
@@ -971,18 +971,18 @@ def host_twin_cases(work: Path) -> dict[str, bool]:
     good = (
         ("a launched task whose lineage identity is filled (a hand-started one leaves it empty)", lineage(fill)),
         ("a launched task whose launch deadline is an epoch time (a hand-started one leaves it empty)", lineage(deadline("1795000000"))),
-        ("a host twin definition", definition("_host")),
+        ("a host twin definition", definition("_host_dev")),
         ("the launch records of the run", written(*records)),
-        ("a host twin run with its launch records", both(definition("_host"), written(*records))),
+        ("a host twin run with its launch records", both(definition("_host_dev"), written(*records))),
         ("the family index key of the run and job", written("lakehouse/launch_records/families/{layer}/{run}.json")),
     )
     planted = (
-        ("a definition with no host suffix, the retired Fargate family name", definition(""), NAMES["task"]),
+        ("a definition with no host suffix, the retired Fargate family name", definition("_dev"), NAMES["task"]),
         ("an upload container without the lineage variable", lineage(drop_from_upload), NAMES["task"]),
         ("a launch deadline that is no epoch time", lineage(deadline("2026-10-30T12:00:00Z")), NAMES["task"]),
-        ("a definition with another suffix", definition("_hosted"), NAMES["task"]),
-        ("a definition with a suffix after host", definition("_host_x"), NAMES["task"]),
-        ("a definition of another family suffix", definition("_fargate"), NAMES["task"]),
+        ("a definition with another suffix", definition("_hosted_dev"), NAMES["task"]),
+        ("a definition with text after the environment", definition("_host_dev_x"), NAMES["task"]),
+        ("a definition of another family suffix", definition("_fargate_dev"), NAMES["task"]),
         ("the launch records of another run without its claim", written("lakehouse/launch_records/{other}/{layer}/01/end.json"), NAMES["scope"]),
         ("a file at the top of the launch records", written("lakehouse/launch_records/claim.json"), NAMES["scope"]),
         ("the family index key of another run", written("lakehouse/launch_records/families/{layer}/{other}.json"), NAMES["scope"]),

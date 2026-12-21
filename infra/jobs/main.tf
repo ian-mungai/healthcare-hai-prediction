@@ -9,6 +9,8 @@ provider "aws" {
 }
 
 locals {
+  # Every task definition family is format(local.name, <name>): <project>_<name>_<environment>.
+  name = "${var.project_name}_%s_${var.environment}"
   tags = {
     Project     = var.project_name
     Environment = var.environment

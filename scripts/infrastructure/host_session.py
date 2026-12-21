@@ -49,6 +49,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from orchestration.ecs_adapter import FamilyNames
 from orchestration.training_contract import CODE_RUN, MODEL_NAMES, compose_run_id, new_run_hex
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.s3_store import AwsCli, StorageError
@@ -497,10 +498,10 @@ class Session:
         clock: Clock | None = None,
         marker: Path = BOOTSTRAP_MARKER,
         report: Callable[[str], None] | None = None,
-        job_prefix: str | None = None,
+        job_names: FamilyNames | None = None,
     ) -> None:
-        """``job_prefix`` is the start of the job task families of the project and environment; ``refresh`` needs it to find the running job tasks."""
-        self.cli, self.names, self.clock, self.marker, self.job_prefix = cli, names, clock or Clock(), marker, job_prefix
+        """``job_names`` gives the job task families of the project and environment; ``refresh`` needs it to find the running job tasks."""
+        self.cli, self.names, self.clock, self.marker, self.job_names = cli, names, clock or Clock(), marker, job_names
         self.deadline: float | None = None
         self.setup_task, self.setup_state = "", ""
         self.pending_file = marker.parent / "catalog_recovery.pending"  # beside the bootstrap marker on the Mac, so a test's folder holds it
@@ -1058,9 +1059,9 @@ class Session:
         120-second cleanup limit. A listing that fails raises. ``TaskCleanup`` is imported here because ``aws_tasks`` imports this module."""
         from scripts.infrastructure.aws_tasks import TaskCleanup
 
-        if self.job_prefix is None:
-            raise HostSessionError("the session has no job task family prefix")
-        cleanup = TaskCleanup(self, self.job_prefix)
+        if self.job_names is None:
+            raise HostSessionError("the session has no job task family names")
+        cleanup = TaskCleanup(self, self.job_names)
         with cleanup.bounded():
             return cleanup.discover()
 
@@ -1077,9 +1078,9 @@ class Session:
         "none running": the check refuses at once when the deadline has passed and after ``FAILED_POLLS_ALLOWED`` failed listings in a row otherwise. An
         interrupt or SIGTERM leaves the host on and says so.
         """
-        if self.job_prefix is None:
+        if self.job_names is None:
             raise HostSessionError(
-                "stop refused: the session has no job task family prefix, so running job tasks cannot be checked; --force-stop skips the check"
+                "stop refused: the session has no job task family names, so running job tasks cannot be checked; --force-stop skips the check"
             )
         end, failed = self.clock.now() + max(wait_seconds, 0), 0
         shown: set[str] | None = None
@@ -1675,9 +1676,9 @@ class Session:
             raise HostSessionError(f"refresh refused: it needs exactly one registered container instance ({counts}); run start to turn the host on")
         if active[0].get("capacityProviderName") != self.names.provider:
             raise HostSessionError("refresh refused: the container instance is registered but is not in the capacity provider; run start or wait")
-        if self.job_prefix is None:
-            raise HostSessionError("refresh refused: the session has no job task family prefix, so running job tasks cannot be checked")
-        tasks = TaskCleanup(self, self.job_prefix).list_tasks()
+        if self.job_names is None:
+            raise HostSessionError("refresh refused: the session has no job task family names, so running job tasks cannot be checked")
+        tasks = TaskCleanup(self, self.job_names).list_tasks()
         if tasks:
             shown = ", ".join(f"{task.family} {task.suffix}" for task in tasks)
             raise HostSessionError(f"refresh refused: {len(tasks)} job task(s) running ({shown}); wait for them or run aws_tasks stop")
@@ -2001,7 +2002,7 @@ def open_session(reload: bool = False, serial: bool = False) -> Session:
     from scripts.infrastructure.host_launch_settle import HostLaunchSettle
 
     session.launch_settle = HostLaunchSettle(session)
-    session.job_prefix = f"{settings['project_name']}_{settings['environment']}_job_"
+    session.job_names = FamilyNames.deployment(settings["project_name"], settings["environment"])
     session.environment = settings["environment"]
     return session
 

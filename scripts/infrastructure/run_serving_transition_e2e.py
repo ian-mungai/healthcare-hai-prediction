@@ -131,7 +131,7 @@ def encode(containers: list[dict[str, Any]]) -> str:
 
 
 def revision_arn(key: str, revision: int) -> str:
-    return f"arn:aws:ecs:{release.REGION}:{release.ACCOUNT}:task-definition/example_project_dev_{key}:{revision}"
+    return f"arn:aws:ecs:{release.REGION}:{release.ACCOUNT}:task-definition/example_project_{key}_dev:{revision}"
 
 
 def task_definition_state(plan: dict[str, Any], key: str, revision: int, role: str, containers: list[dict[str, Any]]) -> dict[str, Any]:
@@ -158,7 +158,7 @@ def serving_state(first_plan: dict[str, Any]) -> dict[str, Any]:
         if change["type"] == "aws_ecs_service" and change.get("index") in release.SERVICES:
             key = change["index"]
             known = {name: value for name, value in change["change"]["after"].items() if release.fully_known(change["change"]["after_unknown"].get(name))}
-            known["id"] = f"arn:aws:ecs:{release.REGION}:{release.ACCOUNT}:service/example-project-dev/example_project_dev_{key}"
+            known["id"] = f"arn:aws:ecs:{release.REGION}:{release.ACCOUNT}:service/example-project-dev/example_project_{key}_dev"
             known["triggers"] = {}
             known["task_definition"] = revision_arn(key, BASE_REVISION)
             instances.append({"index_key": key, "schema_version": 0, "attributes": known, "sensitive_attributes": []})

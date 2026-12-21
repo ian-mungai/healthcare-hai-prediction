@@ -9,7 +9,8 @@ provider "aws" {
 }
 
 locals {
-  name_prefix = "${var.project_name}_${var.environment}"
+  # Every service and task definition family is format(local.name, <name>): <project>_<name>_<environment>.
+  name = "${var.project_name}_%s_${var.environment}"
 
   # Set on each resource as well as in default_tags: a plan test cannot read the provider block.
   tags = {
@@ -242,7 +243,7 @@ resource "aws_ecs_task_definition" "service" {
   # revision registered (it stays active until deregistered separately) instead of failing the apply.
   skip_destroy = true
 
-  family                   = "${local.name_prefix}_${each.key}"
+  family                   = format(local.name, each.key)
   requires_compatibilities = ["EC2"]
   network_mode             = "host"
   execution_role_arn       = contains(local.serving_keys, each.key) ? var.serving_execution_role_arn : var.execution_role_arn
@@ -297,7 +298,7 @@ resource "aws_ecs_task_definition" "service" {
 resource "aws_ecs_service" "service" {
   for_each = { for key, service in local.services : key => service if key != "openmetadata" && !contains(local.serving_keys, key) }
 
-  name                               = "${local.name_prefix}_${each.key}"
+  name                               = format(local.name, each.key)
   cluster                            = var.cluster_name
   task_definition                    = aws_ecs_task_definition.service[each.key].arn
   desired_count                      = 1
@@ -323,7 +324,7 @@ resource "aws_ecs_service" "service" {
 resource "aws_ecs_service" "catalog" {
   for_each = { for key, value in local.services : key => value if key == "openmetadata" }
 
-  name                               = "${local.name_prefix}_${each.key}"
+  name                               = format(local.name, each.key)
   cluster                            = var.cluster_name
   task_definition                    = aws_ecs_task_definition.service[each.key].arn
   desired_count                      = 1
@@ -361,7 +362,7 @@ resource "aws_ecs_service" "catalog" {
 resource "aws_ecs_service" "serving" {
   for_each = { for key, service in local.services : key => service if contains(local.serving_keys, key) }
 
-  name                               = "${local.name_prefix}_${each.key}"
+  name                               = format(local.name, each.key)
   cluster                            = var.cluster_name
   task_definition                    = aws_ecs_task_definition.service[each.key].arn
   desired_count                      = 1

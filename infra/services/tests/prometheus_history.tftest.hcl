@@ -99,7 +99,7 @@ run "the_history_service_is_the_shipper_with_its_own_role_and_a_read_only_data_m
   assert {
     condition = (
       aws_ecs_task_definition.service["prometheus_history"].task_role_arn == "arn:aws:iam::111111111111:role/example-prometheus-history"
-      && aws_ecs_task_definition.service["prometheus_history"].family == "example_project_dev_prometheus_history"
+      && aws_ecs_task_definition.service["prometheus_history"].family == "example_project_prometheus_history_dev"
       && length(jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)) == 1
     )
     error_message = "The shipper is its own service with its own task role, so no container of another task holds its write."

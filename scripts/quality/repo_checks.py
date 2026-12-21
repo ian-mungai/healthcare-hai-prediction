@@ -3152,6 +3152,73 @@ def temporary_code() -> list[Finding]:
     return findings
 
 
+NAME_ORDER_RULE = (
+    "AWS resource names follow <project>_<component>_<environment>: no tracked file builds or quotes a name with the environment followed by more name "
+    "(owner B, Dec 19 2026); config/quality/name_order_exceptions.json lists each kept form with its reason"
+)
+NAME_ORDER_EXCEPTIONS = "config/quality/name_order_exceptions.json"
+NAME_ORDER_FORMS = (
+    *["${var.project_name}_${var.environment}_", "${PROJECT_NAME}_${ENVIRONMENT}_", "${project}_${environment}_", "{project}_{environment}_", "{P}_{E}_"],
+    *["{PROJECT}_{ENVIRONMENT}_", "{settings['project_name']}_{settings['environment']}_", "<project>_<environment>_", "<project>_<env>_", "name_prefix"],
+)
+# A stand-in name with the environment before more name, such as <stand-in>_dev_job_ or <stand-in>_prod_x, in the folders that build or quote resource names.
+NAME_ORDER_STAND_IN = re.compile(r"[a-z0-9]_(?:dev|prod)_")
+NAME_ORDER_FOLDERS = ("infra/", "config/aws/", ".github/", "orchestration/", "monitoring/", "scripts/", "tests/")
+
+
+def name_order_exceptions() -> tuple[list[dict[str, str]], list[Finding]]:
+    """The closed exception list: each entry names a tracked path, a text that the excepted line holds and the reason the form stays."""
+    fix = f"give every entry of {NAME_ORDER_EXCEPTIONS} a path, the text of the excepted line and a reason"
+    try:
+        entries = json.loads(Path(NAME_ORDER_EXCEPTIONS).read_text(encoding="utf-8"))["exceptions"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [], [Finding(NAME_ORDER_EXCEPTIONS, f"the exception list cannot be read: {type(error).__name__}", NAME_ORDER_RULE, fix)]
+    kept: list[dict[str, str]] = []
+    findings: list[Finding] = []
+    for index, entry in enumerate(entries if isinstance(entries, list) else [None]):
+        fields = entry if isinstance(entry, dict) else {}
+        values = {key: fields.get(key) for key in ("path", "text", "reason")}
+        if set(fields) != set(values) or not all(isinstance(value, str) and value.strip() for value in values.values()):
+            findings.append(Finding(f"{NAME_ORDER_EXCEPTIONS} entry {index + 1}", "an entry needs exactly a path, a text and a reason", NAME_ORDER_RULE, fix))
+            continue
+        kept.append({key: str(value) for key, value in values.items()})
+    return kept, findings
+
+
+def name_order_hits(path: str, line: str) -> list[str]:
+    """The name forms of the old order that one line holds."""
+    hits = [form for form in NAME_ORDER_FORMS if form in line]
+    if path.startswith(NAME_ORDER_FOLDERS):
+        hits += [match.group(0) for match in NAME_ORDER_STAND_IN.finditer(line)]
+    return hits
+
+
+def name_order() -> list[Finding]:
+    """No tracked file holds an AWS resource name form with the environment followed by more name, outside the closed exception list."""
+    entries, findings = name_order_exceptions()
+    used = [False] * len(entries)
+    for path in git("ls-files").splitlines():
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            hits = name_order_hits(path, line)
+            if not hits:
+                continue
+            excepted = [index for index, entry in enumerate(entries) if entry["path"] == path and entry["text"] in line]
+            for index in excepted:
+                used[index] = True
+            if not excepted:
+                fix = f"name the resource <project>_<component>_<environment>, or add the line to {NAME_ORDER_EXCEPTIONS} with the reason it keeps its form"
+                findings.append(Finding(f"{path}:{number}", f"the name form {hits[0]!r} puts the environment before more name", NAME_ORDER_RULE, fix))
+    for entry, seen in zip(entries, used, strict=True):
+        if not seen:
+            fix = f"remove the entry from {NAME_ORDER_EXCEPTIONS}: no line of {entry['path']} holds both an old name form and {entry['text']!r}"
+            findings.append(Finding(NAME_ORDER_EXCEPTIONS, f"the exception for {entry['path']} matches no line", NAME_ORDER_RULE, fix))
+    return findings
+
+
 def terraform_unused() -> list[Finding]:
     """No Terraform variable, local, data source or module output that nothing uses (tflint, every module)."""
     globs, findings = allowed_paths("terraform-unused")
@@ -4763,7 +4830,7 @@ def main() -> int:
         "command-modules",
     ]
     checks += ["unused-code", "unused-dependencies", "orphan-files", "terraform-unused", "temporary-code", "collector-code-versions", "launcher-list"]
-    checks += ["layer-glossary"]
+    checks += ["layer-glossary", "name-order"]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "check", choices=[*checks, "commit-msg", "commit-range", "privacy-scan", "writing-check", "front-matter", "docs-references", "markdown-links"]
@@ -4832,6 +4899,7 @@ def run(args: argparse.Namespace) -> int:
         "collector-code-versions": collector_code_versions,
         "launcher-list": launcher_list,
         "layer-glossary": layer_glossary,
+        "name-order": name_order,
         "front-matter": front_matter,
         "docs-references": docs_references,
         "markdown-links": link_findings,

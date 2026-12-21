@@ -882,16 +882,17 @@ run "a_missing_pushgateway_digest_is_refused" {
   expect_failures = [var.image_digests]
 }
 
-run "the_host_state_exporter_sees_the_data_and_scratch_volumes_read_only_and_knows_the_service_prefix" {
+run "the_host_state_exporter_sees_the_data_and_scratch_volumes_read_only_and_knows_the_service_name_ends" {
   command = plan
 
   assert {
     condition = (
-      contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "ECS_SERVICE_PREFIX", value = "example_project_dev_" })
+      contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "ECS_SERVICE_PREFIX", value = "example_project_" })
+      && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "ECS_SERVICE_SUFFIX", value = "_dev" })
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "HOST_DATA_PATH", value = "/host/data" })
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "HOST_SCRATCH_PATH", value = "/host/data/job_scratch" })
     )
-    error_message = "The host state exporter gets the prefix of the ECS service names and the two folders whose volumes it measures."
+    error_message = "The host state exporter gets the prefix and the suffix of the ECS service names and the two folders whose volumes it measures."
   }
 
   assert {

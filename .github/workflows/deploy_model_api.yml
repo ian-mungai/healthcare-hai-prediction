@@ -77,7 +77,7 @@ jobs:
           account="$(aws sts get-caller-identity --query Account --output text)"
           echo "::add-mask::$account"
           export AWS_ACCOUNT_ID="$account"
-          service="${PROJECT_NAME}_${ENVIRONMENT}_${SERVING_SERVICE}"
+          service="${PROJECT_NAME}_${SERVING_SERVICE}_${ENVIRONMENT}"
           running="$(aws ecs describe-services --cluster "$CLUSTER" --services "$service" --query 'services[0].taskDefinition' --output text)"
           aws ecs describe-task-definition --task-definition "$running" --query taskDefinition --output json | bash .github/scripts/serving_release.sh render "$SERVING_SERVICE" "$IMAGE_DIGEST" > "$RUNNER_TEMP/definition.json"
           bash .github/scripts/serving_release.sh check "$SERVING_SERVICE" < "$RUNNER_TEMP/definition.json"

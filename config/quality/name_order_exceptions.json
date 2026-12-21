@@ -1,0 +1,295 @@
+{
+  "note": "AWS resource name forms that keep the environment before more name, each with its reason (scripts/quality/repo_checks.py name-order).",
+  "exceptions": [
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
+      "text": "_role_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "tests/fixtures/healthcare_hai_prediction_iamadmin_policy_before_merge.json",
+      "text": "_role_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; the fixture records the policy before the merge"
+    },
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
+      "text": "_host_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "tests/fixtures/healthcare_hai_prediction_iamadmin_policy_before_merge.json",
+      "text": "_host_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; the fixture records the policy before the merge"
+    },
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
+      "text": "_launch_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "tests/fixtures/healthcare_hai_prediction_iamadmin_policy_before_merge.json",
+      "text": "_launch_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; the fixture records the policy before the merge"
+    },
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
+      "text": "_catalog_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "tests/fixtures/healthcare_hai_prediction_iamadmin_policy_before_merge.json",
+      "text": "_catalog_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; the fixture records the policy before the merge"
+    },
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_iam_policy.json",
+      "text": "_ingest_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "tests/fixtures/healthcare_hai_prediction_iamadmin_policy_before_merge.json",
+      "text": "_ingest_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; the fixture records the policy before the merge"
+    },
+    {
+      "path": "infra/iam/project_boundaries.tf",
+      "text": "_<family>_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "infra/iam/project_boundaries.tf",
+      "text": "project_boundary_arn",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "infra/iam/tests/project_role_boundaries.tftest.hcl",
+      "text": "boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "infra/iam/tests/project_role_preparation.tftest.hcl",
+      "text": "_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "infra/iam/tests/project_role_preparation.tftest.hcl",
+      "text": "project_role_boundaries",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "_role_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "_boundary\" for family in ADMIN_FAMILIES",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "_admin_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name; a case that names a boundary family that does not exist"
+    },
+    {
+      "path": "tests/test_iam_activation_cases.py",
+      "text": "_role_boundary",
+      "reason": "owner B, Dec 19 2026, project standard Deferred requirements: the five project role boundary policies keep the environment before the family name"
+    },
+    {
+      "path": "infra/iam/policies/healthcare_hai_prediction_ecs_policy.json",
+      "text": "_cluster_${ENVIRONMENT}/",
+      "reason": "design row B: the Services statement keeps the old service pattern until the cleanup commit, so the services apply can delete the old services"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "The old order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "OLD_SERVICE = ",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "OLD_TASK_DEFINITION = ",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/policy_cases.py",
+      "text": "of the old name order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/airflow_launch_policy_cases.py",
+      "text": "of the old name order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/aws_tasks_cases.py",
+      "text": "the old name order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/aws_tasks_cases.py",
+      "text": "text after the environment",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": "scripts/orchestration/ecs_adapter_cases.py",
+      "text": "the old name order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/orchestration/ecs_adapter_cases.py",
+      "text": "text after the environment",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": "scripts/lakehouse/run_aws_catalog_setup_e2e.py",
+      "text": "a family of the old name order",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/lakehouse/run_aws_catalog_setup_e2e.py",
+      "text": "text after the environment",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": "scripts/lakehouse/run_aws_catalog_setup_e2e.py",
+      "text": "look_alike = ",
+      "reason": "a case that proves a role name with text after the environment is refused"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_stop_cases.py",
+      "text": "stand_in_dev_job_read_silver_host",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_stop_cases.py",
+      "text": "stand_in_job_read_silver_host_dev_x",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/host_state_exporter_cases.py",
+      "text": "kept = (",
+      "reason": "a case that proves the old order is refused or kept apart, and a name with only one end keeps its whole name"
+    },
+    {
+      "path": ".github/scripts/serving_release_cases.sh",
+      "text": "model_api_dev_extra@",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": ".github/scripts/serving_release_cases.sh",
+      "text": "model_api_dev_x",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": ".github/scripts/serving_release_cases.sh",
+      "text": "example_project_dev_model_api; do",
+      "reason": "a case that proves the old order is refused or kept apart"
+    },
+    {
+      "path": "infra/iam/tests/github_oidc.tftest.hcl",
+      "text": "other_project_dev_model_api",
+      "reason": "a case that proves a service name outside the deploy boundary fails the plan"
+    },
+    {
+      "path": "scripts/quality/repo_checks.py",
+      "text": "ENVIRONMENT}_\", \"{settings",
+      "reason": "the guard's own list of the refused forms"
+    },
+    {
+      "path": "scripts/quality/repo_checks.py",
+      "text": "*[\"${var.project_name}",
+      "reason": "the guard's own list of the refused forms"
+    },
+    {
+      "path": "scripts/quality/repo_checks.py",
+      "text": "project_name_pref",
+      "reason": "an identifier, not an AWS resource name: a function of another repository check"
+    },
+    {
+      "path": "orchestration/launcher.py",
+      "text": "ThreadPoolExecutor(",
+      "reason": "an identifier, not an AWS resource name: the thread name of the launcher pool"
+    },
+    {
+      "path": "scripts/infrastructure/airflow_launch_policy_cases.py",
+      "text": "_a_name_pref",
+      "reason": "an identifier, not an AWS resource name: a planted-defect case name"
+    },
+    {
+      "path": "scripts/infrastructure/run_iam_upgrade_plan_e2e.py",
+      "text": "\"id\": f\"{role",
+      "reason": "an identifier, not an AWS resource name: the Terraform attribute of an inline role policy"
+    },
+    {
+      "path": "tests/fixtures/bronze_writer_policies_applied_state.json",
+      "text": ": null,",
+      "reason": "an identifier, not an AWS resource name: the Terraform attribute of an inline role policy in an applied state fixture"
+    },
+    {
+      "path": "infra/jobs/tests/host.tftest.hcl",
+      "text": "the_scratch_root_may_not_share",
+      "reason": "an identifier, not an AWS resource name: a plan test about the scratch mount name"
+    },
+    {
+      "path": "scripts/infrastructure/host_session.py",
+      "text": "run_dev_session",
+      "reason": "an identifier, not an AWS resource name: a method name"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_cases.py",
+      "text": "host_session_dev_cases",
+      "reason": "an identifier, not an AWS resource name: a module name"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_cases.py",
+      "text": "host_session_dev_failure_cases",
+      "reason": "an identifier, not an AWS resource name: a module name"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_dev_cases.py",
+      "text": "prefix=\"host_session_dev_case_\"",
+      "reason": "an identifier, not an AWS resource name: a temporary folder name"
+    },
+    {
+      "path": "scripts/infrastructure/host_session_dev_failure_cases.py",
+      "text": "from scripts.infrastructure.host_session_dev_cases import",
+      "reason": "an identifier, not an AWS resource name: a module name"
+    },
+    {
+      "path": "scripts/infrastructure/run_policy_e2e.py",
+      "text": "dev_bucket",
+      "reason": "an identifier, not an AWS resource name: a variable name"
+    },
+    {
+      "path": "scripts/lakehouse/run_layer_acceptance_e2e.py",
+      "text": "text after the environment",
+      "reason": "a case that proves a name with text after the environment is refused or kept apart"
+    },
+    {
+      "path": "scripts/infrastructure/run_name_order_plan_e2e.py",
+      "text": "so Terraform deletes each service of the old order",
+      "reason": "the docstring names the old order that the rename plan removes"
+    },
+    {
+      "path": "scripts/infrastructure/run_name_order_plan_e2e.py",
+      "text": "lambda text: replace_all(text, 'name = \"${var.project_name}_%s_${var.environment}\"'",
+      "reason": "case 8 plants the old order to prove the rename plan catches it"
+    },
+    {
+      "path": "infra/iam/boundary/healthcare_hai_prediction_delivery_boundary_policy.json",
+      "text": "_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}",
+      "reason": "row E (lead, Dec 19 2026): the delivery boundary keeps the old service pattern beside the new one until the cleanup commit, as row B does, so the plan role can read the old services"
+    },
+    {
+      "path": "infra/iam/tests/github_oidc.tftest.hcl",
+      "text": "example_project_cluster_dev/example_project_d",
+      "reason": "row E (lead, Dec 19 2026): the delivery boundary keeps the old service pattern beside the new one until the cleanup commit, as row B does, so the plan role can read the old services; the test pins hold that old pattern"
+    }
+  ]
+}

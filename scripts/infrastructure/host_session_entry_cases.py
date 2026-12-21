@@ -21,7 +21,7 @@ from scripts.infrastructure.host_session_entry_stand_in import RESULT, SCENARIO
 from scripts.process import CompletedProcess, run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-READER = "stand_in_dev_job_read_silver"
+READER = "stand_in_job_read_silver_host_dev"
 SITE = "from scripts.infrastructure.host_session_entry_stand_in import install\n\ninstall()\n"
 CHILD_SECONDS = 120
 

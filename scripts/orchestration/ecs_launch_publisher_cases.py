@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any
 
 from orchestration import ingestion_schedule as schedule
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, end_reason
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, end_reason
 from orchestration.ecs_launch import EcsFitProbe, JobSpec, Launcher, LaunchRefused, Resources, S3LaunchStore, launch_record_prefix
 from orchestration.publisher_launch import DEADLINE_SECONDS, publisher_spec
 from scripts.orchestration.ecs_fake import ACCOUNT, CLUSTER, FakeLogs
@@ -26,14 +26,14 @@ PREFIX = launch_record_prefix()
 HOST_PROVIDER = "stand-in_host"
 SETTINGS = EcsSettings(
     cluster=CLUSTER,
-    family_prefix="example_dev_job_",
+    names=FamilyNames.deployment("example", "dev"),
     project_tag="example",
     log_group="example_jobs_dev",
     families=frozenset({"publisher"}),
     host_capacity_provider=HOST_PROVIDER,
 )
 # The revision of the publisher host definition that the preflight checked (registered as revision 1 by every rig).
-REVISION = f"arn:aws:ecs:stand-in-region:{ACCOUNT}:task-definition/example_dev_job_publisher_host:1"
+REVISION = f"arn:aws:ecs:stand-in-region:{ACCOUNT}:task-definition/example_job_publisher_host_dev:1"
 NEED = Resources(cpu_units=2048, memory_mib=8192, scratch_bytes=20 * 2**30)
 REQUEST = {"kind": "bootstrap", "capture_root": "raw/"}
 TEST_ROOT = "ingestion_test/ingestion_0a1b2c3d/"
@@ -44,7 +44,7 @@ class Rig:
 
     def __init__(self) -> None:
         self.ecs, self.logs = RevisionEcs(), FakeLogs()
-        self.ecs.register("example_dev_job_publisher_host", NEED.memory_mib, None)
+        self.ecs.register("example_job_publisher_host_dev", NEED.memory_mib, None)
         self.records = FakeLaunchBucket(BUCKET, f"{PREFIX}/")
         self.time = FakeClock()
         self.ecs.clock = lambda: self.time.now

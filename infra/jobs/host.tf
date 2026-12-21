@@ -1,5 +1,5 @@
 variable "host_jobs_enabled" {
-  description = "Register the host definition of each selected job family: an EC2 bridge task definition named <project>_<environment>_job_<family>_host for the host capacity provider. Every job runs on the host, so the stack registers no other kind of job definition."
+  description = "Register the host definition of each selected job family: an EC2 bridge task definition named <project>_job_<family>_host_<environment> for the host capacity provider. Every job runs on the host, so the stack registers no other kind of job definition."
   type        = bool
   default     = true
   nullable    = false
@@ -325,7 +325,7 @@ locals {
 resource "aws_ecs_task_definition" "host" {
   for_each = local.host_selected
 
-  family                   = "${var.project_name}_${var.environment}_job_${each.key}_host"
+  family                   = format(local.name, "job_${each.key}_host")
   requires_compatibilities = ["EC2"]
   network_mode             = "bridge"
   cpu                      = tostring(local.host_resources[each.key].cpu)
