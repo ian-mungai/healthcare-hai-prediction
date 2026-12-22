@@ -52,6 +52,7 @@ import hashlib
 import importlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -722,19 +723,436 @@ def hosted_part_cases(work: Path, out: Path) -> list[dict[str, Any]]:
     return cases
 
 
+# A local run: the policy switches unset, whatever the environment of the runner (hosted CI sets them to sharded for its Core parts).
+LOCAL_POLICY = {"POLICY_SCRIPT_DEFECTS": "", "POLICY_ROLE_BOUNDARIES": ""}
+POLICY_SUITE_KINDS = {
+    "script_defects": "policy_script_defects",
+    "role_boundary_checks": "policy_role_boundary_checks",
+    "role_boundary_defects": "policy_role_boundary_defects",
+}
+POLICY_COMBINE_ITEMS = ["policy_script_defects_combine", "policy_role_boundaries_combine"]
+
+
+def hosted_policy_items() -> list[str]:
+    """The worker items of the hosted policy shard jobs and their combining jobs: ``<kind>_<K>`` for each hosted shard, then the two combining steps."""
+    shards = github_plan_of(workflow_document())["policy_shards"]
+    found = sorted((POLICY_SUITE_KINDS[suite], int(shard.split("/")[0])) for suite, shard in (entry.split(":") for entry in shards))
+    return [f"{kind}_{index}" for kind, index in found] + POLICY_COMBINE_ITEMS
+
+
+def admitted_workers(log: str) -> list[str]:
+    listed = re.search(r"^admitted workers: (.*)$", log, re.MULTILINE)
+    return listed.group(1).split() if listed else []
+
+
 def admission_case(work: Path, out: Path) -> dict[str, Any]:
     """Every worker that the full run creates has a limit in worker_limits: the run stops at its admission, before any worker starts, and names the workers."""
-    code, log, _ = run_entry(work, out, "admission_all", {"CI_SCOPE": "full", "CI_PART": "all", "CI_ADMISSION_ONLY": "1"})
-    listed = re.search(r"^admitted workers: (.*)$", log, re.MULTILINE)
-    workers = listed.group(1).split() if listed else []
+    code, log, _ = run_entry(work, out, "admission_all", {"CI_SCOPE": "full", "CI_PART": "all", "CI_ADMISSION_ONLY": "1", **LOCAL_POLICY})
+    workers = admitted_workers(log)
+    policy = hosted_policy_items()
     checks = {
         "exit_zero": code == 0,
         "no_worker_without_a_limit": "has no limit" not in log,
         "workers_named": bool(workers),
         "feature_store_worker_admitted": "lakehouse_features_store" in workers,
+        "every_hosted_policy_shard_and_combine_admitted_once": len(policy) > len(POLICY_COMBINE_ITEMS)
+        and sorted(worker for worker in workers if worker.startswith("policy_")) == sorted(policy),
         "no_worker_ran": "\n== " not in log,
     }
     return {"case": "every_worker_has_a_limit", "passed": all(checks.values()), "checks": checks, "exit": code, "workers": workers}
+
+
+def hosted_policy_part_cases(work: Path, out: Path) -> list[dict[str, Any]]:
+    """Hosted CI sets both policy switches to sharded, so its policy part admits the group alone; without them the same part admits every shard worker too."""
+    part = {"CI_SCOPE": "full", "CI_PART": "core_configuration_policy", "CI_ADMISSION_ONLY": "1"}
+    hosted_code, hosted_log, _ = run_entry(
+        work, out, "admission_hosted_policy", {**part, "POLICY_SCRIPT_DEFECTS": "sharded", "POLICY_ROLE_BOUNDARIES": "sharded"}
+    )
+    local_code, local_log, _ = run_entry(work, out, "admission_local_policy", {**part, **LOCAL_POLICY})
+    hosted = admitted_workers(hosted_log)
+    local = admitted_workers(local_log)
+    return [
+        {
+            "case": "hosted_policy_part_adds_no_shard_worker",
+            "passed": hosted_code == 0 and hosted == ["configuration_policy_checks"],
+            "exit": hosted_code,
+            "workers": hosted,
+        },
+        {
+            "case": "local_policy_part_adds_every_shard_worker",
+            "passed": local_code == 0 and sorted(local) == sorted(["configuration_policy_checks", *hosted_policy_items()]),
+            "exit": local_code,
+            "workers": local,
+        },
+    ]
+
+
+PROVIDER_CACHE_SLEEP = "15.7"
+PROVIDER_CACHE_BINARY = "terraform-provider-aws_v6.66.0_x5"
+PROVIDER_CACHE_STUB_CONTENT = b"stub-provider-binary\n"
+PROVIDER_CACHE_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+stamp() { perl -MTime::HiRes=time -e 'printf "%.6f", time'; }
+printf 'fill_start %s %s\n' "$(stamp)" "$*" >>"@LOG@"
+mode="@MODE@"
+if [[ "$mode" == "fail" ]]; then
+  printf 'Error: planted provider registry failure\n' >&2
+  exit 1
+fi
+if [[ "$mode" == "hang" ]]; then
+  exec 9>"@ALIVE_PIPE@"
+  {
+    printf 'started' >&9
+    exec /bin/sleep "@SLEEP@"
+  } &
+  wait
+  exit 0
+fi
+target="${TF_PLUGIN_CACHE_DIR}/registry.terraform.io/hashicorp/aws/6.66.0/@PLATFORM@"
+mkdir -p "$target"
+if [[ "$mode" == "bad_hash" ]]; then
+  printf 'wrong-provider-binary\n' >"$target/terraform-provider-aws_v6.66.0_x5"
+else
+  printf 'stub-provider-binary\n' >"$target/terraform-provider-aws_v6.66.0_x5"
+fi
+printf 'fill_end %s %s\n' "$(stamp)" "$*" >>"@LOG@"
+"""
+PROVIDER_CACHE_TIMING = """#!/usr/bin/env bash
+timed() {
+  local label="$1"
+  shift
+  case "$label" in
+    gates:*) printf 'TIMED %s\n' "$label" ;;
+    *)
+      local now
+      now="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
+      printf 'worker %s %s\n' "$now" "$label" >>"@LOG@"
+      printf 'TIMED %s\n' "$label"
+      ;;
+  esac
+}
+timing_table() { :; }
+timing_entry() { :; }
+"""
+
+
+def terraform_platform() -> str:
+    """Terraform's ``<os>_<arch>`` folder name for the current host."""
+    os_name = platform.system().lower()
+    machine = platform.machine().lower()
+    arch_name = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(machine, machine)
+    return f"{os_name}_{arch_name}"
+
+
+def dirhash_h1_of_bytes(files: dict[str, bytes]) -> str:
+    """Terraform's ``h1:`` Go dirhash Hash1 over a mapping of relative POSIX file paths to bytes."""
+    lines = "".join(f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)).encode("utf-8")
+    return "h1:" + base64.b64encode(hashlib.sha256(lines).digest()).decode("ascii")
+
+
+def dirhash_h1_of_folder(folder: Path) -> str | None:
+    """Terraform's ``h1:`` Go dirhash Hash1 over the regular files in ``folder``, or None when absent, empty or containing non-regular entries."""
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    files: dict[str, bytes] = {}
+    for current, dirs, names in os.walk(folder, followlinks=False):
+        dirs.sort()
+        if any((Path(current) / name).is_symlink() for name in dirs):
+            return None
+        for name in sorted(names):
+            entry = Path(current) / name
+            if entry.is_symlink() or not entry.is_file():
+                return None
+            files[entry.relative_to(folder).as_posix()] = entry.read_bytes()
+    return dirhash_h1_of_bytes(files) if files else None
+
+
+def prepare_stub_lockfiles(work: Path, h1_hash: str) -> None:
+    """Point every ``infra/**/.terraform.lock.hcl`` in the scratch worktree at the stand-in provider's ``h1:`` hash."""
+    replacement = f'hashes = [\n    "{h1_hash}",\n  ]'
+    for lock_path in [work / "infra/.terraform.lock.hcl", *sorted((work / "infra").glob("*/.terraform.lock.hcl"))]:
+        if lock_path.is_file():
+            updated = re.sub(r"hashes\s*=\s*\[[^\]]*\]", replacement, lock_path.read_text(encoding="utf-8"), flags=re.DOTALL)
+            lock_path.write_text(updated, encoding="utf-8")
+
+
+def read_alive_pipe(fd: int) -> bytes | None:
+    """What the stand-in wrote to its pipe, ``b""`` when no process holds the write end, or None when a process still holds it and wrote nothing new."""
+    try:
+        return os.read(fd, 64)
+    except BlockingIOError:
+        return None
+
+
+def watch_alive_pipe(fd: int) -> tuple[bool, bool, bool]:
+    """Whether the stand-in started, whether every process that held its pipe had ended at the first look, and whether they had by the end of the wait.
+
+    The stand-in shell opens the pipe. Its background child inherits it, writes the start marker and becomes ``/bin/sleep``. End-of-file proves that every
+    holder closed the pipe. It proves that they ended because the shell and ``/bin/sleep`` keep an inherited descriptor open until they end; a stand-in
+    program that closes it early would go unseen. The check uses no process ID and sends no signal: a process left running ends by itself after
+    ``PROVIDER_CACHE_SLEEP`` seconds, and the wait is bounded."""
+    if read_alive_pipe(fd) != b"started":
+        return False, False, False
+    ended = left_ended = read_alive_pipe(fd) == b""
+    deadline = time.monotonic() + float(PROVIDER_CACHE_SLEEP) + 5.0
+    while not left_ended and time.monotonic() < deadline:
+        time.sleep(0.2)
+        left_ended = read_alive_pipe(fd) == b""
+    return True, ended, left_ended
+
+
+def provider_cache_events(path: Path) -> list[tuple[str, float, str]]:
+    """Events written by ``PROVIDER_CACHE_STUB`` and ``PROVIDER_CACHE_TIMING``: ``(kind, monotonic_like_epoch, detail)``."""
+    rows: list[tuple[str, float, str]] = []
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        kind, stamp, detail = line.split(" ", 2)
+        rows.append((kind, float(stamp), detail))
+    return rows
+
+
+def run_provider_cache_probe(
+    work: Path,
+    out: Path,
+    label: str,
+    cache: Path,
+    mode: str = "fill",
+    extra: dict[str, str] | None = None,
+    alive_pipe: Path | None = None,
+) -> tuple[int, str, float, list[tuple[str, float, str]]]:
+    """Run ``scripts/run_ci.sh`` for ``core_configuration_policy`` with a recording ``terraform`` stand-in and an explicit ``TF_PLUGIN_CACHE_DIR``."""
+    probe_dir = out / f"{label}_probe"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    events = probe_dir / "events.log"
+    events.unlink(missing_ok=True)
+    bin_dir = probe_dir / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    terraform_bin = bin_dir / "terraform"
+    terraform_bin.write_text(
+        PROVIDER_CACHE_STUB.replace("@LOG@", str(events))
+        .replace("@ALIVE_PIPE@", str(alive_pipe or ""))
+        .replace("@MODE@", mode)
+        .replace("@SLEEP@", PROVIDER_CACHE_SLEEP)
+        .replace("@PLATFORM@", terraform_platform()),
+        encoding="utf-8",
+    )
+    terraform_bin.chmod(0o755)
+    python_wrapper = probe_dir / "python_bin"
+    python_wrapper.write_text(
+        f'#!/usr/bin/env bash\ncase "$*" in\n  *"-m orchestration.launcher docker-release"*) exit 0 ;;\nesac\nexec {shlex.quote(str(PYTHON))} "$@"\n',
+        encoding="utf-8",
+    )
+    python_wrapper.chmod(0o755)
+    timing = PROVIDER_CACHE_TIMING.replace("@LOG@", str(events))
+    stub_h1 = dirhash_h1_of_bytes({PROVIDER_CACHE_BINARY: PROVIDER_CACHE_STUB_CONTENT})
+    env = {
+        "CI_SCOPE": "full",
+        "CI_PART": "core_configuration_policy",
+        "GITHUB_ACTIONS": "",
+        "PYTHON_BIN": str(python_wrapper),
+        "TF_PLUGIN_CACHE_DIR": str(cache),
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        **LOCAL_POLICY,
+        **(extra or {}),
+    }
+    started = time.monotonic()
+    code, log = dry_run(work, out, label, env, prepare=lambda root: prepare_stub_lockfiles(root, stub_h1), timing=timing)
+    return code, log, time.monotonic() - started, provider_cache_events(events)
+
+
+def terraform_provider_cache_cases(work: Path, out: Path) -> list[dict[str, Any]]:
+    """Before starting any Terraform worker in a local run, ``scripts/run_ci.sh`` verifies ``TF_PLUGIN_CACHE_DIR`` against each lock file's ``h1:`` hashes,
+    refills a cold or mismatched platform folder once serially with a deadline, skips when the folder matches ``h1:`` or on hosted CI, and stops without
+    starting any worker on failure, post-fill mismatch or expiry."""
+    plat = terraform_platform()
+    other_plat = "linux_amd64" if plat != "linux_amd64" else "darwin_arm64"
+    plat_rel = Path("registry.terraform.io/hashicorp/aws/6.66.0") / plat
+    other_plat_rel = Path("registry.terraform.io/hashicorp/aws/6.66.0") / other_plat
+    binary_rel = plat_rel / PROVIDER_CACHE_BINARY
+    stub_h1 = dirhash_h1_of_bytes({PROVIDER_CACHE_BINARY: PROVIDER_CACHE_STUB_CONTENT})
+    results: list[dict[str, Any]] = []
+
+    cold = out / "tf_cache_cold"
+    code, log, _, events = run_provider_cache_probe(work, out, "tf_cache_cold_fill", cold, mode="fill")
+    fill_starts = [row for row in events if row[0] == "fill_start"]
+    fill_ends = [row for row in events if row[0] == "fill_end"]
+    workers = [row for row in events if row[0] == "worker"]
+    fill_pos = log.find("filling Terraform provider cache")
+    admit_pos = log.find("Local CI: admitted ")
+    binary = cold / binary_rel
+    summary = (out / "tf_cache_cold_fill_summary.md").read_text(encoding="utf-8") if (out / "tf_cache_cold_fill_summary.md").exists() else ""
+    checks = {
+        "exit_zero": code == 0 and PASS_LINES["core"] in log,
+        "filled_exactly_once": len(fill_starts) == 1 and len(fill_ends) == 1,
+        "used_readonly_lockfile_without_backend": len(fill_starts) == 1
+        and all(flag in fill_starts[0][2] for flag in ("init", "-backend=false", "-lockfile=readonly")),
+        "workers_ran": len(workers) > 0,
+        "fill_finished_before_first_worker": bool(fill_ends) and bool(workers) and fill_ends[0][1] <= min(row[1] for row in workers),
+        "fill_logged_before_first_admission": 0 <= fill_pos < admit_pos,
+        "provider_present_with_lock_h1": binary.is_file() and dirhash_h1_of_folder(cold / plat_rel) == stub_h1,
+        "fill_duration_recorded": re.search(r"^terraform provider cache fill: \d+ s$", log, re.MULTILINE) is not None
+        and re.search(r"^\| terraform provider cache fill \| \d+ \|$", summary, re.MULTILINE) is not None,
+    }
+    results.append({"case": "terraform_provider_cache_fills_before_first_terraform_worker", "passed": all(checks.values()), "checks": checks, "exit": code})
+
+    warm = out / "tf_cache_warm"
+    first_code, _, _, first_events = run_provider_cache_probe(work, out, "tf_cache_warm_first", warm, mode="fill")
+    first_fills = [row for row in first_events if row[0] == "fill_start"]
+    warm_binary = warm / binary_rel
+    before_stat = (warm_binary.stat().st_mtime_ns, warm_binary.stat().st_size) if warm_binary.is_file() else None
+    before_hash = dirhash_h1_of_folder(warm / plat_rel)
+    second_code, second_log, _, second_events = run_provider_cache_probe(work, out, "tf_cache_warm_second", warm, mode="fill")
+    second_fills = [row for row in second_events if row[0] == "fill_start"]
+    second_workers = [row for row in second_events if row[0] == "worker"]
+    after_stat = (warm_binary.stat().st_mtime_ns, warm_binary.stat().st_size) if warm_binary.is_file() else None
+    warm_checks = {
+        "first_run_filled_once_with_lock_h1": first_code == 0 and len(first_fills) == 1 and before_stat is not None and before_hash == stub_h1,
+        "second_run_passed": second_code == 0 and PASS_LINES["core"] in second_log,
+        "second_run_skipped_fill": not second_fills and "filling Terraform provider cache" not in second_log,
+        "second_run_ran_workers": len(second_workers) > 0,
+        "cache_unchanged_on_rerun": before_stat is not None and after_stat == before_stat,
+    }
+    results.append({"case": "terraform_provider_cache_warm_cache_skips_fill", "passed": all(warm_checks.values()), "checks": warm_checks, "exit": second_code})
+
+    trunc = out / "tf_cache_truncated"
+    (trunc / plat_rel).mkdir(parents=True, exist_ok=True)
+    (trunc / binary_rel).write_bytes(b"s")
+    stale_part = trunc / plat_rel / "partial.tmp"
+    stale_part.write_bytes(b"leftover")
+    sibling_file = trunc / other_plat_rel / "keep.txt"
+    sibling_file.parent.mkdir(parents=True, exist_ok=True)
+    sibling_file.write_bytes(b"sibling\n")
+    tr_code, tr_log, _, tr_events = run_provider_cache_probe(work, out, "tf_cache_truncated", trunc, mode="fill")
+    tr_fills = [row for row in tr_events if row[0] == "fill_start"]
+    tr_workers = [row for row in tr_events if row[0] == "worker"]
+    trunc_checks = {
+        "exit_zero": tr_code == 0 and PASS_LINES["core"] in tr_log,
+        "fill_ran_once": len(tr_fills) == 1 and "filling Terraform provider cache" in tr_log,
+        "stale_file_removed_with_platform_folder": not stale_part.exists(),
+        "sibling_platform_preserved": sibling_file.is_file() and sibling_file.read_bytes() == b"sibling\n",
+        "cache_ends_valid": dirhash_h1_of_folder(trunc / plat_rel) == stub_h1 and (trunc / binary_rel).read_bytes() == PROVIDER_CACHE_STUB_CONTENT,
+        "workers_ran": len(tr_workers) > 0,
+    }
+    results.append(
+        {"case": "terraform_provider_cache_truncated_file_triggers_refill", "passed": all(trunc_checks.values()), "checks": trunc_checks, "exit": tr_code}
+    )
+
+    bad_cache = out / "tf_cache_bad_hash"
+    bad_code, bad_log, _, bad_events = run_provider_cache_probe(work, out, "tf_cache_bad_hash", bad_cache, mode="bad_hash")
+    bad_fills = [row for row in bad_events if row[0] == "fill_start"]
+    bad_checks = {
+        "exit_nonzero": bad_code != 0,
+        "fill_ran_once": len(bad_fills) == 1,
+        "post_fill_mismatch_reported": "still lacks" in bad_log,
+        "no_worker_admitted": "Local CI: admitted " not in bad_log and not any(row[0] == "worker" for row in bad_events),
+        "no_pass_line": PASS_LINES["core"] not in bad_log,
+    }
+    results.append(
+        {
+            "case": "terraform_provider_cache_wrong_hash_after_fill_stops_before_workers",
+            "passed": all(bad_checks.values()),
+            "checks": bad_checks,
+            "exit": bad_code,
+        }
+    )
+
+    hosted_cache = out / "tf_cache_hosted"
+    h_code, h_log, _, h_events = run_provider_cache_probe(work, out, "tf_cache_hosted", hosted_cache, mode="fill", extra={"GITHUB_ACTIONS": "true"})
+    h_fills = [row for row in h_events if row[0] == "fill_start"]
+    h_workers = [row for row in h_events if row[0] == "worker"]
+    local_cache = out / "tf_cache_local_pair"
+    l_code, l_log, _, l_events = run_provider_cache_probe(work, out, "tf_cache_local_pair", local_cache, mode="fill")
+    l_fills = [row for row in l_events if row[0] == "fill_start"]
+    hosted_checks = {
+        "hosted_exit_zero": h_code == 0 and PASS_LINES["core"] in h_log,
+        "hosted_skipped_fill": not h_fills and "filling Terraform provider cache" not in h_log,
+        "hosted_cache_remained_empty": not hosted_cache.exists() or not any(hosted_cache.rglob("*")),
+        "hosted_workers_ran": len(h_workers) > 0,
+        "local_exit_zero": l_code == 0 and PASS_LINES["core"] in l_log,
+        "local_ran_fill_once": len(l_fills) == 1 and dirhash_h1_of_folder(local_cache / plat_rel) == stub_h1,
+    }
+    results.append({"case": "terraform_provider_cache_hosted_ci_skips_fill", "passed": all(hosted_checks.values()), "checks": hosted_checks, "exit": h_code})
+
+    link_cache = out / "tf_cache_symlinked"
+    outside = out / "tf_cache_outside"
+    shutil.rmtree(link_cache, ignore_errors=True)
+    shutil.rmtree(outside, ignore_errors=True)
+    outside_sentinel = outside / plat / "keep.txt"
+    outside_sentinel.parent.mkdir(parents=True)
+    outside_sentinel.write_bytes(b"outside\n")
+    (outside / plat / PROVIDER_CACHE_BINARY).write_bytes(b"s")
+    (link_cache / plat_rel.parent).parent.mkdir(parents=True)
+    (link_cache / plat_rel.parent).symlink_to(outside, target_is_directory=True)
+    sl_code, sl_log, _, sl_events = run_provider_cache_probe(work, out, "tf_cache_symlinked", link_cache, mode="fill")
+    sl_checks = {
+        "exit_nonzero": sl_code != 0,
+        "named_symlink_error": "Terraform provider cache fill refused a symlink inside the cache" in sl_log,
+        "outside_folder_kept": outside_sentinel.is_file() and outside_sentinel.read_bytes() == b"outside\n",
+        "outside_provider_untouched": (outside / plat / PROVIDER_CACHE_BINARY).read_bytes() == b"s",
+        "no_fill_started": not any(row[0] == "fill_start" for row in sl_events),
+        "no_worker_admitted": "Local CI: admitted " not in sl_log and not any(row[0] == "worker" for row in sl_events),
+        "no_pass_line": PASS_LINES["core"] not in sl_log,
+    }
+    results.append(
+        {
+            "case": "terraform_provider_cache_symlinked_folder_refused_before_removal",
+            "passed": all(sl_checks.values()),
+            "checks": sl_checks,
+            "exit": sl_code,
+        }
+    )
+
+    fail_cache = out / "tf_cache_fail"
+    fail_code, fail_log, _, fail_events = run_provider_cache_probe(work, out, "tf_cache_fail", fail_cache, mode="fail")
+    fail_checks = {
+        "exit_nonzero": fail_code != 0,
+        "named_error_reported": "Terraform provider cache fill failed" in fail_log and "planted provider registry failure" in fail_log,
+        "no_worker_admitted": "Local CI: admitted " not in fail_log and not any(row[0] == "worker" for row in fail_events),
+        "no_pass_line": PASS_LINES["core"] not in fail_log,
+    }
+    results.append(
+        {
+            "case": "terraform_provider_cache_failure_stops_before_any_terraform_worker",
+            "passed": all(fail_checks.values()),
+            "checks": fail_checks,
+            "exit": fail_code,
+        }
+    )
+
+    deadline_cache = out / "tf_cache_deadline"
+    alive_pipe = out / "tf_cache_deadline_alive"
+    alive_pipe.unlink(missing_ok=True)
+    os.mkfifo(alive_pipe)
+    try:
+        alive_fd = os.open(alive_pipe, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            dl_code, dl_log, dl_seconds, dl_events = run_provider_cache_probe(
+                work, out, "tf_cache_deadline", deadline_cache, mode="hang", extra={"CI_WORKER_LIMIT_SECONDS": "2"}, alive_pipe=alive_pipe
+            )
+            stand_in_started, all_ended, left_ended = watch_alive_pipe(alive_fd)
+        finally:
+            os.close(alive_fd)
+    finally:
+        alive_pipe.unlink(missing_ok=True)
+    dl_checks = {
+        "exit_nonzero": dl_code != 0,
+        "named_deadline_error": "Terraform provider cache fill ran past its deadline of 2 s" in dl_log,
+        "ended_before_stub_would_finish": dl_seconds < 12,
+        "stand_in_started": stand_in_started,
+        "stopped_every_process": all_ended,
+        "no_worker_admitted": "Local CI: admitted " not in dl_log and not any(row[0] == "worker" for row in dl_events),
+        "no_pass_line": PASS_LINES["core"] not in dl_log,
+    }
+    results.append(
+        {
+            "case": "terraform_provider_cache_deadline_stops_before_any_terraform_worker",
+            "passed": all(dl_checks.values()),
+            "checks": dl_checks,
+            "seconds": round(dl_seconds, 1),
+            "left_ended_within_wait": left_ended,
+            "exit": dl_code,
+        }
+    )
+    return results
 
 
 def feature_check_case(work: Path, out: Path) -> dict[str, Any]:
@@ -1955,6 +2373,8 @@ def real_run_cases(work: Path, out: Path, scratch: Path) -> list[dict[str, Any]]
     for part in ("core", "all", "launcher", "silver", "features", "feature_sources", "feature_columns"):
         cases.append(gate_failure_case(work, out, part))
     cases.append(admission_case(work, out))
+    cases += hosted_policy_part_cases(work, out)
+    cases += terraform_provider_cache_cases(work, out)
     cases.append(feature_check_case(work, out))
     cases.append(layer_skip_case(work, out))
     cases.append(gates_before_launcher_case(work, out, "launcher", gate_fails=False))
@@ -2400,15 +2820,24 @@ def fill_matrix(template: str, entry: dict[str, Any]) -> str:
     return re.sub(r"\$\{\{\s*matrix\.(\w+)\s*\}\}", lambda found: str(entry.get(found.group(1), "")), template)
 
 
-def workflow_timeouts() -> dict[str, int]:
-    """The timeout in minutes of each job of the workflow by its expanded name."""
-    timeouts: dict[str, int] = {}
-    for definition in running_jobs(workflow_document()["jobs"]):
+def workflow_jobs(document: dict[str, Any]) -> list[tuple[str, int]]:
+    """Each running job of the workflow document as its expanded name and its timeout in minutes, in workflow order and with repeats kept."""
+    jobs: list[tuple[str, int]] = []
+    for definition in running_jobs(document["jobs"]):
         for entry in matrix_entries(definition):
-            label = fill_matrix(str(definition["name"]), entry)
-            minutes = int(fill_matrix(str(definition["timeout-minutes"]), entry))
-            timeouts[label] = minutes
-    return timeouts
+            jobs.append((fill_matrix(str(definition["name"]), entry), int(fill_matrix(str(definition["timeout-minutes"]), entry))))
+    return jobs
+
+
+def repeated_titles(jobs: list[tuple[str, int]]) -> list[str]:
+    """The expanded job names that more than one job has."""
+    names = [name for name, _ in jobs]
+    return sorted({name for name in names if names.count(name) > 1})
+
+
+def workflow_timeouts() -> dict[str, int]:
+    """The timeout in minutes of each job of the workflow by its expanded name; ``job_title_cases`` checks that no two jobs share a name."""
+    return dict(workflow_jobs(workflow_document()))
 
 
 def matrix_entries(definition: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2670,7 +3099,70 @@ WORKER_KINDS = (
     "hook_samples_combine",
     "acquisition_shard",
     "acquisition_combine",
+    "policy_script_defects",
+    "policy_role_boundary_checks",
+    "policy_role_boundary_defects",
+    "policy_script_defects_combine",
+    "policy_role_boundaries_combine",
 )
+
+
+# The hosted jobs that no worker of local CI mirrors, by job title (a shard title with "K of N"), each with its reason from .github/workflows/ci.yml.
+HOSTED_JOBS_WITHOUT_A_WORKER = {
+    "CI Checks": "the aggregate required check (ci_gate): it only reads the results of the other jobs and runs no check of its own",
+    "CI Headroom Report": "ci_headroom reads the job times of its own hosted run from the GitHub jobs API, which a local run does not have",
+    "Launcher E2E (Shard K of 2)": "the dispatcher runs the launcher shards before the admission queue (run_launcher_shards), under launcher_shard_seconds",
+    "Orchestration Image Checks / Airflow Image": "image_checks.yml builds the Airflow image after an OIDC sign-in for its hardened builder base; "
+    "local CI makes no cloud call, so orchestration_checks runs the offline checks with --no-image",
+}
+
+
+def job_family(title: str) -> str:
+    """The title of a hosted job with its shard index replaced, so the shards of one matrix share it: "Feature Sources (Shard K of 16)"."""
+    return re.sub(r"\b\d+ of (\d+)\b", r"K of \1", title)
+
+
+def configured_shard_counts(config: dict[str, Any]) -> dict[str, int | None]:
+    """The shard count that the dispatcher runs for each kind of shard worker, from config/quality/ci_groups.json."""
+    features, policy = config["feature_shards"], config.get("policy_shards", {})
+    return {
+        "lakehouse_features_sources": features["sources"],
+        "lakehouse_features_sources_check": features["sources"],
+        "lakehouse_features_columns": features["columns"],
+        "lakehouse_features_columns_check": features["columns"],
+        "hook_samples": config["hook_shards"]["samples"],
+        "policy_script_defects": policy.get("script_defects"),
+        "policy_role_boundary_checks": policy.get("role_boundary_checks"),
+        "policy_role_boundary_defects": policy.get("role_boundary_defects"),
+    }
+
+
+def hosted_job_cases(config: dict[str, Any], timeouts: dict[str, int]) -> list[dict[str, Any]]:
+    """Every hosted job has a local worker (its kind's job, a sibling shard of it or a named exception), and the limit of a shard kind is the smallest
+    timeout of its shard family, whose size is the count that the dispatcher runs."""
+    limits = config.get("worker_limits", {})
+    covered = {job_family(entry["job"]) for entry in limits.values()}
+    without = sorted(name for name in timeouts if job_family(name) not in covered and job_family(name) not in HOSTED_JOBS_WITHOUT_A_WORKER)
+    stale = sorted(name for name in HOSTED_JOBS_WITHOUT_A_WORKER if name not in {job_family(job) for job in timeouts} or name in covered)
+    counts = configured_shard_counts(config)
+    wrong: dict[str, Any] = {}
+    for kind, entry in limits.items():
+        found = re.search(r"\b\d+ of (\d+)\b", entry["job"])
+        if not found:
+            continue
+        family = [minutes for name, minutes in timeouts.items() if job_family(name) == job_family(entry["job"])]
+        expected = counts.get(kind) or int(found[1])
+        if not family or entry["minutes"] != min(family) or len(family) != expected:
+            wrong[kind] = {"minutes": entry["minutes"], "smallest_timeout": min(family, default=None), "family_size": len(family), "shards": expected}
+    return [
+        {
+            "case": "every_hosted_job_has_a_local_worker",
+            "passed": not without and not stale,
+            "hosted_jobs_without_a_local_worker": without,
+            "exceptions_that_name_no_hosted_job_or_a_covered_one": stale,
+        },
+        {"case": "shard_worker_limit_is_the_smallest_timeout_of_its_hosted_shards", "passed": not wrong, "different": wrong},
+    ]
 
 
 def worker_limit_cases(timeouts: dict[str, int]) -> list[dict[str, Any]]:
@@ -2701,6 +3193,21 @@ def worker_limit_cases(timeouts: dict[str, int]) -> list[dict[str, Any]]:
             "kind_without_whole_cores": bad_cores,
             "core_budget": budget,
         },
+        *hosted_job_cases(config, timeouts),
+        *job_title_cases(),
+    ]
+
+
+def job_title_cases() -> list[dict[str, Any]]:
+    """Every expanded job title of the workflow is unique, so the timeouts read by title miss no job; a planted copy of a job repeats its titles."""
+    document = workflow_document()
+    planted = copy.deepcopy(document)
+    first = next(iter(planted["jobs"]))
+    planted["jobs"]["planted_duplicate_title"] = copy.deepcopy(planted["jobs"][first])
+    real, repeated = repeated_titles(workflow_jobs(document)), repeated_titles(workflow_jobs(planted))
+    return [
+        {"case": "hosted_job_titles_are_unique", "passed": not real, "repeated": real},
+        {"case": "planted_duplicate_job_title_is_named", "passed": bool(repeated), "repeated": repeated},
     ]
 
 
@@ -3236,6 +3743,11 @@ HOOK_SAMPLE_SHARDS = json.loads((ROOT / "config/quality/ci_groups.json").read_te
 HOOK_SHARD_LABELS = [f"repository hooks: samples shard {index}/{HOOK_SAMPLE_SHARDS}" for index in range(1, HOOK_SAMPLE_SHARDS + 1)]
 HOOK_COMBINE_LABEL = f"repository hooks: samples combine/{HOOK_SAMPLE_SHARDS}"
 HOOK_EXCLUSIVE_LABELS = [*HOOK_SHARD_LABELS, "repository hooks: lock"]
+POLICY_SHARDS = json.loads((ROOT / "config/quality/ci_groups.json").read_text(encoding="utf-8")).get("policy_shards", {})
+# The commands of the policy shard workers and their combining steps, which a local run of the configuration_policy_checks group adds.
+POLICY_LABELS = [f"policy {suite}: shard {index}/{count}" for suite, count in POLICY_SHARDS.items() for index in range(1, count + 1)] + [
+    f"policy {suite}: combine/{count}" for suite, count in POLICY_SHARDS.items()
+]
 CHECKS_SUITE = "run_checks_e2e"
 # The saved costs are hosted seconds of runs 44930295246 and 48651851039 and local-run seconds of the removed-names, task ID, image and name-order cases
 # (6,240.1 s in all, about 891 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
@@ -3906,7 +4418,7 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
             tree,
             scratch,
             f"parallel_{label}",
-            {"CI_SCOPE": "full", "CI_PART": "all", "QUALITY_ARTIFACT_DIR": str(tree / "quality"), "E2E_ARTIFACT_DIR": str(tree / "e2e")},
+            {"CI_SCOPE": "full", "CI_PART": "all", "QUALITY_ARTIFACT_DIR": str(tree / "quality"), "E2E_ARTIFACT_DIR": str(tree / "e2e"), **LOCAL_POLICY},
         )
         local = local_plan_of(log)
         if label == "control":
@@ -4222,7 +4734,8 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "SCHEDULING_FAIL": HOOK_SHARD_LABELS[2] if fail_samples else "",
                 "QUALITY_ARTIFACT_DIR": str(quality),
                 # The case checks the order and the rendezvous of items that run together: the budget admits them all at once, as on any machine.
-                "CI_CORE_BUDGET": "64",
+                "CI_CORE_BUDGET": "512",
+                **LOCAL_POLICY,
             },
             prepare=prepare,
             timing=timing,
@@ -4265,6 +4778,8 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
             ]
         )
     ]
+    # Every variant selects the configuration_policy_checks group, so its policy shard workers and their combining steps run too.
+    expected += POLICY_LABELS
     if part == "all":
         expected += [f"probe: {entry}" for entry in ("lakehouse_bronze", "lakehouse_silver", *GOLD_STUBS, "gate_stage_checks")]
         expected += ["probe: lakehouse_features_store", "lakehouse_features: feature sources check", "lakehouse_features: feature columns check"]
@@ -4833,7 +5348,7 @@ def dry_run(
     try:
         if prepare:
             prepare(work)
-        code, log, _ = run_entry(work, out, name, env)
+        code, log, _ = run_entry(work, out, name, {"TF_PLUGIN_CACHE_DIR": "", **env})
     finally:
         for path in (work / GROUP_FILES).glob("*.sh"):
             path.chmod(0o644)
@@ -4842,7 +5357,7 @@ def dry_run(
 
 
 def local_plan_of(log: str) -> dict[str, Any]:
-    """The groups, gold units, acquisition shards and combining steps that a dry run of the dispatcher started."""
+    """The groups, gold units, acquisition, feature, hook and policy shards and combining steps that a dry run of the dispatcher started."""
     items = re.findall(r"^== (\w+) ==$", log, re.MULTILINE)
     groups: set[str] = {"launcher"} if "TIMED launcher E2E" in log else set()
     units: set[str] = set()
@@ -4854,7 +5369,7 @@ def local_plan_of(log: str) -> dict[str, Any]:
             groups.add("lakehouse_features")
         elif item.startswith("hook_"):
             groups.add("repository_hooks")
-        elif not item.startswith(("acquisition_", "combine_feature_")):
+        elif not item.startswith(("acquisition_", "combine_feature_", "policy_")):
             groups.add(item)
     shards = re.findall(r"^ACQ part=shard shard=(\d+/\d+) ", log, re.MULTILINE)
     combines = re.findall(r"^ACQ part=combine shard= count=(\d+) ", log, re.MULTILINE)
@@ -4873,6 +5388,8 @@ def local_plan_of(log: str) -> dict[str, Any]:
         "hook_shards": set(f"{group}:{shard}" for group, shard in re.findall(r"^TIMED repository hooks: (\w+) shard (\d+/\d+) ", log, re.MULTILINE)),
         "hook_combines": set(f"{group}:{count}" for group, count in re.findall(r"^TIMED repository hooks: (\w+) combine/(\d+) ", log, re.MULTILINE)),
         "launcher_shards": set(re.findall(r"^TIMED launcher E2E shard (\d+/\d+) ", log, re.MULTILINE)),
+        "policy_shards": set(f"{suite}:{shard}" for suite, shard in re.findall(r"^TIMED policy (\w+): shard (\d+/\d+) ", log, re.MULTILINE)),
+        "policy_combines": set(f"{suite}:{count}" for suite, count in re.findall(r"^TIMED policy (\w+): combine/(\d+) ", log, re.MULTILINE)),
         "groups": groups,
         "units": units,
         "shards": set(shards),
@@ -4884,7 +5401,7 @@ def local_plan_of(log: str) -> dict[str, Any]:
 
 
 def github_plan_of(workflow: dict[str, Any]) -> dict[str, Any]:
-    """Expand the real jobs into groups, units, feature and acquisition shards and hook partitions."""
+    """Expand the real jobs into groups, units, feature, acquisition and policy shards, their combining steps and hook partitions."""
     config = ci_groups.load()
     groups: set[str] = set()
     units: set[str] = set()
@@ -4896,6 +5413,8 @@ def github_plan_of(workflow: dict[str, Any]) -> dict[str, Any]:
     hook_shards: set[str] = set()
     hook_combines: set[str] = set()
     launcher_shards: set[str] = set()
+    policy_shards: set[str] = set()
+    policy_combines: set[str] = set()
     for definition in workflow["jobs"].values():
         for entry in matrix_entries(definition):
             for step in definition.get("steps", []):
@@ -4929,6 +5448,10 @@ def github_plan_of(workflow: dict[str, Any]) -> dict[str, Any]:
                 feature_combines |= {
                     f"{suite}:{count}" for suite, count in re.findall(r"feature_shards combine --suite (sources|columns) --count (\d+)", command)
                 }
+                policy_shards |= {f"script_defects:{shard}" for shard in re.findall(r"policy_script_defects run --shard '(\d+/\d+)'", command)}
+                policy_shards |= {f"{suite}:{shard}" for suite, shard in re.findall(r"role_boundary_shards run --suite '(\w+)' --shard '(\d+/\d+)'", command)}
+                policy_combines |= {f"script_defects:{count}" for count in re.findall(r"policy_script_defects combine --count (\d+)", command)}
+                policy_combines |= {f"{suite}:{count}" for suite, count in re.findall(r"role_boundary_shards combine --suite (\w+) --count (\d+)", command)}
     return {
         "groups": groups,
         "units": units,
@@ -4940,6 +5463,8 @@ def github_plan_of(workflow: dict[str, Any]) -> dict[str, Any]:
         "hook_shards": hook_shards,
         "hook_combines": hook_combines,
         "launcher_shards": launcher_shards,
+        "policy_shards": policy_shards,
+        "policy_combines": policy_combines,
     }
 
 
@@ -4958,6 +5483,8 @@ def mirror_differences(github: dict[str, Any], local: dict[str, Any]) -> dict[st
             "hook_shards",
             "hook_combines",
             "launcher_shards",
+            "policy_shards",
+            "policy_combines",
         )
         if github[name] != local[name]
     }
@@ -4967,7 +5494,7 @@ def mirror_differences(github: dict[str, Any], local: dict[str, Any]) -> dict[st
 
 
 def planted_workflows() -> dict[str, dict[str, Any]]:
-    """Copies of the workflow with one missing shard, a different combining count, a missing gold unit or a missing feature job."""
+    """Copies of the workflow with one missing shard, a different combining count, a missing gold unit or a missing feature job, also for the policy jobs."""
     drifts = {}
     shards = copy.deepcopy(workflow_document())
     shards["jobs"]["acquisition_shard"]["strategy"]["matrix"]["shard"] = [1, 2, 3]
@@ -4997,11 +5524,32 @@ def planted_workflows() -> dict[str, dict[str, Any]]:
     launcher = copy.deepcopy(workflow_document())
     launcher["jobs"]["launcher"]["strategy"]["matrix"]["shard"].pop()
     drifts["launcher_shard"] = launcher
+    role_leg = copy.deepcopy(workflow_document())
+    role_leg["jobs"]["policy_role_boundaries"]["strategy"]["matrix"]["include"].pop()
+    drifts["policy_role_boundary_leg"] = role_leg
+    script_leg = copy.deepcopy(workflow_document())
+    script_leg["jobs"]["policy_script_defects"]["strategy"]["matrix"]["shard"].pop()
+    drifts["policy_script_defect_leg"] = script_leg
+    policy_combine = copy.deepcopy(workflow_document())
+    for step in policy_combine["jobs"]["policy_role_boundaries_combine"]["steps"]:
+        step["run"] = re.sub(r"--suite role_boundary_defects --count \d+", "--suite role_boundary_defects --count 3", str(step.get("run", "")))
+    drifts["policy_role_boundaries_combine_count"] = policy_combine
     return drifts
 
 
+def policy_e2e_case(log: str) -> dict[str, Any]:
+    """In a local run the policy E2E leaves its script defects and role boundary items to the shard workers, so that work runs once."""
+    lines = re.findall(r"^TIMED configuration_policy_checks: policy E2E .*$", log, re.MULTILINE)
+    checks = {
+        "policy_e2e_ran_once": len(lines) == 1,
+        "script_defects_sharded": all("--script-defects sharded" in line for line in lines),
+        "role_boundaries_sharded": all("--role-boundaries sharded" in line for line in lines),
+    }
+    return {"case": "policy_e2e_leaves_its_shards_to_the_shard_workers", "passed": all(checks.values()), "checks": checks, "lines": lines}
+
+
 def mirror_cases(work: Path, out: Path) -> list[dict[str, Any]]:
-    code, log = dry_run(work, out, "local_full_dry_run", {"CI_SCOPE": "full", "CI_PART": "all"})
+    code, log = dry_run(work, out, "local_full_dry_run", {"CI_SCOPE": "full", "CI_PART": "all", **LOCAL_POLICY})
     local = local_plan_of(log)
     github = github_plan_of(workflow_document())
     differences = mirror_differences(github, local)
@@ -5022,6 +5570,7 @@ def mirror_cases(work: Path, out: Path) -> list[dict[str, Any]]:
         "combine_used_the_merged_folder": re.search(r"^ACQ part=combine .* dir=\S+/acquisition_shards/merged$", log, re.MULTILINE) is not None,
     }
     cases = [{"case": "local_full_plan_matches_the_github_jobs", "passed": all(checks.values()), "checks": checks, "differences": differences, "exit": code}]
+    cases.append(policy_e2e_case(log))
     planted = {name: mirror_differences(github_plan_of(workflow), local) for name, workflow in planted_workflows().items()}
     cases.append({"case": "local_plan_drift_from_the_github_jobs_is_reported", "passed": all(planted.values()), "differences": planted})
     return [*cases, *dry_run_cases(work, out), *isolation_cases(work, out)]

@@ -446,7 +446,7 @@ jobs:
       - name: Run this part of local CI without the launcher E2E
         env:
           CI_PART: ${{ matrix.part }}
-          # The policy E2E leaves its planted script defects and its role boundary check and defects to the policy_script_defects and policy_role_boundaries shard jobs; local CI runs them inside the policy E2E.
+          # The policy E2E leaves its planted script defects and its role boundary check and defects to the policy_script_defects and policy_role_boundaries shard jobs; local CI runs the same shards and combining steps as workers of their own.
           POLICY_SCRIPT_DEFECTS: sharded
           # Likewise the role boundary check and its planted defects run in the policy_role_boundaries shard jobs.
           POLICY_ROLE_BOUNDARIES: sharded

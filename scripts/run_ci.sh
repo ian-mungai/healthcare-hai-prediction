@@ -13,7 +13,7 @@ set -euo pipefail
 # every group: hosted CI runs it on every pushed commit; run it on demand or when hosted CI is unavailable), "staged"
 # (the groups the staged paths touch, on demand) or "range" (the groups RANGE_START..RANGE_END touches, on demand). The privacy, secret,
 # credential, data-file, writing and Markdown lint gates run in every scope and in every part, also when no group is selected.
-# CI_LIST_ONLY=1 prints the plan and runs nothing. CI_ADMISSION_ONLY=1 runs the gates, checks that every worker has a limit, prints the workers and runs none. Each worker (a group, a gold unit, a feature shard, a hook partition, an acquisition shard or a combining step) runs in its own
+# CI_LIST_ONLY=1 prints the plan and runs nothing. CI_ADMISSION_ONLY=1 runs the gates, checks that every worker has a limit, prints the workers and runs none. Each worker (a group, a gold unit, a feature shard, a hook partition, an acquisition shard, a policy shard or a combining step) runs in its own
 # session and has a deadline: the timeout of the hosted job that runs the same work (worker_limits in config/quality/ci_groups.json), or CI_WORKER_LIMIT_SECONDS for every
 # worker. A worker is overdue only when the whole seconds since its start exceed its limit, so it is never stopped before its limit. At the deadline the dispatcher stops every member
 # of the worker's session (scripts/process.py stop_sessions: it freezes every member with SIGSTOP, then KILLs it and confirms none is left), which includes the groups that the worker's descendants
@@ -31,6 +31,12 @@ set -euo pipefail
 # working directory) cannot reach another group or this file. Files and signals are shared (scripts/quality/ci_group_files.py). A missing file fails the run with its name (require_group_file). Only this file, the selector and the shared workflow parts select every group; a
 # body file selects its own group. In the full scope of part "all" the acquisition gate runs as GitHub CI runs it: six
 # shards in the parallel set (each with its own folder, ACQUISITION_PART=shard) and then the combining step (ACQUISITION_PART=combine) with the 90% gate.
+# When the configuration_policy_checks group runs and POLICY_SCRIPT_DEFECTS or POLICY_ROLE_BOUNDARIES is unset, its script defects or its role boundary check and
+# defects run as the hosted policy shard jobs run them: one worker for each shard and one for each combining job, and the switch is exported as "sharded" so the
+# group's policy E2E leaves that work to them. A caller that sets a switch (hosted CI sets both to sharded) keeps its value and gets no such worker.
+# In local runs (skipped when GITHUB_ACTIONS=true), when a Terraform-initializing group is selected and TF_PLUGIN_CACHE_DIR is set, any missing or h1-mismatched
+# provider platform folder is removed and refilled once serially before any worker is admitted (bounded by CI_WORKER_LIMIT_SECONDS or worktree_setup.TERRAFORM_DEADLINE),
+# so parallel workers never write to the shared provider cache at once.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 bash -n scripts/run_ci.sh scripts/infrastructure/*.sh scripts/ci/groups/*.sh
@@ -258,6 +264,9 @@ run_item() {
   else
     case "$1" in
       hook_samples_[0-9]*) hook_samples_shard "${1#hook_samples_}" ;;
+      policy_script_defects_[0-9]*) policy_script_defects_shard "${1#policy_script_defects_}" ;;
+      policy_role_boundary_checks_[0-9]*) policy_role_boundaries_shard role_boundary_checks "${1#policy_role_boundary_checks_}" "$policy_role_boundary_check_shards" ;;
+      policy_role_boundary_defects_[0-9]*) policy_role_boundaries_shard role_boundary_defects "${1#policy_role_boundary_defects_}" "$policy_role_boundary_defect_shards" ;;
       *) "$1" ;;
     esac
   fi
@@ -459,6 +468,33 @@ hook_samples_combine() {
   timed "repository hooks: samples combine/$hook_sample_shards" "$python_bin" -m scripts.quality.ci_hooks --group samples --combine --count "$hook_sample_shards" \
     --output-directory "$quality_output/hooks/samples"
 }
+# The policy shard jobs of .github/workflows/ci.yml with their own commands: policy_shards in config/quality/ci_groups.json holds the shard counts, the item
+# policy_script_defects_<K>, policy_role_boundary_checks_<K> or policy_role_boundary_defects_<K> runs shard K (run_item) and writes its manifest under
+# $policy_shards_dir/<suite>/shard_<K>, and the two combining items require every shard's manifest, as the "Policy Script Defects" and "Policy Role Boundaries" jobs do.
+policy_counts="$("$python_bin" -c 'import json; c=json.load(open("config/quality/ci_groups.json"))["policy_shards"]; print(c["script_defects"], c["role_boundary_checks"], c["role_boundary_defects"])')"
+read -r policy_script_defect_shards policy_role_boundary_check_shards policy_role_boundary_defect_shards <<<"$policy_counts"
+policy_shards_dir="$quality_output/policy_shards"
+policy_script_defects_shard() {
+  timed "policy script_defects: shard $1/$policy_script_defect_shards" "$python_bin" -m scripts.infrastructure.policy_script_defects run \
+    --shard "$1/$policy_script_defect_shards" --directory "$policy_shards_dir/script_defects" --workers 2
+}
+policy_script_defects_combine() {
+  timed "policy script_defects: combine/$policy_script_defect_shards" "$python_bin" -m scripts.infrastructure.policy_script_defects combine \
+    --count "$policy_script_defect_shards" --directory "$policy_shards_dir/script_defects"
+}
+# policy_role_boundaries_shard <suite> <K> <N>: shard K of N of a role boundary suite.
+policy_role_boundaries_shard() {
+  timed "policy $1: shard $2/$3" "$python_bin" -m scripts.infrastructure.role_boundary_shards run --suite "$1" --shard "$2/$3" --directory "$policy_shards_dir/$1" --workers 2
+}
+# Both combines run, as both steps of the hosted job run, and the item fails when either fails.
+policy_role_boundaries_combine() {
+  local status=0
+  timed "policy role_boundary_checks: combine/$policy_role_boundary_check_shards" "$python_bin" -m scripts.infrastructure.role_boundary_shards combine \
+    --suite role_boundary_checks --count "$policy_role_boundary_check_shards" --directory "$policy_shards_dir/role_boundary_checks" || status=$?
+  timed "policy role_boundary_defects: combine/$policy_role_boundary_defect_shards" "$python_bin" -m scripts.infrastructure.role_boundary_shards combine \
+    --suite role_boundary_defects --count "$policy_role_boundary_defect_shards" --directory "$policy_shards_dir/role_boundary_defects" || status=$?
+  return "$status"
+}
 combine_feature_sources() { run_group lakehouse_features lakehouse_features_combine "sources/$feature_sources_shards"; }
 combine_feature_columns() { run_group lakehouse_features lakehouse_features_combine "columns/$feature_columns_shards"; }
 
@@ -538,6 +574,34 @@ if [[ "$part" == "all" ]] && is_selected repository_hooks; then
   printf -v "queue_after_$combine_item" '%s' "${hook_shard_items[*]}"
 fi
 
+# The policy shard workers and their combining steps (see policy_shards above), each combining step after every shard of its job. The exported switch makes the
+# group's policy E2E leave that work to them, so it runs once.
+if is_selected configuration_policy_checks; then
+  if [[ -z "${POLICY_SCRIPT_DEFECTS:-}" ]]; then
+    policy_shard_items=()
+    for ((policy_index = 1; policy_index <= policy_script_defect_shards; policy_index++)); do
+      policy_shard_items+=("policy_script_defects_$policy_index")
+    done
+    combine_item=policy_script_defects_combine
+    shared+=("${policy_shard_items[@]}" "$combine_item")
+    printf -v "queue_after_$combine_item" '%s' "${policy_shard_items[*]}"
+    export POLICY_SCRIPT_DEFECTS=sharded
+  fi
+  if [[ -z "${POLICY_ROLE_BOUNDARIES:-}" ]]; then
+    policy_shard_items=()
+    for ((policy_index = 1; policy_index <= policy_role_boundary_check_shards; policy_index++)); do
+      policy_shard_items+=("policy_role_boundary_checks_$policy_index")
+    done
+    for ((policy_index = 1; policy_index <= policy_role_boundary_defect_shards; policy_index++)); do
+      policy_shard_items+=("policy_role_boundary_defects_$policy_index")
+    done
+    combine_item=policy_role_boundaries_combine
+    shared+=("${policy_shard_items[@]}" "$combine_item")
+    printf -v "queue_after_$combine_item" '%s' "${policy_shard_items[*]}"
+    export POLICY_ROLE_BOUNDARIES=sharded
+  fi
+fi
+
 run_timed_item() {
   set -euo pipefail
   local item="${1:?}" item_started=$SECONDS
@@ -580,7 +644,8 @@ write_worker_state() {
     umask 077
     {
       declare -f
-      declare -p python_bin repo_root scratch quality_output e2e_output acquisition_dir acquisition_shards feature_sources_shards feature_columns_shards hook_sample_shards
+      declare -p python_bin repo_root scratch quality_output e2e_output acquisition_dir acquisition_shards feature_sources_shards feature_columns_shards hook_sample_shards \
+        policy_shards_dir policy_script_defect_shards policy_role_boundary_check_shards policy_role_boundary_defect_shards
       for name in $(compgen -v item_); do declare -p "$name"; done
     } >"$worker_state"
   )
@@ -783,7 +848,184 @@ if [[ "${CI_ADMISSION_ONLY:-0}" == "1" ]]; then
   ci_finished=1
   exit 0
 fi
+# Fill a cold or h1-mismatched shared Terraform provider cache once serially in local runs before the scheduler admits any worker that runs terraform init:
+# Terraform does not lock TF_PLUGIN_CACHE_DIR, so concurrent inits into an empty or partial cache can race or leave a partly written provider. Reuses
+# TERRAFORM_DEADLINE from scripts/quality/worktree_setup.py, terraform_eval.environment/first_lines and scripts/process.py (bounded session stop).
+terraform_cache_fill_step='import base64, hashlib, os, platform, re, shutil, stat, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+cache = Path(sys.argv[2]).resolve()
+scratch = Path(sys.argv[3])
+marker = Path(sys.argv[4])
+sys.path.insert(0, str(repo))
+from scripts.infrastructure.terraform_eval import environment, first_lines
+from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, TimeoutExpired, UNCONFIRMED_EXIT_STATUS, run_command
+from scripts.quality.worktree_setup import TERRAFORM_DEADLINE
+
+LOCK_BLOCK = re.compile(r"provider\s+\"([^\"]+)\"\s*\{([^}]*)\}")
+LOCK_VERSION = re.compile(r"\bversion\s*=\s*\"([^\"]+)\"")
+LOCK_HASHES = re.compile(r"\bhashes\s*=\s*\[([^\]]*)\]", re.DOTALL)
+LOCK_H1 = re.compile(r"\"(h1:[^\"]+)\"")
+
+limit = float(sys.argv[5]) if sys.argv[5] else float(TERRAFORM_DEADLINE)
+locks = [path for path in [repo / "infra/.terraform.lock.hcl", *sorted((repo / "infra").glob("*/.terraform.lock.hcl"))] if path.is_file()]
+if not locks:
+    sys.stderr.write("Local CI: Terraform provider cache fill found no .terraform.lock.hcl under infra/.\n")
+    sys.exit(1)
+os_name = platform.system().lower()
+machine = platform.machine().lower()
+arch_name = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(machine, machine)
+plat = f"{os_name}_{arch_name}"
+
+def parse_lock(lock_path):
+    text = "\n".join(line for line in lock_path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#"))
+    entries = []
+    for provider, body in LOCK_BLOCK.findall(text):
+        ver = LOCK_VERSION.search(body)
+        hashes_match = LOCK_HASHES.search(body)
+        if not ver or not hashes_match:
+            sys.stderr.write(f"Local CI: Terraform provider cache fill found an incomplete provider block for {provider} in {lock_path.relative_to(repo)}.\n")
+            sys.exit(1)
+        entries.append((provider, ver.group(1), frozenset(LOCK_H1.findall(hashes_match.group(1)))))
+    if not entries:
+        sys.stderr.write(f"Local CI: Terraform provider cache fill found no locked provider in {lock_path.relative_to(repo)}.\n")
+        sys.exit(1)
+    return entries
+
+def provider_folder(provider, version):
+    parts = provider.split("/")
+    if len(parts) != 3 or any(p in ("", ".", "..") or "/" in p or "\\" in p for p in (*parts, version, plat)):
+        sys.stderr.write(f"Local CI: Terraform provider cache fill refused unsafe provider path {provider} {version}.\n")
+        sys.exit(1)
+    host, namespace, name = parts
+    folder = cache
+    for part in (host, namespace, name, version, plat):
+        folder = folder / part
+        if folder.is_symlink():
+            sys.stderr.write(f"Local CI: Terraform provider cache fill refused a symlink inside the cache at {folder}: remove it and rerun.\n")
+            sys.exit(1)
+    if folder.exists() and not folder.resolve().is_relative_to(cache):
+        sys.stderr.write(f"Local CI: Terraform provider cache fill refused {folder}: it resolves outside the cache {cache}.\n")
+        sys.exit(1)
+    return folder
+
+def dirhash_h1(folder):
+    if not folder.is_dir():
+        return None
+    entries = []
+    for current, dirs, files in os.walk(folder, followlinks=False):
+        dirs.sort()
+        if any((Path(current) / name).is_symlink() for name in dirs):
+            return None
+        for name in sorted(files):
+            entry = Path(current) / name
+            st = entry.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            digest = hashlib.sha256()
+            with entry.open("rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    digest.update(chunk)
+            entries.append((entry.relative_to(folder).as_posix(), digest.hexdigest()))
+    if not entries:
+        return None
+    entries.sort(key=lambda item: item[0])
+    summary = "".join(f"{digest}  {rel}\n" for rel, digest in entries).encode("utf-8")
+    return "h1:" + base64.b64encode(hashlib.sha256(summary).digest()).decode("ascii")
+
+def missing(lock_path):
+    need = []
+    for provider, version, h1_hashes in parse_lock(lock_path):
+        digest = dirhash_h1(provider_folder(provider, version))
+        if not digest or digest not in h1_hashes:
+            need.append((provider, version))
+    return need
+
+needed = {}
+for lock_path in locks:
+    gap = tuple(sorted(set(missing(lock_path))))
+    if gap and gap not in needed:
+        needed[gap] = lock_path
+if not needed:
+    sys.exit(0)
+cache.mkdir(parents=True, exist_ok=True)
+env = {**environment(), "TF_PLUGIN_CACHE_DIR": str(cache)}
+for index, (gap, lock_path) in enumerate(needed.items(), start=1):
+    for provider, version in gap:
+        folder = provider_folder(provider, version)
+        if folder.is_dir():
+            shutil.rmtree(folder)
+        elif folder.exists():
+            folder.unlink()
+    stack = lock_path.parent.relative_to(repo).as_posix()
+    work = scratch / f"stack_{index}"
+    work.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(lock_path, work / ".terraform.lock.hcl")
+    versions = lock_path.parent / "versions.tf"
+    if not versions.is_file():
+        sys.stderr.write(f"Local CI: Terraform provider cache fill failed: {stack}/versions.tf is missing.\n")
+        sys.exit(1)
+    shutil.copy2(versions, work / "versions.tf")
+    sys.stdout.write(f"Local CI: filling Terraform provider cache in {cache} from {stack} (deadline {int(limit)} s).\n")
+    sys.stdout.flush()
+    try:
+        result = run_command(
+            "terraform",
+            [f"-chdir={work}", "init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"],
+            cwd=work,
+            env=env,
+            timeout=limit,
+            errors="replace",
+        )
+    except (ProcessGroupSurvived, LaunchesNotStopped) as error:
+        sys.stderr.write(f"Local CI: Terraform provider cache fill stop is not confirmed: {error}\n")
+        sys.exit(UNCONFIRMED_EXIT_STATUS)
+    except TimeoutExpired:
+        sys.stderr.write(f"Local CI: Terraform provider cache fill ran past its deadline of {int(limit)} s (stack {stack}): stopped.\n")
+        sys.exit(1)
+    except OSError as error:
+        sys.stderr.write(f"Local CI: Terraform provider cache fill failed: terraform cannot start: {error}\n")
+        sys.exit(1)
+    if result.returncode != 0:
+        detail = first_lines(result.stderr or result.stdout)
+        sys.stderr.write(f"Local CI: Terraform provider cache fill failed for {stack} (exit {result.returncode}): {detail}\n")
+        sys.exit(1)
+    still = missing(lock_path)
+    if still:
+        names = ", ".join(f"{provider} {version}" for provider, version in still)
+        sys.stderr.write(f"Local CI: Terraform provider cache fill finished for {stack} but {cache} still lacks {names}.\n")
+        sys.exit(1)
+marker.write_text("filled\n", encoding="utf-8")'
+needs_terraform_provider_cache() {
+  if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then return 1; fi
+  if [[ -z "${TF_PLUGIN_CACHE_DIR:-}" ]]; then return 1; fi
+  local group
+  for group in terraform_checks terraform_services_checks terraform_replace_proofs configuration_checks configuration_policy_checks configuration_pytest_checks; do
+    if is_selected "$group"; then return 0; fi
+  done
+  return 1
+}
+fill_terraform_provider_cache() {
+  local started=$SECONDS status=0 marker="$scratch/tf_cache_filled"
+  rm -f "$marker"
+  "$python_bin" -c "$terraform_cache_fill_step" "$repo_root" "$TF_PLUGIN_CACHE_DIR" "$scratch/tf_cache_fill" "$marker" "${worker_override:-}" || status=$?
+  if ((status == unconfirmed_status)); then
+    ci_unconfirmed=1
+    exit "$unconfirmed_status"
+  fi
+  if ((status != 0)); then
+    exit "$status"
+  fi
+  if [[ -f "$marker" ]]; then
+    record "terraform provider cache fill" $((SECONDS - started))
+  fi
+}
+
 printf 'Local CI core budget: %s cores (%s).\n' "$core_budget" "$core_budget_source"
+if needs_terraform_provider_cache; then
+  fill_terraform_provider_cache
+fi
 if ((${#alone[@]})); then
   run_items "${alone[@]}"
 fi
