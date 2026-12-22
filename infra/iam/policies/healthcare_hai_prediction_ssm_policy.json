@@ -22,33 +22,8 @@
       ],
       "Resource": [
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${PSEUDONYM_KEY_PREFIX}*",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_LINEAGE_TOKEN_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_INGESTION_TOKEN_NAME}",
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/${PROJECT_NAME}/current_code_run"
       ]
-    },
-    {
-      "Sid": "DenyWritesToReadOnlyParameters",
-      "Effect": "Deny",
-      "Action": "ssm:PutParameter",
-      "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}"
-      ]
-    },
-    {
-      "Sid": "DenyCreateOnceParameterOverwrite",
-      "Effect": "Deny",
-      "Action": "ssm:PutParameter",
-      "Resource": [
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}"
-      ],
-      "Condition": {
-        "StringEqualsIgnoreCase": {
-          "ssm:Overwrite": "true"
-        }
-      }
     },
     {
       "Sid": "ReadPublicEcsParameters",
@@ -153,12 +128,21 @@
         "ssm:RemoveTagsFromResource"
       ],
       "Resource": [
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
+      ]
+    },
+    {
+      "Sid": "DenyTagRemovalOfAdoptedParameters",
+      "Effect": "Deny",
+      "Action": "ssm:RemoveTagsFromResource",
+      "Resource": [
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AIRFLOW_ADMIN_SECRET_NAME}",
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_ADMIN_PASSWORD_NAME}",
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_DB_PASSWORD_NAME}",
         "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_METADATA_READER_PASSWORD_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${HOST_LAUNCH_HOLD_PARAMETER_NAME}",
-        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${SERVICES_APPLY_LOCK_PARAMETER_NAME}"
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_LINEAGE_TOKEN_NAME}",
+        "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${OPENMETADATA_BOT_INGESTION_TOKEN_NAME}"
       ]
     },
     {

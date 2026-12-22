@@ -57,7 +57,7 @@ output "lakehouse_role_arns" {
 }
 
 output "project_secret_names" {
-  description = "The names the project user's policy files grant: the five shared secrets in Secrets Manager, the four API keys and the Docker read token (the project user reads all five and writes none; the image push role reads only the Docker read token), the project parameters in Parameter Store (read), the managed ones among them (written), the ten AWS Polaris pair names, the two catalog password names the project user sets up and the registry reader password name it reads."
+  description = "The names the project user's policy files grant: the five shared secrets in Secrets Manager, the four API keys and the Docker read token (the project user reads all five and writes none; the image push role reads only the Docker read token), the project parameters in Parameter Store (read), the managed ones among them (written), the ten AWS Polaris pair names, the two catalog password names the project user sets up and the registry reader password name it creates and reads."
   value = {
     shared_secrets     = local.shared_secret_names
     read_parameters    = local.read_parameter_names

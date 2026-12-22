@@ -447,25 +447,32 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         statement_resources(documents, "ssm", "ManageProjectParameters") == [f"{prefix}{declared['PARAMETER_FOLDER_NAME']}/*"],
         "the one parameter grant must be the project folder of the managed variable defaults",
     )
-    created_once = [prefix + str(declared[key]) for key in ("OPENMETADATA_ADMIN_PASSWORD_NAME", "OPENMETADATA_DB_PASSWORD_NAME", "AIRFLOW_ADMIN_SECRET_NAME")]
-    check(
-        statement_resources(documents, "ssm", "DenyCreateOnceParameterOverwrite") == created_once,
-        "the create-once overwrite deny must name the three defaults under the folder grant, each once",
-    )
-    check(
-        statement_resources(documents, "ssm", "DenyWritesToReadOnlyParameters") == [prefix + str(declared["MLFLOW_METADATA_READER_PASSWORD_NAME"])],
-        "the write deny must be the read only registry reader password, from its variable default",
-    )
-    check(
-        statement_resources(documents, "ssm", "DenyProtectedProjectParameters")
-        == [
-            prefix + str(declared["PSEUDONYM_KEY_PREFIX"]) + "*",
-            prefix + str(declared["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"]),
-            prefix + str(declared["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"]),
-            f"{prefix}/{PROJECT}/current_code_run",
-        ],
-        "the protected names must be the pseudonym key prefix, the two bot tokens and the code run record, from their variable defaults",
-    )
+    denies = {statement["Sid"]: statement for statement in documents["ssm"]["Statement"]}
+    check(not {"DenyCreateOnceParameterOverwrite", "DenyWritesToReadOnlyParameters"}.intersection(denies), "adoption needs the project user's put grant")
+    protected = [prefix + str(declared["PSEUDONYM_KEY_PREFIX"]) + "*", f"{prefix}/{PROJECT}/current_code_run"]
+    unmanaged = [prefix + str(declared[key]) for key in ("HOST_LAUNCH_HOLD_PARAMETER_NAME", "SERVICES_APPLY_LOCK_PARAMETER_NAME")]
+    adopted = [
+        prefix + str(declared[key])
+        for key in (
+            "AIRFLOW_ADMIN_SECRET_NAME",
+            "OPENMETADATA_ADMIN_PASSWORD_NAME",
+            "OPENMETADATA_DB_PASSWORD_NAME",
+            "MLFLOW_METADATA_READER_PASSWORD_NAME",
+            "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME",
+            "OPENMETADATA_BOT_INGESTION_TOKEN_NAME",
+        )
+    ]
+    tags = ["ssm:ListTagsForResource", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]
+    for sid, actions, resources in (
+        ("DenyProtectedProjectParameters", ["ssm:GetParameter", "ssm:PutParameter", *tags], protected),
+        ("DenyMetadataOfUnmanagedParameters", tags, unmanaged),
+        ("DenyTagRemovalOfAdoptedParameters", "ssm:RemoveTagsFromResource", adopted),
+    ):
+        check(
+            [statement for statement in documents["ssm"]["Statement"] if statement["Sid"] == sid]
+            == [{"Sid": sid, "Effect": "Deny", "Action": actions, "Resource": resources}],
+            f"{sid} must deny exactly the expected actions on the variable defaults",
+        )
     check(
         statement_resources(documents, "secretsmanager", "ReadSharedApiKeys")
         == [f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:{name}-??????" for name in declared["SHARED_SECRET_NAME"]],
@@ -479,7 +486,7 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
     check(
         "/healthcare_hai_prediction/airflow_admin" in declared["READ_PARAMETER_NAME"]
         and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
-        "the Airflow administrator password is outside the managed list: it is created once, never overwritten",
+        "the Airflow administrator password is outside the managed list: its setup command creates it once",
     )
     check(
         declared["SHARED_SECRET_NAME"] == ["bls_api_key", "census_api_key", "dhi_token", "hud_api_key", "jev_api_key"],

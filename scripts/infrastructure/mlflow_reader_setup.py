@@ -3,8 +3,9 @@
 The registry grants nothing by default (``default_permission`` NO_PERMISSIONS), so the OpenMetadata MLflow connector needs a login of its own. This step makes
 one: the user ``metadata_reader`` with READ on every registered model, experiment and logged model (the ``*`` pattern, so a model registered later needs no new
 grant, which MLflow 3.17.2 accepts) and nothing more. A user that is an administrator or holds an EDIT or MANAGE grant of its own is brought back to READ.
-A write grant from a shared role stops the step with the role named. The password is a generated SecureString parameter that only this step writes, with
-``Overwrite`` off, so a rerun never replaces it. The parameter is the source of truth: a user that carries another password is set back to the stored value.
+A write grant from a shared role stops the step with the role named. This step creates the SecureString password with
+``Overwrite`` off, so a rerun never replaces it. Terraform may rewrite the same value during adoption.
+A user with another password is set back to the stored value.
 No password is printed or written to a file.
 
 Run by the owner with the administrator profile, after the IAM apply that lets the metadata job's execution role inject the parameter and with the registry

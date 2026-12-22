@@ -1,8 +1,8 @@
 """Create the Airflow administrator password in Parameter Store when it is missing (owner request of Dec 15 2026).
 
 The value is generated in memory, written once as a SecureString and never printed, logged or kept in a file. A rerun reads the parameter and changes
-nothing: the create never overwrites. Terraform holds only the name. No service reads or receives this password: the tool only creates it, and the project
-user's grant lets it create the name once and read it, never overwrite it.
+nothing. The tool always creates without overwrite. No service receives this password. The project profile can overwrite the parameter because Terraform
+rewrites the existing value once when it adopts the metadata.
 
 Run from the repository root with the project profile: ``.venv/bin/python -m scripts.infrastructure.create_airflow_admin_password``
 """

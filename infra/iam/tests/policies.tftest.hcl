@@ -772,9 +772,8 @@ run "budget_topic_is_named_in_the_project_sns_policy" {
   }
 }
 
-# The project profile reads the research records (public research results) and the registry reader password, with nothing else added to either grant: object reads
-# only under research/, and one parameter read whose name is the variable default. The templates are rendered with the stack's own values and compared as whole statements.
-run "project_user_reads_research_records_and_the_registry_reader_password" {
+# The project profile reads research records and adopts six parameters while the remaining explicit denies stay in force.
+run "project_user_reads_research_records_and_manages_the_registry_reader_password" {
   command = plan
 
   assert {
@@ -795,13 +794,38 @@ run "project_user_reads_research_records_and_the_registry_reader_password" {
     error_message = "The project user's S3 policy is exactly var.want_project_s3_policy, statement by statement: only the one read statement names research/ in the project user's S3 policy."
   }
 
-  # The registry reader password is read through the one folder grant of the SSM policy and never written: the explicit write deny names that one parameter.
   assert {
-    condition = anytrue([
-      for statement in jsondecode(replace(replace(replace(replace(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json"), "$${AWS_REGION}", var.aws_region), "$${AWS_ACCOUNT_ID}", var.expected_account_id), "$${MLFLOW_METADATA_READER_PASSWORD_NAME}", var.mlflow_metadata_reader_password_name), "$${AIRFLOW_ADMIN_SECRET_NAME}", var.airflow_admin_secret_name)).Statement :
-      statement.Sid == "DenyWritesToReadOnlyParameters" && statement.Effect == "Deny" && statement.Action == "ssm:PutParameter" && contains(statement.Resource, "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_metadata_reader_password_name}")
-    ])
-    error_message = "The project user's SSM policy denies ssm:PutParameter on the registry reader password, so the folder grant only reads it."
+    condition = {
+      for statement in jsondecode(file("${path.module}/policies/healthcare_hai_prediction_ssm_policy.json")).Statement : statement.Sid => statement
+      if contains(["DenyWritesToReadOnlyParameters", "DenyCreateOnceParameterOverwrite", "DenyProtectedProjectParameters", "DenyMetadataOfUnmanagedParameters", "DenyTagRemovalOfAdoptedParameters"], statement.Sid)
+      } == {
+      DenyProtectedProjectParameters = {
+        Sid      = "DenyProtectedProjectParameters"
+        Effect   = "Deny"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:ListTagsForResource", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]
+        Resource = ["arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${PSEUDONYM_KEY_PREFIX}*", "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter/$${PROJECT_NAME}/current_code_run"]
+      }
+      DenyMetadataOfUnmanagedParameters = {
+        Sid      = "DenyMetadataOfUnmanagedParameters"
+        Effect   = "Deny"
+        Action   = ["ssm:ListTagsForResource", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]
+        Resource = ["arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${HOST_LAUNCH_HOLD_PARAMETER_NAME}", "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${SERVICES_APPLY_LOCK_PARAMETER_NAME}"]
+      }
+      DenyTagRemovalOfAdoptedParameters = {
+        Sid    = "DenyTagRemovalOfAdoptedParameters"
+        Effect = "Deny"
+        Action = "ssm:RemoveTagsFromResource"
+        Resource = [
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${AIRFLOW_ADMIN_SECRET_NAME}",
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${OPENMETADATA_ADMIN_PASSWORD_NAME}",
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${OPENMETADATA_DB_PASSWORD_NAME}",
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${MLFLOW_METADATA_READER_PASSWORD_NAME}",
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${OPENMETADATA_BOT_LINEAGE_TOKEN_NAME}",
+          "arn:aws:ssm:$${AWS_REGION}:$${AWS_ACCOUNT_ID}:parameter$${OPENMETADATA_BOT_INGESTION_TOKEN_NAME}",
+        ]
+      }
+    }
+    error_message = "The SSM policy must allow adoption, deny tag removal on the six names and protect the operational parameters and pseudonym keys."
   }
 
   assert {

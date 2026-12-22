@@ -888,6 +888,21 @@ def the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants
     values_absent(ssm, out, err)
 
 
+def a_competing_reader_create_keeps_the_winner() -> None:
+    winner = "Synthetic-Winner-1!"
+
+    class CompetingParameters(FakeParameters):
+        def put_parameter(self, **kwargs: Any) -> dict[str, Any]:
+            self.values[READER_PARAMETER] = winner
+            return super().put_parameter(**kwargs)
+
+    registry, ssm = Registry(), CompetingParameters()
+    code, out, err = run_setup(registry, ssm)
+    base().require(code == 0 and registry.reader_login == ssm.values[READER_PARAMETER] == winner, "the competing reader password must win")
+    base().require(ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Overwrite": False}], "one non-overwriting put")
+    values_absent(ssm, out, err)
+
+
 def a_second_setup_changes_nothing() -> None:
     require = base().require
     registry, ssm = Registry(), FakeParameters()
@@ -1502,6 +1517,7 @@ CASES = [
     the_mlflow_source_config_is_metadata_only_and_holds_no_login,
     the_host_ingest_runs_the_mlflow_source_and_then_the_edges,
     the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants,
+    a_competing_reader_create_keeps_the_winner,
     a_second_setup_changes_nothing,
     a_user_with_another_password_is_set_to_the_stored_value,
     a_stored_value_without_a_user_creates_the_user_after_an_interrupted_run,

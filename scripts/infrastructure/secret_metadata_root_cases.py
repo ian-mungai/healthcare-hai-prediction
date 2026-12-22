@@ -61,11 +61,7 @@ OVERRIDE = """provider "aws" {
 """
 EXCLUDED_NAMES = (
     "pseudonym_key",
-    "airflow_admin",
-    "openmetadata_admin_password",
-    "openmetadata_db_password",
-    "openmetadata_bot",
-    "mlflow_metadata_reader_password",
+    "current_code_run",
     "host_launch_hold",
     "services_apply_lock",
 )
@@ -280,16 +276,137 @@ def reviewed(item: Scene) -> tuple[str, str]:
     return (text, wrapper.digest_of(text)) if code == 0 else ("", "")
 
 
+def adopted_names() -> set[str]:
+    variables = REPO / "infra" / "iam" / "variables.tf"
+    protected = secret_store.protected_names(variables)
+    return {
+        secret_store.terraform_variables(variables)["airflow_admin_secret_name"],
+        *secret_store.openmetadata_names(variables).values(),
+        protected["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"],
+        protected["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"],
+    }
+
+
+def case_root_policy(work: Path) -> dict[str, bool]:
+    from scripts.infrastructure import policy_cases, run_policy_e2e
+
+    held = policy_cases.principals(run_policy_e2e.load_all())["user"]
+    adopted = {secret_store.PREFIX + name for name in policy_cases.ADOPTED_PARAMETERS}
+
+    def allowed(name: str, action: str) -> bool:
+        request = policy_cases.request(
+            "ssm:" + action,
+            run_policy_e2e.parameter_arn(name),
+            region=None,
+            tags=policy_cases.SECRET_METADATA_TAGS if action == "AddTagsToResource" else None,
+            extra={"ssm:Overwrite": "true"} if action == "PutParameter" else None,
+        )
+        return run_policy_e2e.decide(held, request).allowed
+
+    with scene(work, "policy") as item:
+        wanted = wrapper.expectation(item.root)
+        names = set(wanted.names.values()) if wanted else set()
+        tags = ("ListTagsForResource", "AddTagsToResource")
+        excluded = (
+            secret_store.PREFIX + policy_cases.PSEUDONYM_KEY_PREFIX,
+            secret_store.PREFIX + "host_launch_hold",
+            secret_store.PREFIX + "services_apply_lock",
+            f"/{policy_cases.P}/current_code_run",
+        )
+        return {
+            "the map owns exactly the declared names including the six": names == set(item.names) and adopted == adopted_names() <= names,
+            "the user can adopt every name": all(allowed(name, action) for name in names for action in ("GetParameter", "PutParameter", *tags)),
+            "excluded names cannot be tagged or listed": not any(allowed(name, action) for name in excluded for action in tags),
+        }
+
+
+def case_join_existing_state(work: Path) -> dict[str, bool]:
+    """Apply the original map, then import the six without rewriting an old entry."""
+    with scene(work, "join") as item:
+        added = adopted_names()
+        main = item.folder / "main.tf"
+        full = main.read_text()
+        keys = tuple("= var." + key for key, value in root_names().items() if value in added)
+        main.write_text("".join(line for line in full.splitlines(keepends=True) if not line.rstrip().endswith(keys)))
+        first, digest = reviewed(item)
+        reports: list[str] = []
+        before = run_apply(item, digest, report=reports.append)
+        versions = dict(item.stand_in.versions)
+        puts = item.terraform_puts()
+        clean = not item.holders(first + "".join(reports))
+        main.write_text(full)
+        text, digest = reviewed(item)
+        after = run_apply(item, digest, report=reports.append)
+        return {
+            "37 names were adopted first": before == wrapper.DONE and puts == 37,
+            "the second plan imports six": "Plan: 6 to import, 0 to add, 6 to change, 0 to destroy." in text,
+            "only the six advance once": item.terraform_puts() - puts == 6
+            and item.stand_in.versions == {name: v + int(name in added) for name, v in versions.items()},
+            "complete state": after == wrapper.DONE
+            and len(wrapper.state_addresses(item.root) or []) == 43
+            and wrapper.verify(item.root, report=lambda line: None) == wrapper.DONE,
+            "no values exposed or changed": clean and not item.holders(text + "".join(reports)) and item.values_intact(),
+        }
+
+
+def case_bootstrap_rotation(work: Path) -> dict[str, bool]:
+    with scene(work, "rotation") as item:
+        name = secret_store.PREFIX + "openmetadata_bot_lineage"
+        if name not in item.names:
+            return {"the root owns the bot token": False}
+        first, digest = reviewed(item)
+        adopted = run_apply(item, digest)
+        rotated = sentinel(name) + "-rotated"
+        stand_in_client(item.stand_in.endpoint)(item.deployment, "ssm").put_parameter(Name=name, Type="SecureString", Value=rotated, Overwrite=True)
+        puts = item.terraform_puts()
+        text, digest = reviewed(item)
+        repeated = run_apply(item, digest)
+        return {
+            "adopted before rotation": adopted == wrapper.DONE,
+            "rotation causes no drift": "No changes" in text and repeated == wrapper.DONE and item.terraform_puts() == puts,
+            "the rotated token stays only in the store": item.stand_in.values.get(name) == rotated and not item.holders(first + text),
+        }
+
+
+def case_plan_missing_names(work: Path) -> dict[str, bool]:
+    with scene(work, "missing_plan") as item:
+        missing = sorted((secret_store.POSTGRES_PASSWORD, secret_store.PREFIX + "openmetadata_bot_lineage"))
+        ok, plan, commands = run_command_apply(item, None)
+        reviewed_text, _, digest = plan.rpartition("\n\nPlan digest: ")
+        with item.stand_in.lock:
+            for name in missing:
+                item.stand_in.forget(name)
+        start_at = len(item.stand_in.requests())
+        code, text, ran = run_command_apply(item, None)
+        calls = item.stand_in.requests()[start_at:]
+        expected = (
+            f"the parameter versions could not be read: Parameter Store lists no {', '.join(missing)}; "
+            "a name that does not exist yet needs its setup code to run first"
+        )
+        return {
+            "complete plan includes its digest": ok == 0
+            and "plan" in commands
+            and "Plan: " in reviewed_text
+            and digest.strip() == wrapper.digest_of(reviewed_text),
+            "both missing names are reported": code == 2 and text.strip() == expected,
+            "no plan or value read": "plan" not in ran and not any(action == "GetParameter" for action, _ in calls),
+            "no state or writes": not (item.folder / "terraform.tfstate").exists() and item.terraform_puts() == 0 and not item.holders(plan + text),
+        }
+
+
 def case_names_match_the_policy_names(work: Path) -> dict[str, bool]:
-    """The root owns exactly the parameters the project user can read and write today, and none of the excluded ones."""
+    """The root owns setup and bootstrap secrets and excludes operational and run-time names."""
     iam = REPO / "infra" / "iam"
     expected = {*secret_store.policy_names(iam / "variables.tf")["MANAGED_PARAMETER_NAME"]}
     expected |= {name for key, name in secret_store.terraform_variables(iam / "variables.tf").items() if key in secret_store.AWS_POLARIS_VARIABLES}
     expected |= {name for key, name in secret_store.terraform_variables(iam / "job_writer_variables.tf").items() if key in secret_store.FEATURES_PAIR_VARIABLES}
-    owned = set(root_names().values())
+    expected |= adopted_names()
+    with scene(work, "names") as item:
+        wanted = wrapper.expectation(item.root)
+        owned = set(wanted.names.values()) if wanted else set()
     return {
-        "the root owns the managed names, the AWS Polaris pairs and the features pair": owned == expected,
-        "the root holds 37 names": len(owned) == 37,
+        "the root owns the managed names, the AWS Polaris pairs, the features pair and the six adopted names": owned == expected == set(item.names),
+        "the root holds 43 names": len(owned) == 43,
         "no excluded name is owned": not any(part in name for name in owned for part in EXCLUDED_NAMES),
         "every name is under the project prefix": all(name.startswith(secret_store.PREFIX) for name in owned),
     }
@@ -300,22 +417,23 @@ def case_import_apply_refresh_repeat(work: Path) -> dict[str, bool]:
     with scene(work, "happy") as item:
         text, digest = reviewed(item)
         printed = text
-        applied = run_apply(item, digest)
+        reports: list[str] = []
+        applied = run_apply(item, digest, report=reports.append)
         first_puts = item.terraform_puts()
         versions = {item.stand_in.versions.get(name) for name in item.names}
         verified = wrapper.verify(item.root, report=lambda line: None)
         again_text, again_digest = reviewed(item)
         printed += again_text
-        repeated = run_apply(item, again_digest)
+        repeated = run_apply(item, again_digest, report=reports.append)
         code, refresh = wrapper.terraform(item.root, ["plan", "-refresh-only", "-input=false"], 120)
         printed += refresh
         tagged = all(item.stand_in.tags.get(name) == {"Project": PROJECT, "Environment": "dev"} for name in item.names)
         return {
-            "the plan text imports every name and creates none": "Plan: 37 to import, 0 to add, 37 to change, 0 to destroy." in text,
+            "the plan text imports every name and creates none": "Plan: 43 to import, 0 to add, 43 to change, 0 to destroy." in text,
             "the apply finishes": applied == wrapper.DONE,
-            "no value is in any file or text": item.holders(printed) == [],
+            "no value is in any file or text": item.holders(printed + "".join(reports)) == [],
             "the state check passes": verified == wrapper.DONE,
-            "every parameter is rewritten once with its own value": first_puts == 37 and versions == {2},
+            "every parameter is rewritten once with its own value": first_puts == 43 and versions == {2},
             "the stored values are unchanged": item.values_intact(),
             "every parameter carries the Project and Environment tags": tagged,
             "Terraform created no parameter": item.creates_by_terraform() == 0,
@@ -392,8 +510,8 @@ def case_one_write_refused(work: Path) -> dict[str, bool]:
             "no value is in any file after the failure": item.holders() == [],
             "nothing is published after the failure": kept == [],
             "the failure names the parameter that holds a value or is missing": any("redis_password" in line for line in report),
-            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == 37,
-            "the final state is clean and complete": len(wrapper.state_addresses(item.root) or []) == 37 and item.holders() == [],
+            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == 43,
+            "the final state is clean and complete": len(wrapper.state_addresses(item.root) or []) == 43 and item.holders() == [],
         }
 
 
@@ -663,9 +781,9 @@ def case_state_reading_is_three_valued(work: Path) -> dict[str, bool]:
         instances[1]["attributes"]["value"] = "another-value"
         state_path.write_text(json.dumps(document))
         report: list[str] = []
-        results["an insecure_value and a value are both found"] = wrapper.verify(item.root, report=report.append) == wrapper.FAILED and len(instances) == 37
+        results["an insecure_value and a value are both found"] = wrapper.verify(item.root, report=report.append) == wrapper.FAILED and len(instances) == 43
         reading = wrapper.read_state(item.root)
-        results["only the two entries that hold a value are called dirty"] = len(reading.dirty) == 2 and len(reading.clean) == 35
+        results["only the two entries that hold a value are called dirty"] = len(reading.dirty) == 2 and len(reading.clean) == len(instances) - 2
         state_path.write_text(good)
         wrapper.terraform(
             item.root, ["state", "rm", f"-backup={item.base / 'rm.backup'}", 'module.secret_metadata.aws_ssm_parameter.secret["redis_password"]'], 60
@@ -1121,7 +1239,7 @@ def case_a_published_state_ends_the_run(work: Path) -> dict[str, bool]:
 
 
 def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
-    """Terraform rewrites each of the 37 parameters exactly once."""
+    """Terraform rewrites each of the 43 parameters exactly once."""
     with scene(work, "counted") as item:
         _, digest = reviewed(item)
         code = run_apply(item, digest)
@@ -1131,7 +1249,7 @@ def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
                 counts[name] = counts.get(name, 0) + 1
         return {
             "the apply finishes": code == wrapper.DONE,
-            "Terraform rewrote every one of the 37 names exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
+            "Terraform rewrote every one of the 43 names exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
         }
 
 
@@ -1508,7 +1626,7 @@ def changed_call(real: Callable[..., Any], change: Callable[[Any], Any]) -> Call
 
 def run_command_apply(
     item: Scene,
-    digest: str,
+    digest: str | None,
     settings: Mapping[str, str] | None = None,
     after_apply: Callable[[], None] | None = None,
     before_plan: Callable[[], None] | None = None,
@@ -1516,7 +1634,7 @@ def run_command_apply(
     alter: Mapping[str, Callable[[Any], Any]] | None = None,
     stdout: io.StringIO | None = None,
 ) -> tuple[int, str, list[str]]:
-    """``secret_metadata_apply apply`` through the command's entry point against the stand-in: the exit code, everything it printed and the Terraform
+    """``secret_metadata_apply apply`` (plan when digest is None) against the stand-in: the exit code, everything it printed and the Terraform
     subcommands that it ran. ``before_plan`` runs before ``terraform plan`` starts, which is after the versions were recorded, and ``after_apply`` as soon as
     ``terraform apply`` has ended; either may raise ``KeyboardInterrupt`` as a signal at that moment would. ``apply_seconds`` shortens the deadline of
     ``terraform apply``. ``alter`` gives, by client operation, a function that takes the client's answer and returns another one or raises. ``stdout`` takes
@@ -1557,7 +1675,7 @@ def run_command_apply(
         contextlib.redirect_stderr(printed),
     ):
         try:
-            code = wrapper.main(["apply", "--digest", digest])
+            code = wrapper.main(["plan"] if digest is None else ["apply", "--digest", digest])
         except SystemExit as stopped:
             code = stopped.code if isinstance(stopped.code, int) else int(stopped.code is not None)
         except BaseException as error:
@@ -2282,19 +2400,22 @@ def case_a_malformed_answer_is_never_an_exception(work: Path) -> dict[str, bool]
             after(f"{label} on the second page after the apply", worse, unread_from=unread_index)
         calls: list[int] = []
 
+        # The first listing visits every page before apply. Both faults target the second page of the next listing.
+        second_after_apply = len(range(0, len(ordered), DESCRIBE_PAGE)) + 2
+
         def second_page_fails(answer: Any) -> Any:
             calls.append(1)
-            if len(calls) == 6:
+            if len(calls) == second_after_apply:
                 raise RuntimeError(private)
             return answer
 
         after("RuntimeError of the client on the second page after the apply", lambda: None, {"describe_parameters": second_page_fails})
-        results["the plant of the client's error was on the second page after the apply"] = len(calls) == 6
+        results["the plant of the client's error was on the second page after the apply"] = len(calls) == second_after_apply
         calls = []
 
         def a_text_among_the_members(answer: Any) -> Any:
             calls.append(1)
-            return {**answer, "Parameters": [private, *answer["Parameters"]]} if len(calls) == 6 else answer
+            return {**answer, "Parameters": [private, *answer["Parameters"]]} if len(calls) == second_after_apply else answer
 
         after("a member that reaches the reader as a text", lambda: None, {"describe_parameters": a_text_among_the_members}, unread_from=None)
     return results
@@ -3061,6 +3182,10 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "only_the_clean_finish_exits_zero": case_only_the_clean_finish_exits_zero,
     "a_stop_at_any_line_is_reported": case_a_stop_at_any_line_is_reported,
     "an_exit_never_passes_for_a_result": case_an_exit_never_passes_for_a_result,
+    "root_policy": case_root_policy,
+    "join_existing_state": case_join_existing_state,
+    "bootstrap_rotation": case_bootstrap_rotation,
+    "plan_missing_names": case_plan_missing_names,
     "names_match_the_policy_names": case_names_match_the_policy_names,
     "only_a_quiet_deployment_is_applied": case_only_a_quiet_deployment_is_applied,
     "a_version_that_did_not_rise_exactly_once_is_reported": case_a_version_that_did_not_rise_exactly_once_is_reported,

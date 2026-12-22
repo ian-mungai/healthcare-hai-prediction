@@ -538,8 +538,8 @@ class DeploymentReads:
         if reading.conflicting:
             conflicts = "; ".join(f"{name} at versions {listed_versions(seen)}" for name, seen in sorted(reading.conflicting.items()))
             raise MetadataApplyError(
-                f"the parameter versions could not be read: Parameter Store lists {conflicts}, so nothing was applied; "
-                "find out who writes it, reconcile it and run the apply again"
+                f"the parameter versions could not be read: Parameter Store lists {conflicts}, so nothing was changed; "
+                "find out who writes it, reconcile it and run the command again"
             )
         if reading.problem:
             raise MetadataApplyError(reading.problem)
@@ -1183,6 +1183,10 @@ def run(arguments: argparse.Namespace) -> int:
             sys.stdout.write("initialized\n" if code == 0 else output[-2000:])
             return DONE if code == 0 else FAILED
         if arguments.command == "plan":
+            wanted = expectation(root)
+            if wanted is None:
+                raise MetadataApplyError("the parameter names of the root could not be evaluated, so nothing was planned; run init first, then plan again")
+            DeploymentReads(storage, aws_client).versions(set(wanted.names.values()))
             code, text = plan(root)
             sys.stdout.write(text + f"\n\nPlan digest: {digest_of(text)}\n" if code == 0 else "the plan failed\n" + text[-2000:] + "\n")
             return DONE if code == 0 else FAILED

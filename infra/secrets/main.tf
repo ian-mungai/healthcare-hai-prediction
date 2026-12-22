@@ -1,4 +1,4 @@
-# The secret metadata root. The project's own setup code creates every project secret as a Parameter Store SecureString and is the only writer of its value
+# The secret metadata root. Project setup or host bootstrap code creates every project secret as a Parameter Store SecureString and is the only writer of its value
 # (scripts/infrastructure/secret_store.py and the setup commands). This root brings each existing parameter under Terraform by a reviewed import, so Terraform owns
 # its metadata (type, tier, key, tags) and never holds its value: the value is read by an ephemeral resource, passed through the write-only argument value_wo
 # and appears in no state, plan or output. A name that does not exist yet fails the plan and creates nothing: run the setup that creates it first.
@@ -7,8 +7,8 @@
 # SecureString with its value, so a saved plan or a state left by a failed apply would hold it. The wrapper runs the apply against a private copy of the state,
 # reads the whole state document, and publishes it only when it is complete and holds no value; a failed apply publishes nothing and leaves the published state
 # as it was. The project user has no DeleteParameter grant, and prevent_destroy refuses a destroy: end this root with terraform state rm.
-# Excluded on purpose: the pseudonym key versions (the bronze writer creates them), the create-once parameters with an overwrite deny, the parameters the
-# project user cannot write, the launch hold and apply lock (operational state) and the shared Secrets Manager secrets.
+# Setup and host bootstrap own the values. Excluded on purpose: the pseudonym key versions (the bronze writer creates them), the launch hold and apply lock
+# (operational state), the current code run and the shared Secrets Manager secrets.
 provider "aws" {
   profile             = var.aws_profile
   region              = var.aws_region
@@ -61,6 +61,12 @@ locals {
     aws_polaris_gold_client_secret     = var.aws_polaris_gold_client_secret_name
     aws_polaris_features_client_id     = var.aws_polaris_features_client_id_name
     aws_polaris_features_client_secret = var.aws_polaris_features_client_secret_name
+    airflow_admin                      = var.airflow_admin_secret_name
+    openmetadata_admin_password        = var.openmetadata_admin_password_name
+    openmetadata_db_password           = var.openmetadata_db_password_name
+    mlflow_metadata_reader_password    = var.mlflow_metadata_reader_password_name
+    openmetadata_bot_lineage           = var.openmetadata_lineage_token_name
+    openmetadata_bot_ingestion         = var.openmetadata_ingestion_token_name
   }
 }
 

@@ -33,7 +33,7 @@ from botocore.exceptions import ClientError
 from scripts.infrastructure import render_project_config, secret_store
 from scripts.infrastructure.mlflow_auth_stand_in import MlflowAuthStandIn
 from scripts.infrastructure.secret_metadata_structure import reviewed_structure
-from scripts.infrastructure.secret_store_stand_in import StandIn
+from scripts.infrastructure.secret_store_stand_in import StandIn, StandInHandler
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SECRET_RESOURCE = re.compile(r'^\s*(resource|data|ephemeral)\s+"(aws_secretsmanager_[a-z_]*|aws_ssm_parameter[a-z_]*)"', re.MULTILINE)
@@ -1350,6 +1350,60 @@ def airflow_admin_password(root: Path) -> dict[str, bool]:
     return {**checks, "a store opened without the tool's permission still refuses to write the name": default_refuses is not None and refused_writes == 0}
 
 
+def adopted_password_writers(root: Path) -> dict[str, bool]:
+    """Force a competing create at the first put. Neither setup tool may replace its winner or a present password."""
+    from scripts.infrastructure import create_airflow_admin_password, openmetadata_secrets
+
+    checks = {}
+    for names, tool, message in (
+        (openmetadata_secrets.NAMES, lambda endpoint: openmetadata_secrets.main(["--root", str(root)], endpoint), "present"),
+        ((secret_store.AIRFLOW_ADMIN,), lambda endpoint: create_airflow_admin_password.run(root, endpoint), "already exists, left unchanged"),
+    ):
+        winners = {name: "Synthetic-winner-" + name.rsplit("/", 1)[1] for name in names}
+        with StandIn(winners) as present:
+            code, text = captured(functools.partial(tool, present.endpoint))
+            checks[f"{names[0]} present"] = (
+                code == 0 and present.writes() == 0 and present.values == winners and all(f"{name}: {message}" in text for name in names)
+            )
+        with StandIn() as race:
+            race.server.RequestHandlerClass = CompetingCreator
+            code, text = captured(functools.partial(tool, race.endpoint))
+            checks[f"{names[0]} competing create"] = (
+                code == 0
+                and race.values == winners
+                and sorted(name for action, name in race.requests() if action == "PutParameter") == sorted(names)
+                and not race.changed()
+                and all(f"{name}: {message}" in text for name in names)
+            )
+    return checks
+
+
+class CompetingCreator(StandInHandler):
+    def put_parameter(self, stand_in: StandIn, name: str, request: dict[str, Any], overwrite: bool) -> None:
+        stand_in.values[name] = "Synthetic-winner-" + name.rsplit("/", 1)[1]
+        if request.get("Overwrite") is not False:
+            self.refuse("ValidationException", "expected an explicit non-overwriting create")
+            return
+        super().put_parameter(stand_in, name, request, overwrite)
+
+
+def adopted_writes_refused(root: Path) -> dict[str, bool]:
+    from scripts.infrastructure import openmetadata_secrets
+
+    names = (
+        *openmetadata_secrets.NAMES,
+        secret_store.AIRFLOW_ADMIN,
+        *(secret_store.PREFIX + name for name in ("mlflow_metadata_reader_password", "openmetadata_bot_lineage", "openmetadata_bot_ingestion")),
+    )
+    with StandIn() as target:
+        store = secret_store.open_store(root, target.endpoint)
+        checks = {}
+        for name in names:
+            error = refusal(functools.partial(store.put, name, "Synthetic-value"))
+            checks[name] = error == f"{name} is not a managed secret name" and name not in secret_store.MANAGED
+        return {**checks, "no requests": not target.requests()}
+
+
 class RecordedLogs(logging.Handler):
     """Keeps the text of every log record that reaches the root logger at any level."""
 
@@ -2005,6 +2059,8 @@ CASES: dict[str, Case] = {
     "redis_exporter_password": redis_exporter_password,
     "postgres_exporter_password": postgres_exporter_password,
     "airflow_admin_password": airflow_admin_password,
+    "adopted_password_writers": adopted_password_writers,
+    "adopted_writes_refused": adopted_writes_refused,
     "secret_writes_stay_out_of_debug_logs": secret_writes_stay_out_of_debug_logs,
     "serving_secrets_store": serving_secrets_store,
     "serving_secrets_mlflow": serving_secrets_mlflow,

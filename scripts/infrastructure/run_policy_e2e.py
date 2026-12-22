@@ -123,7 +123,7 @@ def project_names(stack: Path | None = None) -> dict[str, Any]:
         "READ_PARAMETER_NAME": sorted([*(strings[name] for name in secret_store.READ_ONLY_VARIABLES), *managed]),
         "MANAGED_PARAMETER_NAME": managed,
         **{name.upper(): value for name, value in named.items()},
-        # The folder that the one parameter grant covers (the project folder of every managed name) and the names it must never reach.
+        # The folder that the one parameter grant covers (the project folder of every managed name) and the names with explicit denies.
         "PARAMETER_FOLDER_NAME": secret_store.PREFIX.removesuffix("/"),
         "PSEUDONYM_KEY_PREFIX": strings[secret_store.PSEUDONYM_PREFIX_VARIABLE],
         "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME": variables[secret_store.BOT_TOKEN_VARIABLE]["lineage"],
@@ -645,14 +645,14 @@ ROLE_PLACEHOLDERS = ("LAKEHOUSE_READER_ROLE_NAME", "LAKEHOUSE_WRITER_ROLE_NAME")
 EXECUTION_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.EXECUTION_PARAMETERS)
 AWS_POLARIS_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.AWS_POLARIS_PARAMETERS)
 OPENMETADATA_PLACEHOLDERS = tuple(f"{name.upper()}_NAME" for name in policy_cases.OPENMETADATA_PASSWORDS)
-# The create-once overwrite deny holds the two catalog passwords and the Airflow administrator password, each from its own variable.
+# Each password name comes from its own variable.
 CREATE_ONCE_PLACEHOLDERS = (*OPENMETADATA_PLACEHOLDERS, "AIRFLOW_ADMIN_SECRET_NAME")
-CREATE_ONCE_DENY = ("ssm", policy_cases.CREATE_ONCE_DENY)
+ADOPTED_TAG_REMOVAL_DENY = ("ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY)
 MLFLOW_READER_PLACEHOLDER = "MLFLOW_METADATA_READER_PASSWORD_NAME"
 FOLDER_PLACEHOLDER = "PARAMETER_FOLDER_NAME"
 PROJECT_FOLDER_GRANT = ("ssm", policy_cases.PROJECT_FOLDER_STATEMENT)
 PROTECTED_DENY = ("ssm", policy_cases.PROTECTED_STATEMENT)
-READ_ONLY_DENY = ("ssm", policy_cases.READ_ONLY_STATEMENT)
+ADOPTED_PLACEHOLDERS = (*CREATE_ONCE_PLACEHOLDERS, MLFLOW_READER_PLACEHOLDER, "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME", "OPENMETADATA_BOT_INGESTION_TOKEN_NAME")
 HOST_LAUNCH_HOLD_PLACEHOLDER = "HOST_LAUNCH_HOLD_PARAMETER_NAME"
 HOST_LAUNCH_HOLD = ("ssm", policy_cases.HOST_LAUNCH_HOLD_STATEMENT)
 SERVICES_APPLY_LOCK_PLACEHOLDER = "SERVICES_APPLY_LOCK_PARAMETER_NAME"
@@ -675,21 +675,15 @@ def expected_grants(names: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
         PROJECT_FOLDER_GRANT: {parameter_arn(f"{names[FOLDER_PLACEHOLDER]}/*")},
         PROTECTED_DENY: {
             parameter_arn(names["PSEUDONYM_KEY_PREFIX"] + "*"),
-            parameter_arn(names["OPENMETADATA_BOT_LINEAGE_TOKEN_NAME"]),
-            parameter_arn(names["OPENMETADATA_BOT_INGESTION_TOKEN_NAME"]),
             parameter_arn(f"/{policy_cases.P}/current_code_run"),
         },
-        READ_ONLY_DENY: {parameter_arn(names[MLFLOW_READER_PLACEHOLDER])},
         STS: {role_arn(names[key]) for key in ROLE_PLACEHOLDERS},
         INJECT: {parameter_arn(names[key]) for key in EXECUTION_PLACEHOLDERS},
-        CREATE_ONCE_DENY: {parameter_arn(names[key]) for key in CREATE_ONCE_PLACEHOLDERS},
+        ADOPTED_TAG_REMOVAL_DENY: {parameter_arn(names[key]) for key in ADOPTED_PLACEHOLDERS},
         HOST_LAUNCH_HOLD: {parameter_arn(names[HOST_LAUNCH_HOLD_PLACEHOLDER])},
         SERVICES_APPLY_LOCK: {parameter_arn(names[SERVICES_APPLY_LOCK_PLACEHOLDER])},
         SECRET_METADATA: {parameter_arn(f"{names[FOLDER_PLACEHOLDER]}/*")},
-        UNMANAGED_METADATA_DENY: {
-            parameter_arn(names[key])
-            for key in (*CREATE_ONCE_PLACEHOLDERS, MLFLOW_READER_PLACEHOLDER, HOST_LAUNCH_HOLD_PLACEHOLDER, SERVICES_APPLY_LOCK_PLACEHOLDER)
-        },
+        UNMANAGED_METADATA_DENY: {parameter_arn(names[key]) for key in (HOST_LAUNCH_HOLD_PLACEHOLDER, SERVICES_APPLY_LOCK_PLACEHOLDER)},
     }
 
 
@@ -818,9 +812,8 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
     allowed = (
         expected[PROJECT_FOLDER_GRANT]
         | expected[PROTECTED_DENY]
-        | expected[READ_ONLY_DENY]
         | expected[INJECT]
-        | expected[CREATE_ONCE_DENY]
+        | expected[ADOPTED_TAG_REMOVAL_DENY]
         | expected[HOST_LAUNCH_HOLD]
         | expected[SERVICES_APPLY_LOCK]
         | expected[SECRET_METADATA]
@@ -895,40 +888,40 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         check_names(drift(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "pseudonym_key_", "pseudonym_keys_")),
     )
     record(
-        "a catalog bot token is missing from the protected names",
-        check_names(dropped(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "openmetadata_bot_ingestion")),
+        "a catalog bot token is missing from the tag removal deny",
+        check_names(dropped(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "openmetadata_bot_ingestion")),
     )
     record(
         "the code run parameter is missing from the protected names",
         check_names(dropped(documents, "ssm", policy_cases.PROTECTED_STATEMENT, "current_code_run")),
     )
     record(
-        "the Airflow administrator password is missing from its create-once overwrite deny",
-        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "airflow_admin")),
+        "the Airflow administrator password is missing from its tag removal deny",
+        check_names(dropped(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "airflow_admin")),
     )
     record(
-        "the registry reader password is missing from the write deny",
-        check_names(dropped(documents, "ssm", policy_cases.READ_ONLY_STATEMENT, "mlflow_metadata_reader_password")),
+        "the registry reader password is missing from the tag removal deny",
+        check_names(dropped(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "mlflow_metadata_reader_password")),
     )
     record(
         "the apply lock is missing from the unmanaged metadata deny",
         check_names(dropped(documents, "ssm", policy_cases.UNMANAGED_METADATA_DENY, "services_apply_lock")),
     )
     record(
-        "the Airflow administrator password name in the unmanaged metadata deny drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.UNMANAGED_METADATA_DENY, "/airflow_admin", "/airflow_admin_renamed")),
+        "the Airflow administrator password name in the tag removal deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "/airflow_admin", "/airflow_admin_renamed")),
     )
     record(
-        "the registry reader password name in the write deny drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.READ_ONLY_STATEMENT, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
+        "the registry reader password name in the tag removal deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "mlflow_metadata_reader_password", "mlflow_metadata_reader_passwd")),
     )
     record(
-        "a catalog password is missing from its overwrite deny",
-        check_names(dropped(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "openmetadata_db_password")),
+        "a catalog password is missing from its tag removal deny",
+        check_names(dropped(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "openmetadata_db_password")),
     )
     record(
-        "a catalog password name in its overwrite deny drifts from its variable default",
-        check_names(drift(documents, "ssm", policy_cases.CREATE_ONCE_DENY, "openmetadata_admin_password", "openmetadata_admin_passwd")),
+        "a catalog password name in its tag removal deny drifts from its variable default",
+        check_names(drift(documents, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY, "openmetadata_admin_password", "openmetadata_admin_passwd")),
     )
     record(
         "the Docker read token is missing from the Secrets Manager grant", check_names(dropped(documents, "secretsmanager", "ReadSharedApiKeys", "dhi_token"))
@@ -1547,8 +1540,16 @@ def ssm_decision_differences(documents: dict[str, dict[str, Any]], cases: list[p
 
 
 def is_widening(case: Case, before: bool, after: bool, defined: set[str]) -> bool:
-    """Whether a difference is the accepted widening: a read, a write or a tag action (with the project tag keys only) on a name under the project folder that
-    no Terraform input defines, now allowed (owner, Dec 18 2026: the tag actions joined the Get and Put widening so that the one ssm policy fits)."""
+    """Accept the undefined-name widening of Dec 18 and the six adoption names of Dec 19 only."""
+    # Owner decision B, Dec 19 2026. No role gains access. Removing tags is still denied on all six.
+    if case.request.resource in {policy_cases.parameter(name) for name in policy_cases.ADOPTED_PARAMETERS}:
+        return (
+            case.principal == "user"
+            and not before
+            and after
+            and case.request.action in ("ssm:GetParameter", "ssm:PutParameter", "ssm:ListTagsForResource", "ssm:AddTagsToResource")
+            and set(case.request.context.get("aws:TagKeys", ())) <= policy_cases.SECRET_METADATA_TAGS.keys()
+        )
     folder = f"parameter/{policy_cases.PARAMETER_FOLDER}/"
     resource = case.request.resource
     name = resource.split(":parameter", 1)[-1]
@@ -1563,8 +1564,44 @@ def is_widening(case: Case, before: bool, after: bool, defined: set[str]) -> boo
     )
 
 
+def check_adoption_scope() -> list[str]:
+    """Pin the baseline exception independently of the policy, including requests currently denied by both versions."""
+    defined = defined_parameter_names()
+    problems = []
+    adopted = (
+        "openmetadata_admin_password",
+        "openmetadata_db_password",
+        "airflow_admin",
+        "mlflow_metadata_reader_password",
+        "openmetadata_bot_lineage",
+        "openmetadata_bot_ingestion",
+    )
+    if sorted(adopted) != sorted(policy_cases.ADOPTED_PARAMETERS):
+        problems.append("the approved widening must name exactly the six adopted parameters")
+    changes = ("GetParameter", "PutParameter", "ListTagsForResource", "AddTagsToResource")
+    for name in (*adopted, "host_launch_hold", "services_apply_lock", "pseudonym_key_v1", "current_code_run", "redis_password"):
+        for action in (*changes, "RemoveTagsFromResource", "DeleteParameter", "GetParameterHistory"):
+            probe = Case(f"{action} {name}", policy_cases.request("ssm:" + action, policy_cases.parameter(name), region=None), True)
+            if is_widening(probe, False, True, defined) != (name in adopted and action in changes) or is_widening(probe, True, False, defined):
+                problems.append(probe.label)
+    for name in adopted:
+        resource = policy_cases.parameter(name)
+        for action in changes:
+            other_principal = Case(
+                f"{action} {name} by a role", policy_cases.request("ssm:" + action, resource, region=None), True, principal="lakehouse_reader"
+            )
+            if is_widening(other_principal, False, True, defined):
+                problems.append(other_principal.label)
+        other_tag = Case(
+            f"AddTagsToResource {name} with another tag key", policy_cases.request("ssm:AddTagsToResource", resource, policy_cases.OTHER_TAG, region=None), True
+        )
+        if is_widening(other_tag, False, True, defined):
+            problems.append(other_tag.label)
+    return problems
+
+
 def check_same_decisions_as_ssm_baseline(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
-    """The one ssm policy decides every probe as the three policies of commit 53c9b7a did, except the intended widening: an undefined name under the folder."""
+    """Compare with commit 53c9b7a except for the undefined names and the six adopted names."""
     defined = defined_parameter_names()
     return [
         f"{case.label}: {'allowed' if after else 'refused'} now, {'allowed' if before else 'refused'} before"
@@ -1574,7 +1611,7 @@ def check_same_decisions_as_ssm_baseline(documents: dict[str, dict[str, Any]], c
 
 
 def ssm_widening(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
-    """The undefined names that the one ssm policy newly allows: the intended widening, one line each (the action and the name)."""
+    """Report both accepted widenings, one line per action and name."""
     defined = defined_parameter_names()
     return sorted(
         {
@@ -1586,20 +1623,17 @@ def ssm_widening(documents: dict[str, dict[str, Any]], cases: list[policy_cases.
 
 
 def check_defined_parameters_are_decided(documents: dict[str, dict[str, Any]], stack: Path | None = None) -> list[str]:
-    """Every parameter name that a Terraform input defines is decided as the approved lists say: read and written, read only, or denied, and its tags
-    kept (a managed name or an AWS Polaris pair name, with the project tag keys) or refused (every other name).
+    """Check reads, writes and each tag action for every parameter name defined by a Terraform input.
 
     A name that the approved lists place nowhere is a problem: the folder grants would carry it by default, so each new name needs a decision here.
     """
     values = stack_values(stack or initialized_iam_stack())
     names = {*values["parameter_names"], *values["parameter_prefixes"], *defined_parameter_names(stack)}
     folder = f"/{policy_cases.PARAMETER_FOLDER}/"
-    created_once = (*policy_cases.OPENMETADATA_PASSWORDS, *policy_cases.CREATE_ONCE_PARAMETERS)
+    adopted = {folder + name for name in policy_cases.ADOPTED_PARAMETERS}
     tagged = {folder + name for name in (*policy_cases.PARAMETERS, *policy_cases.AWS_POLARIS_PARAMETERS)}
-    read_write = tagged | {folder + name for name in created_once}
+    read_write = tagged | adopted
     read_write |= {folder + policy_cases.HOST_LAUNCH_HOLD, folder + policy_cases.SERVICES_APPLY_LOCK}
-    read_only = {folder + name for name in (*policy_cases.READ_ONLY_PARAMETERS, policy_cases.MLFLOW_READER_PARAMETER) if name not in created_once}
-    denied = {folder + name for name in policy_cases.PROTECTED_PARAMETERS if not name.startswith(policy_cases.PSEUDONYM_KEY_PREFIX)}
     actions = ("GetParameter", "PutParameter", *policy_cases.SECRET_METADATA_ACTIONS)
     held = policy_cases.principals(documents)["user"]
     problems = []
@@ -1609,14 +1643,10 @@ def check_defined_parameters_are_decided(documents: dict[str, dict[str, Any]], s
             expected = (False, False)
         elif name in read_write:
             expected = (True, True)
-        elif name in read_only:
-            expected = (True, False)
-        elif name in denied:
-            expected = (False, False)
         else:
             problems.append(f"{name}: a Terraform input defines it and no approved list or deny decides it")
             continue
-        expected += (name in tagged,) * len(policy_cases.SECRET_METADATA_ACTIONS)
+        expected += (True, True, False) if name in adopted else (name in tagged,) * len(policy_cases.SECRET_METADATA_ACTIONS)
         got = tuple(
             decide(held, policy_cases.request(f"ssm:{action}", parameter_arn(name), tags=policy_cases.SECRET_METADATA_TAGS, region=None)).allowed
             for action in actions
@@ -1849,6 +1879,7 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         ("check_same_decisions_as_merge_baseline", lambda: check_same_decisions_as_merge_baseline(documents, cases)),
         ("check_same_rows_as_merge_baseline", lambda: check_same_rows_as_merge_baseline(documents)),
         ("check_ec2_merge_differences", lambda: check_ec2_merge_differences(documents, cases)),
+        ("check_adoption_scope", check_adoption_scope),
         ("check_same_decisions_as_ssm_baseline", lambda: check_same_decisions_as_ssm_baseline(documents, cases)),
         ("check_defined_parameters_are_decided", lambda: check_defined_parameters_are_decided(documents)),
         ("check_boundary_sizes", check_boundary_sizes),
@@ -1951,8 +1982,7 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
                 Resource=f"arn:aws:ssm:{policy_cases.R}:{policy_cases.A}:parameter/*"
             ),
             "the pseudonym key deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.PROTECTED_STATEMENT),
-            "the write deny of the read only names is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.READ_ONLY_STATEMENT),
-            "the create-once overwrite deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.CREATE_ONCE_DENY),
+            "the adopted tag removal deny is lost": lambda copy_: policy_cases.drop(copy_, "ssm", policy_cases.ADOPTED_TAG_REMOVAL_DENY),
             "the apply lock loses its delete": lambda copy_: policy_cases.by_sid(copy_, "ssm", policy_cases.SERVICES_APPLY_LOCK_STATEMENT).update(
                 Action=["ssm:PutParameter", "ssm:GetParameter"]
             ),

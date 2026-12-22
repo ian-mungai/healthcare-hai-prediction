@@ -308,3 +308,45 @@ variable "aws_polaris_features_client_secret_name" {
   default     = "/healthcare_hai_prediction/aws_polaris_features_client_secret"
   nullable    = false
 }
+
+variable "airflow_admin_secret_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/airflow_admin"
+  nullable    = false
+}
+
+variable "openmetadata_admin_password_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/openmetadata_admin_password"
+  nullable    = false
+}
+
+variable "openmetadata_db_password_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/openmetadata_db_password"
+  nullable    = false
+}
+
+variable "mlflow_metadata_reader_password_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/mlflow_metadata_reader_password"
+  nullable    = false
+}
+
+variable "openmetadata_lineage_token_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/openmetadata_bot_lineage"
+  nullable    = false
+}
+
+variable "openmetadata_ingestion_token_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/openmetadata_bot_ingestion"
+  nullable    = false
+}

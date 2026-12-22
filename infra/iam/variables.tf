@@ -138,7 +138,7 @@ variable "dhi_token_secret_name" {
 }
 
 variable "airflow_admin_secret_name" {
-  description = "Parameter Store SecureString name of the Airflow administrator password; the project may read it."
+  description = "Parameter Store SecureString name of the Airflow administrator password; the project user may create, read and tag it."
   type        = string
   default     = "/healthcare_hai_prediction/airflow_admin"
 

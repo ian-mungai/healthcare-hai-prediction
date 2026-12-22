@@ -94,16 +94,15 @@ AWS_POLARIS_VARIABLES = (
     *(f"aws_polaris_{identity}_client_{part}_name" for identity in ("e2e", "bronze", "silver", "gold", "serving") for part in ("id", "secret")),
 )
 ROLE_VARIABLES = ("lakehouse_reader_role_name", "lakehouse_writer_role_name")
-# The two catalog password names and the registry reader password name are declared beside the catalog's own IAM variables, not in variables.tf. Only the setup
-# that creates each one writes it. The project user reads the registry reader password and nothing more.
+# The two catalog password names and the registry reader password name are declared beside the catalog's own IAM variables, not in variables.tf. Setup creates
+# each password once. Terraform can rewrite that same value during adoption.
 OPENMETADATA_VARIABLES = ("openmetadata_admin_password_name", "openmetadata_db_password_name", "mlflow_metadata_reader_password_name")
 OPENMETADATA_FILES = ("openmetadata.tf", "openmetadata_persistent.tf")
 # The launch hold and apply lock parameter names are declared beside the Airflow launch role, which reads them; the services apply command manages them as the
 # project user.
 LAUNCH_HOLD_VARIABLES = ("host_launch_hold_parameter_name", "services_apply_lock_parameter_name")
 LAUNCH_HOLD_FILES = ("airflow_launch.tf",)
-# The names the project user must not touch under the project folder are the pseudonym key prefix (every key version) and the two catalog bot tokens; the
-# project user's parameter grant covers the folder. The bot token names are a map variable beside the catalog's own IAM variables.
+# The project user cannot access pseudonym keys or remove tags from the two catalog bot tokens.
 PSEUDONYM_PREFIX_VARIABLE, PSEUDONYM_FILES = "pseudonym_key_prefix", ("bronze_writer_variables.tf",)
 BOT_TOKEN_VARIABLE, BOT_TOKEN_FILES = "openmetadata_bot_token_names", ("openmetadata_persistent.tf",)
 FEATURES_PAIR_VARIABLES = ("aws_polaris_features_client_id_name", "aws_polaris_features_client_secret_name")
@@ -259,10 +258,10 @@ def terraform_map_default(path: Path, variable: str) -> dict[str, str]:
 
 
 def protected_names(variables: Path) -> dict[str, str]:
-    """The folder of the project user's parameter grant and the names it must never reach, by placeholder, read from the IAM variable files.
+    """The folder of the project user's parameter grant and the names with explicit denies, by placeholder, read from the IAM variable files.
 
     ``PARAMETER_FOLDER_NAME`` is the project folder (``PREFIX`` without its trailing slash): every managed name is under it. ``PSEUDONYM_KEY_PREFIX`` and
-    the two bot token names lie under it and stay denied. Only the policy renderer needs them (``render_policy.terraform_names``).
+    the two bot token names have different denies in the policy renderer (``render_policy.terraform_names``).
     """
     prefix = beside_names(variables, PSEUDONYM_FILES, (PSEUDONYM_PREFIX_VARIABLE,))
     tokens: dict[str, str] = {}
