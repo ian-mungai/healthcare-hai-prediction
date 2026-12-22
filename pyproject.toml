@@ -1123,6 +1123,8 @@ split-on-trailing-comma = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# A passing test's folder is removed when the test ends. By default pytest keeps the folders of its last three runs, up to 22 GB each.
+tmp_path_retention_policy = "failed"
 
 [tool.mypy]
 python_version = "3.12"
