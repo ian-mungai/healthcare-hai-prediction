@@ -76,6 +76,8 @@ TOP_LEVEL_LINT = (
     "runpy.run_module('scripts.quality.lint_sources', run_name='__main__', alter_sys=True)"
 )
 
+TOOLS_HELP = "Fix each problem above and repeat the check. If the rule seems wrong, ask the owner. See README.md#install (check-tools).\n"
+
 SHORT_EXPORT = (
     "import runpy; from scripts.quality import lock_env; lock_env.EXPORT_DEADLINE = 1; "
     "runpy.run_module('scripts.quality.check_tools', run_name='__main__', alter_sys=True)"
@@ -265,6 +267,8 @@ def tools_cases() -> list[tuple[str, bool, str]]:
             expected = tuple(filter(None, (expect,) if isinstance(expect, str) else expect))
             ok = (code == 0) if not expected else (code == status and all(text in output for text in expected))
             ok = ok and "Traceback" not in output
+            if module.startswith("check_tools"):
+                ok = ok and output.count(TOOLS_HELP) == (1 if expected else 0)
             if hook:
                 ok = ok and (run_hook(where, "check-tools") == 0) == (not expect)
             rows.append((name, ok, output.strip()[-300:]))

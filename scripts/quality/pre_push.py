@@ -423,7 +423,10 @@ def refusals(root: Path, end: str) -> list[str]:
 def refuse(problems: list[str]) -> int:
     sys.stdout.write("pre-push: refused. No check ran\n")
     sys.stdout.write("".join(f"pre-push:   {problem}\n" for problem in problems))
-    sys.stdout.write("pre-push: push only references of the checked-out commit or of commits the destination already holds. Commit or stash tracked changes\n")
+    sys.stdout.write(
+        "pre-push: Push only the checked-out commit or commits the destination already holds. "
+        "Commit authorized changes or push from a separate clean worktree.\n"
+    )
     return 1
 
 
@@ -433,7 +436,8 @@ def record(output: Path, plan_made: dict[str, Any] | None, results: list[dict[st
 
 
 def run(root: Path, base: str, head: str, push_input: str | None = None, name: str = "", url: str = "") -> int:
-    """Run the gate; a Git call that the scope needs and that fails refuses the push with the command named."""
+    """Run the local push checks. Hosted CI runs the full groups. If a required Git call fails, refuse the push and name the command.
+    Without a usable commit range, leave out the range checks."""
     try:
         return run_gate(root, base, head, push_input, name, url)
     except GateError as error:

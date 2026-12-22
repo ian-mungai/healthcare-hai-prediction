@@ -83,7 +83,7 @@ push_sets_up_python_before_it_generates() {
 }
 # The hardened base images of the Dockerfiles come from dhi.io, which refuses an anonymous pull, and a hosted runner starts with no sign-in. The step takes the Docker
 # ID and the secret's name from two repository variables (DHI_USERNAME and DHI_TOKEN_SECRET_NAME, set by the owner; neither is a secret), reads the read-only token from
-# Secrets Manager through the image push role (project rule 35, amended Dec 15 2026; no GitHub secret holds it), masks it and passes it to the login on standard input.
+# Secrets Manager through the image push role (no GitHub secret holds it), masks it and passes it to the login on standard input.
 # It runs here with two stand-ins that record their arguments: record_aws answers the secret read with a value and records its arguments, and record_login records the
 # login, its standard input and whether the token is in its environment. They have fixed names, which the test copy of the script runs in place of the programs that
 # the real lines name. Those programs must be the ones the other steps run (aws for the credentials and the registry token, the one the build line runs for the login),
@@ -450,7 +450,7 @@ check "empty input is refused" refuses_empty_input
 check "a deployment id that is not an ECS one is refused" refuses_a_malformed_deployment_id
 check "the deploy workflow resolves the revision, then verifies the rollout with the script" deploy_workflow_verifies_the_rollout
 
-# --- GitHub plans, the owner applies, and GitHub registers the serving revisions (owner decision D18) -----------------------------------
+# GitHub creates the plan and registers serving revisions. The owner applies the plan.
 # No workflow applies Terraform. The deploy workflow registers the next serving task definition revision itself, only through serving_release.sh:
 # it renders the revision from the running one, the check refuses the revision before it is registered and again after, and the service is
 # updated to the revision it registered.

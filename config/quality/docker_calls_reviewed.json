@@ -532,7 +532,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint, named from config/quality_tools.json) with its version flag"
     },
@@ -546,7 +546,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs a declared shell interpreter (sh, bash, dash, zsh or ksh only, from the source's shebang or extension) with -n to check syntax"
     },
@@ -560,7 +560,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned SQLFluff from .tools/sqlfluff/bin with lint arguments"
     },
@@ -574,7 +574,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "two calls whose first line is the same code: line 258 runs pinned dbt from .tools/sqlfluff/bin with parse to read the macro call graph; line 327 runs pinned SQLFluff from .tools/sqlfluff/bin on temporary masked copies of DuckDB CLI scripts"
     },
@@ -588,7 +588,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs gofmt from the folder of the verified Go 1.27.3 program with -l"
     },
@@ -602,7 +602,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
     },
@@ -616,7 +616,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint on the selected sources"
     },
@@ -630,7 +630,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint) on the selected sources"
     },
@@ -1359,8 +1359,8 @@
         "scripts/quality/ci_hooks.py": "sha256:bf6cba3ff1a1c04bfe5e6d7f1e6399435fcfeaac9c7feb76b4d3a0d3275a0f4b",
         "scripts/quality/core_commands.py": "sha256:3986125d731f35d97e5aeef00479ecaf16a71fe6c9a9c863983ca04329259ac4",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:04ba625c81fd9beed0cc1eada0efa8afc38bb5c279438c7c2a71fa440ffcb795",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b",
+        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34",
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606",
         "scripts/quality/run_checks_e2e.py": "sha256:22ed350f5db51e8eff38e1ba7ddc81cc616bca690e129c9dc6fa532421fa25f2",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
         "scripts/quality/scratch_marker.py": "sha256:79a0ce7d5cdad4c208a592d9b66553ae03cb2b96e8362fc6ea56b194fc04a278",
@@ -1384,8 +1384,8 @@
         "scripts/quality/ci_hooks.py": "sha256:bf6cba3ff1a1c04bfe5e6d7f1e6399435fcfeaac9c7feb76b4d3a0d3275a0f4b",
         "scripts/quality/core_commands.py": "sha256:3986125d731f35d97e5aeef00479ecaf16a71fe6c9a9c863983ca04329259ac4",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:04ba625c81fd9beed0cc1eada0efa8afc38bb5c279438c7c2a71fa440ffcb795",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b",
+        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34",
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606",
         "scripts/quality/run_checks_e2e.py": "sha256:22ed350f5db51e8eff38e1ba7ddc81cc616bca690e129c9dc6fa532421fa25f2",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
         "scripts/quality/scratch_marker.py": "sha256:79a0ce7d5cdad4c208a592d9b66553ae03cb2b96e8362fc6ea56b194fc04a278",
@@ -1480,7 +1480,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned trivy config scan over infra/ with its skip flags and a throwaway cache"
     },
@@ -1494,7 +1494,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned typos with _typos.toml over the given files"
     },
@@ -1508,7 +1508,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned check-jsonschema over mapped files"
     },
@@ -1522,7 +1522,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned .tools/bin/tflint with the project's .tflint.hcl over one Terraform folder"
     },
@@ -1536,7 +1536,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned import-linter with .importlinter"
     },
@@ -1550,7 +1550,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
     },
@@ -1564,7 +1564,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned zizmor in offline mode over .github/workflows"
     },
@@ -1578,7 +1578,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:09501364768fed266df14ddac9964e8b25366a278a45dbbf6049fcf5d6e0f97b"
+        "scripts/quality/repo_checks.py": "sha256:48ec220919c9a2a1cd49d8c106d24d31e8aceb7c873f9a200e1ca387745df606"
       },
       "reason": "runs the pinned OSV-Scanner over the tracked requirements files"
     },
@@ -1653,13 +1653,13 @@
       "code_sha256": "1f518e8e10f713162bd088d947ea9f9a4573dd022aea9566056f9b773df50dba",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "bc0a514d6ab2ed2e32a5f64f787e3a7f72762baa0fa60d96cf8cdb9878e83e22",
+      "file_sha256": "bcf254120953f2b16789cafc023aca45f9cdecf6aee88aa7f17f8a40a232e5e5",
       "dependencies": {
         "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
         "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a",
-        "scripts/quality/pre_push.py": "sha256:04ba625c81fd9beed0cc1eada0efa8afc38bb5c279438c7c2a71fa440ffcb795"
+        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
     }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Cases for the configuration of the serving services in the services stack (owner decision D18). GitHub registers new task definition revisions of the model API and
-# the dashboard and rolls the services to them, so an owner apply must neither roll a release back nor destroy a service. The stack's plan tests check the planned
-# values. This reads the text of main.tf for what a plan test cannot see (the lifecycle), and run_serving_transition_e2e.py proves with a real plan that the first
-# apply that gives the serving services their own execution role leaves them on an accepted revision. Run from the repository root.
+# GitHub updates the model API and dashboard revisions. Terraform must preserve those releases and their services.
+# Plan tests cannot inspect lifecycle rules, so these cases read main.tf directly.
+# run_serving_transition_e2e.py checks the first switch to the dedicated execution role with a real plan.
+# Run from the repository root.
 set -euo pipefail
 
 main="${SERVICES_MAIN:-infra/services/main.tf}"

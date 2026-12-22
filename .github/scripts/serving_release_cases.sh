@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Cases for serving_release.sh (owner decision D18): GitHub registers new serving task definition revisions itself, so the script builds the revision from
-# the running one with a new image, and a check refuses any definition that names a role, a secret or an image repository the serving tasks may not use.
-# The definitions are synthetic and nothing calls AWS. Run from the repository root.
+# GitHub builds each revision from the running task definition and a new image.
+# These synthetic cases check the revision that serving_release.sh builds. They also check that it rejects unauthorized roles, secrets and image repositories without calling AWS.
+# Run from the repository root.
 set -euo pipefail
 
 script=".github/scripts/serving_release.sh"

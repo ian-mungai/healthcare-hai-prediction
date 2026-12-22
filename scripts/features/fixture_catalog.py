@@ -1,4 +1,4 @@
-"""Register the committed features publication of a fixture run in the SQL catalog that the Feast reader opens (code review 1, finding 2).
+"""Register the committed fixture publication in the SQL catalog that Feast reads.
 
 A fixture publish writes Iceberg tables with the Hadoop catalog into the local warehouse: ``<warehouse>/<namespace>/<table>/metadata/v<N>.metadata.json`` and
 ``version-hint.text``. The Feast reader uses a PyIceberg SQL catalog (a SQLite file in the run folder) and finds nothing there until this step registers the

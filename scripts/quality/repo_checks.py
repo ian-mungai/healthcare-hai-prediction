@@ -406,8 +406,9 @@ PLAN_REFERENCES = (
 
 PRIVACY_RULE = f"{POLICY}: privacy scan"
 PRIVACY_FIX = (
-    "replace the value with a placeholder (~, $TMPDIR, <name>, example.invalid, 111111111111 for a synthetic AWS account) or read it from configuration."
-    " If it is meant to be public, add a reasoned entry to .privacy_allowlist"
+    "replace the value with a placeholder or read it from configuration."
+    " Examples include ~, $TMPDIR, <name> and example.invalid. Use 111111111111 for a synthetic AWS account."
+    " If the value belongs in public files, add an entry to .privacy_allowlist with the reason."
 )
 ALLOWLIST = ".privacy_allowlist"
 # A home path is /home/<name>, /Users/<name> (the macOS Shared folder excepted), C:\Users\<name> or ~<name>/. A name starts with any character that is not a
@@ -4287,7 +4288,7 @@ def tag_message(tag: str) -> str:
 def pushed_privacy_scan(tips: list[str], excluded: list[str], tags: list[str]) -> tuple[list[Finding], list[str]]:
     """Scan each commit a push sends (message and added lines) and each pushed tag message like ``privacy_scan`` scans files; never report the value.
 
-    Known limits (owner decision, Nov 22 2026): the payload of a Git LFS file of an earlier commit is not read, and a file that cannot be read as text is
+    Known limits: the payload of a Git LFS file of an earlier commit is not read, and a file that cannot be read as text is
     listed as unreviewed without failing. A private key whose block is split into pieces (by a blank line, or across several commits of the push) and
     removed again in the same push is in no single patch, so the secret scan misses it; one E2E case documents this. GitHub push protection is the
     backstop for all three, and the checkout scan for a key still at the tip. Out of scope: a shallow or partial destination and a ref that is pruned

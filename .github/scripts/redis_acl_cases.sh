@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Cases for the Redis start script that creates the read-only user of the model API (owner decision D18). The script comes from infra/services/redis.tf, exactly as the
-# task runs it, and starts a real redis-server. Only the lines that name the network and the disk change: the server listens on a Unix socket in a scratch folder and
-# writes nothing else. The ACL and password lines are untouched. Nothing leaves this machine. Run from the repository root; needs redis-server and redis-cli.
+# These cases run the Redis startup script from infra/services/redis.tf with its access rules unchanged and random test passwords.
+# Redis listens only on a local Unix socket and writes only to a scratch folder. Run from the repository root with redis-server and redis-cli.
 set -euo pipefail
 
 tf="${REDIS_TF:-infra/services/redis.tf}"
@@ -10,7 +9,7 @@ scratch="$(mktemp -d)"
 server_pid=""
 # The real redis-server is a child of the wrapper that start_server runs: it writes its own pid to a file, and its title names the scratch folder.
 alive() { kill -0 "$1" 2> /dev/null; }
-# Wait at most $2 seconds for the process $1 to end; fail when it is still alive (rule 6.8).
+# Wait at most $2 seconds for the process $1 to end; fail when it is still alive.
 wait_gone() {
   local ticks=$(($2 * 10))
   while alive "$1" && [[ $ticks -gt 0 ]]; do

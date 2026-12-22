@@ -21,7 +21,6 @@ check() {
 dollar='$'
 
 
-# --- the Redis server of the hosted runner (owner decision D18) ---------------------------------------------------------------------------------------
 # redis_acl_cases.sh starts a real redis-server, and the hosted runner image has none. The core job of the workflow installs the exact package of the Ubuntu 24.04 archive for the
 # part that runs terraform_checks only, and the step fails when that version is not in the archive. Source of the version: packages.ubuntu.com, noble and noble-updates,
 # redis-server 5:7.0.15-1ubuntu0.24.04.6 (security and updates pockets, published 2026-12-06 and 2026-12-07), whose redis-tools dependency is the same version. A newer upload makes the step fail until the pin is moved.
@@ -332,7 +331,7 @@ check "the job listing check leaves out the headroom report job when it has not 
 rm -rf "$gate_dir"
 
 # --- the push workflow's own settings --------------------------------------------------------------------------------------------------------------
-# The Docker ID and the Secrets Manager name of the Docker read token are repository variables (owner decision, Dec 15 2026). A step takes every input and variable
+# The Docker ID and the Secrets Manager name of the Docker read token are repository variables. A step takes every input and variable
 # through its env block: an expression inside a script would put the owner's text into the shell. The sign-in step names both variables and reads the token with the
 # image push role from Secrets Manager.
 push_workflow=.github/workflows/push_image.yml
@@ -350,7 +349,7 @@ check "the push workflow reads the token from Secrets Manager by the variable's 
 
 # --- the hardened image sign-in of the Orchestration Image Checks job -------------------------------------------------------------------------------
 # The job is in the reusable workflow image_checks.yml, which ci.yml calls: the CI image role trusts that file (job_workflow_ref) and the job's environment (infra/iam/github_oidc.tf).
-# The job builds on a hardened base from dhi.io, which refuses an anonymous pull (project rule 45). It assumes the CI image role and signs in with the push workflow's own
+# The job builds on a hardened base from dhi.io, which refuses an anonymous pull. It assumes the CI image role and signs in with the push workflow's own
 # step before the build; .github/scripts/delivery_cases.sh runs that step's script against stand-ins, so an identical script here carries those cases.
 image_job() { awk '/^  airflow_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on' "$image_workflow" 2> /dev/null || true; }
 image_call() { awk '/^  orchestration_image:$/ {on = 1; next} on && /^  [a-z_]+:$/ {exit} on && !/^ *(#|$)/' "$workflow"; }

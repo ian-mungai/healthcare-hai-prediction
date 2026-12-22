@@ -209,7 +209,8 @@ def lock_problems(root: Path) -> list[str]:
         except TimeoutExpired as error:
             program = Path(str(error.cmd[0] if isinstance(error.cmd, (list, tuple)) and error.cmd else error.cmd)).name
             found.append(
-                f"{program}, reading the {group} group of uv.lock for {name}, did not finish in {error.timeout:g} s; run {LOCK_CHECK}, then repeat the check"
+                f"uv.lock:1 (file start): {program}, reading the {group} group of uv.lock for {name}, did not finish in {error.timeout:g} s. "
+                f"To verify the lock, run {LOCK_CHECK}."
             )
             continue
         except (LockError, OSError, ValueError, KeyError) as error:
@@ -249,6 +250,7 @@ def main() -> int:
     for problem in found:
         sys.stderr.write(f"FAIL: {problem}\n")
     if found:
+        sys.stderr.write("Fix each problem above and repeat the check. If the rule seems wrong, ask the owner. See README.md#install (check-tools).\n")
         return 1
     sys.stdout.write("verified   the worktree links, the pinned tools, the lock environments, the dbt package archive and the push gate are in place\n")
     return 0
