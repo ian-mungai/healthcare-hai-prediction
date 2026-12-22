@@ -120,6 +120,14 @@ def as_sets(document: dict[str, Any]) -> dict[str, Any]:
     return {name: sorted(value) if name in {"host_jobs", "layer_jobs"} else value for name, value in document.items()}
 
 
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Path:
+    """The synthetic repository, one level inside the test's own folder. Several tests write beside it, and pytest removes only the test's own folder."""
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    return repository
+
+
 def reviewed(tmp_path: Path, root: str, variables: dict[str, Any], at: Path | None = None) -> list[str]:
     """Write an overrides file, by default outside the synthetic repository (which the renderers accept without a Git check), and return its flags."""
     folder = tmp_path.with_name(f"{tmp_path.name}_overrides")
