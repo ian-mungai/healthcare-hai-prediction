@@ -213,6 +213,85 @@ def old_name_places(document: Any, pattern: re.Pattern[str]) -> Iterator[tuple[s
                 yield path, found.group(0)
 
 
+class InvalidArtifact(ValueError):
+    """A dbt artifact field has the wrong JSON type."""
+
+
+NODE_TEXT = ("resource_type", "schema", "name", "identifier")
+NODE_TEXT_OR_NULL = ("database", "relation_name", "compiled_code", "compiled_sql")
+
+
+def _json_object(value: object, field: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise InvalidArtifact(f"{field} must be a JSON object")
+    return value
+
+
+def _json_list(value: object, field: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise InvalidArtifact(f"{field} must be a list")
+    return value
+
+
+def _json_text(value: object, field: str) -> None:
+    if not isinstance(value, str):
+        raise InvalidArtifact(f"{field} must be a string")
+
+
+def _section(document: dict[str, Any], file: str, section: str) -> Iterator[tuple[str, Any]]:
+    """The place and the value of each entry of one section. A missing section has none."""
+    field = f"{file}.{section}"
+    for key, value in _json_object(document.get(section, {}), field).items():
+        yield f"{field}[{json.dumps(key)}]", value
+
+
+def _read_manifest(path: Path) -> dict[str, Any]:
+    """The manifest, after a type check of every field that this module reads. A source must also have a name for its table."""
+    manifest = _json_object(json.loads(path.read_text()), path.name)
+    for section in ("nodes", "sources"):
+        for place, value in _section(manifest, path.name, section):
+            node = _json_object(value, place)
+            for index, part in enumerate(_json_list(node.get("fqn", []), f"{place}.fqn")):
+                _json_text(part, f"{place}.fqn[{index}]")
+            for field in NODE_TEXT:
+                _json_text(node.get(field, ""), f"{place}.{field}")
+            for field in NODE_TEXT_OR_NULL:
+                if node.get(field) is not None:
+                    _json_text(node[field], f"{place}.{field}")
+            if node.get("resource_type") == "source" and not (node.get("identifier") or node.get("name")):
+                raise InvalidArtifact(f"{place}.name must not be empty")
+    return manifest
+
+
+def _read_catalog(path: Path) -> dict[str, Any]:
+    """The catalog, after a type check of every field that this module reads. dbt may write null for a section, a node, its metadata and its database."""
+    catalog = _json_object(json.loads(path.read_text()), path.name)
+    for section in ("nodes", "sources"):
+        if catalog.get(section) is None:
+            continue
+        for place, value in _section(catalog, path.name, section):
+            if value is None or _json_object(value, place).get("metadata") is None:
+                continue
+            metadata = _json_object(value["metadata"], f"{place}.metadata")
+            _json_text(metadata.get("schema", ""), f"{place}.metadata.schema")
+            if metadata.get("database") is not None:
+                _json_text(metadata["database"], f"{place}.metadata.database")
+    return catalog
+
+
+def _read_run_results(path: Path) -> dict[str, Any]:
+    """The run results, after a type check of every field that this module reads. dbt may write null for the list and for a relation name."""
+    results = _json_object(json.loads(path.read_text()), path.name)
+    if results.get("results") is not None:
+        for index, item in enumerate(_json_list(results["results"], f"{path.name}.results")):
+            place = f"{path.name}.results[{index}]"
+            result = _json_object(item, place)
+            _json_text(result.get("unique_id", ""), f"{place}.unique_id")
+            if result.get("relation_name") is not None:
+                _json_text(result["relation_name"], f"{place}.relation_name")
+    return results
+
+
 def check_current_names(folder: Path, mapping: Mapping[str, Any]) -> None:
     """Raise ``StaleArtifacts`` for the first place (in key order) of the downloaded copy that still names a Glue schema outside the mirror config.
 
@@ -221,9 +300,9 @@ def check_current_names(folder: Path, mapping: Mapping[str, Any]) -> None:
     built after the rename are valid (owner decision of Nov 17 2026). Two checks run over ``manifest.json``, then ``catalog.json`` and ``run_results.json``
     when present. The placement check refuses a node placed in a schema of the mirror database that the mirror config does not list. The name check
     refuses any key or string value of the three files that holds an old name ``hai_mirror_<layer>`` as a whole identifier, in any form or qualifier."""
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest = _read_manifest(folder / "manifest.json")
     for section in ("nodes", "sources"):
-        for key in sorted(manifest.get(section) or {}):
+        for key in sorted(manifest.get(section, {})):
             node = manifest[section][key]
             found = stale_place(node.get("database"), node.get("schema"), mapping)
             for field in ("relation_name", "compiled_code", "compiled_sql"):
@@ -232,7 +311,7 @@ def check_current_names(folder: Path, mapping: Mapping[str, Any]) -> None:
                 raise StaleArtifacts(f"manifest.json node {key} names {found}")
     documents = {"manifest.json": manifest}
     if (folder / "catalog.json").is_file():
-        catalog = json.loads((folder / "catalog.json").read_text())
+        catalog = _read_catalog(folder / "catalog.json")
         for section in ("nodes", "sources"):
             for key in sorted(catalog.get(section) or {}):
                 metadata = (catalog[section][key] or {}).get("metadata") or {}
@@ -241,7 +320,7 @@ def check_current_names(folder: Path, mapping: Mapping[str, Any]) -> None:
                     raise StaleArtifacts(f"catalog.json node {key} names {found}")
         documents["catalog.json"] = catalog
     if (folder / "run_results.json").is_file():
-        results = json.loads((folder / "run_results.json").read_text())
+        results = _read_run_results(folder / "run_results.json")
         for item in results.get("results") or []:
             found = stale_relation(item.get("relation_name"), mapping)
             if found:
@@ -264,16 +343,16 @@ def place_models(folder: Path, mapping: Mapping[str, Any]) -> int:
     """
     schemas = mapping["schemas"]
     manifest_path = folder / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = _read_manifest(manifest_path)
     moved: dict[str, str] = {}
-    for key, node in (manifest.get("nodes") or {}).items():
-        fqn = node.get("fqn") or []
+    for key, node in manifest.get("nodes", {}).items():
+        fqn = node.get("fqn", [])
         if node.get("resource_type") == "model" and len(fqn) > 2 and fqn[1] in schemas:
             node["database"], node["schema"] = mapping["database"], schemas[fqn[1]]
             moved[key] = schemas[fqn[1]]
     sources: dict[str, str] = {}
     relations: dict[tuple[str, str, str], str] = {}
-    for key, node in (manifest.get("sources") or {}).items():
+    for key, node in manifest.get("sources", {}).items():
         if node.get("resource_type") == "source" and node.get("schema") in schemas:
             table = str(node.get("identifier") or node["name"])
             relations[(str(node.get("database", "")), str(node["schema"]), table)] = f'"{mapping["database"]}"."{schemas[node["schema"]]}"."{table}"'
@@ -282,14 +361,14 @@ def place_models(folder: Path, mapping: Mapping[str, Any]) -> int:
     if relations:
         # The compiled SQL of every node names a source as the build did (lakehouse.bronze.<table>, quoted or not). OpenMetadata's query lineage looks an
         # explicit database and schema up before anything else, so the SQL names the mirror table the source was just placed at. A rewritten copy has none left.
-        for node in (manifest.get("nodes") or {}).values():
+        for node in manifest.get("nodes", {}).values():
             for field in ("compiled_code", "compiled_sql"):
                 if isinstance(node.get(field), str):
                     node[field] = SQL_RELATION.sub(lambda match: relations.get((match.group(1), match.group(2), match.group(3)), match.group(0)), node[field])
     manifest_path.write_text(json.dumps(manifest))
     catalog_path = folder / "catalog.json"
     if catalog_path.is_file():
-        catalog = json.loads(catalog_path.read_text())
+        catalog = _read_catalog(catalog_path)
         for section, placed in (("nodes", moved), ("sources", sources)):
             for key, schema in placed.items():
                 metadata = ((catalog.get(section) or {}).get(key) or {}).get("metadata")
@@ -404,6 +483,9 @@ def main(
             if mapping is not None:
                 try:
                     check_current_names(folder, mapping)
+                except InvalidArtifact as error:
+                    sys.stderr.write(f"openmetadata_ingest: the dbt artifacts of {label} ({prefix}) are malformed: {error}.\n")
+                    return 1
                 except StaleArtifacts as error:
                     sys.stderr.write(
                         f"openmetadata_ingest: the dbt artifacts of {label} ({prefix}) are from a run before the mirror rename and are refused, "

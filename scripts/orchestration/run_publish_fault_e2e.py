@@ -12180,6 +12180,9 @@ def main(argv: list[str] | None = None) -> int:
     (arguments.out / "cases.json").write_text(
         json.dumps(
             {
+                "run_type": "E2E with fakes",
+                "substitutions": ["ECS", "gold publish job", "S3 bucket", "CloudTrail", "STS", "Parameter Store", "Airflow API", "Polaris catalog", "clock"],
+                "live_acceptance": False,
                 "results": results,
                 "counts": counts,
                 "findings": FINDING_CASES,

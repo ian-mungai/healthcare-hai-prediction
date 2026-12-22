@@ -6684,10 +6684,10 @@ OWNER_BRIDGE = tuple(
 )
 
 
-def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
-    """Build every fixture case (in parallel when asked), then run each check in order and return its outcome."""
-    checks: dict[str, bool] = dict(query_coverage_checks()) | period_receipt_checks() | allocation_checks()
-    want = expected(BASE)
+FixtureResults = dict[str, tuple[int, dict[str, str]] | BaseException]
+
+
+def _fixture_jobs() -> list[tuple[str, tuple[Stored, ...], frozenset[str]]]:
     jobs: list[tuple[str, tuple[Stored, ...], frozenset[str]]] = [
         ("base", BASE, frozenset()),
         ("base_again", BASE, frozenset()),
@@ -6701,16 +6701,236 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     jobs += [(case, objects, frozenset()) for case, (objects, _sql, _view) in BRONZE_SHAPES.items()]
     jobs += [(case, BASE, frozenset()) for case in GLOBAL_CHECKS]
     jobs += [(COUNT_OFF_BY_ONE, BASE, frozenset())]
-    results = build_cases(jobs, workers)
-    code, statuses = built(results, "base")
-    checks["base_build_passes"] = code == 0 and bool(statuses) and all(node_passes(name, status) for name, status in statuses.items())
-    FIXTURE_EVIDENCE["base_release_copy_status"] = statuses.get(RELEASE_COPY_TEST)
-    base = model_outputs("base")
+    return jobs
+
+
+EXPECTED_POS_SNAPSHOTS = [
+    (
+        "010001",
+        "2018-12-31",
+        "AL",
+        "01073",
+        "01360",
+        "01",
+        "04",
+        "00",
+        "true",
+        "250",
+        "240",
+        "100.5",
+        "true",
+        "false",
+        "1",
+        "1966-07-01",
+        "",
+        "35233",
+        "true",
+        "false",
+        "false",
+        "false",
+    ),
+    (
+        "010001",
+        "2019-03-31",
+        "AL",
+        "01073",
+        "",
+        "01",
+        "",
+        "00",
+        "true",
+        "255",
+        "",
+        "101.0",
+        "true",
+        "false",
+        "",
+        "",
+        "",
+        "",
+        "true",
+        "false",
+        "false",
+        "false",
+    ),
+    ("010001", "2020-12-31", "AL", "01073", "", "01", "", "00", "true", "260", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
+    ("010002", "2018-12-31", "DC", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "20001", "true", "false", "false", "false"),
+    ("010002", "2019-03-31", "AL", "", "", "", "", "01", "false", "50", "", "", "", "", "", "", "2019-01-15", "", "true", "false", "false", "false"),
+    ("010005", "2020-12-31", "AL", "01089", "", "01", "", "00", "true", "120", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
+    ("010006", "2020-12-31", "AL", "01089", "", "01", "", "00", "true", "80", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
+    ("01001F", "2018-12-31", "AL", "01001", "", "", "10", "00", "true", "100", "", "", "", "", "", "", "", "", "true", "false", "false", "true"),
+    ("01001F", "2020-12-31", "AL", "01001", "", "", "", "00", "true", "100", "", "", "", "", "", "", "", "", "true", "false", "false", "true"),
+    ("010021", "2018-12-31", "AL", "01001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
+    ("010022", "2020-12-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "35005", "true", "false", "false", "false"),
+    ("010023", "2019-03-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
+    ("010024", "2018-12-31", "AL", "01001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
+    ("010025", "2018-12-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36005", "true", "false", "false", "false"),
+    ("011301", "2018-12-31", "AL", "01003", "", "11", "", "00", "true", "25", "", "", "", "", "", "", "", "", "true", "false", "true", "false"),
+    ("011301", "2020-12-31", "AL", "01003", "", "11", "", "00", "true", "25", "", "", "", "", "", "", "", "", "true", "false", "true", "false"),
+    ("070001", "2018-12-31", "CT", "09001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "", "true", "true", "false", "false"),
+    ("070001", "2020-12-31", "CT", "09001", "", "01", "", "00", "true", "300", "", "", "", "", "", "", "", "06001", "true", "true", "false", "false"),
+    ("070021", "2018-12-31", "CT", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "06002", "true", "true", "false", "false"),
+    ("210001", "2020-12-31", "MD", "24005", "", "01", "", "00", "true", "200", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
+    ("990001", "2018-12-31", "CN", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "", "false", "false", "false", "false"),
+    ("990001", "2020-12-31", "CN", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "35004", "false", "false", "false", "false"),
+]
+
+
+EXPECTED_IMPACT_VALUES = [
+    ("2009", "unspecified", "", "010001", "average_daily_census", "242", "242.0"),
+    ("2009", "unspecified", "", "010001", "beds", "370", "370.0"),
+    ("2009", "unspecified", "", "010001", "capital_ime_factor", "0.028", "0.028"),
+    ("2009", "unspecified", "", "010001", "dsh_patient_percentage", "0.1274", "0.1274"),
+    ("2009", "unspecified", "", "010001", "geographic_labor_market_area", "20020", ""),
+    ("2009", "unspecified", "", "010001", "medicare_bills", "10216", "10216.0"),
+    ("2009", "unspecified", "", "010001", "medicare_percentage", "27.3%", "0.273"),
+    ("2009", "unspecified", "", "010001", "operating_ime_factor", "0.05944", "0.05944"),
+    ("2009", "unspecified", "", "010001", "resident_to_bed_ratio", "0.28515", "0.28515"),
+    ("2009", "unspecified", "", "010001", "urgeo", "OURBAN", ""),
+    ("2015", "correction+final", "impact_puf15", "010001", "beds", "50", "50.0"),
+    ("2015", "correction+final", "impact_puf15", "010001", "medicare_bills", "500", "500.0"),
+    ("2015", "correction+final", "impact_puf15", "010001", "wage_index", "0.75", "0.75"),
+    ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "beds", "50", "50.0"),
+    ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "medicare_bills", "510", "510.0"),
+    ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "wage_index", "0.76", "0.76"),
+    ("2025", "final", "", "010010", "beds", "20", "20.0"),
+    ("2026", "final", "", "010001", "average_daily_census", "300", "300.0"),
+    ("2026", "final", "", "010001", "beds", "400", "400.0"),
+    ("2026", "final", "", "010001", "capital_ime_factor", "0.05731", "0.05731"),
+    ("2026", "final", "", "010001", "dsh_patient_percentage", "0.2752", "0.2752"),
+    ("2026", "final", "", "010001", "geographic_labor_market_area", "20020", ""),
+    ("2026", "final", "", "010001", "medicaid_percentage", "0.013", "0.013"),
+    ("2026", "final", "", "010001", "medicare_bills", "3952", "3952.0"),
+    ("2026", "final", "", "010001", "medicare_percentage", "0.187", "0.187"),
+    ("2026", "final", "", "010001", "operating_ime_factor", "0.0298", "0.0298"),
+    ("2026", "final", "", "010001", "resident_to_bed_ratio", "0.0655", "0.0655"),
+    ("2026", "final", "", "010001", "urgeo", "OURBAN", ""),
+    ("2026", "final", "", "010001", "wage_index", "0.9049", "0.9049"),
+    ("2026", "final", "", "010005", "average_daily_census", ".", ""),
+    ("2026", "final", "", "010005", "beds", "100", "100.0"),
+    ("2026", "final", "", "010005", "capital_ime_factor", "0", "0.0"),
+    ("2026", "final", "", "010005", "dsh_patient_percentage", ".", ""),
+    ("2026", "final", "", "010005", "geographic_labor_market_area", "01", ""),
+    ("2026", "final", "", "010005", "medicaid_percentage", "0.02", "0.02"),
+    ("2026", "final", "", "010005", "medicare_bills", "1200", "1200.0"),
+    ("2026", "final", "", "010005", "medicare_percentage", "", ""),
+    ("2026", "final", "", "010005", "operating_ime_factor", "0", "0.0"),
+    ("2026", "final", "", "010005", "resident_to_bed_ratio", "", ""),
+    ("2026", "final", "", "010005", "urgeo", "RURAL", ""),
+    ("2026", "final", "", "010005", "wage_index", "0.8", "0.8"),
+]
+
+
+EXPECTED_HCAI_UTIL = [
+    (
+        "106000001",
+        "responded",
+        "2023-01-01",
+        "2023-12-31",
+        "01/01/2023",
+        "12/31/2023",
+        "2023",
+        "06001",
+        "name_match",
+        "94501",
+        "250.0",
+        "91250.0",
+        "12000.0",
+        "4.5",
+        '{"emer_dept_hr_diversion_tot":"#DIV/0!"}',
+        "050001",
+        "reviewed_match",
+        "false",
+    ),
+    (
+        "106000001",
+        "responded",
+        "2024-01-01",
+        "2024-06-30",
+        "20240101",
+        "20240630",
+        "2024",
+        "06001",
+        "name_match",
+        "",
+        "240.0",
+        "",
+        "",
+        "",
+        "{}",
+        "050001",
+        "reviewed_match",
+        "true",
+    ),
+    (
+        "106000002",
+        "responded",
+        "2023-01-01",
+        "2023-12-31",
+        "44927",
+        "45291",
+        "2023",
+        "06037",
+        "name_match",
+        "",
+        "",
+        "",
+        "",
+        "",
+        '{"tot_lic_beds":"N/A"}',
+        "",
+        "",
+        "true",
+    ),
+    (
+        "106000004",
+        "nonresponse",
+        "2023-01-01",
+        "2023-12-31",
+        "01/01/2023",
+        "12/31/2023",
+        "2023",
+        "06001",
+        "name_match",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "{}",
+        "",
+        "",
+        "true",
+    ),
+    ("106000010", "responded", "2099-12-31", "2099-12-31", "73050", "73050.5", "2099", "06001", "name_match", "", "", "", "", "", "{}", "", "", "true"),
+    (
+        "106000012",
+        "responded",
+        "2023-01-01",
+        "2023-12-31",
+        "01/01/2023",
+        "12/31/2023",
+        "2023",
+        "06001",
+        "name_match",
+        "",
+        "7.0",
+        "",
+        "",
+        "",
+        "{}",
+        "",
+        "",
+        "true",
+    ),
+]
+
+
+def _copy_checks(base: dict[str, Any], want: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["copies_match_expected"] = [tuple(row) for row in want["copies"]] == base.get("copies")
     checks["files_match_expected"] = [tuple(row) for row in want["files"]] == base.get("files")
     checks["view_rows_match_distinct_files"] = want["rows"] == base.get("rows")
-    # Twins: the quoted, zero-padded, rounded pair agrees and prefers its text file; the fixed-width pair prefers its
-    # workbook; the comma pair with a changed value differs and keeps neither.
     checks["twins_match_expected"] = base.get("twins") == sorted(
         [
             (HELD_FIRST, sha("n2"), "tab", "agree", HELD_FIRST),
@@ -6725,7 +6945,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             (sha("p1"), sha("p2"), "tab", "agree", sha("p1")),
         ]
     )
-    # Not selected: the two held conflicting-label files (their copies conflict) and the excluded twins.
+    return checks
+
+
+def _selection_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["selection_matches_expected"] = base.get("selection") == sorted(
         [
             (HELD_FIRST, "true", "true", "false", "false"),
@@ -6743,8 +6967,6 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             (sha("p2"), "false", "false", "true", "false"),
         ]
     )
-    # Sheets of twin-excluded workbooks: covered only by a selected text of the same release whose data rows all match;
-    # otherwise kept, except the compared sheet of a pair that differs.
     checks["sheets_match_expected"] = base.get("sheets") == sorted(
         [
             (sha("d2"), "Data", "covered", sha("d1"), "false"),
@@ -6762,13 +6984,21 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             (sha("p2"), "S-3 Data", "covered", sha("p1"), "false"),
         ]
     )
-    # A file in two pairs, or a renamed pair from two captures, is refused by the generator.
+    return checks
+
+
+def _pair_refusal_checks() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     stored = generator_objects(BASE)
     checks["generator_refuses_file_in_two_pairs"] = refuses(
         lambda: ipps_file_labels.twins(stored, (*FIXTURE_RENAMED, (sha("d4"), sha("d2")))), "two twin pairs"
     )
     checks["generator_refuses_pair_across_captures"] = refuses(lambda: ipps_file_labels.twins(stored, ((sha("k1"), sha("j2")),)), "one capture")
-    # One row per HAI measurement window, from the latest dated file; conflicts and unreadable rows held.
+    return checks
+
+
+def _hai_window_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["hai_windows_match_expected"] = base.get("windows") == sorted(
         [
             ("hospital", "010001", "HAI_1_SIR", "2021-01-01", "2021-12-31", "0.4", sha("a6")),
@@ -6801,80 +7031,12 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("cms_hai_hospital", "010004", "HAI_1_SIR", "unparsed_date", "1"),
         ("cms_hai_hospital", "990001", "HAI_4_SIR", "same_date_conflict", "2"),
     ]
-    # Hospital rows only, one per CCN and period; padded codes, 5-character counties, typed counts and
-    # switches, dates, and the population flags.
-    checks["pos_snapshots_match_expected"] = base.get("pos") == [
-        (
-            "010001",
-            "2018-12-31",
-            "AL",
-            "01073",
-            "01360",
-            "01",
-            "04",
-            "00",
-            "true",
-            "250",
-            "240",
-            "100.5",
-            "true",
-            "false",
-            "1",
-            "1966-07-01",
-            "",
-            "35233",
-            "true",
-            "false",
-            "false",
-            "false",
-        ),
-        (
-            "010001",
-            "2019-03-31",
-            "AL",
-            "01073",
-            "",
-            "01",
-            "",
-            "00",
-            "true",
-            "255",
-            "",
-            "101.0",
-            "true",
-            "false",
-            "",
-            "",
-            "",
-            "",
-            "true",
-            "false",
-            "false",
-            "false",
-        ),
-        ("010001", "2020-12-31", "AL", "01073", "", "01", "", "00", "true", "260", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
-        ("010002", "2018-12-31", "DC", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "20001", "true", "false", "false", "false"),
-        ("010002", "2019-03-31", "AL", "", "", "", "", "01", "false", "50", "", "", "", "", "", "", "2019-01-15", "", "true", "false", "false", "false"),
-        ("010005", "2020-12-31", "AL", "01089", "", "01", "", "00", "true", "120", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
-        ("010006", "2020-12-31", "AL", "01089", "", "01", "", "00", "true", "80", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
-        ("01001F", "2018-12-31", "AL", "01001", "", "", "10", "00", "true", "100", "", "", "", "", "", "", "", "", "true", "false", "false", "true"),
-        ("01001F", "2020-12-31", "AL", "01001", "", "", "", "00", "true", "100", "", "", "", "", "", "", "", "", "true", "false", "false", "true"),
-        ("010021", "2018-12-31", "AL", "01001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
-        ("010022", "2020-12-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "35005", "true", "false", "false", "false"),
-        ("010023", "2019-03-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
-        ("010024", "2018-12-31", "AL", "01001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36003", "true", "false", "false", "false"),
-        ("010025", "2018-12-31", "AL", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "36005", "true", "false", "false", "false"),
-        ("011301", "2018-12-31", "AL", "01003", "", "11", "", "00", "true", "25", "", "", "", "", "", "", "", "", "true", "false", "true", "false"),
-        ("011301", "2020-12-31", "AL", "01003", "", "11", "", "00", "true", "25", "", "", "", "", "", "", "", "", "true", "false", "true", "false"),
-        ("070001", "2018-12-31", "CT", "09001", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "", "true", "true", "false", "false"),
-        ("070001", "2020-12-31", "CT", "09001", "", "01", "", "00", "true", "300", "", "", "", "", "", "", "", "06001", "true", "true", "false", "false"),
-        ("070021", "2018-12-31", "CT", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "06002", "true", "true", "false", "false"),
-        ("210001", "2020-12-31", "MD", "24005", "", "01", "", "00", "true", "200", "", "", "", "", "", "", "", "", "true", "false", "false", "false"),
-        ("990001", "2018-12-31", "CN", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "", "false", "false", "false", "false"),
-        ("990001", "2020-12-31", "CN", "", "", "", "", "00", "true", "", "", "", "", "", "", "", "", "35004", "false", "false", "false", "false"),
-    ]
-    # Every row of the selected CMI files, unadjusted CMI beside the transfer-adjusted one; the occupational-mix
-    # file in a CMI snapshot is not read.
+    return checks
+
+
+def _hospital_snapshot_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    checks["pos_snapshots_match_expected"] = base.get("pos") == EXPECTED_POS_SNAPSHOTS
     checks["cmi_rows_match_expected"] = base.get("cmi_rows") == sorted(
         [
             (sha("q1"), "2020", "2018", "final", "010001", "1.9186", "7072.0", "13568.39", "", "true"),
@@ -6903,20 +7065,20 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             (sha("s3"), "2022", "2019", "final", "010006", "1.7", "5000.0", "8500.0", "", "true"),
         ]
     )
-    # One CMI per CCN and rule year from the best stage's files: a correction over the final file, a final file over
-    # the proposed one; two final files that disagree on the CMI or the data year are held.
-    # One CMI per CCN and data year: the latest rule that carries the data year, then its best stage.
-    # One row per hospital and calendar-year window, as of the window start: the POS snapshot that ends in the
-    # 12 months before the window, the CMI of the fiscal year before it, and the population flags;,,
-    # and the fills, each with its source. Reviewed row by row.
-    # SCD2 history from source dates only.
-    # Padded owner IDs; base owners are unchanged. The one-release bridge belongs to the SCD2 history,
-    # saved in features/ for the feature phase.
+    return checks
+
+
+def _owner_bridge_checks(results: FixtureResults, base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     code, statuses = built(results, "owner_bridge")
     bridged = model_outputs("owner_bridge")
     checks["owner_ids_padded"] = code == 0 and bridged.get("owner_padded") == [("0042633786", "2022-11-30")]
     checks["base_owner_ids_not_padded"] = base.get("owner_padded") == []
-    # Care Compare windows as for HAI: the latest release wins, conflicts and unparsed dates are held.
+    return checks
+
+
+def _care_compare_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["timely_windows_match_expected"] = base.get("timely") == sorted(
         [
             ("010001", "EDV", "2020-01-01", "2020-12-31", "Low", "", sha("z6")),
@@ -6947,8 +7109,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("cms_cc_timely_and_effective_care_hospital", "010003", "SEP_1", "unparsed_date", "1"),
         ("cms_cc_timely_and_effective_care_hospital", "010005", "OP_18b", "same_date_conflict", "2"),
     ]
-    # Registry controls get exactly their named measure; numbers only for plain numbers.
-    # One Hospital General Information row per CCN and file; two files on one release date are both kept.
+    return checks
+
+
+def _hospital_release_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["hgi_releases_match_expected"] = base.get("hgi") == sorted(
         [
             ("010001", "2020-07-01", "1", "Acute Care Hospitals", "", "2", "2", "", sha("z8")),
@@ -6959,8 +7124,6 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             ("010005", "2024-01-31", "2", "Critical Access Hospitals", "false", "", "Not Available", "16", sha("u1")),
         ]
     )
-    # One row per cost report: fiscal year by the period start, inclusive days, full years by the anniversary,
-    # reports per CCN and fiscal year, ZIP and urban/rural as approved, amounts typed.
     checks["cost_reports_match_expected"] = base.get("cost_reports") == [
         ("090001", "010001", "2022", "2022", "2021-10-01", "2022-09-30", "365", "true", "1", "", "", "", "", ""),
         ("090002", "010005", "2022", "2022", "2021-11-15", "2022-11-14", "365", "true", "1", "", "", "", "", ""),
@@ -6968,56 +7131,13 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("100002", "010002", "2023", "2023", "2023-01-01", "2023-06-30", "181", "false", "1", "35233", "rural", "0.0", "", ""),
         ("100003", "010001", "2023", "2023", "2023-07-01", "2023-09-30", "92", "false", "2", "", "", "", "", ""),
     ]
-    # Registry measures by the seed's columns and rule; a zero or missing denominator gives null.
-    # Impact files by exact header: SAS dots kept as text with no number, blanks null, leading spaces trimmed,
-    # a footer row dropped, a quoted comma kept in one field, no wage index before FY 2011, revised correction-notice columns,
-    # lost leading zeros restored; excluded families and description sheets not read.
-    checks["impact_values_match_expected"] = base.get("impact_values") == [
-        ("2009", "unspecified", "", "010001", "average_daily_census", "242", "242.0"),
-        ("2009", "unspecified", "", "010001", "beds", "370", "370.0"),
-        ("2009", "unspecified", "", "010001", "capital_ime_factor", "0.028", "0.028"),
-        ("2009", "unspecified", "", "010001", "dsh_patient_percentage", "0.1274", "0.1274"),
-        ("2009", "unspecified", "", "010001", "geographic_labor_market_area", "20020", ""),
-        ("2009", "unspecified", "", "010001", "medicare_bills", "10216", "10216.0"),
-        ("2009", "unspecified", "", "010001", "medicare_percentage", "27.3%", "0.273"),
-        ("2009", "unspecified", "", "010001", "operating_ime_factor", "0.05944", "0.05944"),
-        ("2009", "unspecified", "", "010001", "resident_to_bed_ratio", "0.28515", "0.28515"),
-        ("2009", "unspecified", "", "010001", "urgeo", "OURBAN", ""),
-        ("2015", "correction+final", "impact_puf15", "010001", "beds", "50", "50.0"),
-        ("2015", "correction+final", "impact_puf15", "010001", "medicare_bills", "500", "500.0"),
-        ("2015", "correction+final", "impact_puf15", "010001", "wage_index", "0.75", "0.75"),
-        ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "beds", "50", "50.0"),
-        ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "medicare_bills", "510", "510.0"),
-        ("2015", "correction+final", "impact_puf15-Sept CN", "010001", "wage_index", "0.76", "0.76"),
-        ("2025", "final", "", "010010", "beds", "20", "20.0"),
-        ("2026", "final", "", "010001", "average_daily_census", "300", "300.0"),
-        ("2026", "final", "", "010001", "beds", "400", "400.0"),
-        ("2026", "final", "", "010001", "capital_ime_factor", "0.05731", "0.05731"),
-        ("2026", "final", "", "010001", "dsh_patient_percentage", "0.2752", "0.2752"),
-        ("2026", "final", "", "010001", "geographic_labor_market_area", "20020", ""),
-        ("2026", "final", "", "010001", "medicaid_percentage", "0.013", "0.013"),
-        ("2026", "final", "", "010001", "medicare_bills", "3952", "3952.0"),
-        ("2026", "final", "", "010001", "medicare_percentage", "0.187", "0.187"),
-        ("2026", "final", "", "010001", "operating_ime_factor", "0.0298", "0.0298"),
-        ("2026", "final", "", "010001", "resident_to_bed_ratio", "0.0655", "0.0655"),
-        ("2026", "final", "", "010001", "urgeo", "OURBAN", ""),
-        ("2026", "final", "", "010001", "wage_index", "0.9049", "0.9049"),
-        ("2026", "final", "", "010005", "average_daily_census", ".", ""),
-        ("2026", "final", "", "010005", "beds", "100", "100.0"),
-        ("2026", "final", "", "010005", "capital_ime_factor", "0", "0.0"),
-        ("2026", "final", "", "010005", "dsh_patient_percentage", ".", ""),
-        ("2026", "final", "", "010005", "geographic_labor_market_area", "01", ""),
-        ("2026", "final", "", "010005", "medicaid_percentage", "0.02", "0.02"),
-        ("2026", "final", "", "010005", "medicare_bills", "1200", "1200.0"),
-        ("2026", "final", "", "010005", "medicare_percentage", "", ""),
-        ("2026", "final", "", "010005", "operating_ime_factor", "0", "0.0"),
-        ("2026", "final", "", "010005", "resident_to_bed_ratio", "", ""),
-        ("2026", "final", "", "010005", "urgeo", "RURAL", ""),
-        ("2026", "final", "", "010005", "wage_index", "0.8", "0.8"),
-    ]
+    return checks
+
+
+def _medicare_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    checks["impact_values_match_expected"] = base.get("impact_values") == EXPECTED_IMPACT_VALUES
     checks["impact_holds_match_expected"] = base.get("impact_holds") == [("2025", "", "010009", "repeated_in_file", "2")]
-    # Registry measures by the seed's field and rule; a missing or dotted value gives no measure row.
-    # Medicare inpatient: the data and release years from the file name in any case; suppressed values null.
     checks["mup_providers_match_expected"] = base.get("mup_providers") == [
         ("2023", "2025", "010001", "1000.0", "1500.0", "", "0.4"),
         ("2023", "2025", "010005", "", "12.0", "", ""),
@@ -7031,11 +7151,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("2023", "010005", "871", "12.0"),
         ("2024", "010001", "068", "11.0"),
     ]
-    # Registry measures by the seed: C084 per race field, a suppressed count gives no row, a missing
-    # denominator gives null, the sepsis share from DRG 870 to 872, held controls give no rows.
-    # Ownership: each file dated by its recorded period; owner flags null before the April 2025 layout and for
-    # a blank; one-digit dates; a lost leading zero padded, a unit CCN kept and a value that is not a CCN nulled; a
-    # change of ownership kept once per release under one event key.
+    return checks
+
+
+def _enrollment_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["owners_match_expected"] = base.get("owners") == sorted(
         [
             (sha("o2"), "2022-11-30", "O20000000002", "5555555555", "43", "2019-11-30", "", "false", "", "", "", "true"),
@@ -7060,7 +7180,6 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
             (sha("v1"), "2022-11-30", "O20000000014", "", "78A005BP", "", "", "", ""),
         ]
     )
-    # The route of each mapped CCN.
     checks["enrollment_ccn_sources_match_expected"] = base.get("enrollment_ccn_sources") == [
         ("O20000000010", "010001", "location_suffix"),
         ("O20000000011", "010001", "leading_zero"),
@@ -7068,6 +7187,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("O20000000013", "", ""),
         ("O20000000014", "", ""),
     ]
+    return checks
+
+
+def _ownership_change_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["chow_match_expected"] = base.get("chow") == sorted(
         [
             (sha("u4"), "2023-12-31", "010001", "010001", "010001", "", "2023-01-01", "||2023-01-01|"),
@@ -7095,9 +7219,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ),
         "more than one",
     )
-    # HHS and ONC: a suppressed count and a negative value null and listed, a corrected week kept, a hospital without a CCN kept by
-    # its key; the blank criterion null, M/D/YYYY dates, no telephone column; the older attestations typed apart.
-    # Only the reviewed facility gets a CCN.
+    return checks
+
+
+def _hhs_and_onc_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["hhs_sources_match_expected"] = base.get("hhs_sources") == [("3f3f3f", "", ""), ("ee04ed", "190319", "reviewed_match")]
     checks["hhs_match_expected"] = base.get("hhs") == [
         ("010001", "2019-12-29", "010001", "", "", "", "", "", "", ""),
@@ -7126,55 +7252,12 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("010005", "", "2024-07-01", "2024-09-30", "2024", "15.04.04.2345.Cern.01.01.1.220202", "Fixture Developer B"),
     ]
     checks["onc_chpl_has_no_telephone"] = base.get("phone_columns") == [("0",)]
-    # State sources: the revised release is the latest, a value in parentheses keeps its text, the four-component code keeps its full key, the serial
-    # dates decode, a rejected text, number, county or period is held without an echo, the reviewed match gives a CCN and no person, phone or address
-    # cell or rejected text reaches any published state table.
-    full_year = ("2023-01-01", "2023-12-31")
-    checks["hcai_util_match_expected"] = base.get("hcai_util") == [
-        (
-            "106000001",
-            "responded",
-            *full_year,
-            "01/01/2023",
-            "12/31/2023",
-            "2023",
-            "06001",
-            "name_match",
-            "94501",
-            "250.0",
-            "91250.0",
-            "12000.0",
-            "4.5",
-            '{"emer_dept_hr_diversion_tot":"#DIV/0!"}',
-            "050001",
-            "reviewed_match",
-            "false",
-        ),
-        (
-            "106000001",
-            "responded",
-            "2024-01-01",
-            "2024-06-30",
-            "20240101",
-            "20240630",
-            "2024",
-            "06001",
-            "name_match",
-            "",
-            "240.0",
-            "",
-            "",
-            "",
-            "{}",
-            "050001",
-            "reviewed_match",
-            "true",
-        ),
-        ("106000002", "responded", *full_year, "44927", "45291", "2023", "06037", "name_match", "", "", "", "", "", '{"tot_lic_beds":"N/A"}', "", "", "true"),
-        ("106000004", "nonresponse", *full_year, "01/01/2023", "12/31/2023", "2023", "06001", "name_match", "", "", "", "", "", "{}", "", "", "true"),
-        ("106000010", "responded", "2099-12-31", "2099-12-31", "73050", "73050.5", "2099", "06001", "name_match", "", "", "", "", "", "{}", "", "", "true"),
-        ("106000012", "responded", *full_year, "01/01/2023", "12/31/2023", "2023", "06001", "name_match", "", "7.0", "", "", "", "{}", "", "", "true"),
-    ]
+    return checks
+
+
+def _state_source_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    checks["hcai_util_match_expected"] = base.get("hcai_util") == EXPECTED_HCAI_UTIL
     checks["illinois_match_expected"] = base.get("illinois") == [
         ("1001", "101", "2021-01-01", "2021-12-31", "17031", "name_match", "", "", "", "", "140001", "2023-12-31", "false"),
         ("1001", "101", "2022-01-01", "2022-12-31", "17031", "name_match", "1.5", "1.5", "3.0", "2000.0", "140001", "2023-12-31", "false"),
@@ -7203,7 +7286,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     ]
     checks["state_silver_keeps_no_person_cell_or_rejected_text"] = base.get("state_sentinels") == [("0", "15")]
     checks["onc_attestations_match_expected"] = base.get("onc_attestations") == [("010001", "2014", "7", "2014", "Fixture Developer A")]
-    # The wage and the three shares are formulas saved in features/ (silver section 4).
+    return checks
+
+
+def _occupational_mix_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks["occmix_matches_expected"] = base.get("occmix") == [
         ("010002", "2021-12-25", "2022-12-24", "false", "0.0"),
         ("010003", "2022-01-01", "2022-12-31", "false", ""),
@@ -7223,6 +7310,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         ("invalid_provider_id", "1"),
         ("invalid_survey_period", "2"),
     ]
+    return checks
+
+
+def _context_checks(base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     checks.update(geography_checks(base))
     checks.update(county_change_checks(base.get("county_retirements", [])))
     checks.update(county_context_checks(base))
@@ -7231,6 +7323,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     checks.update(shortage_checks(base))
     checks.update(validation_checks(base))
     checks.update(program_checks(base))
+    return checks
+
+
+def _rebuild_checks(results: FixtureResults, base: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     code, statuses = built(results, "county_code_reused_in_latest_list")
     checks["county_code_reused_in_latest_list_build_passes"] = (
         code == 0 and bool(statuses) and all(node_passes(name, status) for name, status in statuses.items())
@@ -7241,11 +7338,15 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     checks["rebuild_identical"] = code == 0 and "error" not in base and model_outputs("base_again") == base
     code, _ = built(results, "reversed_order")
     checks["load_order_independent"] = code == 0 and "error" not in base and model_outputs("reversed_order") == base
+    return checks
+
+
+def _failure_checks(results: FixtureResults) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     for case, (test, _objects, _unlabelled) in FAILING.items():
         result = results[case]
         checks[f"{case}_fails_{test}"] = not isinstance(result, BaseException) and result[0] != 0 and result[1].get(test) == "fail"
-    # No node of the project is disabled (dbt disables a test whose ref names a missing model, with a warning and no skipped result), so the two global
-    # staging tests ran in the base build, and a planted defect fails the test that names it.
+    # dbt disables a test whose ref names a missing model. It writes only a warning and no skipped result.
     base_manifest = case_manifest("base")
     checks["base_build_disables_no_node"] = dbt_disabled_nodes.disabled_nodes(base_manifest) == []
     checks["global_staging_tests_ran_in_the_base_build"] = all(node_passes(name, built(results, "base")[1].get(name, "")) for name in GLOBAL_STAGING_TESTS)
@@ -7256,8 +7357,11 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     checks[f"{COUNT_OFF_BY_ONE}_fails_assert_staging_rows_match_files"] = (
         not isinstance(result, BaseException) and result[0] != 0 and result[1].get("assert_staging_rows_match_files") == "fail"
     )
-    # A table with no data column and no row reads as the typed empty result, and the rest of the project builds on it; any other difference of columns
-    # stops the view and names the table and the columns.
+    return checks
+
+
+def _bronze_shape_checks(results: FixtureResults) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
     for case in BRONZE_SHAPES_EMPTY:
         view = BRONZE_SHAPES[case][2]
         code, statuses = built(results, case)
@@ -7270,8 +7374,37 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
         checks[f"{case}_refused_by_name"] = (
             not isinstance(result, BaseException) and result[0] != 0 and result[1].get(view) == "error" and all(part in message for part in fragments)
         )
+    return checks
+
+
+def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
+    """Build every fixture case (in parallel when asked), then run each check in order and return its outcome."""
+    checks: dict[str, bool] = dict(query_coverage_checks()) | period_receipt_checks() | allocation_checks()
+    want = expected(BASE)
+    results = build_cases(_fixture_jobs(), workers)
+    code, statuses = built(results, "base")
+    checks["base_build_passes"] = code == 0 and bool(statuses) and all(node_passes(name, status) for name, status in statuses.items())
+    FIXTURE_EVIDENCE["base_release_copy_status"] = statuses.get(RELEASE_COPY_TEST)
+    base = model_outputs("base")
+    checks.update(_copy_checks(base, want))
+    checks.update(_selection_checks(base))
+    checks.update(_pair_refusal_checks())
+    checks.update(_hai_window_checks(base))
+    checks.update(_hospital_snapshot_checks(base))
+    checks.update(_owner_bridge_checks(results, base))
+    checks.update(_care_compare_checks(base))
+    checks.update(_hospital_release_checks(base))
+    checks.update(_medicare_checks(base))
+    checks.update(_enrollment_checks(base))
+    checks.update(_ownership_change_checks(base))
+    checks.update(_hhs_and_onc_checks(base))
+    checks.update(_state_source_checks(base))
+    checks.update(_occupational_mix_checks(base))
+    checks.update(_context_checks(base))
+    checks.update(_rebuild_checks(results, base))
+    checks.update(_failure_checks(results))
+    checks.update(_bronze_shape_checks(results))
     checks.update(state_unreported_checks(results, base.get("illinois")))
-    # The base outputs' hash lets a serial and a parallel run on the same code be compared.
     FIXTURE_EVIDENCE["base_outputs_sha256"] = hashlib.sha256(json.dumps(base, sort_keys=True, default=str).encode()).hexdigest()
     FIXTURE_EVIDENCE["case_errors"] = {case: str(result) for case, result in sorted(results.items()) if isinstance(result, BaseException)}
     return checks

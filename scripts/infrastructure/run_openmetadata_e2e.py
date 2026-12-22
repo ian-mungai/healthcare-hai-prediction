@@ -346,6 +346,94 @@ def layer_ingest(keys: dict[str, bytes], s3: type[FakeS3] = FakeS3, **extra: Any
     return code, out, err, read, client
 
 
+def ingest_dbt_rejects_invalid_artifact_fields_before_any_workflow() -> None:
+    """Each wrong JSON type in one of the three dbt files stops the ingestion before any workflow, with one line that names the layer, the file and the
+    field."""
+    prefix = f"metadata/dbt/features/{FEATURES_RUN}/"
+    is_object, is_list, is_text = "must be a JSON object", "must be a list", "must be a string"
+    model = {"resource_type": "model", "fqn": ["hai", "gold", "b"], "schema": "main", "name": "b"}
+    source = {"resource_type": "source", "fqn": ["hai", "bronze", "b"], "schema": "bronze", "name": "b", "identifier": "b"}
+    cases: list[tuple[str, object, str]] = [("manifest.json", [], f"manifest.json {is_object}")]
+    invalid_values: tuple[object, ...] = (None, [], False, "text", 1)
+    value: object
+    for section in ("nodes", "sources"):
+        for bad in invalid_values:
+            cases.append(("manifest.json", {section: bad}, f"manifest.json.{section} {is_object}"))
+            cases.append(("manifest.json", {section: {"item": bad}}, f'manifest.json.{section}["item"] {is_object}'))
+        node = model if section == "nodes" else source
+        place = f'manifest.json.{section}["item"]'
+        for field in ("resource_type", "schema", "name", "identifier"):
+            for value in (None, [], ["b"], {}, 1, False):
+                cases.append(("manifest.json", {section: {"item": {**node, field: value}}}, f"{place}.{field} {is_text}"))
+        for field in ("database", "relation_name", "compiled_code", "compiled_sql"):
+            for value in ([], {}, 1, False):
+                cases.append(("manifest.json", {section: {"item": {**node, field: value}}}, f"{place}.{field} {is_text}"))
+        for value in (None, "gold.gold.b", {}, 1):
+            cases.append(("manifest.json", {section: {"item": {**node, "fqn": value}}}, f"{place}.fqn {is_list}"))
+        for value in (None, [], {}, 1):
+            cases.append(("manifest.json", {section: {"item": {**node, "fqn": ["hai", value, "b"]}}}, f"{place}.fqn[1] {is_text}"))
+    cases.append(("manifest.json", {"nodes": {"bad\nkey": []}}, rf'manifest.json.nodes["bad\nkey"] {is_object}'))
+    unnamed = {key: value for key, value in source.items() if key not in ("name", "identifier")}
+    for names in ({}, {"name": ""}, {"name": "", "identifier": ""}):
+        cases.append(("manifest.json", {"sources": {"item": {**unnamed, **names}}}, 'manifest.json.sources["item"].name must not be empty'))
+    cases.append(("catalog.json", [], f"catalog.json {is_object}"))
+    cases.append(("run_results.json", [], f"run_results.json {is_object}"))
+    for bad in ([1], "text", 1):
+        for section in ("nodes", "sources"):
+            cases.append(("catalog.json", {section: bad}, f"catalog.json.{section} {is_object}"))
+            cases.append(("catalog.json", {section: {"item": bad}}, f'catalog.json.{section}["item"] {is_object}'))
+            cases.append(("catalog.json", {section: {"item": {"metadata": bad}}}, f'catalog.json.{section}["item"].metadata {is_object}'))
+        cases.append(("run_results.json", {"results": [bad]}, f"run_results.json.results[0] {is_object}"))
+    for bad in ({"a": 1}, "text", 1):
+        cases.append(("run_results.json", {"results": bad}, f"run_results.json.results {is_list}"))
+    for field in ("database", "schema"):
+        for value in ([], ["b"], {}, 1, False):
+            for section in ("nodes", "sources"):
+                place = f'catalog.json.{section}["item"].metadata.{field}'
+                cases.append(("catalog.json", {section: {"item": {"metadata": {field: value}}}}, f"{place} {is_text}"))
+    for field in ("relation_name", "unique_id"):
+        for value in ([], ["b"], {}, 1, False):
+            cases.append(("run_results.json", {"results": [{field: value}]}, f"run_results.json.results[0].{field} {is_text}"))
+    cases.append(("catalog.json", {"nodes": {"item": {"metadata": {"schema": None}}}}, f'catalog.json.nodes["item"].metadata.schema {is_text}'))
+    cases.append(("run_results.json", {"results": [{"unique_id": None}]}, f"run_results.json.results[0].unique_id {is_text}"))
+    failures = []
+    for name, document, problem in cases:
+        if name == "manifest.json" and isinstance(document, dict):
+            document = {"layer": "features", **document}
+        code, _, err, read, _ = layer_ingest(chain_keys(**{prefix + name: json.dumps(document).encode()}))
+        if code != 1 or read or err.splitlines() != [f"openmetadata_ingest: the dbt artifacts of features ({prefix}) are malformed: {problem}."]:
+            failures.append((problem, document, code, len(read), err))
+    require(not failures, (len(failures), len(cases), failures))
+    from scripts.infrastructure.openmetadata_ingest import InvalidArtifact, place_models
+
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "manifest.json").write_text("{}")
+        (Path(folder) / "catalog.json").write_text(json.dumps({"nodes": {"item": {"metadata": {"schema": 1}}}}))
+        try:
+            place_models(Path(folder), {"database": "hai", "schemas": {}})
+            problem = "accepted"
+        except InvalidArtifact as error:
+            problem = str(error)
+    require(problem == f'catalog.json.nodes["item"].metadata.schema {is_text}', f"place_models alone: {problem}")
+
+
+def ingest_dbt_accepts_the_optional_fields_dbt_writes_as_null() -> None:
+    """dbt writes null for the database, relation name and compiled SQL of a node that has none, and a catalog section or a result list can be null.
+    The database of a catalog entry and the relation name of a result can be null too."""
+    prefix = f"metadata/dbt/features/{FEATURES_RUN}/"
+    absent = {"database": None, "relation_name": None, "compiled_code": None, "compiled_sql": None}
+    model = {"resource_type": "model", "fqn": ["hai", "gold", "b"], "schema": "main", "name": "b", **absent}
+    source = {"resource_type": "source", "fqn": ["hai", "bronze", "b"], "schema": "bronze", "name": "b", **absent}
+    documents = {
+        "manifest.json": {"layer": "features", "nodes": {"model": model, "bare": {}}, "sources": {"source": source}},
+        "catalog.json": {"nodes": None, "sources": {"source": None, "bare": {"metadata": None}, "table": {"metadata": {"database": None, "schema": "bronze"}}}},
+    }
+    for results in (None, [{}, {"relation_name": None, "unique_id": "model.hai.b"}]):
+        documents["run_results.json"] = {"results": results}
+        code, _, err, read, _ = layer_ingest(chain_keys(**{prefix + name: json.dumps(document).encode() for name, document in documents.items()}))
+        require(code == 0 and len(read) == 3 and not err, (code, len(read), err))
+
+
 def ingest_dbt_skips_a_layer_without_a_manifest_and_fails_after_the_others() -> None:
     """A layer run with no manifest.json is skipped and named, with its prefix, on one line each. The other layers still ingest in chain order. The exit code
     is the distinct nonzero code 3 (not 1, the code of a failed run), so the Airflow metadata task fails and its failure alert fires. Nothing about the
@@ -1692,6 +1780,8 @@ CASES: list[Callable[[], None]] = [
     ingest_names_a_missing_variable_but_not_a_value,
     ingest_fails_when_the_workflow_fails_without_echoing_the_config,
     ingest_dbt_downloads_the_artifacts_and_fails_without_a_manifest,
+    ingest_dbt_rejects_invalid_artifact_fields_before_any_workflow,
+    ingest_dbt_accepts_the_optional_fields_dbt_writes_as_null,
     ingest_dbt_skips_a_layer_without_a_manifest_and_fails_after_the_others,
     ingest_dbt_with_every_manifest_missing_sends_nothing_and_fails_the_same_way,
     ingest_dbt_still_stops_on_a_fetch_failure_or_stale_artifacts_before_sending_anything,
