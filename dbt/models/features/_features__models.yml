@@ -1865,9 +1865,11 @@ models:
       - name: measure_sk
         data_type: varchar
         description: Key of dim_measure.
+        data_tests: [not_null]
       - name: registry_control_sk
         data_type: varchar
         description: Key of dim_registry_control.
+        data_tests: [not_null]
       - name: measure_control
         data_type: varchar
         description: The registry control ID.

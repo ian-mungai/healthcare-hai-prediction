@@ -11,10 +11,13 @@ SQL type, Feast type, role, registered view, pivot mapping and mask rule, and th
 ``scripts/lakehouse/feature_columns.py`` checks) and ``feature_store/definitions.py`` (the Feast repository). ``check`` regenerates them in memory and
 fails on any byte difference, on a ``feature_matrix_*`` or ``label_matrix_*`` model without a schema entry and on a generated file that is missing.
 
-The column list is fixed by the registry, never by a run's data. The controls come from the frozen identity seeds in ``dbt/seeds/features`` (the
-``assert_*_control_identity`` tests hold them equal to the models); the fields a model writes in SQL and the kind of a key that is not a number come from
-the reviewed ``data_contracts/features/feature_schema_rules.json``. The generator fails, before it writes anything, on two keys that fold to one column
-name, on a name over 128 characters, on a rule that names no key and on a control that is excluded from predictors. It reads no dbt and no Feast.
+The registry fixes the column list, never a run's data. The frozen identity seeds in dbt/seeds/features supply the controls.
+The assert_*_control_identity tests compare those controls with the models.
+The reviewed data_contracts/features/feature_schema_rules.json specifies the SQL fields and the kinds of nonnumeric keys.
+The generator rejects duplicate column names and names over 128 characters before writing files.
+It also rejects rules with no matching key and controls excluded from predictors.
+The label tests inherit the alignment domain from the outcome model.
+The generator reads the YAML of that model. It runs no dbt and reads no Feast.
 
 Roles of a column: ``key``, ``event_time``, ``identifier``, ``predictor``, ``label``, ``weight`` and ``grouping``. Only a predictor is served and
 registered in an online view. A ``label`` and a ``weight`` (the expected count that weights the training fit) sit in the offline-only label views; a
@@ -46,7 +49,9 @@ SEEDS = "dbt/seeds/features"
 RULES = "data_contracts/features/feature_schema_rules.json"
 SCHEMA = "data_contracts/features/feature_schema.json"
 MATRIX_FOLDER = "dbt/models/features/matrix"
-# The bridge filter models the fixed-SQL worker builds outside dbt build; kept here because this module needs only the standard library.
+OUTCOME_MODELS = "dbt/models/features/_features__models.yml"
+# The worker builds these bridge filters outside dbt with fixed SQL.
+# The pattern is here because this module imports only the standard library when it loads.
 FILTER_NAME = re.compile(r"feature_bridge_[a-z0-9_]+")
 MATRIX_YAML = f"{MATRIX_FOLDER}/_feature_matrix__models.yml"
 DEFINITIONS = "feature_store/definitions.py"
@@ -936,8 +941,26 @@ def render_pivot_model(table: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-def render_yaml(schema: dict[str, Any]) -> str:
+def alignment_values(root: Path) -> list[str]:
+    """Read the allowed alignment values from the model that supplies the labels."""
+    yaml = importlib.import_module("yaml")
+    values: Any = None
+    try:
+        for model in yaml.safe_load((root / OUTCOME_MODELS).read_text())["models"]:
+            for column in model["columns"] if model["name"] == "int_spine_hai_outcomes" else []:
+                for test in column.get("data_tests", []) if column["name"] == "alignment_status" else []:
+                    if "accepted_values" in test:
+                        values = test["accepted_values"]["arguments"]["values"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError) as error:
+        raise SchemaError(f"{OUTCOME_MODELS}: the accepted values of alignment_status cannot be read: {type(error).__name__}") from error
+    if not isinstance(values, list) or not values or not all(isinstance(value, str) for value in values):
+        raise SchemaError(f"{OUTCOME_MODELS}: the outcome model must declare a list of accepted values for alignment_status")
+    return values
+
+
+def render_yaml(schema: dict[str, Any], root: Path) -> str:
     """The YAML of the matrix models: types and descriptions, as the enforced contract."""
+    values = json.dumps(alignment_values(root))
     out = [f"# {GENERATED_LINE}", "version: 2", "", "models:"]
     for name, table in schema["tables"].items():
         out += [
@@ -953,6 +976,13 @@ def render_yaml(schema: dict[str, Any]) -> str:
             out += [f"      - name: {column['name']}", f"        data_type: {column['type']}", f"        description: {yaml_text(column['description'])}"]
             if column["role"] == "key":
                 out += ["        data_tests: [unique, not_null]"]
+            elif name == LABEL_TABLE and (column["pivot"] or {}).get("value_column") == "alignment_status":
+                out += [
+                    "        data_tests:",
+                    "          - accepted_values:",
+                    "              arguments:",
+                    f"                values: {values}",
+                ]
     for entry in schema["model_sets"].values():
         out += [
             f"  - name: {entry['table']}",
@@ -1128,7 +1158,12 @@ def set_schema_sha256(set_id: str, root: Path = REPO_ROOT, schema: dict[str, Any
 def generated_files(root: Path = REPO_ROOT) -> dict[str, str]:
     """Every generated file by repository path, from one computation."""
     schema = build_schema(root)
-    files = {SCHEMA: schema_text(schema), MATRIX_YAML: render_yaml(schema), DEFINITIONS: render_definitions(schema), DERIVED_SEED: derived_seed_text(root)}
+    files = {
+        SCHEMA: schema_text(schema),
+        MATRIX_YAML: render_yaml(schema, root),
+        DEFINITIONS: render_definitions(schema),
+        DERIVED_SEED: derived_seed_text(root),
+    }
     for name, table in schema["tables"].items():
         files[f"{MATRIX_FOLDER}/{name}.sql"] = render_model(name, table)
     for set_id, entry in schema["model_sets"].items():

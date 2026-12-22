@@ -7,6 +7,7 @@ models:
       measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_cc_window_holds with every column unchanged and one surrogate key
       per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to
       it.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -73,6 +74,7 @@ models:
       release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_complications_deaths_windows with every column
       unchanged except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers
       and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -188,6 +190,7 @@ models:
       dim_hospital, dim_release. Measures: total_hac_score_number. The silver model int_hac_program_years with every column unchanged and one surrogate key
       per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast
       covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -338,6 +341,7 @@ models:
       Business process: Care Compare healthcare-associated infection reporting per hospital. Grain: one row per hospital, HAI measure and measurement window
       from the latest release. Dimensions: dim_hospital, dim_release. Measures: none. The silver model int_hai_hospital_windows with every column unchanged
       and one surrogate key per dimension it joins. The key is window_key.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -417,6 +421,7 @@ models:
       Business process: Care Compare healthcare-associated infection reporting for the nation. Grain: one row per HAI measure and measurement window from
       the latest release. Dimensions: dim_release. Measures: none. The silver model int_hai_national_windows with every column unchanged and one surrogate
       key per dimension it joins. The key is window_key. The national rows have no geography key; entity_id holds US.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -495,6 +500,7 @@ models:
       Business process: Care Compare healthcare-associated infection reporting per state. Grain: one row per state, HAI measure and measurement window from
       the latest release. Dimensions: dim_state, dim_release. Measures: none. The silver model int_hai_state_windows with every column unchanged and one
       surrogate key per dimension it joins. The key is window_key. The state key is state_sk on dim_state, built from entity_id.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -588,6 +594,7 @@ models:
       Business process: HAI rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window.
       Dimensions: dim_hospital. Measures: none. The silver model int_hai_window_holds with every column unchanged and one surrogate key per dimension it
       joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -654,6 +661,7 @@ models:
       release. Dimensions: dim_hospital, dim_release. Measures: hcahps_answer_percent_number, number_of_completed_surveys_number,
       survey_response_rate_percent_number. The silver model int_cc_hcahps_windows with every column unchanged and one surrogate key per dimension it joins.
       The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -763,6 +771,7 @@ models:
       release. Dimensions: dim_hospital, dim_release. Measures: excess_readmission_ratio_number. The silver model int_cc_hrrp_windows with every column
       unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver
       test assert_validation_values_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -875,6 +884,7 @@ models:
       Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_maternal_windows with every column unchanged and one surrogate
       key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test
       assert_care_compare_numbers_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -978,6 +988,7 @@ models:
       release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_timely_effective_windows with every column unchanged
       and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test
       assert_care_compare_numbers_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1064,6 +1075,7 @@ models:
       release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_unplanned_visits_windows with every column unchanged
       except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers and text
       are unchanged from silver, so the silver test assert_validation_values_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1185,6 +1197,7 @@ models:
       program fiscal year. Dimensions: dim_hospital. Measures: none. The silver model int_validation_program_holds with every column unchanged and one
       surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that
       contributed to it.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1244,6 +1257,7 @@ models:
       Business process: validation measure rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure
       and window. Dimensions: dim_hospital. Measures: none. The silver model int_validation_window_holds with every column unchanged and one surrogate key
       per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1310,6 +1324,7 @@ models:
       dim_hospital, dim_release. Measures: the 11 additivity columns. The silver model int_vbp_program_years with every column unchanged and one surrogate
       key per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test
       assert_validation_values_cast covers the values.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot

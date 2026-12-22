@@ -1,7 +1,6 @@
--- Fails when the gold control bridge (read through its 15 filter models, one per retired seed) and the formula recipes together hold other registry
--- controls than the 15 retired seeds listed at e918ed7 (frozen_registry_controls), also when a control is swapped for another and the count stays the
--- same. The registry controls the feature models read all come from these two places, so a control lost from, or added to, every lookup of the feature
--- phase fails here.
+-- Each bridge row needs both keys. Open vintage bounds can be null.
+-- Preserve duplicates until the grain check and compare the combined control set with the frozen controls.
+-- The frozen controls are those of the 15 retired seeds. A control swapped for another fails here although the count stays the same.
 with
 
 frozen as (
@@ -10,36 +9,40 @@ frozen as (
     where is_carried
 ),
 
+bridge_rows as (
+    select * from {{ ref('feature_bridge_acs_svi_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_cost_report_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_county_health_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_geography_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_hai_outcome_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_hhs_onc_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_impact_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_income_labor_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_mmd_conditions') }}
+    union all
+    select * from {{ ref('feature_bridge_mup_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_occmix_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_ownership_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_registry_measure_sources') }}
+    union all
+    select * from {{ ref('feature_bridge_shortage_measures') }}
+    union all
+    select * from {{ ref('feature_bridge_validation_measures') }}
+),
+
 lookup as (
-    select measure_control from {{ ref('feature_bridge_acs_svi_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_cost_report_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_county_health_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_geography_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_hai_outcome_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_hhs_onc_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_impact_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_income_labor_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_mmd_conditions') }}
-    union
-    select measure_control from {{ ref('feature_bridge_mup_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_occmix_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_ownership_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_registry_measure_sources') }}
-    union
-    select measure_control from {{ ref('feature_bridge_shortage_measures') }}
-    union
-    select measure_control from {{ ref('feature_bridge_validation_measures') }}
+    select measure_control from bridge_rows
     union
     select measure_control from {{ ref('cost_report_measures_recipe') }}
     union
@@ -73,3 +76,10 @@ from (
     except
     select * from lookup
 ) as frozen_without_lookup
+union all
+select
+    'duplicate bridge grain or missing key' as failure,
+    min(measure_control) as detail
+from bridge_rows
+group by measure_sk, registry_control_sk, vintage_start, vintage_end
+having count(*) > 1 or measure_sk is null or registry_control_sk is null

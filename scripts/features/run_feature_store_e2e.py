@@ -120,6 +120,7 @@ def scratch_root(folder: Path) -> Path:
         "feature_store",
     ):
         shutil.copytree(ROOT / name, root / name)
+    shutil.copy2(ROOT / "dbt/models/features/_features__models.yml", root / "dbt/models/features")
     return root
 
 
@@ -515,11 +516,61 @@ def contract_cases(report: Report) -> None:
     )
 
 
+def yaml_without_arguments(source: list[dict[str, Any]], changed: object = None) -> str:
+    """The outcome models as YAML, with the accepted values of ``alignment_status`` replaced by ``changed``."""
+    models = copy.deepcopy(source)
+    outcomes = next(model for model in models if model["name"] == "int_spine_hai_outcomes")
+    status = next(column for column in outcomes["columns"] if column["name"] == "alignment_status")
+    next(test for test in status["data_tests"] if "accepted_values" in test)["accepted_values"] = changed
+    return str(columns.yaml.safe_dump({"models": models}))
+
+
 def generator_cases(report: Report) -> None:
     """E04s and E11s: the generator and its checks, each defect planted in a scratch copy."""
     problems = schema_module.check(ROOT)
     report.case("E04s", "G2", "the committed schema, models, YAML and definitions are what the generator writes", not problems, problems=problems[:3])
     schema = schema_module.load_schema()
+    models = columns.yaml.safe_load((ROOT / schema_module.MATRIX_YAML).read_text())["models"]
+    labels = next(model for model in models if model["name"] == schema_module.LABEL_TABLE)
+    statuses = [column for column in labels["columns"] if column["name"].endswith("__alignment_status__category")]
+    source = columns.yaml.safe_load((ROOT / "dbt/models/features/_features__models.yml").read_text())["models"]
+    outcomes = next(model for model in source if model["name"] == "int_spine_hai_outcomes")
+    status = next(column for column in outcomes["columns"] if column["name"] == "alignment_status")
+    domain = next(test for test in status["data_tests"] if "accepted_values" in test)
+    report.case(
+        "E04s",
+        "G2",
+        "Each label alignment column enforces the outcome alignment domain.",
+        len(statuses) == len(schema_module.HAI_TYPES) and all(domain in column.get("data_tests", []) for column in statuses),
+    )
+    malformed = {
+        "no file": None,
+        "not YAML": "models: [",
+        "no models": "version: 2\n",
+        "no arguments": yaml_without_arguments(source),
+        "values not a list": yaml_without_arguments(source, {"arguments": {"values": "held"}}),
+        "no values": yaml_without_arguments(source, {"arguments": {"values": []}}),
+    }
+    answers = {}
+    for label, text in malformed.items():
+        with tempfile.TemporaryDirectory() as folder:
+            outcome_file = Path(folder) / schema_module.OUTCOME_MODELS
+            outcome_file.parent.mkdir(parents=True)
+            if text is not None:
+                outcome_file.write_text(text)
+            try:
+                answers[label] = f"accepted {schema_module.alignment_values(Path(folder))}"
+            except schema_module.SchemaError as error:
+                answers[label] = "refused" if schema_module.OUTCOME_MODELS in str(error) and "alignment_status" in str(error) else f"unclear: {error}"
+            except Exception as error:
+                answers[label] = f"{type(error).__name__}: {error}"
+    report.case(
+        "E04s",
+        "G2",
+        "A missing or malformed outcome domain stops the generator with an error that names the file and the column.",
+        set(answers.values()) == {"refused"},
+        answers=answers,
+    )
     inventory: dict[str, set[Any]] = {
         "care_compare": {row["measure_control"] for row in schema_module.read_seed(ROOT, "frozen_care_compare_controls")},
         "hospital": {(row["measure_source"], row["measure_control"], row["field"]) for row in schema_module.read_seed(ROOT, "frozen_hospital_controls")},

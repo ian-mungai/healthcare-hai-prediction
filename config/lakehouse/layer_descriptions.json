@@ -4512,7 +4512,7 @@
    }
   },
   "fct_acs_county_value": {
-   "description": "Business process: American Community Survey five-year estimates published per county. Grain: one row per county, vintage and published estimate column of a stored ACS file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_acs_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_context_values_cast checks the published values.",
+   "description": "Business process: American Community Survey five-year estimates published per county. Grain: one row per county, vintage and published estimate column of a stored ACS file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_acs_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_context_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "acs_value_key": "The row key of the silver model.",
     "bronze_table": "The bronze ACS table the row comes from.",
@@ -4534,7 +4534,7 @@
    }
   },
   "fct_bls_county_series": {
-   "description": "Business process: BLS Local Area Unemployment Statistics published per county. Grain: one row per county, series, data year and month or annual average of a stored LAUS file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_bls_county_series stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values.",
+   "description": "Business process: BLS Local Area Unemployment Statistics published per county. Grain: one row per county, series, data year and month or annual average of a stored LAUS file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_bls_county_series stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "bls_row_key": "The row key of the silver model.",
     "capture_date": "The date of the API capture, the revision vintage of the value.",
@@ -4559,7 +4559,7 @@
    }
   },
   "fct_cc_window_hold": {
-   "description": "Business process: Care Compare measure rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_cc_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.",
+   "description": "Business process: Care Compare measure rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_cc_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "The bronze Care Compare table the rows come from.",
     "entity_id": "The entity, when the rows have one.",
@@ -4574,7 +4574,7 @@
    }
   },
   "fct_cmi_observation": {
-   "description": "Business process: CMS case-mix index publication per hospital. Grain: one row per hospital (CCN) line of a case-mix index file and sheet, for each rule year and stage its copy carries. Dimensions: dim_hospital, dim_release. Measures: cases, cmi, relative_weights, transfer_adjusted_cases, transfer_adjusted_cmi. Every column of int_cmi_hospital_rows stays unchanged, keyed by cmi_row_key, then 2 surrogate keys.",
+   "description": "Business process: CMS case-mix index publication per hospital. Grain: one row per hospital (CCN) line of a case-mix index file and sheet, for each rule year and stage its copy carries. Dimensions: dim_hospital, dim_release. Measures: cases, cmi, relative_weights, transfer_adjusted_cases, transfer_adjusted_cmi. Every column of int_cmi_hospital_rows stays unchanged, keyed by cmi_row_key, then 2 surrogate keys. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "Bronze text-line or worksheet-row table that supplies the source row.",
     "cases": "The silver column of the same name, unchanged.",
@@ -4601,7 +4601,7 @@
    }
   },
   "fct_complications_deaths_window": {
-   "description": "Business process: Care Compare complications and deaths reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_complications_deaths_windows with every column unchanged except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.",
+   "description": "Business process: Care Compare complications and deaths reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_complications_deaths_windows with every column unchanged except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "compared_to_national": "The national benchmark comparison category as published in the chosen row.",
     "denominator": "The published denominator, as text.",
@@ -4626,7 +4626,7 @@
    }
   },
   "fct_cost_report": {
-   "description": "Business process: hospital Medicare cost report filing (HCRIS). Grain: one row per filed cost report (report record number). Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: the 103 additivity columns. Every column of int_cost_reports stays unchanged, keyed by rpt_rec_num, then 4 surrogate keys. Published values are covered by the silver test assert_cost_report_values_cast.",
+   "description": "Business process: hospital Medicare cost report filing (HCRIS). Grain: one row per filed cost report (report record number). Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: the 103 additivity columns. Every column of int_cost_reports stays unchanged, keyed by rpt_rec_num, then 4 surrogate keys. Published values are covered by the silver test assert_cost_report_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "accounts_payable": "The silver column of the same name, unchanged.",
     "accounts_receivable": "The silver column of the same name, unchanged.",
@@ -4761,7 +4761,7 @@
    }
   },
   "fct_enrollment_release": {
-   "description": "Business process: Medicare hospital enrollment listing. Grain: one row per hospital enrollment and enrollment file release. Dimensions: dim_enrollment, dim_hospital, dim_owner_organization, dim_release, dim_state, dim_zip. Measures: none. Every column of int_hospital_enrollment_rows stays unchanged, keyed by enrollment_key, then 6 surrogate keys.",
+   "description": "Business process: Medicare hospital enrollment listing. Grain: one row per hospital enrollment and enrollment file release. Dimensions: dim_enrollment, dim_hospital, dim_owner_organization, dim_release, dim_state, dim_zip. Measures: none. Every column of int_hospital_enrollment_rows stays unchanged, keyed by enrollment_key, then 6 surrogate keys. This fact is a periodic snapshot.",
    "columns": {
     "address_line_1": "The published address line 1; null when blank.",
     "address_line_2": "The published address line 2; null when blank.",
@@ -4821,7 +4821,7 @@
    }
   },
   "fct_gv_county_value": {
-   "description": "Business process: Medicare Geographic Variation values published per county. Grain: one row per county, year, age level and published field of a stored file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_gv_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_health_values_cast checks the published values.",
+   "description": "Business process: Medicare Geographic Variation values published per county. Grain: one row per county, year, age level and published field of a stored file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_gv_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_health_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "bene_age_lvl": "The published beneficiary age level (for example All); part of the grain.",
     "county_fips": "County code as 5-character text.",
@@ -4840,7 +4840,7 @@
    }
   },
   "fct_hac_program_year": {
-   "description": "Business process: HAC Reduction Program scoring. Grain: one row per hospital and program fiscal year from the latest release. Dimensions: dim_hospital, dim_release. Measures: total_hac_score_number. The silver model int_hac_program_years with every column unchanged and one surrogate key per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.",
+   "description": "Business process: HAC Reduction Program scoring. Grain: one row per hospital and program fiscal year from the latest release. Dimensions: dim_hospital, dim_release. Measures: total_hac_score_number. The silver model int_hac_program_years with every column unchanged and one surrogate key per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "cauti_w_z_score": "The published CAUTI w z-score (cauti_w_z_score), as text.",
     "ccn": "The CMS Certification Number of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
@@ -4875,7 +4875,7 @@
    }
   },
   "fct_hai_hospital_window": {
-   "description": "Business process: Care Compare healthcare-associated infection reporting per hospital. Grain: one row per hospital, HAI measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: none. The silver model int_hai_hospital_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key.",
+   "description": "Business process: Care Compare healthcare-associated infection reporting per hospital. Grain: one row per hospital, HAI measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: none. The silver model int_hai_hospital_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. This fact is a periodic snapshot.",
    "columns": {
     "compared_to_national": "The national benchmark comparison category as published in the chosen row.",
     "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
@@ -4895,7 +4895,7 @@
    }
   },
   "fct_hai_national_window": {
-   "description": "Business process: Care Compare healthcare-associated infection reporting for the nation. Grain: one row per HAI measure and measurement window from the latest release. Dimensions: dim_release. Measures: none. The silver model int_hai_national_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. The national rows have no geography key; entity_id holds US.",
+   "description": "Business process: Care Compare healthcare-associated infection reporting for the nation. Grain: one row per HAI measure and measurement window from the latest release. Dimensions: dim_release. Measures: none. The silver model int_hai_national_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. The national rows have no geography key; entity_id holds US. This fact is a periodic snapshot.",
    "columns": {
     "entity_id": "Always US.",
     "footnote": "The published footnote code, as text.",
@@ -4913,7 +4913,7 @@
    }
   },
   "fct_hai_state_window": {
-   "description": "Business process: Care Compare healthcare-associated infection reporting per state. Grain: one row per state, HAI measure and measurement window from the latest release. Dimensions: dim_state, dim_release. Measures: none. The silver model int_hai_state_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. The state key is state_sk on dim_state, built from entity_id.",
+   "description": "Business process: Care Compare healthcare-associated infection reporting per state. Grain: one row per state, HAI measure and measurement window from the latest release. Dimensions: dim_state, dim_release. Measures: none. The silver model int_hai_state_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. The state key is state_sk on dim_state, built from entity_id. This fact is a periodic snapshot.",
    "columns": {
     "entity_id": "The two-letter state code.",
     "footnote": "The published footnote code, as text.",
@@ -4932,7 +4932,7 @@
    }
   },
   "fct_hai_window_hold": {
-   "description": "Business process: HAI rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_hai_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.",
+   "description": "Business process: HAI rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_hai_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "The bronze HAI table the rows come from.",
     "entity_id": "The entity, when the rows have one.",
@@ -4947,7 +4947,7 @@
    }
   },
   "fct_hcahps_window": {
-   "description": "Business process: Care Compare HCAHPS patient survey reporting. Grain: one row per hospital, HCAHPS measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: hcahps_answer_percent_number, number_of_completed_surveys_number, survey_response_rate_percent_number. The silver model int_cc_hcahps_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values.",
+   "description": "Business process: Care Compare HCAHPS patient survey reporting. Grain: one row per hospital, HCAHPS measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: hcahps_answer_percent_number, number_of_completed_surveys_number, survey_response_rate_percent_number. The silver model int_cc_hcahps_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
     "hcahps_answer_description": "The published HCAHPS answer description, as text.",
@@ -4977,7 +4977,7 @@
    }
   },
   "fct_hgi_release": {
-   "description": "Business process: Hospital General Information listing on Care Compare. Grain: one row per hospital (CCN) and stored Hospital General Information file. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: overall_rating. Every column of int_hgi_hospital_releases stays unchanged, keyed by release_key, then 4 surrogate keys. Published values are covered by the silver test assert_hgi_values_cast.",
+   "description": "Business process: Hospital General Information listing on Care Compare. Grain: one row per hospital (CCN) and stored Hospital General Information file. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: overall_rating. Every column of int_hgi_hospital_releases stays unchanged, keyed by release_key, then 4 surrogate keys. Published values are covered by the silver test assert_hgi_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "ccn": "facility_id, or provider_id in the older layout.",
     "county_name": "The published county name (county_name, or county_parish in other layouts); null when blank.",
@@ -5003,7 +5003,7 @@
    }
   },
   "fct_hhs_capacity_week": {
-   "description": "Business process: HHS weekly hospital capacity reporting. Grain: one row per HHS hospital and collection week. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: the 114 additivity columns. Every column of int_hhs_capacity_weeks stays unchanged, keyed by week_key, then 4 surrogate keys. Published values are covered by the silver test assert_hhs_onc_values_cast.",
+   "description": "Business process: HHS weekly hospital capacity reporting. Grain: one row per HHS hospital and collection week. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: the 114 additivity columns. Every column of int_hhs_capacity_weeks stays unchanged, keyed by week_key, then 4 surrogate keys. Published values are covered by the silver test assert_hhs_onc_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "address": "The published street address; null when blank.",
     "all_adult_hospital_beds_7_day_avg": "The silver column of the same name, unchanged.",
@@ -5147,7 +5147,7 @@
    }
   },
   "fct_hospital_owner_release": {
-   "description": "Business process: hospital ownership listing of organisation owners. Grain: one row per organisation owner row and owner file release. Dimensions: dim_enrollment, dim_owner_organization, dim_release. Measures: percentage_ownership. Every column of int_hospital_owner_rows stays unchanged, keyed by owner_row_key, then 3 surrogate keys. Published values are covered by the silver test assert_ownership_values_cast.",
+   "description": "Business process: hospital ownership listing of organisation owners. Grain: one row per organisation owner row and owner file release. Dimensions: dim_enrollment, dim_owner_organization, dim_release. Measures: percentage_ownership. Every column of int_hospital_owner_rows stays unchanged, keyed by owner_row_key, then 3 surrogate keys. Published values are covered by the silver test assert_ownership_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "associate_id": "The hospital's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
     "associate_id_owner": "The owner's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
@@ -5194,7 +5194,7 @@
    }
   },
   "fct_hpsa_component": {
-   "description": "Business process: HRSA primary-care shortage area designations. Grain: one row per published designation component row of a stored HPSA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: hpsa_score. Every column of int_hpsa_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number.",
+   "description": "Business process: HRSA primary-care shortage area designations. Grain: one row per published designation component row of a stored HPSA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: hpsa_score. Every column of int_hpsa_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
     "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
     "component_type": "The published HPSA component type description; null when blank.",
@@ -5228,7 +5228,7 @@
    }
   },
   "fct_hrrp_window": {
-   "description": "Business process: Hospital Readmissions Reduction Program scoring. Grain: one row per hospital, condition and performance window from the latest release. Dimensions: dim_hospital, dim_release. Measures: excess_readmission_ratio_number. The silver model int_cc_hrrp_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.",
+   "description": "Business process: Hospital Readmissions Reduction Program scoring. Grain: one row per hospital, condition and performance window from the latest release. Dimensions: dim_hospital, dim_release. Measures: excess_readmission_ratio_number. The silver model int_cc_hrrp_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "entity_id": "The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "excess_readmission_ratio": "The published excess readmission ratio, as text; excess_readmission_ratio_number holds it as a number.",
@@ -5252,7 +5252,7 @@
    }
   },
   "fct_hsa_zip_cases": {
-   "description": "Business process: Medicare hospital service area case counts. Grain: one row per published provider and beneficiary ZIP code observation within a stored service area file and data year, with each suppressed-ZIP observation kept apart by its source row. Dimensions: dim_release, dim_zip. Measures: total_cases, total_charges, total_days_of_care. Every column of int_hsa_zip_cases stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values.",
+   "description": "Business process: Medicare hospital service area case counts. Grain: one row per published provider and beneficiary ZIP code observation within a stored service area file and data year, with each suppressed-ZIP observation kept apart by its source row. Dimensions: dim_release, dim_zip. Measures: total_cases, total_charges, total_days_of_care. Every column of int_hsa_zip_cases stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "ccn_published": "Provider ID as published, letters and leading zeros kept.",
     "data_year": "Data year from the job plan's catalog coverage.",
@@ -5277,7 +5277,7 @@
    }
   },
   "fct_hud_zip_county_hold": {
-   "description": "Business process: HUD ZIP-to-county crosswalk rows held out of the crosswalk. Grain: one row per source row of a stored HUD crosswalk file and quarter whose code is not a county. Dimensions: dim_release, dim_zip. Measures: none. Every column of int_hud_zip_county_holds stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values.",
+   "description": "Business process: HUD ZIP-to-county crosswalk rows held out of the crosswalk. Grain: one row per source row of a stored HUD crosswalk file and quarter whose code is not a county. Dimensions: dim_release, dim_zip. Measures: none. Every column of int_hud_zip_county_holds stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "geoid_published": "The published code.",
     "hold_reason": "Why the row is not typed.",
@@ -5292,7 +5292,7 @@
    }
   },
   "fct_impact_hold": {
-   "description": "Business process: IPPS impact file rows held out of the hospital values. Grain: one row per impact file release (file and sheet) and hospital (CCN) that appears in more than one row. Dimensions: dim_hospital, dim_release. Measures: none. Every column of int_impact_holds stays unchanged, keyed by hold_key, then 2 surrogate keys. A hold fact: it keeps the silver hold model's rows exactly.",
+   "description": "Business process: IPPS impact file rows held out of the hospital values. Grain: one row per impact file release (file and sheet) and hospital (CCN) that appears in more than one row. Dimensions: dim_hospital, dim_release. Measures: none. Every column of int_impact_holds stays unchanged, keyed by hold_key, then 2 surrogate keys. A hold fact: it keeps the silver hold model's rows exactly. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "Bronze text-line or worksheet-row table that supplies the source row.",
     "ccn": "The held CCN, 6 characters.",
@@ -5309,7 +5309,7 @@
    }
   },
   "fct_ipps_impact_value": {
-   "description": "Business process: IPPS impact file publication per hospital. Grain: one row per impact file release (file and sheet), hospital (CCN) and mapped field. Dimensions: dim_hospital, dim_release. Measures: value_number. Every column of int_impact_hospital_values stays unchanged, keyed by value_key, then 2 surrogate keys.",
+   "description": "Business process: IPPS impact file publication per hospital. Grain: one row per impact file release (file and sheet), hospital (CCN) and mapped field. Dimensions: dim_hospital, dim_release. Measures: value_number. Every column of int_impact_hospital_values stays unchanged, keyed by value_key, then 2 surrogate keys. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "Bronze text-line or worksheet-row table that supplies the source row.",
     "ccn": "The hospital CCN, 6 characters.",
@@ -5328,7 +5328,7 @@
    }
   },
   "fct_maternal_health_window": {
-   "description": "Business process: Care Compare maternal health reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_maternal_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values.",
+   "description": "Business process: Care Compare maternal health reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_maternal_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "entity_id": "The CMS Certification Number (facility_id).",
     "footnote": "The published footnote code, as text.",
@@ -5349,7 +5349,7 @@
    }
   },
   "fct_medicare_inpatient_drg": {
-   "description": "Business process: Medicare inpatient discharges per hospital and DRG. Grain: one row per Medicare inpatient provider, DRG and stored file. Dimensions: dim_hospital, dim_release. Measures: tot_dschrgs, avg_mdcr_pymt_amt, avg_submtd_cvrd_chrg, avg_tot_pymt_amt. Every column of int_mup_drg_discharges stays unchanged, keyed by drg_key, then 2 surrogate keys. Published values are covered by the silver test assert_mup_values_cast.",
+   "description": "Business process: Medicare inpatient discharges per hospital and DRG. Grain: one row per Medicare inpatient provider, DRG and stored file. Dimensions: dim_hospital, dim_release. Measures: tot_dschrgs, avg_mdcr_pymt_amt, avg_submtd_cvrd_chrg, avg_tot_pymt_amt. Every column of int_mup_drg_discharges stays unchanged, keyed by drg_key, then 2 surrogate keys. Published values are covered by the silver test assert_mup_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "avg_mdcr_pymt_amt": "The silver column of the same name, unchanged.",
     "avg_submtd_cvrd_chrg": "The silver column of the same name, unchanged.",
@@ -5368,7 +5368,7 @@
    }
   },
   "fct_medicare_inpatient_provider": {
-   "description": "Business process: Medicare inpatient provider summary per hospital. Grain: one row per Medicare inpatient provider (CCN) and stored file. Dimensions: dim_hospital, dim_release, dim_state. Measures: the 48 additivity columns. Every column of int_mup_providers stays unchanged, keyed by provider_key, then 3 surrogate keys. Published values are covered by the silver test assert_mup_values_cast.",
+   "description": "Business process: Medicare inpatient provider summary per hospital. Grain: one row per Medicare inpatient provider (CCN) and stored file. Dimensions: dim_hospital, dim_release, dim_state. Measures: the 48 additivity columns. Every column of int_mup_providers stays unchanged, keyed by provider_key, then 3 surrogate keys. Published values are covered by the silver test assert_mup_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "bene_age_65_74_cnt": "The silver column of the same name, unchanged.",
     "bene_age_75_84_cnt": "The silver column of the same name, unchanged.",
@@ -5435,7 +5435,7 @@
    }
   },
   "fct_mmd_prevalence": {
-   "description": "Business process: Mapping Medicare Disparities prevalence published per county or state. Grain: one row per condition, year and county or state of a stored prevalence file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_mmd_prevalence stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number.",
+   "description": "Business process: Mapping Medicare Disparities prevalence published per county or state. Grain: one row per condition, year and county or state of a stored prevalence file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_mmd_prevalence stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
     "condition_label": "The published condition label, trimmed.",
     "county_fips": "County code as 5-character text for a county row; null for a state row.",
@@ -5461,7 +5461,7 @@
    }
   },
   "fct_mua_component": {
-   "description": "Business process: HRSA medically underserved area and population designations. Grain: one row per published designation component row of a stored MUA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: imu_score. Every column of int_mua_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number.",
+   "description": "Business process: HRSA medically underserved area and population designations. Grain: one row per published designation component row of a stored MUA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: imu_score. Every column of int_mua_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
     "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
     "component_name": "The published component geographic name, the tract number for a tract component; null when blank.",
@@ -5495,7 +5495,7 @@
    }
   },
   "fct_occupational_mix_survey": {
-   "description": "Business process: CMS occupational mix survey responses. Grain: one row per survey file, sheet and source row. Dimensions: dim_hospital, dim_release. Measures: the 7 additivity columns. Every column of int_occmix_survey_rows stays unchanged, keyed by survey_row_key, then 2 surrogate keys.",
+   "description": "Business process: CMS occupational mix survey responses. Grain: one row per survey file, sheet and source row. Dimensions: dim_hospital, dim_release. Measures: the 7 additivity columns. Every column of int_occmix_survey_rows stays unchanged, keyed by survey_row_key, then 2 surrogate keys. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "Bronze occupational mix text-line or worksheet-row table that supplies the row.",
     "ccn": "The PROV field as a CCN: 6 characters as published, or 5 digits padded to 6; null otherwise.",
@@ -5534,7 +5534,7 @@
    }
   },
   "fct_onc_attestation": {
-   "description": "Business process: hospital EHR incentive program attestation. Grain: one row per hospital Medicare or Medicaid EHR incentive attestation of a program year, kept apart by its source row in a stored ONC file. Dimensions: dim_hospital, dim_release, dim_zip. Measures: none. Every column of int_onc_attestation_rows stays unchanged, keyed by attestation_key, then 3 surrogate keys.",
+   "description": "Business process: hospital EHR incentive program attestation. Grain: one row per hospital Medicare or Medicaid EHR incentive attestation of a program year, kept apart by its source row in a stored ONC file. Dimensions: dim_hospital, dim_release, dim_zip. Measures: none. Every column of int_onc_attestation_rows stays unchanged, keyed by attestation_key, then 3 surrogate keys. This fact is a transaction.",
    "columns": {
     "attestation_key": "The silver unique key.",
     "attestation_month": "The published attestation month, 1 to 12; null for any other value.",
@@ -5569,7 +5569,7 @@
    }
   },
   "fct_onc_ehr_product": {
-   "description": "Business process: ONC Promoting Interoperability certified product linkage. Grain: one row per hospital, program year, performance period and certified product. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: program_year. Every column of int_onc_chpl_linkage_rows stays unchanged, keyed by linkage_key, then 4 surrogate keys. Published values are covered by the silver test assert_hhs_onc_values_cast.",
+   "description": "Business process: ONC Promoting Interoperability certified product linkage. Grain: one row per hospital, program year, performance period and certified product. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: program_year. Every column of int_onc_chpl_linkage_rows stays unchanged, keyed by linkage_key, then 4 surrogate keys. Published values are covered by the silver test assert_hhs_onc_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "address": "The published street address; null when blank.",
     "ccn": "The facility ID as a CCN: 6 characters as published, or 5 digits padded to 6; null otherwise.",
@@ -5598,7 +5598,7 @@
    }
   },
   "fct_ownership_change": {
-   "description": "Business process: hospital change of ownership. Grain: one row per change of ownership event (buyer enrollment, seller enrollment, effective date and type), taken from the latest release that lists it. Dimensions: dim_enrollment, dim_hospital, dim_owner_organization, dim_release. Measures: none. Every column of int_change_of_ownership_rows stays unchanged, keyed by event_key, then 7 surrogate keys.",
+   "description": "Business process: hospital change of ownership. Grain: one row per change of ownership event (buyer enrollment, seller enrollment, effective date and type), taken from the latest release that lists it. Dimensions: dim_enrollment, dim_hospital, dim_owner_organization, dim_release. Measures: none. Every column of int_change_of_ownership_rows stays unchanged, keyed by event_key, then 7 surrogate keys. This fact is a transaction.",
    "columns": {
     "associate_id_buyer": "The buyer's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
     "associate_id_seller": "The seller's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
@@ -5647,7 +5647,7 @@
    }
   },
   "fct_ownership_change_hold": {
-   "description": "Business process: change of ownership rows held out of the ownership changes. Grain: one row per change of ownership event, release and hold reason, where repeated_in_release marks a repeated row of the event in the kept release and differs_from_latest_release marks another release whose published values differ from the kept row. Dimensions: none. Measures: none. Every column of int_change_of_ownership_holds stays unchanged, keyed by hold_key; no surrogate keys. A hold fact: it keeps the silver hold model's rows exactly.",
+   "description": "Business process: change of ownership rows held out of the ownership changes. Grain: one row per change of ownership event, release and hold reason, where repeated_in_release marks a repeated row of the event in the kept release and differs_from_latest_release marks another release whose published values differ from the kept row. Dimensions: none. Measures: none. Every column of int_change_of_ownership_holds stays unchanged, keyed by hold_key; no surrogate keys. A hold fact: it keeps the silver hold model's rows exactly. This fact is a transaction.",
    "columns": {
     "differing_fields": "The sorted published source columns whose text differs from the kept row's, compared through row lineage (member_sha256, source_row_number) to the staging rows, before any cleansing.",
     "event_key": "The event, as in int_change_of_ownership_rows.",
@@ -5658,7 +5658,7 @@
    }
   },
   "fct_places_county_value": {
-   "description": "Business process: CDC PLACES health estimates published per county. Grain: one row per county, data year, measure and value type of a stored PLACES release. Dimensions: dim_county, dim_release. Measures: data_value, high_confidence_limit, low_confidence_limit, total_population. Every column of int_places_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_health_values_cast checks the published values.",
+   "description": "Business process: CDC PLACES health estimates published per county. Grain: one row per county, data year, measure and value type of a stored PLACES release. Dimensions: dim_county, dim_release. Measures: data_value, high_confidence_limit, low_confidence_limit, total_population. Every column of int_places_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_health_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "County code as 5-character text.",
     "county_scope": "state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.",
@@ -5684,7 +5684,7 @@
    }
   },
   "fct_pos_snapshot": {
-   "description": "Business process: Provider of Services hospital listing. Grain: one row per hospital (CCN) and Provider of Services snapshot. Dimensions: dim_county, dim_hospital, dim_release, dim_state, dim_zip. Measures: the 12 additivity columns. Every column of int_pos_hospital_snapshots stays unchanged, keyed by snapshot_key, then 5 surrogate keys. Published values are covered by the silver test assert_pos_values_cast.",
+   "description": "Business process: Provider of Services hospital listing. Grain: one row per hospital (CCN) and Provider of Services snapshot. Dimensions: dim_county, dim_hospital, dim_release, dim_state, dim_zip. Measures: the 12 additivity columns. Every column of int_pos_hospital_snapshots stays unchanged, keyed by snapshot_key, then 5 surrogate keys. Published values are covered by the silver test assert_pos_values_cast. This fact is a periodic snapshot.",
    "columns": {
     "acute_renal_dialysis_service_code": "The POS services code for acute renal dialysis, 1 digit; null when blank or not a digit.",
     "bed_count": "The silver column of the same name, unchanged.",
@@ -5754,7 +5754,7 @@
    }
   },
   "fct_ruca_code": {
-   "description": "Business process: Rural-Urban Commuting Area code assignments. Grain: one row per census tract or ZIP code and vintage of a stored RUCA file, and of its workbook sheet where the file has one. Dimensions: dim_county, dim_release. Measures: none. Every column of int_ruca_codes stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values.",
+   "description": "Business process: Rural-Urban Commuting Area code assignments. Grain: one row per census tract or ZIP code and vintage of a stored RUCA file, and of its workbook sheet where the file has one. Dimensions: dim_county, dim_release. Measures: none. Every column of int_ruca_codes stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "The tract's county in its vintage's geography; null for ZIP codes.",
     "county_fips_2023": "The 2020 tract's county in 2023 geography (Connecticut planning regions).",
@@ -5778,7 +5778,7 @@
    }
   },
   "fct_rucc_county": {
-   "description": "Business process: Rural-Urban Continuum Code assignments per county. Grain: one row per county and vintage of a stored RUCC file. Dimensions: dim_county, dim_release, dim_state. Measures: population. Every column of int_rucc_county_codes stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values.",
+   "description": "Business process: Rural-Urban Continuum Code assignments per county. Grain: one row per county and vintage of a stored RUCC file. Dimensions: dim_county, dim_release, dim_state. Measures: population. Every column of int_rucc_county_codes stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_geography_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "County code as 5-character text.",
     "county_name": "The published county name; null when blank.",
@@ -5800,7 +5800,7 @@
    }
   },
   "fct_sahie_county_value": {
-   "description": "Business process: Census small area health insurance estimates per county. Grain: one row per county, year and published age, race, sex and income group of a stored SAHIE file. Dimensions: dim_county, dim_release. Measures: the 15 additivity columns. Every column of int_sahie_county_rows stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values.",
+   "description": "Business process: Census small area health insurance estimates per county. Grain: one row per county, year and published age, race, sex and income group of a stored SAHIE file. Dimensions: dim_county, dim_release. Measures: the 15 additivity columns. Every column of int_sahie_county_rows stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "agecat": "Age Category code as published.",
     "county_fips": "County code as 5-character text.",
@@ -5835,7 +5835,7 @@
    }
   },
   "fct_saipe_county_estimate": {
-   "description": "Business process: Census small area income and poverty estimates per county. Grain: one row per county and year of a stored SAIPE file. Dimensions: dim_county, dim_release. Measures: the 22 additivity columns. Every column of int_saipe_county_estimates stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values.",
+   "description": "Business process: Census small area income and poverty estimates per county. Grain: one row per county and year of a stored SAIPE file. Dimensions: dim_county, dim_release. Measures: the 22 additivity columns. Every column of int_saipe_county_estimates stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_income_labor_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "County code as 5-character text.",
     "county_name": "The published county name.",
@@ -5872,7 +5872,7 @@
    }
   },
   "fct_svi_county_value": {
-   "description": "Business process: CDC Social Vulnerability Index values published per county. Grain: one row per county, edition and published field of a stored SVI file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_svi_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_context_values_cast checks the published values.",
+   "description": "Business process: CDC Social Vulnerability Index values published per county. Grain: one row per county, edition and published field of a stored SVI file. Dimensions: dim_county, dim_release. Measures: value_number. Every column of int_svi_county_values stays unchanged, every silver column unchanged, then the surrogate keys; silver test assert_county_context_values_cast checks the published values. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "County code as 5-character text.",
     "county_scope": "state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.",
@@ -5890,7 +5890,7 @@
    }
   },
   "fct_timely_effective_care_window": {
-   "description": "Business process: Care Compare timely and effective care reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_timely_effective_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values.",
+   "description": "Business process: Care Compare timely and effective care reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_timely_effective_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "condition": "The condition as published in the chosen row.",
     "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
@@ -5912,7 +5912,7 @@
    }
   },
   "fct_unplanned_visits_window": {
-   "description": "Business process: Care Compare unplanned hospital visit reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_unplanned_visits_windows with every column unchanged except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.",
+   "description": "Business process: Care Compare unplanned hospital visit reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_unplanned_visits_windows with every column unchanged except published_measure_name, which stays in silver, and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "compared_to_national": "The national benchmark comparison category as published in the chosen row.",
     "denominator": "The published denominator, as text.",
@@ -5939,7 +5939,7 @@
    }
   },
   "fct_validation_program_hold": {
-   "description": "Business process: HAC Reduction and VBP rows held out of the program years. Grain: one row per bronze table, hold reason, held hospital (CCN) and program fiscal year. Dimensions: dim_hospital. Measures: none. The silver model int_validation_program_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.",
+   "description": "Business process: HAC Reduction and VBP rows held out of the program years. Grain: one row per bronze table, hold reason, held hospital (CCN) and program fiscal year. Dimensions: dim_hospital. Measures: none. The silver model int_validation_program_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "The bronze HAC Reduction Program or Hospital VBP table the rows come from.",
     "ccn": "The hospital CCN, when the rows have one.",
@@ -5952,7 +5952,7 @@
    }
   },
   "fct_validation_window_hold": {
-   "description": "Business process: validation measure rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_validation_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it.",
+   "description": "Business process: validation measure rows held out of the measurement windows. Grain: one row per bronze table, hold reason, held entity, held measure and window. Dimensions: dim_hospital. Measures: none. The silver model int_validation_window_holds with every column unchanged and one surrogate key per dimension it joins. The key is hold_key. Keeps every row of the silver hold model exactly, with the checksums of the files that contributed to it. This fact is a periodic snapshot.",
    "columns": {
     "bronze_table": "Bronze validation table that supplies the held rows.",
     "entity_id": "Held hospital CCN, or null when the row has no usable entity or measure key.",
@@ -5967,7 +5967,7 @@
    }
   },
   "fct_vbp_program_year": {
-   "description": "Business process: Hospital Value-Based Purchasing scoring. Grain: one row per hospital and program fiscal year from the latest release. Dimensions: dim_hospital, dim_release. Measures: the 11 additivity columns. The silver model int_vbp_program_years with every column unchanged and one surrogate key per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values.",
+   "description": "Business process: Hospital Value-Based Purchasing scoring. Grain: one row per hospital and program fiscal year from the latest release. Dimensions: dim_hospital, dim_release. Measures: the 11 additivity columns. The silver model int_vbp_program_years with every column unchanged and one surrogate key per dimension it joins. The key is program_key. Published numbers and text are unchanged from silver, so the silver test assert_validation_values_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "ccn": "The CMS Certification Number (facility_id, or provider_number in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "fiscal_year": "The published fiscal year as an integer, or the reviewed year from vbp_file_fiscal_years for a file that publishes none.",
@@ -6003,7 +6003,7 @@
    }
   },
   "fct_wonder_county_deaths": {
-   "description": "Business process: CDC WONDER all-cause death counts per county. Grain: one row per county, year and export of a stored WONDER file, where a county and year that a wider export of the same database repeats stays and carries hold_reason repeated_in_wider_export. Dimensions: dim_county, dim_release. Measures: crude_rate, crude_rate_lower_95, crude_rate_standard_error, crude_rate_upper_95, deaths, population. Every column of int_wonder_county_deaths stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number.",
+   "description": "Business process: CDC WONDER all-cause death counts per county. Grain: one row per county, year and export of a stored WONDER file, where a county and year that a wider export of the same database repeats stays and carries hold_reason repeated_in_wider_export. Dimensions: dim_county, dim_release. Measures: crude_rate, crude_rate_lower_95, crude_rate_standard_error, crude_rate_upper_95, deaths, population. Every column of int_wonder_county_deaths stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
     "county_fips": "County code as 5-character text.",
     "county_scope": "state for a county of the 50 states and DC, territory for the island areas, not_county for anything else.",

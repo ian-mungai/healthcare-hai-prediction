@@ -6,6 +6,7 @@ models:
       Business process: CMS case-mix index publication per hospital. Grain: one row per hospital (CCN) line of a case-mix index file and sheet, for each
       rule year and stage its copy carries. Dimensions: dim_hospital, dim_release. Measures: cases, cmi, relative_weights, transfer_adjusted_cases,
       transfer_adjusted_cmi. Every column of int_cmi_hospital_rows stays unchanged, keyed by cmi_row_key, then 2 surrogate keys.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -112,6 +113,7 @@ models:
       Business process: hospital Medicare cost report filing (HCRIS). Grain: one row per filed cost report (report record number). Dimensions: dim_hospital,
       dim_release, dim_state, dim_zip. Measures: the 103 additivity columns. Every column of int_cost_reports stays unchanged, keyed by rpt_rec_num, then 4
       surrogate keys. Published values are covered by the silver test assert_cost_report_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -730,6 +732,7 @@ models:
       Business process: Medicare hospital enrollment listing. Grain: one row per hospital enrollment and enrollment file release. Dimensions:
       dim_enrollment, dim_hospital, dim_owner_organization, dim_release, dim_state, dim_zip. Measures: none. Every column of int_hospital_enrollment_rows
       stays unchanged, keyed by enrollment_key, then 6 surrogate keys.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -932,6 +935,7 @@ models:
       Business process: Hospital General Information listing on Care Compare. Grain: one row per hospital (CCN) and stored Hospital General Information
       file. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: overall_rating. Every column of int_hgi_hospital_releases stays unchanged,
       keyed by release_key, then 4 surrogate keys. Published values are covered by the silver test assert_hgi_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1046,6 +1050,7 @@ models:
       Business process: HHS weekly hospital capacity reporting. Grain: one row per HHS hospital and collection week. Dimensions: dim_hospital, dim_release,
       dim_state, dim_zip. Measures: the 114 additivity columns. Every column of int_hhs_capacity_weeks stays unchanged, keyed by week_key, then 4 surrogate
       keys. Published values are covered by the silver test assert_hhs_onc_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1675,6 +1680,7 @@ models:
       Business process: hospital ownership listing of organisation owners. Grain: one row per organisation owner row and owner file release. Dimensions:
       dim_enrollment, dim_owner_organization, dim_release. Measures: percentage_ownership. Every column of int_hospital_owner_rows stays unchanged, keyed by
       owner_row_key, then 3 surrogate keys. Published values are covered by the silver test assert_ownership_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1823,6 +1829,7 @@ models:
       Business process: IPPS impact file rows held out of the hospital values. Grain: one row per impact file release (file and sheet) and hospital (CCN)
       that appears in more than one row. Dimensions: dim_hospital, dim_release. Measures: none. Every column of int_impact_holds stays unchanged, keyed by
       hold_key, then 2 surrogate keys. A hold fact: it keeps the silver hold model's rows exactly.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1893,6 +1900,7 @@ models:
       Business process: IPPS impact file publication per hospital. Grain: one row per impact file release (file and sheet), hospital (CCN) and mapped
       field. Dimensions: dim_hospital, dim_release. Measures: value_number. Every column of int_impact_hospital_values stays unchanged, keyed by
       value_key, then 2 surrogate keys.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -1974,6 +1982,7 @@ models:
       Business process: Medicare inpatient discharges per hospital and DRG. Grain: one row per Medicare inpatient provider, DRG and stored file. Dimensions:
       dim_hospital, dim_release. Measures: tot_dschrgs, avg_mdcr_pymt_amt, avg_submtd_cvrd_chrg, avg_tot_pymt_amt. Every column of int_mup_drg_discharges
       stays unchanged, keyed by drg_key, then 2 surrogate keys. Published values are covered by the silver test assert_mup_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -2056,6 +2065,7 @@ models:
       Business process: Medicare inpatient provider summary per hospital. Grain: one row per Medicare inpatient provider (CCN) and stored file. Dimensions:
       dim_hospital, dim_release, dim_state. Measures: the 48 additivity columns. Every column of int_mup_providers stays unchanged, keyed by provider_key,
       then 3 surrogate keys. Published values are covered by the silver test assert_mup_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -2330,6 +2340,7 @@ models:
     description: >-
       Business process: CMS occupational mix survey responses. Grain: one row per survey file, sheet and source row. Dimensions: dim_hospital, dim_release.
       Measures: the 7 additivity columns. Every column of int_occmix_survey_rows stays unchanged, keyed by survey_row_key, then 2 surrogate keys.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -2466,6 +2477,7 @@ models:
       Business process: hospital EHR incentive program attestation. Grain: one row per hospital Medicare or Medicaid EHR incentive attestation of a
       program year, kept apart by its source row in a stored ONC file. Dimensions: dim_hospital, dim_release, dim_zip. Measures: none. Every column of
       int_onc_attestation_rows stays unchanged, keyed by attestation_key, then 3 surrogate keys.
+      This fact is a transaction.
     meta:
       classification: Public
       fact_type: transaction
@@ -2587,6 +2599,7 @@ models:
       Business process: ONC Promoting Interoperability certified product linkage. Grain: one row per hospital, program year, performance period and
       certified product. Dimensions: dim_hospital, dim_release, dim_state, dim_zip. Measures: program_year. Every column of int_onc_chpl_linkage_rows stays
       unchanged, keyed by linkage_key, then 4 surrogate keys. Published values are covered by the silver test assert_hhs_onc_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
@@ -2702,6 +2715,7 @@ models:
       Business process: hospital change of ownership. Grain: one row per change of ownership event (buyer enrollment, seller enrollment, effective date
       and type), taken from the latest release that lists it. Dimensions: dim_enrollment, dim_hospital, dim_owner_organization, dim_release. Measures:
       none. Every column of int_change_of_ownership_rows stays unchanged, keyed by event_key, then 7 surrogate keys.
+      This fact is a transaction.
     meta:
       classification: Public
       fact_type: transaction
@@ -2893,6 +2907,7 @@ models:
       where repeated_in_release marks a repeated row of the event in the kept release and differs_from_latest_release marks another release whose
       published values differ from the kept row. Dimensions: none. Measures: none. Every column of int_change_of_ownership_holds stays unchanged, keyed by
       hold_key; no surrogate keys. A hold fact: it keeps the silver hold model's rows exactly.
+      This fact is a transaction.
     meta:
       classification: Public
       fact_type: transaction
@@ -2922,6 +2937,7 @@ models:
       Business process: Provider of Services hospital listing. Grain: one row per hospital (CCN) and Provider of Services snapshot. Dimensions: dim_county,
       dim_hospital, dim_release, dim_state, dim_zip. Measures: the 12 additivity columns. Every column of int_pos_hospital_snapshots stays unchanged, keyed
       by snapshot_key, then 5 surrogate keys. Published values are covered by the silver test assert_pos_values_cast.
+      This fact is a periodic snapshot.
     meta:
       classification: Public
       fact_type: periodic_snapshot
