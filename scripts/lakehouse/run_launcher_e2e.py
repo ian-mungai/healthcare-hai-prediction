@@ -10,6 +10,7 @@ stays in data/e2e/launcher/<stamp>/. No real Docker, catalog, AWS service or sec
 from __future__ import annotations
 
 import argparse
+import ast
 import atexit
 import base64
 import contextlib
@@ -18,6 +19,7 @@ import fcntl
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -8430,7 +8432,137 @@ def docker_calls_check(env: Env) -> dict[str, bool]:
         "each finding is in a file that should have one (no stray finding)": flagged <= set(bad),
         "the files this package owns pass the check": cli.returncode == 0,
         "a file with an unconverted Docker call fails the check": unconverted.returncode == 1 and "unconverted_cli.py:3" in unconverted.stderr,
+        "same-named assignments resolve as they do without a memo, in either order of questions": same_named_differences() == [],
+        "same-named assignments are followed once each": same_named_chain_answer() == {"subprocess.run"},
+        "a name with several meanings gets the same findings in either order of its meanings": name_order_differences() == [],
     }
+
+
+SAME_NAMED = ("a", "b", "c")
+SAME_NAMED_VALUES = (*SAME_NAMED, "os", "a.system")
+SAME_NAMED_CHAIN = 12
+SAME_NAMED_COPIES = 3
+
+
+class QualifyCallLimit(Exception):
+    """The Docker-call check asked for more names than one per assignment."""
+
+
+def names_without_memo(bindings: dict[str, tuple[str, ...]], name: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """The definition the memo of ``Checker.qualify`` must keep: every path through the assignments, a name already followed adding nothing."""
+    found = {name} if name == "os" else set()
+    if name not in seen:
+        for value in bindings.get(name, ()):
+            base, _, attribute = value.partition(".")
+            found |= {f"{qualified}.{attribute}" if attribute else qualified for qualified in names_without_memo(bindings, base, seen | {name})}
+    return found
+
+
+def same_named_differences() -> list[str]:
+    """The modules of three names, each with every choice of up to two assignments, where the check's answer differs from ``names_without_memo``.
+    One checker answers for every module in each of two orders of questions. Each question is asked again after the caller empties its answer."""
+    from scripts.quality import docker_calls
+
+    choices = [chosen for size in range(3) for chosen in itertools.combinations_with_replacement(SAME_NAMED_VALUES, size)]
+    orders = ((docker_calls.Checker({}), SAME_NAMED), (docker_calls.Checker({}), SAME_NAMED[::-1]))
+    differences = []
+    for picked in itertools.product(choices, repeat=len(SAME_NAMED)):
+        bindings = dict(zip(SAME_NAMED, picked, strict=True))
+        source = "".join(f"{name} = {value}\n" for name, values in bindings.items() for value in values)
+        model = docker_calls.FileModel("same_named.py", ast.parse(f"import os\n{source}"))
+        for checker, order in orders:
+            for name in (*order, *order):
+                answer = checker.qualify(model, ast.Name(id=name, ctx=ast.Load()))
+                if answer != names_without_memo(bindings, name):
+                    differences.append(f"{name} asked in order {order} of {source!r}: {sorted(answer)}")
+                answer.clear()
+    return differences
+
+
+def same_named_chain_answer() -> set[str]:
+    """What the first of ``SAME_NAMED_CHAIN`` names may be when each is assigned the next one ``SAME_NAMED_COPIES`` times. The count of ``qualify``
+    calls, one per assignment and one for the question, stops a walk over every path."""
+    from scripts.quality import docker_calls
+
+    limit = SAME_NAMED_CHAIN * SAME_NAMED_COPIES + 1
+
+    class CountedChecker(docker_calls.Checker):
+        calls = 0
+
+        def qualify(self, model: docker_calls.FileModel, node: ast.expr, seen: frozenset[str] = frozenset()) -> set[str]:
+            self.calls += 1
+            if self.calls > limit:
+                raise QualifyCallLimit(f"more than {limit} calls")
+            return super().qualify(model, node, seen)
+
+    names = [f"name_{position}" for position in range(SAME_NAMED_CHAIN)]
+    assignments = [f"{name} = {value}\n" for name, value in zip(names, [*names[1:], "run"], strict=True) for _ in range(SAME_NAMED_COPIES)]
+    model = docker_calls.FileModel("same_named.py", ast.parse("from subprocess import run\n" + "".join(assignments)))
+    try:
+        return CountedChecker({}).qualify(model, ast.Name(id=names[0], ctx=ast.Load()))
+    except QualifyCallLimit as stopped:
+        return {str(stopped)}
+
+
+TWO_RESOLVERS = "import subprocess\ndef f1(a, b): return {}\ndef f2(a, b): return {}\nchoose = f1\nchoose = f2\ncmd = input()\n"
+# Each module with the lines of its unproved or Docker process starts when its names and program kinds are read in sorted order.
+NAME_ORDER_MODULES = {
+    # The checker follows one meaning of a name: f1 gives no finding, f2 gives one.
+    TWO_RESOLVERS.format("b", "a") + 'subprocess.run([choose(cmd, "git")])\n': [],
+    TWO_RESOLVERS.format("a", "b") + 'subprocess.run([choose(cmd, "git")])\n': [7],
+    TWO_RESOLVERS.format("b", "a") + 'subprocess.run([choose("git")])\n': [7],
+    # The checker follows one meaning of a name: f1 gives no finding, f2 gives one.
+    TWO_RESOLVERS.format("a", "b") + 'subprocess.run([choose("git")])\n': [],
+    "import os, subprocess\ngo = subprocess.run\ngo = os.system\n"
+    'def start(first, second): go(args=first, command=second)\ndef outer(both): start(both, both)\nouter("sh")\n': [6],
+    "import subprocess\ndef start(name):\n    program = 'sh'\n    program = 'python'\n    subprocess.run([program, '-m', name])\nstart('echo docker')\n": [6],
+}
+
+
+def name_order_differences() -> list[str]:
+    """The modules of ``NAME_ORDER_MODULES`` whose findings differ between the two orders in which the check can read its sets of names and of
+    program kinds, or are not on the expected lines."""
+    from scripts.quality import docker_calls
+
+    descending = False
+
+    class OrderedNames(set[str]):
+        def __iter__(self) -> Iterator[str]:
+            return iter(sorted(super().__iter__(), reverse=descending))
+
+    class OrderedKinds(frozenset[str]):
+        def __iter__(self) -> Iterator[str]:
+            return iter(sorted(super().__iter__(), reverse=descending))
+
+    class OrderedChecker(docker_calls.Checker):
+        def qualify(self, model: docker_calls.FileModel, node: ast.expr, seen: frozenset[str] = frozenset()) -> set[str]:
+            return OrderedNames(super().qualify(model, node, seen))
+
+        def with_arguments(
+            self,
+            model: docker_calls.FileModel,
+            program: docker_calls.Verdict,
+            options: list[list[ast.expr]] | None,
+            site: ast.AST,
+            seen: frozenset[str],
+        ) -> docker_calls.Verdict:
+            ordered = docker_calls.Verdict(program.level, program.params, OrderedKinds(program.kinds))
+            return super().with_arguments(model, ordered, options, site, seen)
+
+    differences = []
+    for source, expected in NAME_ORDER_MODULES.items():
+        answers, lines = {}, {}
+        for descending in (False, True):
+            model = docker_calls.FileModel("name_order.py", ast.parse(source))
+            checker = OrderedChecker({model.path: model})
+            checker.discover_resolvers()
+            checker.discover_wrappers()
+            answers[descending] = checker.findings(model)
+            reported = [finding for finding in answers[descending] if finding.problem.startswith(("a process start", "a call starts"))]
+            lines[descending] = sorted({int(finding.location.rsplit(":", 1)[1]) for finding in reported})
+        if answers[False] != answers[True] or lines[False] != expected:
+            differences.append(f"ascending {lines[False]}, descending {lines[True]}, expected {expected} in {source!r}")
+    return differences
 
 
 @case("docker_calls_reviewed_binding")

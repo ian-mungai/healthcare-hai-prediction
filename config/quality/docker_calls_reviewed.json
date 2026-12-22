@@ -397,11 +397,11 @@
     },
     {
       "path": "scripts/lakehouse/run_launcher_e2e.py",
-      "line": 2738,
+      "line": 2740,
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "9c09eef57b35b8a2fb32d7b0c3be35cb0b2cd7ebdce58fac5f80c4f50c0c73b7",
+      "file_sha256": "5440910cbcae758c79cfc6cdde072427e1ccf12ea1167dedff42f98cd2063387",
       "dependencies": {
         "orchestration/code_digest.py": "sha256:82ff99594992447fcf22996d8fbd5ae59fa709a0761bb08bff87dcd881f0c417",
         "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
@@ -425,7 +425,7 @@
         "scripts/lakehouse/run_staging_e2e.py": "sha256:a6d7430033aa2f5aeb6a7b52328ff169456c7a7e6d9f6f5354d82bdc10d24582",
         "scripts/lakehouse/silver.py": "sha256:bc4240ba4aa26c8e679d4a76d280ccfb7df63490e4207d3562d851acbcd1f563",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
-        "scripts/quality/docker_calls.py": "sha256:1e9f91bc52b020bd322d79805a235098fffaf8ee00cdc035571434befa42cea0",
+        "scripts/quality/docker_calls.py": "sha256:4706412cafc15c8320ab4c0bb9575ae876d1fcf903fe7fb2ecf18c9e02f456b2",
         "scripts/training/lane_b_cases.py": "sha256:42cd82b435073ab48666fd7b265528612e3e69cb7dafcea06ddc33d390ff7feb",
         "scripts/training/step_records.py": "sha256:ebf3160636fefcd3584ed3dc3a9d9eea39cef87e325e1e14e409bfa954544c4d"
       },
@@ -444,7 +444,7 @@
       "file_sha256": "ac3d1e8fb11a07f2486e8883ddf64cf2e73c031b5a2dcaca0b4fa0f30d33ee97",
       "dependencies": {
         "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:9c09eef57b35b8a2fb32d7b0c3be35cb0b2cd7ebdce58fac5f80c4f50c0c73b7",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:5440910cbcae758c79cfc6cdde072427e1ccf12ea1167dedff42f98cd2063387",
         "scripts/lakehouse/run_lock.py": "sha256:3c2171aeaaec1881b51d482978be4996989bd19c57e0b192ecc903e4540253d6",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },

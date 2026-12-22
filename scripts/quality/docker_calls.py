@@ -367,12 +367,16 @@ class Checker:
         self.wrappers: dict[str, dict[str, str]] = {}
         # Resolvers: top-level functions that return a program derived only from one parameter (``which(name)``) -> that parameter.
         self.resolvers: dict[str, str] = {}
+        self.names_qualified: dict[tuple[FileModel, str, frozenset[str]], frozenset[str]] = {}
 
     # -- callee resolution -----------------------------------------------------------------------------------------
 
     def qualify(self, model: FileModel, node: ast.expr, seen: frozenset[str] = frozenset()) -> set[str]:
         """Every qualified name an expression may refer to (modules, functions), through imports, aliases and constant getattr."""
         if isinstance(node, ast.Name):
+            key = (model, node.id, seen)
+            if key in self.names_qualified:
+                return set(self.names_qualified[key])
             found: set[str] = set()
             if node.id in model.imports:
                 found.add(model.imports[node.id])
@@ -385,6 +389,7 @@ class Checker:
             if node.id not in seen:
                 for value in model.assigned.get(node.id, []):
                     found |= self.qualify(model, value, seen | {node.id})
+            self.names_qualified[key] = frozenset(found)
             return found
         if isinstance(node, ast.Attribute):
             return {f"{base}.{node.attr}" for base in self.qualify(model, node.value, seen)}
@@ -435,7 +440,7 @@ class Checker:
                 return self.program(model, node.args[-1], site, seen)
             if isinstance(func, ast.Attribute) and func.attr in PASSTHROUGH_METHODS and not node.args:
                 return self.program(model, func.value, site, seen)
-            for qualified in self.qualify(model, func):
+            for qualified in sorted(self.qualify(model, func)):
                 if qualified in self.resolvers:
                     function = model_function(self.models, qualified)
                     names = FileModel.parameters(function) if function is not None else []
@@ -580,7 +585,7 @@ class Checker:
         if program.level != SHELL:
             return program
         verdict = Verdict(SAFE, program.params)
-        for kind in program.kinds or frozenset({"shell"}):
+        for kind in sorted(program.kinds or {"shell"}):
             if options is None or not options:
                 verdict = verdict.join(Verdict(UNPROVED))
                 continue
@@ -796,7 +801,7 @@ class Checker:
         found = []
         for node in ast.walk(model.tree):
             if isinstance(node, ast.Call):
-                targets = [name for name in self.qualify(model, node.func) if self.role_of(name) is not None]
+                targets = sorted(name for name in self.qualify(model, node.func) if self.role_of(name) is not None)
                 if isinstance(node.func, ast.Attribute) and node.func.attr in ("subprocess_exec", "subprocess_shell"):
                     targets.append(f"asyncio.loop.{node.func.attr}")  # an event loop's process API, whatever object holds the loop
                 for qualified in targets:
