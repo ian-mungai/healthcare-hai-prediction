@@ -463,7 +463,7 @@
       "file_sha256": "dba241d23a9e7119bf77e73cec0bffbf9dfb25f933689d6c6cd232f3d3c1516b",
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
-        "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a"
+        "scripts/quality/lock_env.py": "sha256:1a4def6e61ee100105c0158b3de0e9ef4de41bbeda94f95a55aa5bd3bd012dda"
       },
       "reason": "base_python() is the interpreter recorded in pyvenv.cfg or sys.executable; it creates the sqlfluff virtual environment",
       "lines": [
@@ -1452,7 +1452,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/install_sqlfluff.py": "sha256:dba241d23a9e7119bf77e73cec0bffbf9dfb25f933689d6c6cd232f3d3c1516b",
-        "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a"
+        "scripts/quality/lock_env.py": "sha256:1a4def6e61ee100105c0158b3de0e9ef4de41bbeda94f95a55aa5bd3bd012dda"
       },
       "reason": "creates a virtual environment for a pinned lint tool with the interpreter the running environment was made from"
     },
@@ -1466,7 +1466,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/install_sqlfluff.py": "sha256:dba241d23a9e7119bf77e73cec0bffbf9dfb25f933689d6c6cd232f3d3c1516b",
-        "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a"
+        "scripts/quality/lock_env.py": "sha256:1a4def6e61ee100105c0158b3de0e9ef4de41bbeda94f95a55aa5bd3bd012dda"
       },
       "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
     },
@@ -1658,7 +1658,7 @@
         "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/lock_env.py": "sha256:4fea7f7b77b09f8b6011868c33b58ab517172cb2bbcb1b95f4664c6de0a6e62a",
+        "scripts/quality/lock_env.py": "sha256:1a4def6e61ee100105c0158b3de0e9ef4de41bbeda94f95a55aa5bd3bd012dda",
         "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"

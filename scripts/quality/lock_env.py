@@ -6,20 +6,21 @@ Run from the repository root:
     .venv/bin/python -m scripts.quality.lock_env images [--check]
     .venv/bin/python -m scripts.quality.lock_env check
 
-``pyproject.toml`` declares every dependency in one group per image or tool environment, and ``uv.lock`` pins every group for the three
-target platforms (macOS arm64, Linux arm64 and Linux x86_64) with the hashes of every release file. The groups never install together, so
-the lock holds one independent resolution per group. ``export`` writes ``requirements.txt`` (and ``build_requirements.txt`` for a group
+``pyproject.toml`` declares every dependency in one group per image or tool environment, and ``uv.lock`` pins every group with the
+hashes of every release file. The lock is universal: it names no platform, so a clone resolves on every operating system. The groups never install
+together, so the lock holds one independent resolution per group. ``export`` writes ``requirements.txt`` (and ``build_requirements.txt`` for a group
 that names build tools) through the pinned ``uv`` of ``config/quality_tools.json``; pip installs each file with ``--require-hashes``.
 ``images`` writes the requirement files the Dockerfiles copy into each image from the group of that image, and the Airflow pin list the in-image
 check mounts; they are Git-ignored generated inputs, so run it before every image build (``--check`` fails when a file is missing or differs from the
-lock). ``check`` fails when the lock is stale, when a group other than the named exceptions needs a source build, or when the model API group and the
-training group disagree on a model library.
+lock). ``check`` fails when the lock is stale, when a host group does not resolve on a platform of ``PLATFORMS``, when a group other than the named
+exceptions needs a source build, or when the model API group and the training group disagree on a model library.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tomllib
@@ -54,6 +55,14 @@ PIN_FILES = {
     "orchestration": "services/orchestration/constraints-3.12.txt"
 }  # Group to its generated list of name==version pins (no hashes), which the in-image check mounts.
 PLATFORM_FILE = "config/orchestration/platform.json"
+IMAGE_ONLY = (set(IMAGE_FILES) | set(PIN_FILES)) - {"dvc"}  # The other groups are installed on the host; DVC is in the training image and on the host.
+PLATFORMS = {  # Platform to the target name of uv: the supported hosts, and Windows (supported through WSL 2 only) as the proof that the lock holds no limit.
+    "macOS arm64": "aarch64-apple-darwin",
+    "macOS x86_64": "x86_64-apple-darwin",
+    "Linux x86_64": "x86_64-unknown-linux-gnu",
+    "Linux arm64": "aarch64-unknown-linux-gnu",
+    "Windows x86_64": "x86_64-pc-windows-msvc",
+}
 EXPORT_DEADLINE = 120
 LOCK_DEADLINE = 300
 REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)")
@@ -206,6 +215,30 @@ def stale_problems(root: Path = ROOT) -> list[str]:
     return []
 
 
+def platform_problems(root: Path = ROOT) -> list[str]:
+    """Every host group installs from wheels on every platform of ``PLATFORMS``: a dry run of ``uv sync --no-build`` (no network, nothing installed or written).
+
+    The tool installs take wheels only, so a source archive does not count. The named source-only package of a group (``SOURCE_ONLY``) is left out of
+    its dry run."""
+    verify_uv(root)
+    environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(root / ".venv_dry_run")}  # Never created: the plan must not read the caller's .venv.
+    options = ["--dry-run", "--frozen", "--offline", "--no-cache", "--python", sys.executable, "--project", str(root)]
+    host_groups = [group for group in groups(root) if group not in IMAGE_ONLY]
+    problems = []
+    for platform, target in PLATFORMS.items():
+        failed, error = [], ""
+        for group in host_groups:
+            skipped = [option for name in SOURCE_ONLY.get(group, ()) for option in ("--no-install-package", name)]
+            arguments = ["sync", "--only-group", group, "--python-platform", target, "--no-build", *skipped, *options]
+            result = run_command(UV, arguments, cwd=root, env=environment, timeout=EXPORT_DEADLINE)
+            if result.returncode:
+                failed.append(group)
+                error = error or result.stderr[max(result.stderr.find("error:"), 0) :].strip()[:300]
+        if failed:
+            problems.append(f"uv.lock:1: {platform} cannot install the groups {', '.join(failed)} ({error})")
+    return problems
+
+
 def source_build_problems(root: Path = ROOT) -> list[str]:
     """Every group installs wheels only, except the named source-only package, and a group with no pins in the lock cannot be empty."""
     lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
@@ -241,6 +274,7 @@ def check(root: Path = ROOT) -> list[str]:
     problems = stale_problems(root)
     if problems:
         return problems
+    problems += platform_problems(root)
     problems += source_build_problems(root)
     problems += model_library_problems(export(SHARED_PAIR[0], root), export(SHARED_PAIR[1], root))
     return problems
@@ -276,7 +310,10 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         sys.stderr.write(f"{problem}\n")
     if not problems:
-        sys.stdout.write(f"lock: {len(groups())} groups current, wheels only apart from {SOURCE_ONLY['dvc'][0]}, model libraries equal\n")
+        sys.stdout.write(
+            f"lock: {len(groups())} groups current, host groups resolve on {len(PLATFORMS)} platforms, "
+            f"wheels only apart from {SOURCE_ONLY['dvc'][0]}, model libraries equal\n"
+        )
     return 1 if problems else 0
 
 

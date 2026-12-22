@@ -124,6 +124,22 @@ provider_key_follows_every_lock_file() {
     [[ $same -eq 1 ]] || return 1
   done < <(lock_files)
 }
+# terraform init -lockfile=readonly needs the h1 hash of the host's own provider package, and a lock file does not say which host an h1 belongs to. So each provider of
+# each lock file must hold one h1 for each supported host: macOS on Apple silicon and on Intel, Linux on x86_64 and on arm64 (Windows runs the Linux one in WSL 2).
+terraform_hosts=(darwin_arm64 darwin_amd64 linux_amd64 linux_arm64)
+every_lock_file_covers_every_host() {
+  local file count=0 missing=0
+  while IFS= read -r file; do
+    count=$((count + 1))
+    awk -v hosts="${#terraform_hosts[@]}" -v file="$file" '
+      /^provider / {name = $2; providers++; found = 0; split("", seen)}
+      name != "" && match($0, /"h1:[A-Za-z0-9+\/]+=*"/) {hash = substr($0, RSTART, RLENGTH); if (!(hash in seen)) {seen[hash] = 1; found++}}
+      /^}/ && name != "" {if (found != hosts) {print file ": provider " name " holds " found " h1 hashes, not one for each of the " hosts " supported hosts"; bad = 1}; name = ""}
+      END {exit bad || !providers}
+    ' "$file" >&2 || missing=1
+  done < <(lock_files)
+  [[ $missing -eq 0 && $count -gt 0 ]] || { echo "run in each stack: terraform providers lock ${terraform_hosts[*]/#/-platform=}" >&2; return 1; }
+}
 # The cache restores a folder, so the job must read that folder: the Terraform cache path is the TF_PLUGIN_CACHE_DIR the setup step exports, and the dbt cache path is
 # where scripts/lakehouse/dbt_package_archive.py reads and writes its archives.
 terraform_cache_path_is_the_one_exported() {
@@ -142,6 +158,7 @@ dbt_cache_path_is_the_archive_folder() {
 check "every key input and cache dependency path of the workflow is a tracked file" every_key_input_is_tracked "$workflow"
 check "no hosted cache has a constant key" no_cache_has_a_constant_key "$workflow"
 check "the Terraform provider key follows every lock file" provider_key_follows_every_lock_file "$workflow"
+check "every lock file holds a provider hash for every supported host" every_lock_file_covers_every_host
 check "the Terraform cache path is the folder the setup step exports" terraform_cache_path_is_the_one_exported "$workflow"
 check "the dbt cache path is the folder of the package archive" dbt_cache_path_is_the_archive_folder "$workflow"
 
@@ -248,6 +265,13 @@ printf 'two\n' > "$planted_dir/b.lock.hcl"
 plant "s#hashFiles\\('infra/.terraform.lock.hcl', 'infra/iam/.terraform.lock.hcl'\\)#hashFiles('infra/.terraform.lock.hcl')#"
 different_lock_outside_the_key() { CACHE_LOCK_FILES="infra/.terraform.lock.hcl $planted_dir/b.lock.hcl" provider_key_follows_every_lock_file "$1"; }
 check "a lock file that differs from the ones the provider key names is refused" refuses different_lock_outside_the_key
+lock_without_one_host() { CACHE_LOCK_FILES="infra/.terraform.lock.hcl $planted_dir/host.lock.hcl" every_lock_file_covers_every_host 2> /dev/null; }
+awk '/"h1:/ && !done {done = 1; next} {print}' infra/.terraform.lock.hcl > "$planted_dir/host.lock.hcl"
+check "a lock file without the provider hash of one host is refused" refuses lock_without_one_host
+awk '/"h1:/ && !first {first = $0; next} /"h1:/ && !done {print; print; done = 1; next} {print}' infra/.terraform.lock.hcl > "$planted_dir/host.lock.hcl"
+check "a lock file that repeats the provider hash of one host in place of another is refused" refuses lock_without_one_host
+printf '# no provider\n' > "$planted_dir/host.lock.hcl"
+check "a lock file without a provider is refused" refuses lock_without_one_host
 sed -E 's#go-version: "1\.27\.3"#go-version: "1.27.2"#' "$image_workflow" > "$planted_dir/ci.yml"
 check "a setup step of the image workflow that differs from the shared one is refused" refuses image_setup_steps_are_the_shared_ones
 # Each of these put a key into a step, or a second step into a job, in a way that a comparison of the text missed.

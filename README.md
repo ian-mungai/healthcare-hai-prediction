@@ -6,15 +6,15 @@ Predicts hospital healthcare-associated infection (HAI) rates on Amazon Web Serv
 
 ## Install
 
-On an Intel Mac, use the repository for source review and standalone checks only. The Python lock excludes Intel macOS. With Python 3.12 on your path, run this command from the repository root. It installs the pinned native tools in `.tools/bin` and initializes the AWS ruleset for TFLint.
+Supported hosts: macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and Windows through WSL 2.
 
-```sh
-bash scripts/install.sh --native-only
-```
+Proven on: <!-- The lead fills this line after the host proofs: each host, the date and what ran. --> not recorded yet.
 
-Use Apple silicon for Python suites, container runs and image builds.
+Prerequisites: Python 3.12, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later and Docker (Docker Desktop on macOS).
 
-Prerequisites: macOS on Apple silicon, Python 3.12, Git 2.54 or later, Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later and Docker Desktop.
+On Windows, work inside a WSL 2 Linux distribution. Clone the repository inside the WSL file system, for example under your Linux home folder and not under `/mnt/c`. Install the prerequisites in that distribution, make sure that the Docker daemon is reachable from it and follow the same steps as on Linux. Native Windows is not supported.
+
+The project's images are for linux/arm64. The steps below do not cover container runs and image builds on an x86_64 host.
 
 1. Install everything from the repository root:
 
@@ -23,6 +23,12 @@ Prerequisites: macOS on Apple silicon, Python 3.12, Git 2.54 or later, Terraform
    ```
 
    The script creates the environment and installs the pinned tools, the hash-locked host dependencies, the hooks and the push gate. It also copies `.env.example` to `.env`. It checks the prerequisites first and names each one that is missing. A rerun on an installed checkout changes nothing and never overwrites `.env`. If the `check-tools` hook fails later, read [Fix a failed pinned-tools check](#fix-a-failed-pinned-tools-check).
+
+   To install only the pinned native tools in `.tools/bin` and the AWS ruleset for TFLint, which needs only Python 3.12:
+
+   ```sh
+   bash scripts/install.sh --native-only
+   ```
 
 2. Fill every value in `.env`. Git ignores the file. `.env.example` lists the settings:
 

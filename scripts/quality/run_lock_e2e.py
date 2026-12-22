@@ -3,8 +3,9 @@
 Run from the repository root after ``python scripts/quality/install_tools.py --tool uv``: ``.venv/bin/python -m scripts.quality.run_lock_e2e``.
 Every group of pyproject.toml is exported from uv.lock: each requirement must be an exact pin with hashes, an export must repeat byte for byte, and
 the Feast release must be the upgraded one in every group that pins it. The lock check must pass on the real lock. Planted defects use a scratch copy
-of pyproject.toml and uv.lock: a declared dependency the lock does not hold, a package with no wheel in an image group and a model library that differs
-between the training and the model API groups. The image requirement files are generated into a scratch tree, then a stale one is reported.
+of pyproject.toml and uv.lock: a declared dependency the lock does not hold, a package with no wheel in an image group, a model library that differs
+between the training and the model API groups and a lock limited to three platforms, which must be reported for the hosts it leaves out. The image
+requirement files are generated into a scratch tree, then a stale one is reported.
 The import-linter group is then installed into a temporary environment with ``pip --require-hashes``: the good export installs at the pinned version, an
 export with one wrong hash fails, and an export with no hash fails.
 Results go to ``data/e2e/lock/<UTC>/report.json``.
@@ -201,6 +202,44 @@ def planted_defects() -> Problems:
         except lock_env.LockError as error:
             if "must be version 0.0.1" not in str(error):
                 problems.append(f"the wrong-version message does not name the pin: {error}")
+    return problems
+
+
+def platform_limit_is_reported() -> Problems:
+    """A lock that supports three platforms only, as ``[tool.uv] environments`` writes it, is reported for each platform it leaves out and for no other."""
+    problems: Problems = []
+    pairs = (("darwin", "arm64"), ("linux", "aarch64"), ("linux", "x86_64"))
+    limit = ",\n".join(f"    \"platform_machine == '{machine}' and sys_platform == '{system}'\"" for system, machine in pairs)
+    with tempfile.TemporaryDirectory(prefix="lock_e2e_") as folder:
+        root = scratch_copy(Path(folder))
+        if lock_env.platform_problems(root):
+            problems.append(f"the real lock was reported for a platform: {lock_env.platform_problems(root)}")
+        lock = (root / "uv.lock").read_text(encoding="utf-8")
+        header = 'requires-python = "==3.12.*"\n'
+        (root / "uv.lock").write_text(lock.replace(header, f"{header}supported-markers = [\n{limit},\n]\n", 1), encoding="utf-8")
+        reported = lock_env.platform_problems(root)
+        named = [platform for platform in lock_env.PLATFORMS if any(line.startswith(f"uv.lock:1: {platform} cannot install") for line in reported)]
+        if named != ["macOS x86_64", "Windows x86_64"] or not all("not compatible with the lockfile's supported environments" in line for line in reported):
+            problems.append(f"a lock limited to three platforms was not reported for the two it leaves out: {reported}")
+        if (root / ".venv_dry_run").exists():
+            problems.append("the platform check created an environment")
+    return problems
+
+
+def platform_wheel_gap_is_reported() -> Problems:
+    """A package that keeps its source archive and the wheels of other platforms but loses its wheel for one platform is reported for that platform only.
+
+    The tool installs take wheels only, so a source archive must not count as installable (cryptography 49.0.0 and later have no macOS x86_64 wheel)."""
+    problems: Problems = []
+    with tempfile.TemporaryDirectory(prefix="lock_e2e_") as folder:
+        root = scratch_copy(Path(folder))
+        lock = (root / "uv.lock").read_text(encoding="utf-8")
+        planted, count = re.subn(r"    \{ url = \"[^\"]*/cryptography-48\.0\.1-[^\"]*-macosx_[^\"]*\.whl\"[^\n]*\n", "", lock)
+        (root / "uv.lock").write_text(planted, encoding="utf-8")
+        reported = lock_env.platform_problems(root)
+        named = [platform for platform in lock_env.PLATFORMS if any(line.startswith(f"uv.lock:1: {platform} cannot install") for line in reported)]
+        if count != 2 or named != ["macOS x86_64"] or not all("cryptography" in line for line in reported):
+            problems.append(f"a package without a macOS x86_64 wheel was not reported for that platform only ({count} edits): {reported}")
     return problems
 
 
@@ -541,6 +580,8 @@ CASES: tuple[tuple[str, Callable[[], Problems]], ...] = (
     ("orchestration pins the Airflow release", orchestration_pins_airflow),
     ("the real lock passes its checks", real_lock_passes),
     ("planted defects are reported", planted_defects),
+    ("a lock limited to some platforms is reported", platform_limit_is_reported),
+    ("a package without the wheel of one platform is reported", platform_wheel_gap_is_reported),
     ("image requirement files", image_files_written),
     ("acquisition formats are enforced in the locked host environment", acquisition_formats_enforced),
     ("hash-checked install", hashed_install),

@@ -155,7 +155,7 @@
       },
       "local_tag": "hai-training:3.18.0",
       "tag": "3.18.0-arm64",
-      "arm64": "base and builder pins list linux/arm64 and the DVC lock lists Apple silicon, x86 Linux and Arm Linux hashes; the linux/arm64 build has not been run yet",
+      "arm64": "base and builder pins list linux/arm64 and uv.lock holds the Linux arm64 hashes of the DVC group; the linux/arm64 build has not been run yet",
       "repository_group": "always",
       "runs_as": "job task",
       "entry_check": {

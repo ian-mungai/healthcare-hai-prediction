@@ -122,8 +122,13 @@ else
   fi
 fi
 
-docker_app="${HAI_DOCKER_APP:-/Applications/Docker.app}"
-[[ -d "$docker_app" ]] || missing+=("Docker Desktop (not found at $docker_app)")
+# Only macOS keeps Docker Desktop in an application folder. Only the launcher may run the Docker command (scripts/quality/docker_calls.py), so another host gets a notice.
+if [[ -n "${HAI_DOCKER_APP:-}" || "$(uname -s)" == "Darwin" ]]; then
+  docker_app="${HAI_DOCKER_APP:-/Applications/Docker.app}"
+  [[ -d "$docker_app" ]] || missing+=("Docker Desktop (not found at $docker_app)")
+else
+  printf 'install: Docker is not checked on this host. Container runs need a Docker daemon that this shell can reach.\n'
+fi
 
 if ((${#missing[@]})); then
   printf 'install: missing prerequisites:\n' >&2

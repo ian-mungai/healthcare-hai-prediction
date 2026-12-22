@@ -53,7 +53,9 @@ review = [
   "xlrd==2.0.2",
   # Held at the version the former per-image lock fixed (Nov 3 2026). Delete a line to take the newest release at the next lock.
   "charset-normalizer==3.5.1",
-  "cryptography==50.0.1",
+  "cryptography==50.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  # cryptography 49.0.0 and later publishes no wheel for macOS on Intel.
+  "cryptography==48.0.1; sys_platform == 'darwin' and platform_machine == 'x86_64'",
   "pillow==13.0.0",
   "pypdfium2==5.13.0",
 ]
@@ -89,6 +91,9 @@ dvc = [
   "tabulate==0.10.0",
   "tomlkit==0.15.2",
   "wrapt==2.5.1",
+  # cryptography 49.0.0 and later publishes no wheel for macOS on Intel.
+  "cryptography==48.0.1; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "cryptography==50.0.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 
 # SQLFluff with the dbt templater in its own environment (.tools/sqlfluff); the dbt-core, dbt-duckdb and DuckDB versions match the analytics image.
@@ -1104,7 +1109,6 @@ training = [
 package = false
 required-version = "==0.13.7"
 default-groups = []
-environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'linux' and platform_machine == 'aarch64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
 # Every group is a separate environment (an image or a tool), so no two install together and each resolves on its own.
 conflicts = [
   [{ group = "host" }, { group = "review" }, { group = "dvc" }, { group = "sqlfluff" }, { group = "import_linter" }, { group = "check_jsonschema" }, { group = "analytics" }, { group = "drift" }, { group = "feature_store" }, { group = "spark" }, { group = "mlflow" }, { group = "model_api" }, { group = "orchestration" }, { group = "quality" }, { group = "streamlit" }, { group = "training" }],

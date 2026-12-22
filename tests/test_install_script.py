@@ -90,8 +90,13 @@ class Checkout:
         if any((Path(folder) / name).exists() for folder in ("/usr/bin", "/bin")):
             self.tool(name, "#!/bin/sh\nexit 127\n")
 
-    def run(self, fail_on: str = "", terraform: str = "1.16.1", node: str = "22.3.0", banner: str | None = None) -> CompletedProcess[str]:
-        """Run the script. The Terraform stand-in prints ``banner`` as its first line, by default the real form ``Terraform v<terraform>``."""
+    def run(
+        self, fail_on: str = "", terraform: str = "1.16.1", node: str = "22.3.0", banner: str | None = None, docker_app: bool = True
+    ) -> CompletedProcess[str]:
+        """Run the script. The Terraform stand-in prints ``banner`` as its first line, by default the real form ``Terraform v<terraform>``.
+
+        ``docker_app`` false leaves ``HAI_DOCKER_APP`` unset, so the script looks for Docker as it does on a user's own host.
+        """
         environment = {
             "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
             "TMPDIR": str(self.temporary),
@@ -100,7 +105,7 @@ class Checkout:
             "FAIL_ON": fail_on,
             "TERRAFORM_BANNER": banner if banner is not None else f"Terraform v{terraform}",
             "NODE_VERSION": node,
-            "HAI_DOCKER_APP": str(self.docker_app),
+            **({"HAI_DOCKER_APP": str(self.docker_app)} if docker_app else {}),
         }
         return run_command("/bin/bash", ["scripts/install.sh"], cwd=self.root, env=environment, timeout=60)
 
@@ -246,6 +251,24 @@ def test_several_prerequisite_problems_are_all_named_at_once(tmp_path: Path) -> 
     output = result.stdout + result.stderr
     for named in ("session-manager-plugin", "Git 2.54", "AWS CLI v2", "terraform"):
         check(named in output, f"{named!r} must be named in one message: {output!r}")
+
+
+def test_only_a_macos_host_needs_the_docker_desktop_folder(tmp_path: Path) -> None:
+    for system in ("Linux", "Darwin"):
+        folder = tmp_path / system
+        folder.mkdir()
+        checkout = Checkout(folder)
+        script = checkout.root / "scripts" / "install.sh"
+        script.write_text(script.read_text().replace("/Applications/Docker.app", str(folder / "absent" / "Docker.app")))
+        checkout.tool("uname", printing(system))
+        result = checkout.run(docker_app=False)
+        output = result.stdout + result.stderr
+        if system == "Linux":
+            check(result.returncode == 0, f"a Linux host has no Docker Desktop folder and must install: {result.returncode} {output!r}")
+            check("Docker is not checked on this host" in output, f"the script must say that it did not check Docker: {output!r}")
+        else:
+            check(result.returncode == 1 and "Docker Desktop (not found at" in output, f"a macOS host needs Docker Desktop: {result.returncode} {output!r}")
+            check(checkout.calls() == [], f"no step may run: {checkout.calls()}")
 
 
 def test_newer_and_vendor_versions_pass(tmp_path: Path) -> None:
