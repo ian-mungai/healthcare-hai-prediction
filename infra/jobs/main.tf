@@ -14,7 +14,6 @@ locals {
   tags = {
     Project     = var.project_name
     Environment = var.environment
-    ManagedBy   = "Terraform"
   }
   # The layer of each catalog writer role. Only these four writers run a job; the role of a job is never another layer's.
   writer_role_layers = {

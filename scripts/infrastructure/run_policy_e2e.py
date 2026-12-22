@@ -449,7 +449,7 @@ def evaluate_cases(documents: dict[str, dict[str, Any]], cases: list[policy_case
             own = decide(held[case.principal], case.request)
             decision = own if own.allowed else decision
         wrong_effect = decision.allowed != case.allowed
-        wrong_reason = case.sid is not None and case.sid not in decision.statements
+        wrong_reason = (case.sid is not None and case.sid not in decision.statements) or (case.implicit and decision.effect != "implicit_deny")
         if wrong_effect or wrong_reason:
             failures.append({"label": case.label, "action": case.request.action, "resource": case.request.resource, "expected_allowed": case.allowed,
                              "expected_statement": case.sid, "effect": decision.effect, "statements": list(decision.statements)})  # fmt: skip
@@ -488,7 +488,7 @@ UNRELATED_RESOURCE = "arn:aws:otherservice:other-region-1::other/resource"
 
 def check_inventory(documents: dict[str, dict[str, Any]], operations: dict[str, list[Request]]) -> list[str]:
     """Policy files, allowed actions, wildcards and sizes against the approved list."""
-    problems = []
+    problems = policy_cases.tag_policy_problems(documents)
     expected_names = {f"healthcare_hai_prediction_{service}_policy" for service in policy_cases.SERVICES}
     user_names = {name for name in documents if name.startswith("healthcare_hai_prediction_")}
     if user_names != expected_names:
@@ -1292,7 +1292,7 @@ SUBSUMING_STATEMENT = "PassProjectRolesToEcsTasks"
 def merge_baseline_documents(
     documents: dict[str, dict[str, Any]], baseline_iam: Path = BASELINE_IAM, baseline_admin: Path = BASELINE_IAMADMIN
 ) -> dict[str, dict[str, Any]]:
-    """The documents with the two IAM policies as they were before the merge (the iam and iamadmin policies of the tree ea02a40) in place of the one."""
+    """The two IAM policies from ea02a40 with the current role tagging and removal changes applied to iamadmin."""
     old = dict(documents)
     old[IAM_POLICY] = render_template(baseline_iam.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
     old[IAMADMIN_POLICY] = render_template(baseline_admin.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
@@ -1369,7 +1369,7 @@ EC2_TYPES = (
 
 
 def ec2_merge_baseline_documents(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The documents with the two EC2 policies as they were before the merge (the ec2 and ec2network policies of the tree ea02a40) in place of the one."""
+    """The two EC2 policies from ea02a40 with the current tagging and removal changes applied to ec2."""
     old = dict(documents)
     old[EC2_POLICY] = render_template(BASELINE_EC2.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)
     old[EC2NETWORK_POLICY] = render_template(BASELINE_EC2NETWORK.read_text(encoding="utf-8"), policy_cases.VALUES, check_size=False)

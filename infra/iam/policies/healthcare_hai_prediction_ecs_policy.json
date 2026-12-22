@@ -101,7 +101,6 @@
         "ecs:UpdateService",
         "ecs:DeleteService",
         "ecs:DescribeServices",
-        "ecs:ListServices",
         "ecs:ListTagsForResource"
       ],
       "Resource": [
@@ -209,6 +208,17 @@
       }
     },
     {
+      "Sid": "Untag",
+      "Effect": "Allow",
+      "Action": "ecs:UntagResource",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
+        }
+      }
+    },
+    {
       "Sid": "DenyNoTag",
       "Effect": "Deny",
       "Action": [
@@ -289,8 +299,7 @@
       "Sid": "DenyRetag",
       "Effect": "Deny",
       "Action": [
-        "ecs:TagResource",
-        "ecs:UntagResource"
+        "ecs:TagResource"
       ],
       "Resource": "*",
       "Condition": {

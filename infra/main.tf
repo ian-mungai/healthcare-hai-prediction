@@ -7,7 +7,6 @@ provider "aws" {
     tags = {
       Project     = var.project_name
       Environment = var.environment
-      ManagedBy   = "Terraform"
     }
   }
 }
@@ -21,12 +20,6 @@ resource "aws_s3_bucket" "data" {
   #checkov:skip=CKV_AWS_145:Approved acquisition-stage SSE-S3 use; review KMS with coordinated ingestion and IAM migration before production.
   bucket        = var.data_bucket_name
   force_destroy = false
-
-  # Classification belongs to the data, so it is set here rather than in default_tags. Public because the bucket holds the
-  # collected public research sources and their approved derivatives (decision 158). Access stays private.
-  tags = {
-    DataClassification = "Public"
-  }
 
   lifecycle {
     prevent_destroy = true

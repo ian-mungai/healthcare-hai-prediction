@@ -16,7 +16,6 @@ locals {
   tags = {
     Project     = var.project_tag
     Environment = var.environment
-    ManagedBy   = "Terraform"
   }
 
   # Tasks carry the Project tag only when the service (or the RunTask call) copies the task definition's tags onto them, and IAM has no condition key

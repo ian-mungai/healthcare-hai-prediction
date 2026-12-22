@@ -194,9 +194,9 @@ run "prepared_mirror_has_silver_gold_and_features_databases_and_a_limited_workgr
       aws_glue_catalog_database.athena_mirror["features"].name == "features" &&
       aws_glue_catalog_database.athena_mirror["bronze"].name == "bronze" &&
       aws_glue_catalog_database.athena_mirror["bronze_dictionary"].name == "bronze_dictionary" &&
-      alltrue([for database in aws_glue_catalog_database.athena_mirror : database.tags.DataClassification == "Public"])
+      alltrue([for database in aws_glue_catalog_database.athena_mirror : database.tags == tomap({ Project = "example_project", Environment = "dev" })])
     )
-    error_message = "One Glue database each for the bronze, silver, gold and features layers and for the dictionaries of bronze, silver and gold, named by the tracked config and tagged Public like the collected research data they list. No qualification database exists."
+    error_message = "One Glue database each for the bronze, silver, gold and features layers and for the dictionaries of bronze, silver and gold, named by the tracked config and tagged with only the project and environment. No qualification database exists."
   }
 
   assert {

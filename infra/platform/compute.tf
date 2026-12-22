@@ -34,7 +34,7 @@ resource "aws_ebs_volume" "data" {
 
   # The tags are explicit, not only default tags, so they appear in the create call itself: the project profile may create
   # a volume only when the request carries the exact key Project with the project value.
-  tags = merge(local.tags, local.data_classification, {
+  tags = merge(local.tags, {
     Name = format(local.name, "host_data")
   })
 }
@@ -59,7 +59,7 @@ resource "aws_ebs_volume" "scratch" {
   encrypted         = true
   final_snapshot    = false
 
-  tags = merge(local.tags, local.data_classification, {
+  tags = merge(local.tags, {
     Name = format(local.name, "host_scratch")
   })
 

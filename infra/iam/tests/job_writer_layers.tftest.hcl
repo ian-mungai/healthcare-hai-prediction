@@ -88,12 +88,17 @@ run "prepared_layers_have_exact_roles_trust_and_stage_attachments" {
   }
 
   assert {
+    condition     = alltrue([for layer in ["silver", "gold", "features"] : length(aws_iam_role.job_write_layer_task[layer].tags) == 2])
+    error_message = "Each layer writer must carry only the project and environment tags."
+  }
+
+  assert {
     condition = (
       toset(keys(aws_iam_role.job_write_layer_task)) == toset(["silver", "gold", "features"]) &&
       alltrue([for layer, role in aws_iam_role.job_write_layer_task :
         role.name == format("example_project_job_write_%s_task_dev", layer) &&
         role.max_session_duration == 3600 &&
-        role.tags.Project == "example_project" && role.tags.Environment == "dev" && role.tags.ManagedBy == "Terraform"
+        role.tags.Project == "example_project" && role.tags.Environment == "dev"
       ]) &&
       aws_iam_role.bronze_writer[0].name == "example_project_job_write_bronze_task_dev" &&
       aws_iam_role.bronze_writer[0].max_session_duration == 3600 &&

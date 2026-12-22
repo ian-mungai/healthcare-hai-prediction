@@ -16,7 +16,6 @@ locals {
   tags = {
     Project     = var.project_name
     Environment = var.environment
-    ManagedBy   = "Terraform"
   }
 
   # The IAM stack names the budget alerts topic format(local.platform_name, "budget_alerts") in infra/iam/budget.tf and the platform stack names the alerts

@@ -133,7 +133,7 @@ run "the_interface_is_tagged_in_the_host_subnet_with_the_host_group" {
       aws_network_interface.host_address.tags["Name"] == "example_project_host_address_dev" &&
       aws_network_interface.host_address.tags["Project"] == "example_project" &&
       aws_network_interface.host_address.tags["Environment"] == "dev" &&
-      aws_network_interface.host_address.tags["DataClassification"] == "Public" &&
+      length(aws_network_interface.host_address.tags) == 3 &&
       aws_network_interface.host_address.tags["Name"] != local.host_name
     )
     error_message = "The interface carries the Project tag and a Name of its own, so boot finds exactly one and the host's primary interface never matches."

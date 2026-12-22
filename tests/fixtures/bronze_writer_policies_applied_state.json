@@ -19,12 +19,10 @@
       "policy_id": "ANPAEXAMPLETICEXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -47,12 +45,10 @@
       "policy_id": "ANPAEXAMPLEXKEYXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -75,12 +71,10 @@
       "policy_id": "ANPAEXAMPLEITESXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -103,12 +97,10 @@
       "policy_id": "ANPAEXAMPLEREADXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -131,12 +123,10 @@
       "policy_id": "ANPAEXAMPLEISTSXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -159,12 +149,10 @@
       "policy_id": "ANPAEXAMPLEXRAWXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },
@@ -187,12 +175,10 @@
       "policy_id": "ANPAEXAMPLEROOTXDEV",
       "tags": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       },
       "tags_all": {
        "Environment": "dev",
-       "ManagedBy": "Terraform",
        "Project": "example_project"
       }
      },

@@ -23,10 +23,6 @@ resource "aws_s3_bucket" "logs" {
   bucket        = local.logs_bucket_name
   force_destroy = false
 
-  tags = {
-    DataClassification = "Confidential"
-  }
-
   lifecycle {
     precondition {
       condition     = length(local.logs_bucket_name) <= 63

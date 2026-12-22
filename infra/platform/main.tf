@@ -29,7 +29,6 @@ locals {
   tags = {
     Project     = local.project_tag
     Environment = var.environment
-    ManagedBy   = "Terraform"
   }
   name = "${var.project_name}_%s_${var.environment}"
 
@@ -41,8 +40,7 @@ locals {
   snapshot_role_name           = format(local.name, "snapshots")
   role_arn_prefix              = "arn:aws:iam::${var.expected_account_id}:role/"
 
-  data_mount_path     = "/data"
-  data_classification = { DataClassification = "Public" }
+  data_mount_path = "/data"
 }
 
 # The IAM stack, which the project profile applies first as the project's administrator, owns the network, the host launch

@@ -68,7 +68,7 @@ resource "aws_glue_catalog_database" "athena_mirror" {
 
   name        = each.value.database
   description = "Read-only Glue registrations of every published ${each.key} table, all Public research data. Polaris is the catalog and the source of truth."
-  tags        = merge(local.project_tags, { DataClassification = "Public" })
+  tags        = local.project_tags
 }
 
 resource "aws_athena_workgroup" "athena_mirror" {

@@ -789,7 +789,7 @@ run "every_resource_carries_the_project_tag" {
   assert {
     condition = alltrue([
       for definition in concat(values(aws_ecs_task_definition.service), values(aws_ecs_task_definition.one_shot), values(aws_ecs_service.service)) :
-      definition.tags["Project"] == var.project_tag && definition.tags["Environment"] == var.environment && definition.tags["ManagedBy"] == "Terraform"
+      definition.tags["Project"] == var.project_tag && definition.tags["Environment"] == var.environment && length(definition.tags) == 2
     ])
     error_message = "Every task definition and service carries the foundation project_tag, so the budget counts it."
   }
@@ -1160,17 +1160,17 @@ run "container_definitions_match_the_approved_versions" {
 
   assert {
     condition = output.execution_digests == {
-      "airflow_apiserver/airflow_apiserver"         = "c1e52521d3279a48a3c86fd36c1a770242ff1878ef082f6581af33a3d3863862"
-      "airflow_apiserver/airflow_migrate"           = "c0d0f6cfd0e3d61f18698fc9e4cd10f3ac117b9486597e256bf28cc3b536bd24"
-      "airflow_dag_processor/airflow_dag_processor" = "65f07e7a19eeb28fa69f48b7dc20a02b754b843515f4691fd30a88076d7ef9d5"
-      "airflow_scheduler/airflow_scheduler"         = "5cb68981b30cd8dbd4d8ccc525a004b41819e4d02708fba83da427a6176505e9"
-      "airflow_triggerer/airflow_triggerer"         = "782468f629bf06bb6488104e4fc4ecb293f95d0b2c20e04cccc20bae11e59af3"
-      "host_prepare/host_prepare"                   = "04e82c8c6d1002ef579bb5cb62413a564f7a8a961c34dbb787b818c6e4776aa7"
-      "polaris/polaris"                             = "a81c00a769c6bfe277ff1e59fc18d6eb8e4d54e5f5daa22a86a6fcd9041eba8e"
-      "polaris_bootstrap/polaris_bootstrap"         = "8bf0a015255ac1132d0aa033067d450d64d196d96c59fb496052dfc2a8d669a8"
-      "postgres/postgres"                           = "7639c75f9b978dcf33e7b1534cfdcf999d9d8d6f215f7b0ddcc0fe207eec894f"
-      "postgres/postgres_databases"                 = "aa2cc6597d98594f06c16a09ab8dba66c61175cbd2d9bc66be12f2f05f781c6e"
-      "redis/redis"                                 = "5b83036609f93c0efe28832e42c0da59ae1aefc7bbf837e57dc975ff78a8b485"
+      "airflow_apiserver/airflow_apiserver"         = "4c2da3b06e5b98ccd107f1ecd29e38224d88165f370da4c073f79c1b7ef5872b"
+      "airflow_apiserver/airflow_migrate"           = "14f5dcd72893053e150569e225d3c7a81558377119eef640aae5997821ecd9ab"
+      "airflow_dag_processor/airflow_dag_processor" = "b4a1e0668815298b399b26aab3ded3d99df51bf4aff3a99e97b8c6ec0820d657"
+      "airflow_scheduler/airflow_scheduler"         = "0eec1b82ff5334ce9fa4a720365a90f2a9800426a692dc6419f3171add4a6000"
+      "airflow_triggerer/airflow_triggerer"         = "4c1f9be4ac8ecc567e4c3e862768a8ef866246ebe993192c52f42add2d81a801"
+      "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
+      "polaris/polaris"                             = "5ccebba38cbf1cf5c8a873b8a2d3781cd4f37813f11b2f03969910d029c8efc7"
+      "polaris_bootstrap/polaris_bootstrap"         = "e0982f642ed4e8d606e64cafb24b612b71e041e5e0d61a2a17cbf66f67783679"
+      "postgres/postgres"                           = "700a10c04c3315adf2f5425e7dbc0eba7e707a6bc8db66b8ec0d9e6a839231dd"
+      "postgres/postgres_databases"                 = "f1c06c5c8b0923bbdc2ca5e804636dfd3d734c031201e29d0b4fe59fde0c6f07"
+      "redis/redis"                                 = "61cef9b8d040ae40bce6a832a7f545d91e8edd2f548d4b207ad2f8666e411dcf"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"
   }
@@ -2438,9 +2438,9 @@ run "serving_container_definitions_match_the_approved_versions" {
   assert {
     condition = alltrue([
       for pin in [
-        { id = "model_api/model_api", digest = "a4213555983046a3e9d054e8068c61f9f81ac0867fbbd637afeb3c3b18d34854" },
-        { id = "redis/redis", digest = "7cdedb39fa789768b97a4c405a86826e2d522af62fc2c46157155cc0247d261a" },
-        { id = "streamlit/streamlit", digest = "6824fb45d6fa7134abe5e221c4fd95dcf1f4fe6088add70c3633eea2893b226b" },
+        { id = "model_api/model_api", digest = "f7b2716af770347a57b8219c4bf30a52069ed01a27a013e277d46a4c40f04cec" },
+        { id = "redis/redis", digest = "ce2af684b34847e0b02ae2da433793198429e5f24b6feb6487a1a5b2971d8dfb" },
+        { id = "streamlit/streamlit", digest = "1e8be34c12260f376122a08cb81384caeed59b5869ef570738274fe876f685af" },
       ] : output.execution_digests[pin.id] == pin.digest
     ])
     error_message = "A serving container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"

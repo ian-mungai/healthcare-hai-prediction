@@ -45,7 +45,7 @@ class Step:
         if self.kind == "own":
             extra.update(OWN)
         if self.kind in ("new", "tagging"):
-            tags = {"Project": P, "Environment": E, "ManagedBy": "Terraform"}
+            tags = {"Project": P, "Environment": E}
         if self.kind == "tagging":
             extra["ec2:CreateAction"] = self.create_action
         return pc.build_request(
@@ -249,19 +249,22 @@ def steps() -> list[Step]:
 
 
 # The tags that host.tf declares on the host group: the project tags, the group's name and the tag that ECS sets for its capacity provider.
-HOST_GROUP_TAGS = {"Project": P, "Environment": E, "ManagedBy": "Terraform", "Name": f"{P}_host_{E}", "AmazonECSManaged": ""}
+HOST_GROUP_TAGS = {"Project": P, "Environment": E, "Name": f"{P}_host_{E}", "AmazonECSManaged": ""}
 
 
 def tag_update(tags: dict[str, str], group: str = HOST_GROUP) -> Request:
-    return pc.build_request("autoscaling:CreateOrUpdateTags", group, region=None, tags=tags)
+    return pc.build_request("autoscaling:CreateOrUpdateTags", group, region=None, tags=tags, extra=OWN)
 
 
 def tag_removal(*keys: str, group: str = HOST_GROUP) -> Request:
-    return pc.build_request("autoscaling:DeleteTags", group, region=None, extra={"aws:TagKeys": keys} if keys else None)
+    return pc.build_request("autoscaling:DeleteTags", group, region=None, extra={**OWN, "aws:TagKeys": keys} if keys else OWN)
 
 
 def host_group_tag_cases() -> Iterator[pc.Case]:
-    """UpdateAutoScalingGroup takes no tags, so a tag change is its own call: the declared keys and values on the host group and nothing else."""
+    """UpdateAutoScalingGroup takes no tags, so a tag change is its own call: only declared tags may be set, and removal needs the project tag."""
+    for label, context in (("another project", OTHER), ("no project tag", {})):
+        removal = pc.build_request("autoscaling:DeleteTags", HOST_GROUP, region=None, extra={**context, "aws:TagKeys": ("Environment",)})
+        yield pc.Case(f"infra refused: host group removal with {label}", removal, False, implicit=True)
     declared = {key: value for key, value in HOST_GROUP_TAGS.items() if key != "AmazonECSManaged"}
     yield pc.Case("infra: update host group tags: every declared tag", tag_update(declared), True)
     yield pc.Case("infra: update host group tags: every declared tag with the ECS tag", tag_update(HOST_GROUP_TAGS), True)
@@ -275,8 +278,8 @@ def host_group_tag_cases() -> Iterator[pc.Case]:
     yield pc.Case("infra refused: host group tag with a key that is not declared", tag_update({"Owner": "x"}), False)
     yield pc.Case("infra refused: host group tags with a key that is not declared beside the others", tag_update({**declared, "Owner": "x"}), False)
     yield pc.Case("infra refused: host group tag update without tags", pc.build_request("autoscaling:CreateOrUpdateTags", HOST_GROUP, region=None), False)
-    yield pc.Case("infra refused: delete a host group tag that is not declared", tag_removal("Owner"), False)
-    yield pc.Case("infra refused: delete a declared and an undeclared host group tag", tag_removal("Project", "Owner"), False)
+    yield pc.Case("infra: delete an undeclared host group tag", tag_removal("Owner"), True, "UntagProjectHostGroup")
+    yield pc.Case("infra: delete a declared and an undeclared host group tag", tag_removal("Project", "Owner"), True, "UntagProjectHostGroup")
     yield pc.Case("infra refused: delete host group tags without keys", tag_removal(), False)
     for label, group in {
         "another group name": HOST_GROUP.replace(f"{P}_host_{E}", f"{P}_other_{E}"),
@@ -349,7 +352,7 @@ def session_document_cases() -> Iterator[pc.Case]:
 
 def launch_tag_cases() -> Iterator[pc.Case]:
     """CreateTags during a project launch reaches the three resources that the launch template tags and nothing else, and no tag is written beside a launch."""
-    tags = {"Project": P, "Environment": E, "ManagedBy": "Terraform"}
+    tags = {"Project": P, "Environment": E}
     launch = {"ec2:CreateAction": "RunInstances"}
     for kind in (
         "elastic-ip",
@@ -585,6 +588,11 @@ def anywhere(statement: dict[str, Any]) -> None:
     statement["Resource"] = [item.replace(f"arn:aws:ec2:{R}:", "arn:aws:ec2:*:") for item in pc.as_list(statement["Resource"])]
 
 
+def unrestricted_removal(statement: dict[str, Any]) -> None:
+    statement["Resource"] = "*"
+    without("StringEquals")(statement)
+
+
 def defects() -> dict[str, tuple[str, pc.Mutation]]:
     """A planted defect for each scope of the grants of the IAM root: another project's tag, an untagged create and a name that is no project name."""
     n = "ec2"
@@ -658,9 +666,9 @@ def defects() -> dict[str, tuple[str, pc.Mutation]]:
             "infra refused: host group tag with a key that is not declared",
             edit("autoscaling", "TagProjectHostGroup", without("ForAllValues:StringEquals")),
         ),
-        "any host group tag is removed": (
-            "infra refused: delete a host group tag that is not declared",
-            edit("autoscaling", "UntagProjectHostGroup", without("ForAllValues:StringEquals")),
+        "host group removal ignores ownership": (
+            "infra refused: host group removal with another project",
+            edit("autoscaling", "UntagProjectHostGroup", unrestricted_removal),
         ),
         "the tags of any group are removed": (
             "infra refused: tag removal on another group name",

@@ -267,3 +267,12 @@ def test_a_one_character_wildcard_is_sampled_with_a_path(suite: tuple[dict[str, 
     check(
         any("Planted lets iam:DeleteInstanceProfile reach" in problem for problem in problems), f"the check samples the one character wildcard: {problems[:3]}"
     )
+
+
+def test_an_ssm_tag_read_on_ec2_instances_must_be_protected_from_removal(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:
+    documents, _ = suite
+    check(policy_cases.tag_policy_problems(documents) == [], "the shipped policies protect every EC2 tag key they read")
+    mutated = copy.deepcopy(documents)
+    policy_cases.by_sid(mutated, "ssm", "PortForwardToProjectHost")["Condition"]["StringEquals"]["ssm:resourceTag/ExtraTag"] = "value"
+    problems = policy_cases.tag_policy_problems(mutated)
+    check(any("RemoveOtherTags must protect" in problem and "extratag" in problem for problem in problems), f"an SSM read of ExtraTag is flagged: {problems}")

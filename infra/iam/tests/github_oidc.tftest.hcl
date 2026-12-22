@@ -308,7 +308,7 @@ variables {
       {
         Sid       = "ReadecsServices"
         Effect    = "Allow"
-        Action    = ["ecs:DescribeServices", "ecs:ListServices", "ecs:ListTagsForResource"]
+        Action    = ["ecs:DescribeServices", "ecs:ListTagsForResource"]
         Resource  = ["arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev", "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*"]
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },

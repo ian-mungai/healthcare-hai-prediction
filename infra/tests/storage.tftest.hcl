@@ -38,8 +38,8 @@ run "private_versioned_storage" {
   }
 
   assert {
-    condition     = aws_s3_bucket.data.tags["DataClassification"] == "Public"
-    error_message = "The data bucket must carry its own DataClassification tag of Public (decision 158), set on the resource rather than in default_tags."
+    condition     = aws_s3_bucket.data.tags == null
+    error_message = "Only provider defaults may tag the data bucket."
   }
 
   assert {
@@ -922,7 +922,7 @@ run "logging_bucket_is_private_encrypted_tls_only_and_expires_logs" {
     condition = (
       aws_s3_bucket.logs[0].bucket == "example-project-ci-bucket-logs" &&
       aws_s3_bucket.logs[0].force_destroy == false &&
-      aws_s3_bucket.logs[0].tags["DataClassification"] == "Confidential" &&
+      aws_s3_bucket.logs[0].tags == null &&
       aws_s3_bucket_public_access_block.logs[0].block_public_acls &&
       aws_s3_bucket_public_access_block.logs[0].block_public_policy &&
       aws_s3_bucket_public_access_block.logs[0].ignore_public_acls &&

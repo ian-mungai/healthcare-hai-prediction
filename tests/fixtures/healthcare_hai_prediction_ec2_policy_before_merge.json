@@ -105,29 +105,6 @@
       }
     },
     {
-      "Sid": "TagDataVolumeClassification",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:CreateTags"
-      ],
-      "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Name": "${PROJECT_NAME}_host_data_${ENVIRONMENT}",
-          "aws:ResourceTag/Project": "${PROJECT_NAME}",
-          "aws:RequestTag/DataClassification": [
-            "Public",
-            "Confidential"
-          ]
-        },
-        "ForAllValues:StringEquals": {
-          "aws:TagKeys": [
-            "DataClassification"
-          ]
-        }
-      }
-    },
-    {
       "Sid": "DeleteProjectVolumes",
       "Effect": "Allow",
       "Action": [
@@ -193,21 +170,31 @@
       "Condition": {
         "Null": {
           "ec2:CreateAction": "true"
-        },
-        "ForAnyValue:StringNotEquals": {
-          "aws:TagKeys": [
-            "DataClassification"
-          ]
         }
       }
     },
     {
-      "Sid": "DenyRemovingTags",
-      "Effect": "Deny",
-      "Action": [
-        "ec2:DeleteTags"
+      "Sid": "RemoveOtherTags",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteTags",
+      "Resource": [
+        "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:*/*",
+        "arn:aws:ec2:${AWS_REGION}::snapshot/*"
       ],
-      "Resource": "*"
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringNotEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "Project",
+            "Name"
+          ]
+        }
+      }
     }
   ]
 }

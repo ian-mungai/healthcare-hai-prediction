@@ -1716,7 +1716,7 @@ run "launch_role_reads_only_the_lineage_records_of_layer_runs" {
   assert {
     condition = (
       aws_iam_policy.airflow_launch_lineage_read[0].name == "example_project_airflow_launch_lineage_dev" &&
-      aws_iam_policy.airflow_launch_lineage_read[0].tags == tomap({ Project = "example_project", Environment = "dev", ManagedBy = "Terraform" }) &&
+      aws_iam_policy.airflow_launch_lineage_read[0].tags == tomap({ Project = "example_project", Environment = "dev" }) &&
       length(aws_iam_role_policy_attachment.airflow_launch_lineage_read) == 1 &&
       aws_iam_role_policy_attachment.airflow_launch_lineage_read[0].role == aws_iam_role.airflow_launch_task[0].name &&
       aws_iam_role_policy_attachment.airflow_launch_lineage_read[0].policy_arn == aws_iam_policy.airflow_launch_lineage_read[0].arn

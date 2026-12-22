@@ -95,7 +95,7 @@ run "prepared_test_writer_has_exact_storage_and_bindings" {
       aws_iam_role.job_write_e2e_task[0].max_session_duration == 3600 &&
       aws_iam_role.job_write_e2e_task[0].tags.Project == "example_project" &&
       aws_iam_role.job_write_e2e_task[0].tags.Environment == "dev" &&
-      aws_iam_role.job_write_e2e_task[0].tags.ManagedBy == "Terraform" &&
+      length(aws_iam_role.job_write_e2e_task[0].tags) == 2 &&
       length(aws_iam_role.bronze_writer) == 0 &&
       output.job_writer_e2e_contract.production_activation == false &&
       toset(keys(output.job_roles)) == toset(["execution", "try_writer", "write_e2e_task"])

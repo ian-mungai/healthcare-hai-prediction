@@ -719,7 +719,7 @@ run "host_auto_scaling_group" {
   assert {
     condition = (
       toset([for tag in aws_autoscaling_group.host.tag : "${tag.key}=${tag.value}"]) ==
-      toset(["Project=example_project", "Environment=dev", "ManagedBy=Terraform", "Name=example_project_host_dev", "AmazonECSManaged="]) &&
+      toset(["Project=example_project", "Environment=dev", "Name=example_project_host_dev", "AmazonECSManaged="]) &&
       toset([for tag in aws_autoscaling_group.host.tag : tag.key if tag.propagate_at_launch]) == toset(["AmazonECSManaged"]) &&
       output.host_launch_template.version == "1" && output.host_autoscaling_group_name == "example_project_host_dev"
     )
@@ -937,7 +937,7 @@ run "host_launch_template" {
       toset([for spec in aws_launch_template.host.tag_specifications : spec.resource_type]) == toset(["instance", "volume", "network-interface"]) &&
       alltrue([
         for spec in aws_launch_template.host.tag_specifications :
-        spec.tags["Project"] == "example_project" && spec.tags["Environment"] == "dev" && spec.tags["ManagedBy"] == "Terraform"
+        spec.tags["Project"] == "example_project" && spec.tags["Environment"] == "dev" && length(spec.tags) == 3
       ]) &&
       alltrue([for spec in aws_launch_template.host.tag_specifications : spec.tags["Name"] == "example_project_host_dev"])
     )

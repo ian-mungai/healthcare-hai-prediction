@@ -86,7 +86,7 @@ run "scratch_volume_is_separate_encrypted_and_not_snapshotted" {
       aws_ebs_volume.scratch.type == "gp3" && aws_ebs_volume.scratch.size == 60 && aws_ebs_volume.scratch.encrypted && !aws_ebs_volume.scratch.final_snapshot &&
       aws_ebs_volume.scratch.availability_zone == data.aws_subnet.public["0"].availability_zone &&
       aws_ebs_volume.scratch.tags["Name"] == "example_project_host_scratch_dev" && aws_ebs_volume.scratch.tags["Project"] == "example_project" &&
-      aws_ebs_volume.scratch.tags["DataClassification"] == "Public"
+      length(aws_ebs_volume.scratch.tags) == 3 && aws_ebs_volume.scratch.tags["Environment"] == "dev"
     )
     error_message = "The scratch volume is a 60 GB encrypted gp3 volume in the host's zone with its own Name and the exact Project tag in its create call."
   }

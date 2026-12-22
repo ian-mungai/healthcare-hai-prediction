@@ -53,6 +53,7 @@ class Case:
     allowed: bool
     sid: str | None = None
     principal: str = "user"
+    implicit: bool = False
 
 
 def arn(service: str, rest: str, region: bool = True, account: bool = True) -> str:
@@ -300,7 +301,7 @@ def approved_requests() -> dict[str, list[Request]]:
     add("autoscaling", "CreateOrUpdateTags", GROUP, region=None, tags=ECS_GROUP_TAG)
     add("cloudwatch", "PutMetricAlarm", ALARM, **tagged)
     for action in ("DeleteAlarms", "ListTagsForResource", "TagResource", "UntagResource"):
-        add("cloudwatch", action, ALARM, region=None, tags={"DataClassification": "Public"} if action.endswith("agResource") else None)
+        add("cloudwatch", action, ALARM, region=None, tags={"Environment": E} if action.endswith("agResource") else None)
     add("cloudwatch", "DescribeAlarms", "*")
     add("dlm", "CreateLifecyclePolicy", "*", **tagged)
     for action in ("GetLifecyclePolicy", "UpdateLifecyclePolicy", "DeleteLifecyclePolicy", "ListTagsForResource", "TagResource", "UntagResource"):
@@ -310,7 +311,7 @@ def approved_requests() -> dict[str, list[Request]]:
             SCHEDULE,
             region=None,
             extra={"aws:ResourceTag/Project": P},
-            tags={"DataClassification": "x"} if action.endswith("agResource") else None,
+            tags={"Environment": E} if action.endswith("agResource") else None,
         )
     add("dlm", "GetLifecyclePolicies", "*")
     for action in (
@@ -329,7 +330,7 @@ def approved_requests() -> dict[str, list[Request]]:
     add("ec2", "CreateVolume", VOLUME, region=None, **tagged)
     add("ec2", "AllocateAddress", ADDRESS, region=None, **tagged)
     add("ec2", "CreateTags", VOLUME, region=None, tags=TAG, extra={"ec2:CreateAction": "CreateVolume"})
-    add("ec2", "CreateTags", VOLUME, region=None, tags={"DataClassification": "Public"}, extra=DATA_VOLUME_TAGS)
+    add("ec2", "DeleteTags", VOLUME, region=None, extra={**DATA_VOLUME_TAGS, "aws:TagKeys": ("Owner",)})
     add("ec2", "DeleteVolume", VOLUME, region=None, extra={"aws:ResourceTag/Project": P})
     add("ec2", "ReleaseAddress", ADDRESS, region=None, extra={"aws:ResourceTag/Project": P})
     add("ec2", "GetConsoleOutput", INSTANCE, region=None, extra=HOST_TAGS)
@@ -342,7 +343,7 @@ def approved_requests() -> dict[str, list[Request]]:
     for action in ("DeleteRepository", "DescribeRepositories", "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy", "ListTagsForResource"):
         add("ecr", action, REPOSITORY, region=None)
     for action in ("TagResource", "UntagResource"):
-        add("ecr", action, REPOSITORY, region=None, tags={"DataClassification": "Public"}, extra={"aws:ResourceTag/Project": P})
+        add("ecr", action, REPOSITORY, region=None, tags={"Environment": E}, extra={"aws:ResourceTag/Project": P})
     for action in ("ListClusters", "ListTaskDefinitions", "ListTaskDefinitionFamilies", "DescribeTaskDefinition"):
         add("ecs", action, "*")
     add("ecs", "CreateCluster", CLUSTER, region=None, **tagged)
@@ -358,7 +359,7 @@ def approved_requests() -> dict[str, list[Request]]:
         add("ecs", action, SERVICE, region=None)
     add("ecs", "DescribeServiceDeployments", DEPLOYMENT, region=None)
     add("ecs", "ListServices", "*", region=None, extra=only_cluster)
-    add("ecs", "ListServices", SERVICE, region=None)
+    add("ecs", "UntagResource", "*", region=None, extra={"aws:TagKeys": ("Owner",), "aws:ResourceTag/Project": P})
     add("ecs", "RegisterTaskDefinition", TASK_DEFINITION, region=None, **tagged)
     add("ecs", "RunTask", TASK_DEFINITION, region=None, extra=only_cluster, **tagged)
     for action in ("StopTask", "DescribeTasks"):
@@ -382,15 +383,15 @@ def approved_requests() -> dict[str, list[Request]]:
         "GetLogEvents",
         "FilterLogEvents",
     ):
-        add("logs", action, LOG_GROUP, region=None, tags={"DataClassification": "Public"} if action.endswith("agResource") else None)
-    add("logs", "TagResource", LOG_GROUP, region=None, tags={"DataClassification": "Public"})
+        add("logs", action, LOG_GROUP, region=None, tags={"Environment": E} if action.endswith("agResource") else None)
+    add("logs", "TagResource", LOG_GROUP, region=None, tags={"Environment": E})
     add("logs", "DescribeLogGroups", "*")
     add("secretsmanager", "GetSecretValue", arn("secretsmanager", "secret:bls_api_key-AbCdEf"), region=None)
     add("secretsmanager", "DescribeSecret", arn("secretsmanager", "secret:jev_api_key-AbCdEf"), region=None)
     add("sns", "CreateTopic", TOPIC, region=None, **tagged)
     for topic in (TOPIC, BUDGET_TOPIC):
         for action in ALERT_TOPIC_ACTIONS:
-            add("sns", action, topic, region=None, tags={"DataClassification": "x"} if action.endswith("agResource") else None)
+            add("sns", action, topic, region=None, tags={"Environment": E} if action.endswith("agResource") else None)
         for action in ALERT_SUBSCRIPTION_ACTIONS:
             add("sns", action, f"{topic}:{SUBSCRIPTION_ID}", region=None)
     for name in dict.fromkeys((*PARAMETERS, *READ_ONLY_PARAMETERS, *CREATE_ONCE_PARAMETERS)):
@@ -847,6 +848,80 @@ def conflicting_project_tag_cases() -> Iterator[Case]:
     )
 
 
+def removal_cases() -> Iterator[Case]:
+    """Removal follows the resource's project tag. EC2 also protects all keys used for access or host lookup."""
+    owned = {"aws:ResourceTag/Project": P}
+    for action, sid, resources in (
+        ("ec2:DeleteTags", "RemoveOtherTags", (VOLUME, ADDRESS, SNAPSHOT, arn("ec2", "vpc/vpc-123"), arn("ec2", "launch-template/lt-123"))),
+        ("ecs:UntagResource", "Untag", (CLUSTER, CAPACITY_PROVIDER, SERVICE, TASK_DEFINITION, TASK)),
+        ("iam:UntagRole", "UntagProjectRoles", (ADMIN_ROLE, READER)),
+    ):
+        for resource in resources:
+            label = resource.split(":", 5)[-1]
+            yield Case(f"{action} removes Owner from {label}", request(action, resource, extra={**owned, "aws:TagKeys": ("Owner",)}, region=None), True, sid)
+        for reason, context in (("another project", {"aws:ResourceTag/Project": "other_project"}), ("no project tag", {})):
+            yield Case(
+                f"{action} refuses {reason}",
+                request(action, resources[0], extra={**context, "aws:TagKeys": ("Environment",)}, region=None),
+                False,
+                implicit=True,
+            )
+    for resource in (VOLUME, ADDRESS):
+        for keys in ((), ("Project",), ("Name",), ("project",), ("name",), ("Owner", "Project"), ("Name", "Owner")):
+            extra = {**owned, "aws:TagKeys": keys} if keys else owned
+            yield Case(f"ec2:DeleteTags protects {keys} on {resource}", request("ec2:DeleteTags", resource, extra=extra, region=None), False, implicit=True)
+    for resource in (VOLUME.replace(A, "222222222222"), VOLUME.replace(R, "us-east-1")):
+        yield Case(
+            f"ec2:DeleteTags outside scope {resource}",
+            request("ec2:DeleteTags", resource, extra={**owned, "aws:TagKeys": ("Owner",)}, region=None),
+            False,
+            implicit=True,
+        )
+    path = ADMIN_ROLE.replace(":role/", ":role/path/")
+    yield Case(
+        "iam:UntagRole refuses a path", request("iam:UntagRole", path, extra={**owned, "aws:TagKeys": ("Owner",)}, region=None), False, "DenyPathedIdentities"
+    )
+    for key in ("Name", "Environment", "Owner", "Project"):
+        yield Case(
+            f"ec2:CreateTags on existing data volume sets {key}",
+            request("ec2:CreateTags", VOLUME, tags={key: P}, extra=DATA_VOLUME_TAGS, region=None),
+            False,
+            "DenyTaggingAfterCreate",
+        )
+
+
+def tag_policy_problems(documents: dict[str, dict[str, Any]]) -> list[str]:
+    """Check restrictions a final decision can hide behind another statement."""
+    from scripts.infrastructure.project_infra_cases import HOST_GROUP_TAGS
+
+    problems = []
+    for service, sid, tags in (("autoscaling", "TagProjectHostGroup", HOST_GROUP_TAGS), ("iam", "ReadAndTagProjectRoles", ADMIN_TAGS)):
+        condition = by_sid(documents, service, sid).get("Condition", {})
+        if set(condition.get("ForAllValues:StringEquals", {}).get("aws:TagKeys", [])) != set(tags):
+            problems.append(f"{sid} must list exactly the declared tag keys")
+    reads = set()
+    for document in documents.values():
+        for statement in document["Statement"]:
+            on_ec2 = any(":ec2:" in resource for resource in as_list(statement.get("Resource", [])))
+            if not on_ec2 and not any(action.lower().startswith("ec2:") or action == "*" for action in as_list(statement.get("Action", []))):
+                continue
+            for conditions in statement.get("Condition", {}).values():
+                for key in conditions:
+                    prefix, _, tag = key.lower().partition("/")
+                    if prefix in ("aws:resourcetag", "ec2:resourcetag", "ssm:resourcetag") and not tag.startswith("aws:"):
+                        reads.add(tag)
+    removal = next((s for s in statements(documents, "ec2") if s["Sid"] == "RemoveOtherTags"), {})
+    protected = removal.get("Condition", {}).get("ForAllValues:StringNotEqualsIgnoreCase", {}).get("aws:TagKeys", [])
+    if {key.lower() for key in protected} != reads:
+        problems.append(f"RemoveOtherTags must protect EC2 resource tag keys {sorted(reads)}")
+    for statement in statements(documents, "ec2"):
+        if statement["Sid"] == "DenyTaggingAfterCreate" and statement.get("Condition") != {"Null": {"ec2:CreateAction": "true"}}:
+            problems.append("DenyTaggingAfterCreate must cover every tag key")
+        if statement["Effect"] == "Allow" and "ec2:CreateTags" in as_list(statement["Action"]) and statement["Sid"] != "CreateAndTag":
+            problems.append(f"Unexpected EC2 tagging grant {statement['Sid']}")
+    return problems
+
+
 def tag_cases() -> Iterator[Case]:
     """Tag on create, tag change, tag removal and the ECS propagation rules."""
     for action, resource, extra in CREATES:
@@ -871,37 +946,6 @@ def tag_cases() -> Iterator[Case]:
             False,
             "DenyTaggingAfterCreate",
         )
-        yield Case(
-            f"ec2:DeleteTags on a {label} removing Project", request("ec2:DeleteTags", resource, tags={"Project": P}, region=None), False, "DenyRemovingTags"
-        )
-        yield Case(f"ec2:DeleteTags on a {label} deleting every tag", request("ec2:DeleteTags", resource, region=None), False, "DenyRemovingTags")
-    for value in ("Public", "Confidential"):
-        yield Case(
-            f"ec2:CreateTags later sets DataClassification {value} on the data volume",
-            request("ec2:CreateTags", VOLUME, tags={"DataClassification": value}, extra=DATA_VOLUME_TAGS, region=None),
-            True,
-        )
-    later: tuple[tuple[str, str, dict[str, str], dict[str, Any], str | None], ...] = (
-        ("another value", VOLUME, {"DataClassification": "Restricted"}, DATA_VOLUME_TAGS, None),
-        ("a lowercase key", VOLUME, {"dataclassification": "Public"}, DATA_VOLUME_TAGS, None),
-        ("another key beside it", VOLUME, {"DataClassification": "Public", "Owner": "x"}, DATA_VOLUME_TAGS, "DenyTaggingAfterCreate"),
-        ("the Project key beside it", VOLUME, {"DataClassification": "Public", "Project": P}, DATA_VOLUME_TAGS, "DenyTaggingAfterCreate"),
-        ("another project volume", VOLUME, {"DataClassification": "Public"}, {**DATA_VOLUME_TAGS, "aws:ResourceTag/Project": "other_project"}, None),
-        ("another named volume", VOLUME, {"DataClassification": "Public"}, {**DATA_VOLUME_TAGS, "aws:ResourceTag/Name": f"{P}_host_root_{E}"}, None),
-        ("an untagged volume", VOLUME, {"DataClassification": "Public"}, {}, None),
-        ("an address", ADDRESS, {"DataClassification": "Public"}, DATA_VOLUME_TAGS, None),
-        ("the host instance", INSTANCE, {"DataClassification": "Public"}, DATA_VOLUME_TAGS, None),
-    )
-    for label, resource, tags, extra, sid in later:
-        yield Case(
-            f"ec2:CreateTags later sets DataClassification with {label}", request("ec2:CreateTags", resource, tags=tags, extra=extra, region=None), False, sid
-        )
-    yield Case(
-        "ec2:DeleteTags removes DataClassification from the data volume",
-        request("ec2:DeleteTags", VOLUME, tags={"DataClassification": ""}, extra=DATA_VOLUME_TAGS, region=None),
-        False,
-        "DenyRemovingTags",
-    )
     families = (("ecr", REPOSITORY), ("logs", LOG_GROUP), ("sns", TOPIC), ("cloudwatch", ALARM), ("dlm", SCHEDULE))
     for service, resource in families:
         owned = {"aws:ResourceTag/Project": P}
@@ -922,12 +966,12 @@ def tag_cases() -> Iterator[Case]:
         yield Case(f"{service}:TagResource sets Project on creation", request(f"{service}:TagResource", resource, tags=TAG, extra=owned, region=None), True)
         yield Case(
             f"{service}:TagResource changes another tag",
-            request(f"{service}:TagResource", resource, tags={"DataClassification": "x"}, extra=owned, region=None),
+            request(f"{service}:TagResource", resource, tags={"Environment": E}, extra=owned, region=None),
             True,
         )
         yield Case(
             f"{service}:UntagResource removes another tag",
-            request(f"{service}:UntagResource", resource, tags={"DataClassification": ""}, extra=owned, region=None),
+            request(f"{service}:UntagResource", resource, tags={"Environment": ""}, extra=owned, region=None),
             True,
         )
     # DLM grants management by the Project tag, so relabelling another project's schedule would hand it over.
@@ -947,15 +991,15 @@ def tag_cases() -> Iterator[Case]:
         )
         yield Case(
             f"ecs:UntagResource on a {name} removes Project",
-            request("ecs:UntagResource", resource, tags=TAG, extra={"aws:ResourceTag/Project": P}, region=None),
-            False,
-            "DenyRetag",
+            request("ecs:UntagResource", resource, extra={"aws:TagKeys": ("Project",), "aws:ResourceTag/Project": P}, region=None),
+            True,
+            "Untag",
         )
         yield Case(
-            f"ecs:UntagResource on a {name} removes another tag",
-            request("ecs:UntagResource", resource, tags={"Owner": ""}, region=None),
+            f"ecs:UntagResource on a {name} without a project tag removes another tag",
+            request("ecs:UntagResource", resource, extra={"aws:TagKeys": ("Owner",)}, region=None),
             False,
-            "DenyRetag",
+            implicit=True,
         )
     for create_action, resource in (
         ("CreateCluster", CLUSTER),
@@ -1694,7 +1738,7 @@ def alert_subscription_cases() -> Iterator[Case]:
     """The alert topics: every action on the exact topic ARNs and their subscriptions, and nothing on a topic whose name only looks like one."""
     for label, topic in ALERT_TOPICS.items():
         for action in ALERT_TOPIC_ACTIONS:
-            tags = {"DataClassification": "x"} if action.endswith("agResource") else None
+            tags = {"Environment": E} if action.endswith("agResource") else None
             yield Case(f"alert topics: allow sns:{action} on {label}", request(f"sns:{action}", topic, tags=tags, region=None), True, ALERT_STATEMENT)
         for action in ALERT_SUBSCRIPTION_ACTIONS:
             resource = f"{topic}:{SUBSCRIPTION_ID}"
@@ -2873,7 +2917,7 @@ ADMIN_BOUNDARIES = (
 ADMIN_ROLE_ACTIONS = ("CreateRole", "PutRolePolicy", "DeleteRolePolicy", "UpdateAssumeRolePolicy", "DeleteRole", "UpdateRole", "UpdateRoleDescription")
 # TagRole and UntagRole do not support iam:PermissionsBoundary (AWS Service Authorization Reference, Dec 15 2026): the project role and its tags scope them.
 ADMIN_TAG_ACTIONS = ("TagRole", "UntagRole")
-ADMIN_TAGS = {"Project": P, "Environment": E, "ManagedBy": "Terraform"}
+ADMIN_TAGS = {"Project": P, "Environment": E}
 ADMIN_ATTACH_ACTIONS = ("AttachRolePolicy", "DetachRolePolicy")
 ADMIN_PROFILE_ACTIONS: tuple[str, ...] = ("CreateInstanceProfile", "DeleteInstanceProfile", "AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile")
 ADMIN_PROFILE_ACTIONS += ("TagInstanceProfile",)
@@ -2925,7 +2969,7 @@ def admin_approved_requests() -> list[Request]:
     found = [request(f"iam:{action}", ADMIN_ROLE, extra=inside, region=None) for action in ADMIN_ROLE_ACTIONS]
     found += [request(f"iam:{action}", ADMIN_ROLE, extra={**inside, ADMIN_POLICY_KEY: ADMIN_POLICY}, region=None) for action in ADMIN_ATTACH_ACTIONS]
     found.append(request("iam:TagRole", ADMIN_ROLE, tags=ADMIN_TAGS, region=None))
-    found.append(request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Project",)}, region=None))
+    found.append(request("iam:UntagRole", READER, extra={"aws:TagKeys": ("Project",), "aws:ResourceTag/Project": P}, region=None))
     found += [request(f"iam:{action}", ADMIN_PROFILE, region=None) for action in ADMIN_PROFILE_ACTIONS]
     found += [request(f"iam:{action}", ADMIN_POLICY, region=None) for action in (*ADMIN_POLICY_ACTIONS, *ADMIN_READ_POLICY)]
     found += [request(f"iam:{action}", ADMIN_ROLE, region=None) for action in ADMIN_READ_ROLE]
@@ -3047,7 +3091,7 @@ def admin_path_cases() -> Iterator[Case]:
 
 
 def admin_tag_cases(roles: dict[str, str]) -> Iterator[Case]:
-    """TagRole and UntagRole reach only a project role, with the project's own tag values and no other tag key."""
+    """TagRole sets only declared tags. UntagRole requires the project tag."""
     yield Case(
         "admin: TagRole of a project role with the project tags",
         request("iam:TagRole", ADMIN_ROLE, tags=ADMIN_TAGS, region=None),
@@ -3061,19 +3105,14 @@ def admin_tag_cases(roles: dict[str, str]) -> Iterator[Case]:
         "a tag key that is not a project tag": {**ADMIN_TAGS, "Owner": "someone"},
         "a lowercase project key beside another value": {"project": "other_project", "Project": "other_project"},
     }.items():
-        yield Case(f"admin: TagRole with {label}", request("iam:TagRole", ADMIN_ROLE, tags=tags, region=None), False)
-    for label, key in {"a project tag key": "Project", "the ManagedBy key": "ManagedBy"}.items():
+        yield Case(f"admin: TagRole with {label}", request("iam:TagRole", ADMIN_ROLE, tags=tags, extra={"aws:ResourceTag/Project": P}, region=None), False)
+    for keys in (("Project",), ("Environment",), ("Project", "Owner")):
         yield Case(
-            f"admin: UntagRole of {label}", request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": (key,)}, region=None), True, "ReadAndTagProjectRoles"
+            f"admin: UntagRole of {keys}",
+            request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": keys, "aws:ResourceTag/Project": P}, region=None),
+            True,
+            "UntagProjectRoles",
         )
-    yield Case(
-        "admin: UntagRole of a key that is not a project tag", request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Owner",)}, region=None), False
-    )
-    yield Case(
-        "admin: UntagRole of a project key and another key",
-        request("iam:UntagRole", ADMIN_ROLE, extra={"aws:TagKeys": ("Project", "Owner")}, region=None),
-        False,
-    )
     for action in ADMIN_TAG_ACTIONS:
         for label, target in roles.items():
             yield Case(
@@ -3551,6 +3590,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from research_read_cases()
     yield from research_cases()
     yield from logging_bucket_cases()
+    yield from removal_cases()
     yield from tag_cases()
     yield from container_instance_cases()
     yield from session_cases()
@@ -4042,16 +4082,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         for sid in ("DenySnapshotsWithoutProjectTagValue", "DenySnapshotsWithoutExactProjectKey"):
             owner_statement(documents, "snapshots", sid)["Resource"] = "*"
 
-    def classification_tag_any_volume(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
+    def unprotect(key: str) -> Mutation:
+        def mutate(documents: dict[str, dict[str, Any]]) -> None:
+            by_sid(documents, "ec2", "RemoveOtherTags")["Condition"]["ForAllValues:StringNotEqualsIgnoreCase"]["aws:TagKeys"].remove(key)
 
-    def classification_tag_any_key(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["ForAllValues:StringEquals"]
-        condition = by_sid(documents, "ec2", "DenyTaggingAfterCreate")["Condition"]
-        condition["ForAllValues:StringNotEquals"] = condition.pop("ForAnyValue:StringNotEquals")
-
-    def classification_tag_any_value(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "TagDataVolume")["Condition"]["StringEquals"]["aws:RequestTag/DataClassification"]
+        return mutate
 
     def snapshot_delete_any(documents: dict[str, dict[str, Any]]) -> None:
         del owner_statement(documents, "snapshots", "DeleteScheduledSnapshots")["Condition"]["StringEquals"]["aws:ResourceTag/aws:dlm:lifecycle-schedule-name"]
@@ -5366,15 +5401,32 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "dlm: volume part of the data volume snapshot without request tags",
             snapshot_denies_on_volume,
         ),
-        "the classification tag reaches any project volume": (
-            "ec2:CreateTags later sets DataClassification with another named volume",
-            classification_tag_any_volume,
+        "EC2 removal ignores ownership": (
+            "ec2:DeleteTags refuses another project",
+            project_infra_cases.edit("ec2", "RemoveOtherTags", project_infra_cases.unrestricted_removal),
         ),
-        "both key limits on the classification tag removed (allow key list and deny set operator)": (
-            "ec2:CreateTags later sets DataClassification with another key beside it",
-            classification_tag_any_key,
+        "ECS removal ignores ownership": (
+            "ecs:UntagResource refuses another project",
+            project_infra_cases.edit("ecs", "Untag", project_infra_cases.unrestricted_removal),
         ),
-        "the classification tag takes any value": ("ec2:CreateTags later sets DataClassification with another value", classification_tag_any_value),
+        "role removal ignores ownership": (
+            "iam:UntagRole refuses another project",
+            project_infra_cases.edit("iam", "UntagProjectRoles", project_infra_cases.unrestricted_removal),
+        ),
+        "EC2 can remove all tags": ("ec2:DeleteTags protects ()", project_infra_cases.edit("ec2", "RemoveOtherTags", project_infra_cases.without("Null"))),
+        "EC2 can remove Name": ("ec2:DeleteTags protects ('Name',)", unprotect("Name")),
+        "EC2 can remove Project": ("ec2:DeleteTags protects ('Project',)", unprotect("Project")),
+        "Change also grants removal": ("ec2:DeleteTags protects ('Project',)", lambda docs: add_action(docs, "ec2", "Change", "ec2:DeleteTags")),
+        "ECS denies removal": ("ecs:UntagResource removes Owner", lambda docs: add_action(docs, "ecs", "DenyRetag", "ecs:UntagResource")),
+        "ECS loses the retag denial": ("ecs:TagResource later on", lambda docs: drop(docs, "ecs", "DenyRetag")),
+        "role removal grants tagging": (
+            "admin: TagRole with a tag key that is not a project tag",
+            lambda docs: add_action(docs, "iam", "UntagProjectRoles", "iam:TagRole"),
+        ),
+        "group removal grants tagging": (
+            "infra refused: host group tag with a key that is not declared",
+            lambda docs: add_action(docs, "autoscaling", "UntagProjectHostGroup", "autoscaling:CreateOrUpdateTags"),
+        ),
         "the execution role reads every parameter in the project folder": ("execution: another name in the project folder", execution_wildcard),
         "ecr create accepts a lowercase project key (review round 4 finding 1)": ("create ecr:CreateRepository: lowercase key", lowercase_key_ecr),
         "ec2 volume and address creates accept a lowercase project key": ("create ec2:CreateVolume: lowercase key", lowercase_key_volume),

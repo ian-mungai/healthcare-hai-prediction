@@ -7,7 +7,7 @@ An IAM managed policy has no in-place change of its description: in the installe
 the policy and creates another under a new ARN, and the role loses its grants until the attachment catches up. An empty-state plan cannot show that, and a
 mock provider does not run the provider's own diff. So this plans the real IAM stack with the real AWS provider and no AWS call (fake keys, every check
 skipped, a targeted plan, no refresh) against ``tests/fixtures/bronze_writer_policies_applied_state.json``, a synthetic state of the seven managed bronze
-policies as they were applied (their descriptions and documents, with synthetic names, account and ARNs). The plan must:
+policies as they were applied (their descriptions and documents, with synthetic names, account and ARNs and the current provider tags). The plan must:
 
 1. update ``run_record_writes`` in place (its document gained the mirror attempt keys), update the three source read policies in place (their documents list
    the collections of the bronze table map, which now holds the tables that silver reads), update ``pseudonym_key`` in place (its document gained the

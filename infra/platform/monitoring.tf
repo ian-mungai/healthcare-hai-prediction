@@ -8,8 +8,6 @@ resource "aws_cloudwatch_log_group" "platform" {
 
   name              = format(local.name, each.key)
   retention_in_days = var.log_retention_days
-
-  tags = local.data_classification
 }
 
 # The run-failure alerts topic. The budget has its own topic, which the IAM stack owns.

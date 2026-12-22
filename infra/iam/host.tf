@@ -13,11 +13,10 @@ locals {
   data_mount_path     = "/data"
 
   # Every platform resource carries the Project tag that the budget filters on.
-  project_tags = { Project = local.platform_project_tag, Environment = var.environment, ManagedBy = "Terraform" }
+  project_tags = { Project = local.platform_project_tag, Environment = var.environment }
   host_name    = format(local.platform_name, "host")
   instance_tags = merge(local.project_tags, {
-    DataClassification = "Public"
-    Name               = local.host_name
+    Name = local.host_name
   })
 
   # The boot script bounds every wait and joins the cluster only after the data volume is mounted. The data volume and
@@ -85,8 +84,7 @@ resource "aws_network_interface" "host_address" {
   source_dest_check = true
 
   tags = merge(local.project_tags, {
-    DataClassification = "Public"
-    Name               = local.interface_name
+    Name = local.interface_name
   })
 }
 

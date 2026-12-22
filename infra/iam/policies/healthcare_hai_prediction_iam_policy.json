@@ -48,8 +48,7 @@
         "iam:ListAttachedRolePolicies",
         "iam:ListRoleTags",
         "iam:ListInstanceProfilesForRole",
-        "iam:TagRole",
-        "iam:UntagRole"
+        "iam:TagRole"
       ],
       "Resource": [
         "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*_${ENVIRONMENT}",
@@ -59,15 +58,24 @@
       "Condition": {
         "StringEqualsIfExists": {
           "aws:RequestTag/Project": "${PROJECT_NAME}",
-          "aws:RequestTag/Environment": "${ENVIRONMENT}",
-          "aws:RequestTag/ManagedBy": "Terraform"
+          "aws:RequestTag/Environment": "${ENVIRONMENT}"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
             "Project",
-            "Environment",
-            "ManagedBy"
+            "Environment"
           ]
+        }
+      }
+    },
+    {
+      "Sid": "UntagProjectRoles",
+      "Effect": "Allow",
+      "Action": "iam:UntagRole",
+      "Resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
         }
       }
     },

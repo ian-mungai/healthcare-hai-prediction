@@ -16,6 +16,11 @@ run "alert_email_unset_creates_no_subscription" {
   command = plan
 
   assert {
+    condition     = tomap(local.tags) == tomap({ Project = "example_project", Environment = "dev" })
+    error_message = "Only the project and environment tags belong in the provider defaults."
+  }
+
+  assert {
     condition     = length(aws_sns_topic_subscription.email) == 0
     error_message = "An unset alert address creates no subscription."
   }

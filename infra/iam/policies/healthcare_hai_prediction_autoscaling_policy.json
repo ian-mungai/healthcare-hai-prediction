@@ -105,7 +105,6 @@
         "StringEqualsIfExists": {
           "aws:RequestTag/Project": "${PROJECT_NAME}",
           "aws:RequestTag/Environment": "${ENVIRONMENT}",
-          "aws:RequestTag/ManagedBy": "Terraform",
           "aws:RequestTag/Name": "${PROJECT_NAME}_host_${ENVIRONMENT}",
           "aws:RequestTag/AmazonECSManaged": ""
         },
@@ -113,7 +112,6 @@
           "aws:TagKeys": [
             "Project",
             "Environment",
-            "ManagedBy",
             "Name",
             "AmazonECSManaged"
           ]
@@ -131,14 +129,8 @@
       ],
       "Resource": "arn:aws:autoscaling:${AWS_REGION}:${AWS_ACCOUNT_ID}:autoScalingGroup:*:autoScalingGroupName/${PROJECT_NAME}_host_${ENVIRONMENT}",
       "Condition": {
-        "ForAllValues:StringEquals": {
-          "aws:TagKeys": [
-            "Project",
-            "Environment",
-            "ManagedBy",
-            "Name",
-            "AmazonECSManaged"
-          ]
+        "StringEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
         },
         "Null": {
           "aws:TagKeys": "false"
