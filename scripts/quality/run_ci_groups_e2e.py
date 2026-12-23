@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts.infrastructure.ecr_recreate_cases import REAL_CODE
 from scripts.lakehouse import feature_shards
 from scripts.process import TimeoutExpired, clear_git_environment, find_program, list_processes, run_command
 from scripts.quality import case_shards, ci_groups, ci_hooks, core_commands, scratch_marker
@@ -247,6 +248,9 @@ CORE = [
     "configuration_pytest_checks",
     "configuration_host_checks",
     "configuration_owner_checks",
+    "configuration_disk_move_checks",
+    "configuration_image_move_checks",
+    "configuration_image_stop_checks",
     "registry_checks",
     "sql_style",
     "terraform_checks",
@@ -261,6 +265,9 @@ SPLIT_FROM = {
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
     "configuration_owner_checks": "configuration_host_checks",
+    "configuration_disk_move_checks": "configuration_owner_checks",
+    "configuration_image_move_checks": "configuration_owner_checks",
+    "configuration_image_stop_checks": "configuration_owner_checks",
     "registry_checks": "configuration_policy_checks",
     "terraform_services_checks": "terraform_checks",
     "terraform_replace_proofs": "terraform_checks",
@@ -2916,8 +2923,15 @@ def registry_split_case() -> dict[str, Any]:
     return {"case": "registry_tests_run_in_the_registry_group_only", "passed": bool(left_out) and run == left_out, "left_out": left_out, "run": run}
 
 
+def image_script_selection_case() -> dict[str, Any]:
+    """Both groups of the image repository move run for every module that the scripts of the move start."""
+    groups = {"configuration_image_move_checks", "configuration_image_stop_checks"}
+    skipped = {path: sorted(groups - set(ci_groups.plan("paths", "all", paths=[path])["run"])) for path in REAL_CODE}
+    return {"case": "image_scripts_code_selects_both_image_groups", "passed": bool(skipped) and not any(skipped.values()), "skipped": skipped}
+
+
 def core_command_cases() -> list[dict[str, Any]]:
-    """Every Core command runs once, in one of the fifteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
+    """Every Core command runs once, in one of the eighteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
     cases: list[dict[str, Any]] = [
         {"case": "core_commands_run_exactly_once", "passed": not core_commands.findings(ROOT), "findings": core_commands.findings(ROOT)}
     ]
@@ -2946,13 +2960,13 @@ def core_command_cases() -> list[dict[str, Any]]:
     )
     cases.append(
         {
-            "case": "fifteen_hosted_core_jobs_run_the_fifteen_parts",
-            "passed": len(config.get("parts", {})) == 15 and hosted == sorted(config.get("parts", {})),
+            "case": "eighteen_hosted_core_jobs_run_the_eighteen_parts",
+            "passed": len(config.get("parts", {})) == 18 and hosted == sorted(config.get("parts", {})),
             "parts": sorted(config.get("parts", {})),
             "hosted": hosted,
         }
     )
-    cases.append(registry_split_case())
+    cases += [registry_split_case(), image_script_selection_case()]
     first_group = next(iter(core_commands.inventory(ROOT)))
     plants = {
         "dropped_command_is_found": ("dropped command", lambda root: drop_first_command(root, first_group)),
@@ -4793,6 +4807,9 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "configuration_pytest_checks",
                 "configuration_host_checks",
                 "configuration_owner_checks",
+                "configuration_disk_move_checks",
+                "configuration_image_move_checks",
+                "configuration_image_stop_checks",
                 "registry_checks",
             ]
         )
@@ -5059,6 +5076,9 @@ BODY_SELECTION = {
     "configuration_pytest_checks": ["configuration_pytest_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_host_checks": ["configuration_host_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_owner_checks": ["configuration_owner_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_disk_move_checks": ["configuration_disk_move_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_image_move_checks": ["configuration_image_move_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_image_stop_checks": ["configuration_image_stop_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "registry_checks": ["registry_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "sql_style": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "sql_style"],
     "terraform_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_checks"],

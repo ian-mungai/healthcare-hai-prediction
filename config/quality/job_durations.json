@@ -315,6 +315,24 @@
       "basis": "hosted runs 45744875006, 45762150940 and 45788952319 (Nov 26 2026) took 24 to 27 minutes and run 45788757320 passed its 30 minute timeout"
     },
     {
+      "job": "Core Configuration Disk Move Checks",
+      "measured_minutes": 45,
+      "timeout_minutes": 99,
+      "basis": "estimate: 2473 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+    },
+    {
+      "job": "Core Configuration Image Move Checks",
+      "measured_minutes": 31,
+      "timeout_minutes": 68,
+      "basis": "estimate: 1617 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+    },
+    {
+      "job": "Core Configuration Image Move Stop Checks",
+      "measured_minutes": 44,
+      "timeout_minutes": 97,
+      "basis": "estimate: 2384 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+    },
+    {
       "job": "Core CI Tooling Checks",
       "measured_minutes": 12,
       "timeout_minutes": 30,

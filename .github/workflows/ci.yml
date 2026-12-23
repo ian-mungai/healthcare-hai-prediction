@@ -336,7 +336,7 @@ jobs:
   core:
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    # The former Local CI Core job is fifteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
+    # The former Local CI Core job is eighteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
     # suites of its groups and splits no command and no scenario; config/quality/core_commands.json lists every command and the CI groups E2E fails on a dropped or a
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
@@ -371,6 +371,15 @@ jobs:
           - part: core_configuration_owner
             title: Core Configuration Owner and Catalog Checks
             timeout: 54  # wall time 24 to 27 min on hosted runs (Nov 26 2026), one run passed 30; estimate: 4 commands, 784 s hosted (Nov 21 2026: host session plants 320 s, owner scripts E2E, AWS catalog setup E2E 157 s)
+          - part: core_configuration_disk_move
+            title: Core Configuration Disk Move Checks
+            timeout: 99  # wall time 45 min, estimate: 2473 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet
+          - part: core_configuration_image_move
+            title: Core Configuration Image Move Checks
+            timeout: 68  # wall time 31 min, estimate: 1617 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet
+          - part: core_configuration_image_stops
+            title: Core Configuration Image Move Stop Checks
+            timeout: 97  # wall time 44 min, estimate: 2384 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet
           - part: core_registry
             title: Core Registry Checks
             timeout: 55  # wall time 25 min, estimate: the ingestion registry tests took 646 s on the Mac (Nov 27 2026) and ran at 2.0 times that hosted (run 46065260865, about 1,290 s) plus about 3.5 minutes of setup and gates; 2.2 times the estimate

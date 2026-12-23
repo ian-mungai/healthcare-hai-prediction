@@ -281,6 +281,7 @@
     ],
     "configuration_owner_checks": [
       "^scripts/(infrastructure|quality|training)/",
+      "^scripts/(data_key|sdk_logs)\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",
@@ -295,6 +296,60 @@
       "^orchestration/layer_report\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_owner_checks\\.sh$"
+    ],
+    "configuration_disk_move_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^scripts/(data_key|sdk_logs)\\.py$",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_disk_move_checks\\.sh$"
+    ],
+    "configuration_image_move_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^scripts/(data_key|sdk_logs)\\.py$",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_image_move_checks\\.sh$"
+    ],
+    "configuration_image_stop_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^scripts/(data_key|sdk_logs)\\.py$",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_image_stop_checks\\.sh$"
     ],
     "registry_checks": [
       "^scripts/(infrastructure|quality|training)/",
@@ -522,6 +577,21 @@
       "minutes": 54,
       "cores": 2
     },
+    "configuration_disk_move_checks": {
+      "job": "Core Configuration Disk Move Checks",
+      "minutes": 99,
+      "cores": 2
+    },
+    "configuration_image_move_checks": {
+      "job": "Core Configuration Image Move Checks",
+      "minutes": 68,
+      "cores": 2
+    },
+    "configuration_image_stop_checks": {
+      "job": "Core Configuration Image Move Stop Checks",
+      "minutes": 97,
+      "cores": 2
+    },
     "registry_checks": {
       "job": "Core Registry Checks",
       "minutes": 55,
@@ -701,6 +771,15 @@
     ],
     "core_configuration_owner": [
       "configuration_owner_checks"
+    ],
+    "core_configuration_disk_move": [
+      "configuration_disk_move_checks"
+    ],
+    "core_configuration_image_move": [
+      "configuration_image_move_checks"
+    ],
+    "core_configuration_image_stops": [
+      "configuration_image_stop_checks"
     ],
     "core_registry": [
       "registry_checks"

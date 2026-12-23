@@ -952,10 +952,9 @@ def swap_call_checks(calls: list[str], folder: Path) -> dict[str, bool]:
 
 
 def ecr_recreate_checks(folder: Path) -> dict[str, bool]:
-    """The move of the ECR repositories and its way back: each script as delivered, both run whole and from the state after every single change, and every AWS,
-    Terraform, wrapper and Python command that they ran given to its real parser."""
+    """The move of the ECR repositories and its way back: each script as delivered and both run whole."""
     checks: dict[str, bool] = {}
-    (folder / "calls").mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     for name, steps, wrapped in ((ecr_recreate_cases.SCRIPT, 10, 8), (ecr_recreate_cases.ROLLBACK, 11, 6)):
         text = script_text(name)
         checks.update(pasteable_checks(name, text, folder))
@@ -963,9 +962,19 @@ def ecr_recreate_checks(folder: Path) -> dict[str, bool]:
         bare = unprefixed_wrapper_calls(text)
         checks[f"{name}: every wrapper call starts with bash ({bare})"] = text.count("bash scripts/infrastructure/terraform.sh") >= wrapped and not bare
         checks[f"{name}: it holds no deletion of its own"] = not re.search(r"(?m)^\s*aws (ecr (delete|batch-delete)|ssm delete)-", text)
-    results, calls = ecr_recreate_cases.cases()
-    checks.update(results)
-    checks[f"the ECR scripts ran commands against the stand-ins ({len(calls)})"] = len(calls) >= 100
+    return checks | ecr_scene_checks(folder, ecr_recreate_cases.WHOLE)
+
+
+def ecr_stop_checks(folder: Path) -> dict[str, bool]:
+    """Both ECR scripts run on from the state after every single change, over the six images that cover each kind of the image list."""
+    return ecr_recreate_cases.group_kinds() | ecr_scene_checks(folder, ecr_recreate_cases.GROUPED)
+
+
+def ecr_scene_checks(folder: Path, scenes: dict[str, ecr_recreate_cases.Scene]) -> dict[str, bool]:
+    """The checks of the named scenes, and every AWS, Terraform, wrapper and Python command that they ran given to its real parser."""
+    checks, calls = ecr_recreate_cases.cases(scenes)
+    (folder / "calls").mkdir(parents=True, exist_ok=True)
+    checks[f"the ECR scripts ran commands against the stand-ins ({len(calls)})"] = len(calls) >= 80
     wrapper = option_parser(folder / "option_parser")
     for line in calls:
         tool, _, rest = line.partition(" ")
@@ -977,23 +986,50 @@ def ecr_recreate_checks(folder: Path) -> dict[str, bool]:
     return checks
 
 
-def run(output: Path) -> dict[str, dict[str, bool]]:
+def script_results(folder: Path) -> dict[str, dict[str, bool]]:
+    """The owner scripts without the disk move and the image repository move."""
     code, resolve = script_text(CODE), script_text(RESOLVE)
     block_checks, block_calls = alert_email_block_cases.cases()
+    return {
+        "structure": structure_checks(code) | variable_flow_checks() | step_mutant_checks(code, folder),
+        "sequence": sequence_checks(folder),
+        "alert_email": alert_email_checks(),
+        "alert_blocks": block_checks | alert_call_checks(block_calls, folder) | alert_email_block_cases.mutant_checks(),
+        "commands": command_checks(code, resolve, folder),
+        "mutants": mutant_checks(code, resolve, folder) | alert_mutant_checks(folder),
+        "state_move": state_sheet_checks(folder),
+        "state_readers": state_reader_cases.run(),
+    }
+
+
+def disk_move_results(folder: Path) -> dict[str, dict[str, bool]]:
+    """The disk move and its way back: the single cases, the planted defects and every stop under every wrong answer."""
+    return {
+        "volume_swap": volume_swap_checks(folder / "volume_swap") | data_volume_swap_cases.mutant_checks(),
+        "volume_swap_generated": generated_swap_checks(folder / "volume_swap_generated"),
+    }
+
+
+def image_move_results(folder: Path) -> dict[str, dict[str, bool]]:
+    """The image repository move and its way back: whole runs over the image list and the planted defects."""
+    return {"ecr_recreate": ecr_recreate_checks(folder / "ecr_recreate") | ecr_recreate_cases.mutant_checks()}
+
+
+def image_stop_results(folder: Path) -> dict[str, dict[str, bool]]:
+    """Both image scripts from the state after every single change and after every failed read."""
+    return {"ecr_recreate_stops": ecr_stop_checks(folder / "ecr_recreate_stops")}
+
+
+# Each hosted job runs one part. "all" runs every check once.
+PARTS = {"scripts": script_results, "disk_move": disk_move_results, "image_move": image_move_results, "image_stops": image_stop_results}
+
+
+def run(output: Path, part: str = "all") -> dict[str, dict[str, bool]]:
     with tempfile.TemporaryDirectory(prefix="owner_scripts_") as folder:
-        results = {
-            "structure": structure_checks(code) | variable_flow_checks() | step_mutant_checks(code, Path(folder)),
-            "sequence": sequence_checks(Path(folder)),
-            "alert_email": alert_email_checks(),
-            "alert_blocks": block_checks | alert_call_checks(block_calls, Path(folder)) | alert_email_block_cases.mutant_checks(),
-            "commands": command_checks(code, resolve, Path(folder)),
-            "mutants": mutant_checks(code, resolve, Path(folder)) | alert_mutant_checks(Path(folder)),
-            "state_move": state_sheet_checks(Path(folder)),
-            "state_readers": state_reader_cases.run(),
-            "volume_swap": volume_swap_checks(Path(folder) / "volume_swap") | data_volume_swap_cases.mutant_checks(),
-            "volume_swap_generated": generated_swap_checks(Path(folder) / "volume_swap_generated"),
-            "ecr_recreate": ecr_recreate_checks(Path(folder) / "ecr_recreate") | ecr_recreate_cases.mutant_checks(),
-        }
+        results: dict[str, dict[str, bool]] = {}
+        for name in PARTS if part == "all" else [part]:
+            results |= PARTS[name](Path(folder)) or {name: {}}
+    results = {group: checks or {"ran no check": False} for group, checks in (results or {part: {}}).items()}
     output.mkdir(parents=True)
     (output / "report.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     return results
@@ -1002,8 +1038,9 @@ def run(output: Path) -> dict[str, dict[str, bool]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the report")
+    parser.add_argument("--part", choices=[*PARTS, "all"], default="all", help="the checks of one hosted job or every check")
     arguments = parser.parse_args()
-    results = run(arguments.out)
+    results = run(arguments.out, arguments.part)
     failed = [f"{group}: {name}" for group, checks in results.items() for name, ok in checks.items() if not ok]
     total = sum(len(checks) for checks in results.values())
     for line in failed:

@@ -61,8 +61,8 @@ digests_present() {
   .venv/bin/python -m scripts.infrastructure.image_digest_check --repository-urls "$WORK/joined_urls.json" --profile "$PROJECT_PROFILE" --region "$REGION" --only "${images[@]}" > "$WORK/digest_check.txt" 2> "$WORK/digest_error.txt" || status=$?
   if [ "$status" -eq 0 ]; then return 0; fi
   if [ "$status" -eq 1 ] && grep -q ': missing$' "$WORK/digest_check.txt"; then return 1; fi
-  cat "$WORK/digest_error.txt" >&2
-  echo "The recorded digests could not be checked (exit $status), so nothing is known about the images. Read the output above, then run the script again." >&2
+  cat "$WORK/digest_check.txt" "$WORK/digest_error.txt" >&2
+  echo "The recorded digests could not be checked for every image (exit $status). Read the output above, then run the script again." >&2
   exit 1
 }
 

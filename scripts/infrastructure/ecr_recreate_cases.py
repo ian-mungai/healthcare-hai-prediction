@@ -885,6 +885,7 @@ def one_read(name: str, new: bool, step: str, then: str, read: str) -> Callable[
             one_address(scratch)
         scratch.set(fails=read)
         found["a failed read changes nothing"] = unchanged(scratch, lambda: scratch.run(None, then), "could not be checked")
+        found[NAMED] = "delete" not in step or f"{step.removeprefix('delete_')}: missing" in scratch.output
         return found | {"a failed read gives no advice to publish an image again": ADVICE not in scratch.output}
 
     return run
@@ -997,13 +998,17 @@ def kinds_of(*names: str) -> set[tuple[str, str | None]]:
     return {(image["kind"], image.get("read_back")) for name, image in images.items() if (name in names if names else image["kind"] != "blocked")}
 
 
-def cases() -> tuple[dict[str, bool], list[str]]:
-    """Every scene over the committed scripts and the distinct commands they ran."""
+def group_kinds() -> dict[str, bool]:
+    return {"the six images of the groups cover each kind of the image list": kinds_of(*GROUP_NAMES) == kinds_of()}
+
+
+def cases(scenes: dict[str, Scene]) -> tuple[dict[str, bool], list[str]]:
+    """The named scenes over the committed scripts and the distinct commands they ran."""
     scripts = delivered()
-    checks: dict[str, bool] = {"the six images of the groups cover each kind of the image list": kinds_of(*GROUP_NAMES) == kinds_of()}
+    checks: dict[str, bool] = {}
     calls: set[str] = set()
     with LaunchPool(max_workers=SCENES_AT_ONCE) as pool:
-        for name, (found, made) in zip(SCENES, pool.map(lambda name: play(name, scripts), SCENES), strict=True):
+        for name, (found, made) in zip(scenes, pool.map(lambda name: play(name, scripts), scenes), strict=True):
             checks |= {f"{name}: {label}": passed for label, passed in found.items()}
             calls |= made
     return checks, sorted(calls)
@@ -1015,6 +1020,7 @@ FINISHES = "the run finishes"
 PREPARED = "the host runs and is prepared"
 LOST = "a halfway state is not reported as a lost image"
 READ = "a failed read changes nothing"
+NAMED = "a failed read of one image hides no missing image"
 JOINED = '--saved "$WORK/urls.json" --current "$WORK/output_urls.json"'
 SEEN = "if digests_present; then PRESENT=true; fi"
 MISSING = """if [ "$status" -eq 1 ] && grep -q ': missing$' "$WORK/digest_check.txt"; then return 1; fi"""
@@ -1080,6 +1086,13 @@ SHARED: dict[str, tuple[Defect, ...]] = {
             MISSING.replace('[ "$status" -eq 1 ] && ', ""),
             f"failed read of a halfway {run}",
             READ,
+        ),
+        (
+            "a failed read hides a missing image",
+            'cat "$WORK/digest_check.txt" "$WORK/digest_error.txt" >&2\n  echo',
+            'cat "$WORK/digest_error.txt" >&2\n  echo',
+            f"failed read of a halfway {run}",
+            NAMED,
         ),
         ("a halfway state is reported as a lost image", MISSING, MISSING.replace("return 1", 'cat "$WORK/digest_error.txt" >&2; return 1'), halfway, LOST),
         (
