@@ -1,7 +1,7 @@
 ---
 title: Restore after a teardown
 description: What the host backs up, how a start restores an empty volume, the owner steps to enable it and the drill.
-last_updated: 2026-12-19
+last_updated: 2026-12-22
 ---
 
 # Restore after a teardown

@@ -1,7 +1,7 @@
 ---
 title: Airflow metadata migration
 description: The rehearsal, rollout order and rollback order for the schema change of Airflow 3.4.0 to 3.4.1.
-last_updated: 2026-12-16
+last_updated: 2026-12-23
 ---
 
 # Airflow metadata migration
