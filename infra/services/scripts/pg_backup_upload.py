@@ -42,6 +42,19 @@ ATTEMPTS = 3
 EXISTS = ("PreconditionFailed", "412")
 
 
+DATA_KEY = re.compile(r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def key_arguments() -> dict[str, Any]:
+    """The arguments that make a put name the data key (``DATA_KEY_ARN``), as ``scripts/data_key.py`` builds them. This file is the container command and
+    imports nothing from the repository, so it keeps its own copy, and ``tests/test_data_key_writes.py`` holds the two equal. With no key the write is refused.
+    """
+    key = os.environ.get("DATA_KEY_ARN", "")
+    if not DATA_KEY.fullmatch(key):
+        raise Refused("DATA_KEY_ARN is not set to the ARN of the data key: the write is refused")
+    return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": key, "BucketKeyEnabled": True}
+
+
 class Refused(Exception):
     """The set can never be uploaded: a dump is empty, truncated or not a dump."""
 
@@ -103,7 +116,7 @@ def put_once(client: Any, bucket: str, key: str, path: Path, digest: str, record
     done = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
     try:
         with path.open("rb") as body:
-            client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", Metadata={"sha256": digest})
+            client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", Metadata={"sha256": digest}, **key_arguments())
     except ClientError as error:
         code = error.response.get("Error", {}).get("Code", "error")
         if code not in EXISTS:
@@ -214,6 +227,11 @@ def main() -> int:
     bucket = os.environ.get("DATA_BUCKET_NAME", "")
     if not BUCKET.fullmatch(bucket):
         sys.stderr.write("pg_backup_upload refused: DATA_BUCKET_NAME is not set or has another form\n")
+        return 1
+    try:
+        key_arguments()
+    except Refused as refusal:
+        sys.stderr.write(f"pg_backup_upload refused: {refusal}\n")
         return 1
     expected = tuple(os.environ.get("PG_DATABASES", "").split())
     if not expected or not all(DATABASE.fullmatch(name) for name in expected):

@@ -36,7 +36,7 @@ import pytest
 from botocore.config import Config
 
 from scripts.process import CompletedProcess
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 REPO = Path(__file__).resolve().parents[1]
 BUCKET = "hai-listing-bucket"
@@ -452,7 +452,7 @@ def ledger_seed(store: LoopbackS3) -> None:
 def ledger_reserve(store: LoopbackS3, _tmp: Path) -> Any:
     from scripts.acquisition import task_role
 
-    environment = {"AWS_REGION": "us-west-2", "DATA_BUCKET_NAME": BUCKET, "EXPECTED_ACCOUNT_ID": OWNER}
+    environment = {"AWS_REGION": "us-west-2", "DATA_BUCKET_NAME": BUCKET, "EXPECTED_ACCOUNT_ID": OWNER, "DATA_KEY_ARN": SYNTHETIC_DATA_KEY}
     keys = task_role.TaskKeys("bls_api_v2", environment, factory=lambda _service, _region: store.client(), clock=lambda: EPOCH + timedelta(hours=1))
     keys.reserve_request("batch-under-test", LEDGER_LIMIT)
     return sorted(store.puts)

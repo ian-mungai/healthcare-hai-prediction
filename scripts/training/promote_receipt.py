@@ -24,7 +24,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from scripts import s3_listing
+from scripts import data_key, s3_listing
 
 PREFIX = "promote"
 RECORD = "promote.json"
@@ -75,7 +75,7 @@ def code_of(error: ClientError) -> str:
 def put_once(client: Any, bucket: str, key: str, body: bytes) -> bool:
     """Create the object and return True, or return False when the key already holds one; raise Uncertain when the reply was lost."""
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
     except ClientError as error:
         if code_of(error) in EXISTS:
             return False

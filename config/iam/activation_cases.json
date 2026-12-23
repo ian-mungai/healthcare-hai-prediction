@@ -84,6 +84,10 @@
       false,
       true
     ],
+    "data_bucket_kms_key_arn": [
+      null,
+      "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+    ],
     "drift_prepared": [
       false,
       true
@@ -238,6 +242,7 @@
         },
         "bronze_qualification_collection": "cms/hospitals",
         "bronze_writer_prepared": true,
+        "data_bucket_kms_key_arn": "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000",
         "drift_mlflow_admin_password_name": "/example_project/mlflow_admin_password",
         "drift_prepared": true,
         "evidently_ui_prepared": true,
@@ -281,7 +286,7 @@
       }
     },
     "optional_inputs_off": {
-      "about": "Every flag on with the optional inputs that add instances left out: the alerts topic, the Athena owner user, the publisher keys and their secrets, the raw source root, the prediction writes and every launch family but train.",
+      "about": "Every flag on with the optional inputs that add instances left out: the alerts topic, the Athena owner user, the data key (no key grants), the publisher keys and their secrets, the raw source root, the prediction writes and every launch family but train.",
       "extends": "every_flag",
       "set": {
         "airflow_launch_families": [
@@ -289,6 +294,7 @@
         ],
         "alerts_topic_arn": null,
         "athena_owner_user": "",
+        "data_bucket_kms_key_arn": null,
         "model_api_prediction_writes": false,
         "publisher_keys_enabled": false,
         "publisher_secret_arns": {},

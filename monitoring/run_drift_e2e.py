@@ -123,7 +123,7 @@ def main() -> int:
             except drift_cases.Blocked as reason:
                 results.append({"case": name, "passed": False, "blocked": True, "problems": [f"blocked: {reason}"]})
                 continue
-            except (SubprocessError, OSError, ValueError, KeyError, ImportError, AttributeError, AssertionError) as error:
+            except (SubprocessError, OSError, ValueError, KeyError, ImportError, AttributeError, AssertionError, RuntimeError) as error:
                 problems = [f"{type(error).__name__}: {error}"]
             results.append({"case": name, "passed": not problems, "blocked": False, "problems": problems})
     finally:

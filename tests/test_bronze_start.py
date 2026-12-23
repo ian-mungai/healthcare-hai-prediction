@@ -11,10 +11,15 @@ import pytest
 from botocore.exceptions import ClientError
 
 from orchestration import ingestion_schedule as schedule
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 HEX = "3f9a1c07"
 ORIGINAL = f"ingestion_{HEX}"
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def context(run_type: str) -> dict[str, Any]:

@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3
+from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3, upload
 from scripts.infrastructure.run_airflow_migration_rehearsal_e2e import GUARD, GUARD_END, server
 from scripts.infrastructure.run_postgres_backup_e2e import SCRIPTS, load
 from scripts.process import run_command
@@ -206,7 +206,7 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
     code, output = dump_script(server_of_run, dump_env)
     results["the dump step leaves one ready set"] = code == 0 and len(list(backup.glob("*.ready"))) == 1
     client = StandInS3()
-    results["the upload step writes the set and the marker"] = load("pg_backup_upload").run(backup, BUCKET, client, tuple(DATABASES), lambda: 0.0) == 0 and any(
+    results["the upload step writes the set and the marker"] = upload(load("pg_backup_upload"), backup, client, tuple(DATABASES)) == 0 and any(
         "/complete/" in key for key in client.objects
     )
     for name in ("airflow", "mlflow", "mlflow_auth"):

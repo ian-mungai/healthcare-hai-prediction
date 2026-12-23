@@ -59,8 +59,11 @@ terraform -chdir=infra/platform output -json ecr_repository_urls > "$RECORD_DIR/
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
 CODE_DIR="/tmp/code_$RUN_ID"
 .venv/bin/python -m scripts.lakehouse.code_archive build --output "$CODE_DIR"
-aws s3 cp "$CODE_DIR/code.tar.gz" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.tar.gz" --profile "$PROJECT_PROFILE" --region "$REGION"
-aws s3 cp "$CODE_DIR/code.sha256" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.sha256" --profile "$PROJECT_PROFILE" --region "$REGION"
+# Every write to the bucket names the data key (the bucket policy denies one that does not), so the key ARN comes from the storage stack's output first.
+DATA_KEY_ARN="$(terraform -chdir=infra output -raw data_key_arn)"
+grep -Eq '^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$' <<< "$DATA_KEY_ARN" || { printf 'The storage stack names no data key (output data_key_arn): apply its key first.\n' >&2; exit 1; }
+aws s3 cp "$CODE_DIR/code.tar.gz" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.tar.gz" --profile "$PROJECT_PROFILE" --region "$REGION" --sse aws:kms --sse-kms-key-id "$DATA_KEY_ARN"
+aws s3 cp "$CODE_DIR/code.sha256" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.sha256" --profile "$PROJECT_PROFILE" --region "$REGION" --sse aws:kms --sse-kms-key-id "$DATA_KEY_ARN"
 CODE_SHA256="$(cat "$CODE_DIR/code.sha256")"
 printf '%s %s\n' "$RUN_ID" "$CODE_SHA256"
 

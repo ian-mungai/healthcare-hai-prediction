@@ -5946,6 +5946,9 @@ def scratch_repo(root: Path, case: Case) -> Path:
         if (ROOT / relative).is_file():
             (repo / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / relative, repo / relative)
+    if case.hook == "docs-references":
+        # The copied launcher list names each document that the launcher scripts name, and this hook reads the list: a stub stands for each of them.
+        write(repo, {path: "# Guide\n" for path in json.loads((ROOT / LAUNCHER_LIST).read_text())["files"] if path.startswith("docs/")})
     (repo / ALLOWLIST).write_text(ALLOWLIST_SOURCE)
     for tool in (".venv", ".tools"):
         (repo / tool).symlink_to(ROOT / tool)
@@ -6027,6 +6030,8 @@ def run_case(case: Case) -> tuple[bool, str]:
         ):
             correct = correct and (case.reason or BLOCK_REASONS.get(case.name, "")) in output
         correct = correct and all(reason in output for reason in case.reasons)
+        if case.hook == "docs-references" and not case.expect_pass:
+            correct = correct and LAUNCHER_LIST not in output  # the case's own reference is what blocks, not the copied list
         if case.hook == "lint-settings" and not case.expect_pass and case.name.startswith("MyPy"):
             reason = "configuration must name a committed profile" if case.name == "MyPy generated profile" else "MyPy"
             correct = correct and reason in output

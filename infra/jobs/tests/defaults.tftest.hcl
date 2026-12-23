@@ -11,6 +11,7 @@ variables {
   project_name          = "healthcare_hai_prediction"
   environment           = "dev"
   data_bucket_name      = "example-project-data-dev"
+  data_key_arn          = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
   log_group_name        = "healthcare_hai_prediction_jobs_dev"
   host_job_memory_mib   = 21616
   host_capacity_binding = "job_memory_mib=21616 usable_memory_mib=32768 system_reserve_mib=2048 service_reservations_mib=9104"
@@ -88,5 +89,20 @@ run "the_defaults_are_the_live_settings" {
   assert {
     condition     = length(aws_ecs_task_definition.publisher_host) == 1
     error_message = "The publisher definition is registered by default."
+  }
+}
+
+# One bucket (owner decision B, Dec 15 2026): every write to the data bucket names the data key, and a job without DATA_KEY_ARN refuses to write. So each task
+# definition of this stack that holds the bucket name holds the key beside it (the test reads the sources, because the plan lists no container environment).
+run "every_job_that_names_the_bucket_names_the_data_key" {
+  command = plan
+
+  assert {
+    condition = (
+      length(regexall("name = \"DATA_BUCKET_NAME\"", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")]))) > 0 &&
+      length(regexall("name = \"DATA_BUCKET_NAME\"", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")]))) ==
+      length(regexall("name = \"DATA_KEY_ARN\", value = coalesce\\(var\\.data_key_arn, \"-\"\\)", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")])))
+    )
+    error_message = "Every container environment that sets DATA_BUCKET_NAME must set DATA_KEY_ARN from var.data_key_arn too, and the placeholder - makes the job refuse to write."
   }
 }

@@ -264,6 +264,50 @@ def test_a_role_that_names_managed_policies_or_an_inline_policy_is_refused_in_th
     check(any("aws_iam_role.b" in item and "inline_policy" in item for item in found), f"a known inline policy was not refused: {found}")
 
 
+DELIVERY_BOUNDARY = "arn:aws:iam::111111111111:policy/p_code_staging_boundary"
+
+
+def delivery_plan(listed: dict[str, str]) -> dict[str, Any]:
+    """A plan with a project role, a delivery role and the delivery role's key grant; ``listed`` adds to project_role_boundaries."""
+    delivery = role("gh", permissions_boundary=DELIVERY_BOUNDARY)
+    delivery["address"] = 'aws_iam_role.github["code_staging"]'
+    plan = plan_of([role("a"), delivery, inline('data_key["gh_code_staging"]', "gh", "{}")], ["a"], [{"role": "gh", "policy": "{}"}])
+    plan["output_changes"]["project_role_boundaries"]["after"].update(listed)
+    plan["output_changes"]["project_boundary_policies"]["after"][DELIVERY_BOUNDARY] = "{}"
+    return plan
+
+
+def test_a_delivery_role_is_listed_only_with_the_boundary_that_it_carries() -> None:
+    found, _ = checks.hold(delivery_plan({"gh": DELIVERY_BOUNDARY}), "dev")
+    check(found == [], f"a delivery role listed with its own boundary was refused: {found}")
+    other = "arn:aws:iam::111111111111:policy/p_dev_role_boundary"
+    found, _ = checks.hold(delivery_plan({"gh": other}), "dev")
+    check(
+        found == [f'aws_iam_role.github["code_staging"] carries {DELIVERY_BOUNDARY} but project_role_boundaries lists {other}'],
+        f"a delivery role listed with another boundary was not named: {found}",
+    )
+    found, _ = checks.hold(delivery_plan({"gh": DELIVERY_BOUNDARY, "gone": DELIVERY_BOUNDARY}), "dev")
+    check(found == ["project_role_boundaries lists gone, which no planned role has"], f"a listed role that no plan has was not named: {found}")
+
+
+# Inputs that name a parameter, a secret, the region or the bucket: each is in the text of some policy and in no count of the stack.
+POLICY_TEXT_INPUTS = ["airflow_db_password_name", "aws_region", "bls_secret_name", "data_bucket_name", "polaris_root_secret_name"]
+
+
+def test_an_input_that_is_only_in_policy_text_leaves_the_key_grants_counted(tmp_path: Path) -> None:
+    """Terraform plans the stack with secret names, the region and the bucket unknown: the key grants must be the instances of the known plan."""
+    stack = fresh_stack(tmp_path)
+    variables = terraform_eval.variable_values(stack, checks.STACK_VARIABLES)
+    case = next(case for case in matrix.expand_cases(matrix.load_registry(REPO_ROOT)) if case.name == "every_flag")
+    root = matrix.build_unknown_root(stack, sorted(variables), variables, (stack / matrix.FIXTURE).read_text(encoding="utf-8"))
+    errors, known = root.plan(case, "dev", [])
+    check(not errors, f"the known plan failed: {errors}")
+    check(any(address.startswith("aws_iam_role_policy.data_key[") for address in known), f"the known plan holds no key grant: {sorted(known)}")
+    errors, instances = root.plan(case, "dev", POLICY_TEXT_INPUTS)
+    check(not errors, f"the plan with {POLICY_TEXT_INPUTS} unknown failed: {[matrix.diagnostic_text(error) for error in errors]}")
+    check(instances == known, f"the plan with {POLICY_TEXT_INPUTS} unknown holds other IAM instances: {sorted(instances ^ known)}")
+
+
 def omitted_plan(**after: Any) -> dict[str, Any]:
     plan = plan_of([role("a", managed_policy_arns=checks.OMITTED_MANAGED_POLICIES, inline_policy=[], **after)], ["a"], [])
     return plan
@@ -569,7 +613,9 @@ def preparation_drift(registry: dict[str, Any], preparation: Path, defaults: dic
     rendered for that environment)."""
     project = checks.STACK_VARIABLES["project_name"]
     identity = {**checks.STACK_VARIABLES, "environment": environment, "aws_profile": f"{project}_{environment}"}
-    rendered = renderer.derive_environment_inputs(renderer.load_preparation(identity["data_bucket_name"], preparation), identity)
+    rendered = renderer.derive_environment_inputs(
+        renderer.load_preparation(identity["data_bucket_name"], preparation), identity, data_key=renderer.stand_in_data_key
+    )
     planned = matrix.case_variables(matrix.Case("reviewed_preparation", matrix.profile_inputs(registry["profiles"], "reviewed_preparation")), environment)
     names = (renderer.PREPARATION_NAMES | renderer.OPTIONAL_PREPARATION_NAMES) - set(renderer.DERIVED_PREPARATION_FLAGS)
     pairs = {name: (planned.get(name, defaults.get(name)), rendered.get(name, defaults.get(name))) for name in sorted(names)}

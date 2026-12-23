@@ -68,6 +68,7 @@ class Setup:
         self.store = store
         self.builds: list[Any] = []
         self.task_storage = SimpleNamespace(client=store)
+        monkeypatch.setenv("DATA_KEY_ARN", "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000")
         monkeypatch.setattr(bronze_run, "storage", lambda: self.task_storage)
         monkeypatch.setattr(bronze_run, "owner_storage", self.refuse_owner)
         monkeypatch.setattr(bronze_run, "table_map", lambda code: CONFIG)
@@ -103,7 +104,15 @@ def test_the_stage_reads_the_sources_with_the_task_identity_for_every_table_and_
     )
     report = json.loads(store.objects[REPORT_KEY])
     check(report["skipped_tables"] == [] and report["skipped_count"] == 0 and report["bronze_run"] == RUN, f"{report}")
-    check(all(put["IfNoneMatch"] == "*" and put["ServerSideEncryption"] == "AES256" for put in store.puts), f"{store.puts}")
+    check(
+        all(
+            put["IfNoneMatch"] == "*"
+            and put["ServerSideEncryption"] == "aws:kms"
+            and put["SSEKMSKeyId"] == "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+            for put in store.puts
+        ),
+        f"{store.puts}",
+    )
     request = json.loads(store.objects[REQUEST_KEY])
     inventory_digest = hashlib.sha256(store.objects[INVENTORY_KEY]).hexdigest()
     check(

@@ -10,6 +10,8 @@ preparation_inputs=""
 preparation_sha256=""
 mlflow_retention=false
 athena_retention=false
+data_key_cutover=false
+before_data_key=false
 prometheus_retention=false
 state_admin=""
 access_logging=""
@@ -34,6 +36,16 @@ while [[ $# -gt 0 ]]; do
     --athena-retention)
       [[ "$athena_retention" == false ]] || { printf 'Select the Athena retention rule once.\n' >&2; exit 2; }
       athena_retention=true
+      shift
+      ;;
+    --data-key-cutover)
+      [[ "$data_key_cutover" == false ]] || { printf 'Select the data key cutover once.\n' >&2; exit 2; }
+      data_key_cutover=true
+      shift
+      ;;
+    --before-data-key)
+      [[ "$before_data_key" == false ]] || { printf 'Select --before-data-key once.\n' >&2; exit 2; }
+      before_data_key=true
       shift
       ;;
     --prometheus-history-retention)
@@ -96,6 +108,14 @@ fi
 if [[ "$athena_retention" == true ]]; then
   [[ "$stack" == storage ]] || { printf 'The Athena retention rule belongs to the storage stack: use it without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
 fi
+if [[ "$data_key_cutover" == true ]]; then
+  [[ "$stack" == storage ]] || { printf 'The data key cutover belongs to the storage stack: use it without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
+fi
+if [[ "$before_data_key" == true ]]; then
+  # The IAM stack is rendered and applied once, after the administrator created the key (docs/terraform_state_migration.md, data key cutover).
+  [[ "$stack" == storage || "$stack" == jobs ]] || { printf 'The time before the data key concerns the storage and jobs stacks: use --before-data-key with --jobs or no stack option. The IAM stack waits for the key.\n' >&2; exit 2; }
+  [[ "$data_key_cutover" == false ]] || { printf -- '--before-data-key plans without the data key and --data-key-cutover with it: give only one of the two options.\n' >&2; exit 2; }
+fi
 if [[ "$prometheus_retention" == true ]]; then
   [[ "$stack" == storage ]] || { printf 'The Prometheus history retention rules belong to the storage stack: use it without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
 fi
@@ -116,12 +136,32 @@ if [[ ( -n "$preparation_inputs" && -z "$preparation_sha256" ) || ( -z "$prepara
   printf 'Supply both --preparation-inputs and --preparation-sha256.\n' >&2
   exit 2
 fi
-action="${1:?Use plan, apply or validate}"
+action="${1:?Use plan, apply, validate, review-key, apply-key, review-key-policy or apply-key-policy}"
 shift
 case "$action" in
   plan|apply|validate) ;;
-  *) printf 'Use plan, apply or validate.\n' >&2; exit 2 ;;
+  review-key|apply-key)
+    # The data key is created by the named administrator through its own two actions, which make every check of the saved plan themselves
+    # (data_key_cutover.py) and take no other option.
+    [[ "$stack" == storage && -n "$admin_profile" && -z "$state_admin$access_logging" && "$disable_state_protection$before_data_key" == falsefalse && "$mlflow_retention$athena_retention$prometheus_retention" == falsefalsefalse ]] || {
+      printf '%s belongs to the storage stack, needs --admin-profile and takes no option but --data-key-cutover.\n' "$action" >&2
+      exit 2
+    }
+    ;;
+  review-key-policy|apply-key-policy)
+    # The one key policy update that names the project roles (data key cutover step 3.1) has its own two actions, signed by the project profile, which make
+    # every check of the targeted saved plan themselves (data_key_cutover.py) and take no other option.
+    [[ "$stack" == storage && -z "$admin_profile$state_admin$access_logging" && "$disable_state_protection$before_data_key" == falsefalse && "$mlflow_retention$athena_retention$prometheus_retention" == falsefalsefalse ]] || {
+      printf '%s belongs to the storage stack, runs with the project profile (no --admin-profile) and takes no option but --data-key-cutover.\n' "$action" >&2
+      exit 2
+    }
+    ;;
+  *) printf 'Use plan, apply, validate, review-key, apply-key, review-key-policy or apply-key-policy.\n' >&2; exit 2 ;;
 esac
+if [[ "$before_data_key" == true && ( "$action" == validate || ( "$stack" == jobs && "$action" != plan ) ) ]]; then
+  printf -- '--before-data-key is for a plan or an apply of the storage stack and for a plan of the jobs stack: a job without the data key could write nothing, so no jobs apply takes it.\n' >&2
+  exit 2
+fi
 if [[ ( "$keep_launch_hold" == true || -n "$continue_token" ) && ( "$stack" != services || "$action" != apply ) ]]; then
   printf -- '--keep-launch-hold and --continue-launch-hold are allowed only with --services apply.\n' >&2
   exit 2
@@ -155,7 +195,8 @@ if [[ -n "$continue_token" ]]; then
 fi
 for argument in "$@"; do
   case "$argument" in
-    -var*|-chdir*) printf 'Set project inputs only in .env.\n' >&2; exit 2 ;;
+    # Terraform reads -flag and --flag alike, so both spellings of a variable or a working directory are refused.
+    -var*|--var*|-chdir*|--chdir*) printf 'Set project inputs only in .env.\n' >&2; exit 2 ;;
   esac
 done
 
@@ -185,6 +226,12 @@ fi
 if [[ "$stack" == storage && "$athena_retention" == true ]]; then
   render_args+=(--athena-retention)
 fi
+if [[ "$stack" == storage && "$data_key_cutover" == true ]]; then
+  render_args+=(--data-key-cutover)
+fi
+if [[ "$stack" == storage && "$before_data_key" == true ]]; then
+  render_args+=(--before-data-key)
+fi
 if [[ "$stack" == storage && "$prometheus_retention" == true ]]; then
   render_args+=(--prometheus-history-retention)
 fi
@@ -202,6 +249,9 @@ if [[ "$stack" == jobs ]]; then
   directory="$directory/jobs"
   renderer=scripts.infrastructure.render_jobs_config
   render_args=()
+  if [[ "$before_data_key" == true ]]; then
+    render_args+=(--before-data-key)
+  fi
   if [[ -n "$preparation_inputs" ]]; then
     render_args+=(--preparation-inputs "$preparation_inputs" --preparation-sha256 "$preparation_sha256")
   fi
@@ -214,8 +264,19 @@ if [[ "$stack" == iam ]]; then
   if [[ -n "$admin_profile" ]]; then
     render_args+=(--admin-profile "$admin_profile")
   fi
+elif [[ -n "$admin_profile" && "$stack" == storage && "$data_key_cutover" == true && "$action" == plan ]]; then
+  # The administrator's first key apply (design 3): a plan of exactly the key and its alias, rendered with no project role in the key policy and signed by
+  # the administrator profile. Its review and apply are review-key and apply-key. The whole argument list is the one list of the guide (data key cutover
+  # step 1.2): the two targets in this order and -out with one absolute path. No argument is parsed, so no other spelling, order or option passes.
+  [[ $# -eq 4 && "$1" == -target=aws_kms_key.data && "$2" == -target=aws_kms_alias.data && "$3" == -out && "$4" == /* ]] || {
+    printf -- '--admin-profile plans only the key: give -target=aws_kms_key.data -target=aws_kms_alias.data -out <absolute path of the saved plan>, in this order, and no other argument.\n' >&2
+    exit 2
+  }
+  render_args+=(--admin-profile "$admin_profile")
+elif [[ -n "$admin_profile" && ( "$action" == review-key || "$action" == apply-key ) ]]; then
+  :
 elif [[ -n "$admin_profile" ]]; then
-  printf 'Administrator profiles are allowed only with --iam.\n' >&2
+  printf 'Administrator profiles are allowed only with --iam, and with --data-key-cutover for the plan, review-key and apply-key of the key.\n' >&2
   exit 2
 fi
 
@@ -226,6 +287,28 @@ if [[ "$action" == apply ]]; then
     plan_path="$directory/$plan_path"
   fi
   render_args+=(--check-plan "$plan_path")
+fi
+
+if [[ "$action" == review-key || "$action" == apply-key ]]; then
+  [[ $# -eq 1 && "$1" != -* ]] || { printf '%s requires one saved-plan path.\n' "$action" >&2; exit 2; }
+  plan_path="$1"
+  if [[ "$plan_path" != /* ]]; then
+    plan_path="$directory/$plan_path"
+  fi
+  check=apply-key
+  [[ "$action" == apply-key ]] || check="check-key-plan"
+  exec "$python_bin" -m scripts.infrastructure.data_key_cutover "$check" --admin-profile "$admin_profile" "$plan_path"
+fi
+
+if [[ "$action" == review-key-policy || "$action" == apply-key-policy ]]; then
+  [[ $# -eq 1 && "$1" != -* ]] || { printf '%s requires one saved-plan path.\n' "$action" >&2; exit 2; }
+  plan_path="$1"
+  if [[ "$plan_path" != /* ]]; then
+    plan_path="$directory/$plan_path"
+  fi
+  check=apply-key-policy
+  [[ "$action" == apply-key-policy ]] || check="check-key-policy-plan"
+  exec "$python_bin" -m scripts.infrastructure.data_key_cutover "$check" "$plan_path"
 fi
 
 if [[ "$action" != validate ]]; then
@@ -270,14 +353,21 @@ unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AW
 if [[ ( "$stack" != services && "$stack" != alerts ) || "$action" != validate ]]; then
   "$python_bin" -m "$renderer" ${render_args[@]+"${render_args[@]}"}
 fi
-if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || -n "$access_logging_given" ) ]]; then
-  # The renderer checked the saved plan against the inputs above. The administrator and the logging reader are kept as pending now and count as approved only
-  # after the apply exited 0 and the live buckets read back with the protection and the logging. The logging reader's record and the saved plan go through
-  # the transition table of access_logging.py, the same one the owner sheet's check-plan reads, which refuses the apply or keeps the reader as pending.
-  # Every decision runs before any record is written, so a refused logging plan leaves an earlier pending administrator untouched for its retry.
+if [[ "$action" == apply && "$stack" == storage ]]; then
+  # Every storage apply is judged by the content of its saved plan, before anything is recorded or applied: a plan that creates the data key or changes it,
+  # its key policy included, is refused (each has its own entry point), a plan that changes the access logging passes the logging migration's guard or is
+  # refused and a plan that turns the write denies on needs the recorded stage roles-named and may change nothing else. The options given here skip none of
+  # it; --access-logging only supplies the reader that the logging guard compares with.
+  check_args=()
   if [[ -n "$access_logging_given" ]]; then
-    "$python_bin" -m scripts.infrastructure.access_logging check-plan --access-logging "$access_logging_given" "$plan_path" || exit 2
+    check_args+=(--access-logging "$access_logging_given")
   fi
+  "$python_bin" -m scripts.infrastructure.data_key_cutover check-apply ${check_args[@]+"${check_args[@]}"} "$plan_path" || exit 2
+fi
+if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || -n "$access_logging_given" ) ]]; then
+  # The renderer checked the saved plan against the inputs above and check-apply judged its changes. The administrator and the logging reader are kept as
+  # pending now and count as approved only after the apply exited 0 and the live buckets read back with the protection and the logging. Every decision ran
+  # before any record is written, so a refused logging plan leaves an earlier pending administrator untouched for its retry.
   if [[ -n "$state_admin_given" ]]; then
     "$python_bin" -m scripts.infrastructure.state_protection remember --state-admin "$state_admin_given" || exit 2
   fi

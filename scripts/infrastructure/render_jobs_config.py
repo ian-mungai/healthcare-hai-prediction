@@ -14,10 +14,13 @@ from jsonschema import Draft202012Validator
 
 from scripts.infrastructure.capture_reader import CaptureError, read_capture_with_digest
 from scripts.infrastructure.render_project_config import (
+    DATA_KEY_REFUSAL,
     PUBLISHER_SECRET_VARIABLES,
     REPO_ROOT,
     ConfigurationError,
     load_configuration,
+    project_data_key,
+    storage_before_data_key,
     verify_plan_resources,
     verify_plan_variables,
     verify_project_identity,
@@ -37,6 +40,7 @@ JOBS_DIRECTORY = REPO_ROOT / "infra/jobs"
 JOBS_SOURCE = Path(__file__).resolve().parents[2] / "infra/jobs"
 SERVICES_DIRECTORY = REPO_ROOT / "infra/services"
 PLATFORM_DIRECTORY = REPO_ROOT / "infra/platform"
+STORAGE_DIRECTORY = REPO_ROOT / "infra"
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 JOB_ROOM_FLOOR_MIB = 4096
 # The services output host_capacity_binding: the job memory (the host job cap) and the usable-memory inputs and reservations it must fit. The jobs stack
@@ -111,6 +115,22 @@ def job_images(storage: dict[str, str], digests: dict[str, str], needed: dict[st
     }
 
 
+def outputs_read(selection: dict[str, Any]) -> dict[str, str]:
+    """The jobs inputs that the effective selection reads from another stack's outputs, each with that stack."""
+    families = set(selection["host_jobs"]) if selection["host_jobs_enabled"] is True else set()
+    reads = (
+        ("host_job_memory_mib", "services", selection["host_jobs_enabled"] is True or selection["publisher_job_enabled"] is True),
+        ("host_private_ip", "platform", "metadata" in families),
+        (
+            "data_key_arn",
+            "storage",
+            selection["host_jobs_enabled"] is True or selection["publisher_job_enabled"] is True or selection["bronze_job_enabled"] is True,
+        ),
+        ("alerts_topic_arn", "platform", "promote" in families or selection["bronze_job_enabled"] is True),
+    )
+    return {name: stack for name, stack, wanted in reads if wanted}
+
+
 def environment_values(storage: dict[str, str], digests: dict[str, str], needed: dict[str, tuple[str, ...]]) -> dict[str, Any]:
     """The jobs inputs built from .env and the recorded digests: the roles, the log group, every project-bound parameter name and the needed images."""
     account, project, environment = storage["expected_account_id"], storage["project_name"], storage["environment"]
@@ -166,6 +186,23 @@ def host_private_ip(directory: Path = PLATFORM_DIRECTORY) -> str:
     if parsed is None or str(parsed) != address or not any(parsed in network for network in PRIVATE_NETWORKS):
         raise refusal
     return str(address)
+
+
+def data_key_arn(storage: dict[str, str], directory: Path = STORAGE_DIRECTORY) -> str:
+    """Return the data bucket key from the storage stack output data_key_arn, or refuse; no file carries it. The publisher checks every object it stores
+    against it."""
+    try:
+        result = run_command("terraform", [f"-chdir={directory}", "output", "-json", "data_key_arn"], timeout=120)
+    except (OSError, TimeoutExpired):
+        raise ConfigurationError(DATA_KEY_REFUSAL) from None
+    return project_data_key(result.stdout if result.returncode == 0 else None, storage)
+
+
+def data_key_before_it_exists(storage: dict[str, str], directory: Path = STORAGE_DIRECTORY) -> str:
+    """A key ARN of the project account and region that names no key, for a plan before the storage stack has created the data key, or a refusal once it has.
+    Only a plan takes it: an apply checks its saved plan against the storage output."""
+    storage_before_data_key(storage, directory)
+    return f"arn:aws:kms:{storage['aws_region']}:{storage['expected_account_id']}:key/00000000-0000-0000-0000-000000000000"
 
 
 def alerts_topic_arn(storage: dict[str, str], directory: Path = PLATFORM_DIRECTORY) -> str:
@@ -229,8 +266,13 @@ def main() -> int:
     parser.add_argument("--preparation-sha256", help="the SHA-256 of the overrides file")
     parser.add_argument("--check-plan", type=Path)
     parser.add_argument("--verify-identity", action="store_true")
+    parser.add_argument(
+        "--before-data-key", action="store_true", help="plan before the storage stack has a data key (a stand-in key in its place); refused once it has one"
+    )
     arguments = parser.parse_args()
     try:
+        if arguments.before_data_key and arguments.check_plan:
+            raise ConfigurationError("--before-data-key is for a plan only: a job without the data key could write nothing. No Terraform action was run.")
         root = "jobs"
         prepared = preparation_values(arguments.preparation_inputs, arguments.preparation_sha256, root)
         storage, iam = load_configuration(arguments.env_file)
@@ -238,14 +280,16 @@ def main() -> int:
         values.update(publisher_secret_inputs(iam))
         directory = JOBS_DIRECTORY
         selection = effective_selection(prepared)
-        families = set(selection["host_jobs"]) if selection["host_jobs_enabled"] is True else set()
         needed = needed_images(selection)
         values.update(environment_values(storage, image_digests() if needed else {}, needed))
-        if selection["host_jobs_enabled"] is True or selection["publisher_job_enabled"] is True:
+        read = outputs_read(selection)
+        if "host_job_memory_mib" in read:
             values["host_job_memory_mib"], values["host_capacity_binding"] = host_job_room()
-        if "metadata" in families:
+        if "host_private_ip" in read:
             values["host_private_ip"] = host_private_ip()
-        if "promote" in families or selection["bronze_job_enabled"] is True:
+        if "data_key_arn" in read:
+            values["data_key_arn"] = data_key_before_it_exists(storage) if arguments.before_data_key else data_key_arn(storage)
+        if "alerts_topic_arn" in read:
             values["alerts_topic_arn"] = alerts_topic_arn(storage)
         values.update(prepared)
         if arguments.check_plan:

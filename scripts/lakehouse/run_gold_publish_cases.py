@@ -29,6 +29,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration.pipeline_protocol import PipelineError
+from scripts import data_key
 from scripts.lakehouse import gold_maintenance as maintenance
 from scripts.lakehouse import gold_publish as publish
 from scripts.lakehouse import layer_dictionary
@@ -1698,6 +1699,10 @@ def namespace_guard(h: Harness) -> Check:
     return checks
 
 
+# The task definition names the data key beside the bucket. This one is synthetic: no account and no key has these numbers.
+KEY_ENVIRONMENT = {data_key.VARIABLE: "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}
+
+
 def backup_store(h: Harness) -> Check:
     """A repeatable name, a read back that must match, a prefix that must lie under lakehouse/ and no store means no backup."""
     committed_baseline(h)
@@ -1713,7 +1718,9 @@ def backup_store(h: Harness) -> Check:
             self.objects: dict[tuple[str, str], bytes] = {}
             self.corrupt = False
 
-        def put_object(self, Bucket: str, Key: str, Body: bytes) -> None:
+        def put_object(self, Bucket: str, Key: str, Body: bytes, **encryption: Any) -> None:
+            if encryption != data_key.put_arguments(KEY_ENVIRONMENT):
+                raise AssertionError(f"a backup does not name the data key: {encryption}")
             self.objects[(Bucket, Key)] = b"corrupt" if self.corrupt else Body
 
         def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
@@ -1729,10 +1736,12 @@ def backup_store(h: Harness) -> Check:
     fake = Fake()
     store = publish.S3Store(fake, "bucket", "lakehouse/catalog_backup/")
     ctx.store = store
-    run_steps(ctx, ("backup",))
+    with mock.patch.dict(os.environ, KEY_ENVIRONMENT):
+        run_steps(ctx, ("backup",))
     key = ("bucket", "lakehouse/catalog_backup/" + publish.backup_name(ctx.run_id))
     fake.corrupt = True
-    corrupt_refused = "read back differs" in refusal_of(lambda: run_steps(ctx, ("backup",)))
+    with mock.patch.dict(os.environ, KEY_ENVIRONMENT):
+        corrupt_refused = "read back differs" in refusal_of(lambda: run_steps(ctx, ("backup",)))
     prefixes = []
     for prefix in ("other/", "lakehouse/../x/", "lakehouse/nofolder"):
         try:

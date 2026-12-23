@@ -32,6 +32,7 @@ from tests.support import check
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "example_project"
 ACCOUNT = "111111111111"
+DATA_KEY_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 # A fake account ID of another owner (twelve 2s), built at run time like run_checks_e2e.py's fake IDs; ACCOUNT is the exempt synthetic ID.
 FOREIGN_ACCOUNT = "2" * 12
 USER = f"{PROJECT}_dev"
@@ -403,10 +404,14 @@ def test_the_five_shared_secret_names_have_one_length_limit_that_every_policy_an
         block = block[: block.index("\n}\n")]
         check("length(var." + name + ") <= local.shared_secret_name_max" in block, f"{name} is capped by the one limit")
     bounds = {"AWS_REGION": "r" * 14, "AWS_ACCOUNT_ID": "9" * 12, "PROJECT_NAME": "p" * 37, "ENVIRONMENT": "prod", "DATA_BUCKET_NAME": "b" * 63}
+    key = {"DATA_KEY_ARN": f"arn:aws:kms:{bounds['AWS_REGION']}:{bounds['AWS_ACCOUNT_ID']}:key/{DATA_KEY_ID}"}
     overrides = {name: chr(97 + index) * limit for index, name in enumerate(secret_store.SHARED_VARIABLES)}
     for template in ("policies/healthcare_hai_prediction_secretsmanager_policy.json", "boundary/healthcare_hai_prediction_delivery_boundary_policy.json"):
         document = render_policy.render_template(
-            (REPO_ROOT / "infra/iam" / template).read_text(encoding="utf-8"), bounds, check_size=False, overrides=overrides
+            (REPO_ROOT / "infra/iam" / template).read_text(encoding="utf-8"),
+            {**bounds, **(key if "/healthcare_hai_prediction_delivery_boundary" in template else {})},
+            check_size=False,
+            overrides=overrides,
         )
         check(render_policy.non_whitespace_length(document) <= render_policy.MAX_POLICY_CHARACTERS, f"{template} fits at the longest shared secret names")
         check(all(item * limit in json.dumps(document) for item in "abcde"), f"{template} holds the long names")
@@ -429,7 +434,9 @@ def test_the_env_secret_names_replace_the_variable_defaults_in_every_grant() -> 
     }
     check(actions == {"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"}, "the project has no Secrets Manager create or put grant")
     boundary = render_policy.render_template(
-        (REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_delivery_boundary_policy.json").read_text(encoding="utf-8"), values, overrides=overrides
+        (REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_delivery_boundary_policy.json").read_text(encoding="utf-8"),
+        {**values, "DATA_KEY_ARN": f"arn:aws:kms:eu-west-1:{ACCOUNT}:key/{DATA_KEY_ID}"},
+        overrides=overrides,
     )
     token = [item for item in boundary["Statement"] if item["Sid"] == "ReadDhiToken"]
     check(
@@ -1237,10 +1244,36 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
         "the account must be substituted",
     )
     stack = fresh_stack(tmp_path)
-    boundaries = run_cli("infra.iam.scripts.render_policy", env_file, "--boundary", "--stack", str(stack), "--output-directory", str(tmp_path / "boundaries"))
+    keyless = run_cli("infra.iam.scripts.render_policy", env_file, "--boundary", "--stack", str(stack), "--output-directory", str(tmp_path / "keyless"))
+    check(keyless.returncode == 2 and "DATA_KEY_ARN" in keyless.stderr, f"a boundary that names the data key must be refused without it: {keyless.stderr}")
+    wrong = f"arn:aws:kms:{ENV['AWS_REGION']}:222222222222:key/{DATA_KEY_ID}"
+    refused = run_cli(
+        "infra.iam.scripts.render_policy", env_file, "--boundary", "--stack", str(stack), "--data-key-arn", wrong, "--output-directory", str(tmp_path / "wrong")
+    )
+    check(
+        refused.returncode == 2 and "data_key_arn" in refused.stderr and wrong not in refused.stderr,
+        f"a key of another account must be refused: {refused.stderr}",
+    )
+    key = f"arn:aws:kms:{ENV['AWS_REGION']}:{ACCOUNT}:key/{DATA_KEY_ID}"
+    boundaries = run_cli(
+        "infra.iam.scripts.render_policy",
+        env_file,
+        "--boundary",
+        "--stack",
+        str(stack),
+        "--data-key-arn",
+        key,
+        "--output-directory",
+        str(tmp_path / "boundaries"),
+    )
     names = sorted(path.name for path in (tmp_path / "boundaries").glob("*.json"))
     expected = sorted(path.name for path in (REPO_ROOT / "infra/iam/boundary").glob("*_policy.json"))
     check(boundaries.returncode == 0 and names == expected and len(names) == 8, f"the boundary render must write every boundary: {boundaries.stderr} {names}")
+    carrying = [path.name for path in (tmp_path / "boundaries").glob("*.json") if "UseTheDataKeyThroughS3" in path.read_text(encoding="utf-8")]
+    check(
+        len(carrying) == 7 and all(key in (tmp_path / "boundaries" / name).read_text(encoding="utf-8") for name in carrying),
+        f"seven boundaries must name the key: {carrying}",
+    )
 
 
 PUBLISHER_NAMES = {"BLS_SECRET_NAME": "team/bls+review", "CENSUS_SECRET_NAME": "team/census_key", "HUD_SECRET_NAME": "team.hud+key"}
@@ -1260,6 +1293,8 @@ def test_the_boundary_command_line_names_the_configured_secrets_of_the_three_pub
         "ingest_boundary",
         "--stack",
         str(stack),
+        "--data-key-arn",
+        f"arn:aws:kms:{ENV['AWS_REGION']}:{ACCOUNT}:key/{DATA_KEY_ID}",
         "--output-directory",
         str(tmp_path / "out"),
     )
@@ -3585,6 +3620,8 @@ BOUNDARY_VALUES = {
     "PROJECT_NAME": PROJECT,
     "ENVIRONMENT": "dev",
     "DATA_BUCKET_NAME": "example-data-bucket",
+    # The key the five family boundaries and the two delivery boundaries name: the stand-in key that the plan holds before the storage stack has made the key.
+    "DATA_KEY_ARN": f"arn:aws:kms:us-west-2:{ACCOUNT}:key/00000000-0000-0000-0000-000000000000",
 }
 
 
@@ -3757,12 +3794,14 @@ def test_the_boundary_render_refuses_a_configured_arn_outside_the_project_accoun
 
 
 # Long names that bring the role family boundary near the managed policy limit in production (the reviewer's near-limit case of the size precondition).
+# The catalog and host families hold these names too, with the data key statement of about 310 characters: longer names put one of them over the limit before
+# the registry key brings the role family to it.
 NEAR_LIMIT_NAMES = {
-    "model_api_manifest_prefix": "m" * 202,
-    "airflow_launch_record_prefix": "l" * 255 + "/",
-    "aws_polaris_reader_client_id_name": "/" + "a" * 501 + "/reader_id",
-    "aws_polaris_reader_client_secret_name": "/" + "b" * 497 + "/reader_secret",
-    "polaris_root_secret_name": "/" + "c" * 499 + "/root_secret",
+    "model_api_manifest_prefix": "m" * 127,
+    "airflow_launch_record_prefix": "l" * 180 + "/",
+    "aws_polaris_reader_client_id_name": "/" + "a" * 406 + "/reader_id",
+    "aws_polaris_reader_client_secret_name": "/" + "b" * 402 + "/reader_secret",
+    "polaris_root_secret_name": "/" + "c" * 404 + "/root_secret",
 }
 ROLE_BOUNDARY = REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_role_boundary_policy.json"
 

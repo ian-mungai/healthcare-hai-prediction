@@ -155,6 +155,13 @@ variables {
           Condition = { StringEquals = { "aws:RequestTag/Project" = "example_project" } }
         },
         {
+          Sid       = "UseTheDataKeyThroughS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
+        },
+        {
           Sid      = "DenyOrganizationsAccountAndBudgets"
           Effect   = "Deny"
           Action   = ["organizations:*", "account:*", "budgets:*"]
@@ -327,6 +334,13 @@ variables {
           }
         },
         {
+          Sid       = "UseTheDataKeyThroughS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
+        },
+        {
           Sid      = "DenyIamOrganizationsAccountAndBudgets"
           Effect   = "Deny"
           Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
@@ -373,6 +387,13 @@ variables {
           Effect   = "Allow"
           Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketVersions"]
           Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid       = "UseTheDataKeyThroughS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
         },
         {
           Sid      = "DenyIamOrganizationsAccountAndBudgets"
@@ -484,6 +505,13 @@ variables {
           Effect   = "Allow"
           Action   = ["s3:ListBucket", "s3:ListBucketVersions"]
           Resource = "arn:aws:s3:::example-data-bucket"
+        },
+        {
+          Sid       = "UseTheDataKeyThroughS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
         },
         {
           Sid      = "DenyOrganizationsAccountAndBudgets"
@@ -629,6 +657,13 @@ variables {
           Effect   = "Allow"
           Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
           Resource = "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*:log-stream:*"
+        },
+        {
+          Sid       = "UseTheDataKeyThroughS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
         },
         {
           Sid      = "DenyIamOrganizationsAccountAndBudgets"

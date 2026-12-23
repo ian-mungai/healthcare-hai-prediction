@@ -20,13 +20,18 @@ from orchestration import ecs_adapter
 from scripts import phase_failure, resource_peaks
 from scripts.lakehouse import task_capacity
 from tests.failure_support import GIB, engine_facts, refusal, spill_facts
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_launch_failure_summary import ended, stored
 
 MIB = 1 << 20
 ENGINE = ["capacity_engine_floor"]
 SPILL = ["capacity_spill_floor"]
 ACCOUNT_SHAPED = 123456789012
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def engine(memory: int, siblings: int, **changes: int) -> dict[str, int]:

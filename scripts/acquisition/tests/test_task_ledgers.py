@@ -52,7 +52,12 @@ class StateBucket:
         return {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(arguments["Prefix"])], "IsTruncated": False}
 
 
-ENV = {"DATA_BUCKET_NAME": "b", "EXPECTED_ACCOUNT_ID": "1" * 12, "PUBLISHER_QUEUE_SHA256": QUEUE}
+ENV = {
+    "DATA_BUCKET_NAME": "b",
+    "DATA_KEY_ARN": "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000",
+    "EXPECTED_ACCOUNT_ID": "1" * 12,
+    "PUBLISHER_QUEUE_SHA256": QUEUE,
+}
 
 
 def replace_task(bucket: StateBucket, root: Path, parking: Path) -> None:

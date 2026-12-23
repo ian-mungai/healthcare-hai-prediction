@@ -24,8 +24,10 @@ from typing import Any
 from unittest import mock
 
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, chain_layer_run, compose_run_id
+from scripts import data_key
 from scripts.lakehouse import layer_run, session
 from scripts.lakehouse import run_layer_run_e2e as layer_e2e
+from scripts.lakehouse.catalog_setup_stand_in import STAND_IN_DATA_KEY
 from scripts.lakehouse.run_layer_run_e2e import require
 from scripts.orchestration import airflow_mode_cases as launches
 from scripts.orchestration.ecs_run_fixtures import BRONZE_RUN, SILVER_RUN
@@ -115,14 +117,19 @@ def run_fetch_container(case: layer_e2e.Case, work: Path, environment: dict[str,
     return keys
 
 
-def walk_task(case: layer_e2e.Case, environments: dict[str, dict[str, str]], layer: str, code_run: str, label: str) -> None:
-    """Run the containers of one launched task in order. Each container gets exactly the variables the launch sent it, plus the bucket that the task
-    definition sets for all of them. The driver containers run ``layer_run <phase> --layer <layer> --run $RUN_ID`` as ``layers.tf`` says."""
+def walk_task(
+    case: layer_e2e.Case, environments: dict[str, dict[str, str]], layer: str, code_run: str, label: str, key: str | None = STAND_IN_DATA_KEY
+) -> None:
+    """Run the containers of one launched task in order. Each container gets exactly the variables the launch sent it, plus the bucket and the data key that
+    the task definition sets for all of them (``key`` None leaves the key out). The driver containers run
+    ``layer_run <phase> --layer <layer> --run $RUN_ID`` as ``layers.tf`` says."""
     work = case.root / f"walk_{label}"
     work.mkdir()
     layer_e2e.CODE_RUN_EXPECTED[0] = code_run
     for name, variables in environments.items():
         environment = {**task_definition_environment(), **variables, "DATA_BUCKET_NAME": layer_e2e.BUCKET}
+        if key is not None:
+            environment[data_key.VARIABLE] = key
         if name == "fetch":
             keys = run_fetch_container(case, work, environment, code_run)
             require(keys == [f"lakehouse/run_stage/{code_run}/inputs/code.tar.gz"], f"fetch asked for {keys}")
@@ -146,13 +153,13 @@ def real_variables_reach_every_phase_of_a_direct_and_a_chain_run() -> None:
         walk(case)
 
 
-def walk(case: layer_e2e.Case) -> None:
+def walk(case: layer_e2e.Case, key: str | None = STAND_IN_DATA_KEY) -> None:
     rig = launches.Rig()
     direct = SILVER_RUN
     rig.stage.objects[f"lakehouse/run_stage/{direct}/inputs/code.sha256"] = case.digest.encode() + b"\n"
     with launches.world(rig, "silver_transform_dag", {"run_id": direct, "mode": "real"}) as current:
         require(current.step("pin_bronze") == "succeeded", "the direct silver job did not pass")
-    walk_task(case, rig.environment(-1), "silver", direct, "direct")
+    walk_task(case, rig.environment(-1), "silver", direct, "direct", key)
     require(
         len(layer_e2e.STATE) == 1 and any(key.endswith(f"layer_runs/silver/{direct}/state/pinned.json") for key in layer_e2e.STATE),
         "the direct run did not claim its run ID",
@@ -164,7 +171,7 @@ def walk(case: layer_e2e.Case) -> None:
         require(current.step("bind_code") == "succeeded", "the binding gate did not pass")
     with launches.world(rig, "silver_transform_dag", {"run_id": child, "mode": "real"}) as current:
         require(current.step("pin_bronze") == "succeeded", "the chain child silver job did not pass")
-    walk_task(case, rig.environment(-1), "silver", bronze, "chain")
+    walk_task(case, rig.environment(-1), "silver", bronze, "chain", key)
     require(any(key.endswith(f"layer_runs/silver/{child}/state/pinned.json") for key in layer_e2e.STATE), "the chain child did not claim its run ID")
 
 
@@ -197,7 +204,20 @@ def a_publish_container_without_the_code_run_fails_the_walk() -> None:
     require("CODE_RUN_ID" in detail and "publish" in detail, f"the walk did not refuse a publish without the code run: {detail!r}")
 
 
+def a_task_without_the_data_key_fails_the_walk() -> None:
+    """The same walk under a task definition that names no data key: the first write of the task is refused and names the variable."""
+    detail = ""
+    with tempfile.TemporaryDirectory(prefix="layer_walk_") as folder, layer_e2e.patched(Path(folder)) as case:
+        try:
+            walk(case, key=None)
+        except (AssertionError, data_key.DataKeyError) as error:
+            detail = str(error)
+        require(not layer_e2e.STATE, "a task without the data key wrote run state")
+    require(data_key.VARIABLE in detail, f"the walk did not refuse a task without the data key: {detail!r}")
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "a_task_without_the_data_key_fails_the_walk": a_task_without_the_data_key_fails_the_walk,
     "real_variables_reach_every_phase_of_a_direct_and_a_chain_run": real_variables_reach_every_phase_of_a_direct_and_a_chain_run,
     "a_publish_container_without_the_catalog_endpoint_fails_the_walk": a_publish_container_without_the_catalog_endpoint_fails_the_walk,
     "a_publish_container_without_the_code_run_fails_the_walk": a_publish_container_without_the_code_run_fails_the_walk,

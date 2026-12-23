@@ -116,7 +116,7 @@
       }
     },
     {
-      "Sid": "DenyOrganizationsAccountAndBudgets",
+      "Sid": "DenyAccounts",
       "Effect": "Deny",
       "Action": [
         "account:*",

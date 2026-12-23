@@ -101,6 +101,7 @@ locals {
           { name = "AWS_DEFAULT_REGION", value = var.aws_region },
           { name = "AWS_EC2_METADATA_DISABLED", value = "true" },
           { name = "DATA_BUCKET_NAME", value = var.data_bucket_name },
+          { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
           { name = "HOME", value = "/tmp" },
           { name = "PYTHONHASHSEED", value = "0" },
           { name = "PYTHONDONTWRITEBYTECODE", value = "1" },

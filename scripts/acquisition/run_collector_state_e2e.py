@@ -24,6 +24,7 @@ from scripts.acquisition.s3_store import AwsCli, StorageError, encoded_json, sto
 from scripts.process import CompletedProcess
 
 NOW = datetime(2026, 10, 25, 12, tzinfo=UTC)
+SYNTHETIC_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 
 
 class SyntheticClock:
@@ -806,7 +807,8 @@ def exercise(root: Path) -> list[dict]:
                     "VersionId": obj.version_id,
                     "ContentLength": len(obj.body),
                     "ChecksumSHA256": base64.b64encode(hashlib.sha256(obj.body).digest()).decode(),
-                    "ServerSideEncryption": "AES256",
+                    "ServerSideEncryption": "aws:kms",
+                    "SSEKMSKeyId": SYNTHETIC_DATA_KEY,
                 }
 
         with (
@@ -820,7 +822,7 @@ def exercise(root: Path) -> list[dict]:
             patch.object(collect_bls_api, "load_registry", return_value={}),
             patch.object(collect_bls_api, "receipt_validator", return_value=None),
         ):
-            client = SnapshotClient({"data_bucket_name": "synthetic"})
+            client = SnapshotClient({"data_bucket_name": "synthetic", "data_key_arn": SYNTHETIC_DATA_KEY})
             client.storage_policy = {"enabled": False}
             ready = collect_bls_api.execute(plan, unit, state.root, True, False, client, {}, request=request, state_backend=state)
             ensure(ready["status"] == "capture_ready", "Capture did not reach the receipt boundary")

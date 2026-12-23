@@ -131,8 +131,16 @@ class CliS3Client:
             body = Path(folder) / "record"
             body.write_bytes(arguments["Body"])
             options = ["--key", arguments["Key"], "--body", str(body), "--content-type", "application/json"]
-            if "IfNoneMatch" in arguments:
-                options += ["--if-none-match", arguments["IfNoneMatch"]]
+            for name, option in (
+                ("IfNoneMatch", "--if-none-match"),
+                ("IfMatch", "--if-match"),
+                ("ServerSideEncryption", "--server-side-encryption"),
+                ("SSEKMSKeyId", "--ssekms-key-id"),
+            ):
+                if name in arguments:
+                    options += [option, arguments[name]]
+            if arguments.get("BucketKeyEnabled"):
+                options.append("--bucket-key-enabled")
             return self.call("put-object", options)
 
     def list_objects_v2(self, **arguments: Any) -> dict[str, Any]:

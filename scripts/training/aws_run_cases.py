@@ -31,7 +31,7 @@ from scripts import model_data_matrix as data_rule_matrix
 from scripts.features import publication_reads, training_extract
 from scripts.infrastructure.installer_gates import GATE_SECONDS, Worker, after_first_member, joined, reached
 from scripts.orchestration.ecs_fake import client_error
-from scripts.orchestration.ecs_launch_fake import FakeLaunchBucket
+from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY, FakeLaunchBucket
 from scripts.process import run_command
 from scripts.training import guards, mlflow_alias_stand_in, promote_receipt, promotion_check
 from scripts.training import production_record as production_record_module
@@ -74,6 +74,7 @@ def environment(**changes: str | None) -> Iterator[None]:
     """Give the runner the variables a task definition and a `run-task` override give it, with no ambient AWS value."""
     values = {
         "DATA_BUCKET_NAME": BUCKET,
+        "DATA_KEY_ARN": STAND_IN_DATA_KEY,
         "MLFLOW_TRACKING_URI": TRACKING,
         "MLFLOW_TRACKING_USERNAME": "admin",
         "MLFLOW_TRACKING_PASSWORD": LOGIN,
@@ -1580,6 +1581,7 @@ def owner_run(
         if login is not None:
             environ["MLFLOW_TRACKING_PASSWORD"] = login
         with (
+            mock.patch.dict(os.environ, {"DATA_KEY_ARN": STAND_IN_DATA_KEY}),
             mock.patch.object(promote_receipt, "s3_client", return_value=bucket),
             mock.patch.object(mlflow_alias_read, "TIMEOUT_SECONDS", timeout if timeout is not None else mlflow_alias_read.TIMEOUT_SECONDS),
             mlflow_restart(service),

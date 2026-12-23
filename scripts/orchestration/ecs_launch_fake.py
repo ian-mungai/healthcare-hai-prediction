@@ -25,6 +25,8 @@ from orchestration.ecs_launch import Clock
 from scripts.orchestration.ecs_fake import ACCOUNT, REGION, TASK_DEFINITION, FakeEcs, client_error
 
 START_TIME = 1_800_000_000.0
+# The writers under test name the data key on every write and refuse without one, so each case names this stand-in key in its environment.
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
 
 class FakeClock:

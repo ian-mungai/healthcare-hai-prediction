@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from scripts.infrastructure.data_key_policy import GOLDEN_FILES
 from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION
 from scripts.infrastructure.synthetic_workspace import add_repository_files
 from scripts.process import run_command
@@ -33,11 +34,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     "scripts/__init__.py",
     "scripts/process.py",
+    "scripts/data_key.py",
     "scripts/infrastructure/__init__.py",
     "scripts/infrastructure/terraform.sh",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/data_key_cutover.py",
+    "scripts/infrastructure/data_key_policy.py",
+    "scripts/infrastructure/policy_form.py",
     "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/stack_settings.py",
@@ -48,6 +53,8 @@ SOURCES = (
     "data_contracts/infrastructure/services_preparation.schema.json",
     "config/aws/iam_preparation.json",
     "config/lakehouse/bronze_tables.json",
+    "infra/kms_key_policy.json",
+    "infra/kms_key_roles.json",
 )
 # The default inputs in the shape the renderer reads, for cases that need all-off flags; the committed config/aws/iam_preparation.json holds the live flags.
 DEFAULT_PREPARATION = "tests/fixtures/iam_preparation_default.json"
@@ -55,6 +62,7 @@ ACCOUNT = "111111111111"
 ADMIN = "example_admin"
 # The platform output the alerts root renders its topic from (a synthetic ARN of the stand-in account).
 ALERTS_TOPIC = f"arn:aws:sns:us-west-2:{ACCOUNT}:example_project_alerts_dev"
+DATA_KEY_ARN = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 STACKS = {"iam": "infra/iam", "platform": "infra/platform", "services": "infra/services", "jobs": "infra/jobs"}
 OUTPUTS = {
     "iam": "infra/iam/preparation.auto.tfvars.json",
@@ -421,6 +429,9 @@ TOOL = (
     "    named = args[-1] if args[-1] not in ('output', '-json') else None\n"
     "    sys.stdout.write(json.dumps(outputs[named]['value'] if named else outputs))\n"
     "elif 'show' in args:\n    sys.stdout.write(open(os.environ['STANDIN_PLAN']).read())\n"
+    # The state of an applied storage stack that holds no data key, for the renders with --before-data-key.
+    "elif args[-2:] == ['state', 'pull']:\n"
+    "    sys.stdout.write(json.dumps({'outputs': {'bucket_name': {'value': 'example-project-data-dev'}}, 'resources': []}))\n"
 )
 
 
@@ -501,7 +512,15 @@ class Workspace:
         binding = "job_memory_mib=23552 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
         self.outputs.write_text(
             json.dumps(
-                {name: {"value": value} for name, value in {**SERVICES_FOUNDATION, "host_capacity_binding": binding, "alerts_topic_arn": ALERTS_TOPIC}.items()}
+                {
+                    name: {"value": value}
+                    for name, value in {
+                        **SERVICES_FOUNDATION,
+                        "host_capacity_binding": binding,
+                        "alerts_topic_arn": ALERTS_TOPIC,
+                        "data_key_arn": DATA_KEY_ARN,
+                    }.items()
+                }
             )
         )
         record = self.root / STACKS["services"] / "images.auto.tfvars.json"
@@ -978,7 +997,15 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
         binding = f"job_memory_mib={cap or 23552} usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"
         workspace.outputs.write_text(
             json.dumps(
-                {name: {"value": value} for name, value in {**SERVICES_FOUNDATION, "host_capacity_binding": binding, "alerts_topic_arn": ALERTS_TOPIC}.items()}
+                {
+                    name: {"value": value}
+                    for name, value in {
+                        **SERVICES_FOUNDATION,
+                        "host_capacity_binding": binding,
+                        "alerts_topic_arn": ALERTS_TOPIC,
+                        "data_key_arn": DATA_KEY_ARN,
+                    }.items()
+                }
             )
         )
         arrays = [line for line in kinds["assignments"] if "=(" in line]
@@ -1074,6 +1101,16 @@ def scratch_root_cases(workspace: Workspace) -> dict[str, bool]:
     return checks
 
 
+def copied_table_cases(workspace: Workspace) -> dict[str, bool]:
+    """The key policy renderer that the workspace holds, over the workspace's own two tables: a table that SOURCES leaves out is refused (exit 2)."""
+    for name in GOLDEN_FILES:
+        (workspace.root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, workspace.root / name)
+    command = ["-m", "scripts.infrastructure.data_key_policy", "golden"]
+    result = run_command(sys.executable, command, cwd=workspace.root, env=workspace.environment(), timeout=60)
+    return {"the copied key policy renderer renders the committed golden files from the copied tables": result.returncode == 0 and not result.stdout}
+
+
 def run(output: Path) -> dict[str, dict[str, bool]]:
     results: dict[str, dict[str, bool]] = {"completeness": completeness()}
     with tempfile.TemporaryDirectory(prefix="activation_inputs_") as folder:
@@ -1093,6 +1130,7 @@ def run(output: Path) -> dict[str, dict[str, bool]]:
         results["host_job_cap"] = host_job_cap_cases(workspace)
         results["procedure"] = procedure_cases(workspace)
         results["scratch_root"] = scratch_root_cases(workspace)
+        results["copied_tables"] = copied_table_cases(workspace)
         results["committed_defaults"] = {name: ok for row in COMMITTED_DEFAULTS for name, ok in committed_default_cases(workspace, row).items()}
     output.mkdir(parents=True)
     (output / "report.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")

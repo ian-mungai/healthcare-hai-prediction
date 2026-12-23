@@ -3,6 +3,7 @@
   "aws_profile": "healthcare_hai_prediction_dev",
   "aws_region": "us-west-2",
   "data_bucket_name": "<bucket>",
+  "data_key_arn": "arn:aws:kms:us-west-2:<account>:key/<key>",
   "drift_enabled": true,
   "drift_images": {
     "drift": "<account>.dkr.ecr.us-west-2.amazonaws.com/healthcare_hai_prediction_drift_dev@sha256:b74f5fe0a6082f4cb24bf3d2117faeae1c3ece090033a55fc3f1ccab16465520",

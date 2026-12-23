@@ -26,6 +26,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Protocol
 
+from scripts import data_key
 from scripts.process import SubprocessError, TimeoutExpired, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -168,6 +169,21 @@ def log_baseline(metafile: Path, relative: Path, run: Run, snapshots: Mapping[st
     return digest
 
 
+def configure_remote(project: Path, remote: str) -> None:
+    """Make ``remote`` the project's default remote in its local DVC configuration. An S3 remote names the data key for its uploads (``sse`` and
+    ``sse_kms_key_id``, which dvc-s3 passes on), because the bucket policy denies a write without it; with no key in ``DATA_KEY_ARN`` it is refused before
+    DVC runs. A folder remote needs no key."""
+    options: dict[str, str] = {}
+    if remote.startswith("s3://"):
+        try:
+            options = {"sse": data_key.ENCRYPTION, "sse_kms_key_id": data_key.data_key()}
+        except data_key.DataKeyError as error:
+            raise BaselineError(f"the DVC remote cannot be configured: {error}") from None
+    run_dvc(["remote", "add", "--local", "--force", "--default", "store", remote], project, 120)
+    for option, value in options.items():
+        run_dvc(["remote", "modify", "--local", "store", option, value], project, 120)
+
+
 def ensure_remote(project: Path) -> None:
     """Make the project's default remote the one in DVC_REMOTE_URL, or confirm that it already has one.
 
@@ -177,7 +193,7 @@ def ensure_remote(project: Path) -> None:
     """
     remote = os.environ.get("DVC_REMOTE_URL", "")
     if remote:
-        run_dvc(["remote", "add", "--local", "--force", "--default", "store", remote], project, 120)
+        configure_remote(project, remote)
     try:
         run_dvc(["remote", "default"], project, 120)
     except BaselineError:

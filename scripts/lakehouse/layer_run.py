@@ -91,7 +91,7 @@ from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, digest_file, read_record, seal_copy
 from orchestration.training_contract import CODE_RUN
-from scripts import phase_failure, resource_peaks, s3_listing
+from scripts import data_key, phase_failure, resource_peaks, s3_listing
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, pins, provenance, task_capacity, version_listing
@@ -462,7 +462,7 @@ def claim_run(job: Job, bucket: str, client: Any) -> None:
     key = f"{UPLOAD_PREFIX}/{job.layer}/{job.run}/state/pinned.json"
     body = json.dumps({"run_id": job.run, "layer": job.layer, "mode": job.mode}, sort_keys=True) + "\n"
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **data_key.put_arguments())
     except client.exceptions.ClientError as error:
         if error.response["Error"]["Code"] not in ("PreconditionFailed", "ConditionalRequestConflict"):
             raise
@@ -1166,7 +1166,7 @@ def upload(job: Job, bucket: str, client: Any) -> int:
     prefix = f"{UPLOAD_PREFIX}/{job.layer}/{job.run}/"
     files = uploadable(job)
     for path in files:
-        client.upload_file(str(path), bucket, prefix + path.relative_to(job.folder).as_posix())
+        client.upload_file(str(path), bucket, prefix + path.relative_to(job.folder).as_posix(), ExtraArgs=data_key.upload_extra_args())
     return len(files)
 
 
@@ -1207,7 +1207,7 @@ def upload_dbt_artifacts(job: Job, bucket: str, client: Any, tables: Mapping[str
             with tempfile.TemporaryDirectory() as folder:
                 rewritten = Path(folder) / name
                 rewritten.write_bytes(body)
-                client.upload_file(str(rewritten), bucket, DBT_ARTIFACT_PREFIX + name)
+                client.upload_file(str(rewritten), bucket, DBT_ARTIFACT_PREFIX + name, ExtraArgs=data_key.upload_extra_args())
         except Exception as error:
             sys.stderr.write(f"layer_run: the dbt file {name} was not uploaded for the catalog: {type(error).__name__}\n")
         else:
@@ -1257,7 +1257,7 @@ def put_once(client: Any, bucket: str, key: str, body: bytes, name: str) -> bool
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **data_key.put_arguments())
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") not in ("PreconditionFailed", "ConditionalRequestConflict"):
             sys.stderr.write(f"layer_run: the dbt file {name} was not copied to {key}: {error.response.get('Error', {}).get('Code', 'ClientError')}\n")
@@ -1300,7 +1300,7 @@ def feast(job: Job, bucket: str, client: Any) -> None:
         elif name == MATERIALIZE_RECORD and not job.feature_set:
             put_record_once(client, bucket, key, job.folder / name, job.run, MATERIALIZE_IDENTITY)
         else:
-            client.upload_file(str(job.folder / name), bucket, key)
+            client.upload_file(str(job.folder / name), bucket, key, ExtraArgs=data_key.upload_extra_args())
 
 
 def reload(job: Job) -> None:
@@ -1351,7 +1351,7 @@ def put_record_once(client: Any, bucket: str, key: str, path: Path, run: str, id
     if record.get("run_id") != run or not isinstance(publication, dict) or publication.get("run_id") != run:
         raise StepError(f"{path.name} does not name the publication of run {run}, so it is not uploaded: {identity(record)}")
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **data_key.put_arguments())
         return
     except client.exceptions.ClientError as error:
         if error.response["Error"]["Code"] not in ("PreconditionFailed", "ConditionalRequestConflict"):

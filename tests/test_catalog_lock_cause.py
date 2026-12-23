@@ -7,7 +7,12 @@ from unittest.mock import patch
 import pytest
 
 from scripts.lakehouse import run_aws_catalog_setup_e2e as suite
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def test_held_principal_lock_is_the_positive_control(tmp_path: Path) -> None:

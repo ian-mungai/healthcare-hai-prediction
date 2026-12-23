@@ -101,6 +101,7 @@ from orchestration.ecs_adapter import (
 )
 from orchestration.training_contract import CODE_STAMP_RUN
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
+from scripts import data_key
 
 BOUND_FIELDS = ("code_digest", "request_hash", "input_run")
 SHUTDOWN_CODES = frozenset({143})  # SIGTERM: ECS stopped the container because another one failed
@@ -150,6 +151,14 @@ class LaunchError(Exception):
 
 class LaunchRefused(LaunchError):
     """The request cannot be launched as it stands."""
+
+
+def data_key_arguments() -> dict[str, Any]:
+    """What a ``put_object`` of a launch record adds to name the data key. The bucket policy denies a write without it, so a caller with no key is refused."""
+    try:
+        return data_key.put_arguments()
+    except data_key.DataKeyError as error:
+        raise LaunchRefused(f"launch record store: {error}") from None
 
 
 class FamilyBusy(LaunchRefused):
@@ -561,7 +570,7 @@ class S3LaunchStore:
         else:
             key = self.key_of(record["run_id"], record["job"], record["attempt"], record["event"])
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(record, sort_keys=True).encode(), IfNoneMatch="*")
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(record, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))
             if code != "PreconditionFailed":
@@ -592,7 +601,7 @@ class S3LaunchStore:
         """The one overwrite: a version-checked replacement of the decision record, by the holder of the send token, to close without a task."""
         key = self.run_key(record["run_id"], record["job"], "decision")
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(record, sort_keys=True).encode(), IfMatch=version)
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(record, sort_keys=True).encode(), IfMatch=version, **data_key_arguments())
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))
             if code == "PreconditionFailed":
@@ -614,7 +623,7 @@ class S3LaunchStore:
         body = {"schema_version": 1, "event": "family", "run_id": claim["run_id"], "job": claim["job"], "attempt": claim["attempt"], "at": claim["at"]}
         key = f"{self.family_prefix(str(claim['job']))}{claim['run_id']}.json"
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(body, sort_keys=True).encode(), IfNoneMatch="*")
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(body, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))
             if code != "PreconditionFailed":

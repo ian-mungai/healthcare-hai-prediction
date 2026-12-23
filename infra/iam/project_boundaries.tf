@@ -3,7 +3,9 @@
 # allow, for its action, its resource and its conditions, is refused at run time whatever the role policy says. The plan test
 # project_role_boundaries decides every role grant and representative requests against the attached boundary from the outputs below. A boundary takes
 # each name that an input of the stack can move from that input (project_boundary_names), so a policy name is <project>_<environment>_<family>_boundary
-# and a changed input needs the boundaries rendered and applied again. infra/iam/scripts/render_policy.py reads project_boundary_names from terraform console.
+# and a changed input needs the boundaries rendered and applied again. Each family boundary also names the data key (data_key.tf) for its key use through S3;
+# before the storage stack has made the key, the stand-in of github_oidc.tf (github_boundary_data_key) has the same length for the size checks.
+# infra/iam/scripts/render_policy.py reads project_boundary_names from terraform console.
 locals {
   project_boundary_families = {
     role    = { file = "healthcare_hai_prediction_role_boundary_policy.json", name = "role_boundary" }
@@ -83,7 +85,7 @@ locals {
   project_boundary_rendered = {
     for key, family in local.project_boundary_families : key => jsondecode(templatefile("${path.module}/boundary/${family.file}", merge(
       local.owner_policy_values,
-      { DATA_BUCKET_NAME = var.data_bucket_name },
+      { DATA_BUCKET_NAME = var.data_bucket_name, DATA_KEY_ARN = local.github_boundary_data_key },
       { for placeholder in keys(local.project_boundary_names) : placeholder => "%${placeholder}%" },
     )))
   }
@@ -110,8 +112,8 @@ locals {
       )
     }
   }
-  # Every inline policy of a project role, as role name and policy JSON, and the managed policies attached to the bronze role and to the Airflow launch role. The policies of the delivery
-  # roles (github_oidc.tf) are not here: they carry their own boundaries and have their own test.
+  # Every inline policy of a project role, as role name and policy JSON, and the managed policies attached to the bronze role and to the Airflow launch role. The access policies of the delivery
+  # roles (github_oidc.tf) are not here: they have their own test. Their key grants are listed (project_role_key_grants).
   project_role_policies = [for policy in concat(
     aws_iam_role_policy.airflow_launch_jobs,
     aws_iam_role_policy.airflow_launch_records,
@@ -184,12 +186,28 @@ locals {
     ) : { role = policy.role, policy = policy.policy }
   ]
   # Each managed policy is decided against the boundary of the role it is attached to, read from the attachment, like an inline one.
+  # The key grant of each role (data_key.tf) is decided against the boundary of its role like every other inline policy, the grants of the delivery roles
+  # included: the family boundaries and the delivery boundaries each hold the data key statement, and a role whose boundary lacked it would be refused at run time.
+  project_role_key_grants = [for policy in values(aws_iam_role_policy.data_key) : { role = policy.role, policy = policy.policy }]
+  # The delivery roles that hold a key grant, with the boundary each one carries, read from the role itself, and that boundary as the evaluator of the plan tests
+  # decides the grant: the data key statement of the boundary and every Deny of it, without its condition. A Deny without its condition refuses at least what the
+  # boundary refuses, so a grant inside this document is inside the boundary.
+  project_delivery_key_roles = { for key, role in aws_iam_role.github : role.name => role.permissions_boundary if contains(keys(aws_iam_role_policy.data_key), "gh_${key}") }
+  project_delivery_key_boundaries = {
+    for key, arn in local.github_boundary_arn : arn => jsonencode({
+      Version = local.github_boundary_expanded.actual[key].Version
+      Statement = concat(
+        [for statement in local.github_boundary_expanded.actual[key].Statement : statement if statement.Effect == "Allow" && try(statement.Sid, "") == "UseTheDataKeyThroughS3"],
+        [for statement in local.github_boundary_expanded.actual[key].Statement : { for field, value in statement : field => value if field != "Condition" } if statement.Effect == "Deny"],
+      )
+    }) if contains(values(local.project_delivery_key_roles), arn)
+  }
   project_role_managed_policies = concat(
     [for key, attachment in aws_iam_role_policy_attachment.bronze_writer : { role = attachment.role, policy = aws_iam_policy.bronze_writer[key].policy }],
     [for index, attachment in aws_iam_role_policy_attachment.airflow_launch_lineage_read : { role = attachment.role, policy = aws_iam_policy.airflow_launch_lineage_read[index].policy }],
   )
-  # The boundary each project role carries, read from the role itself, keyed by role name.
-  project_role_boundaries = { for role in concat(
+  # The boundary each project role carries, read from the role itself, keyed by role name, and the boundary of each delivery role that holds a key grant.
+  project_role_boundaries = merge(local.project_delivery_key_roles, { for role in concat(
     [aws_iam_role.lakehouse_reader, aws_iam_role.lakehouse_writer, aws_iam_role.ecs_host, aws_iam_role.task_execution, aws_iam_role.polaris_task],
     [aws_iam_role.control_plane_task, aws_iam_role.snapshots],
     values(aws_iam_role.job),
@@ -214,17 +232,17 @@ locals {
     aws_iam_role.serving_execution,
     aws_iam_role.train_task,
     aws_iam_role.mlflow_task,
-  ) : role.name => role.permissions_boundary }
+  ) : role.name => role.permissions_boundary })
 }
 
 output "project_boundary_policies" {
-  description = "Each family boundary as rendered JSON, keyed by the policy ARN a role names as its permissions boundary."
-  value       = { for key, document in local.project_boundary_documents : local.project_boundary_arn[key] => jsonencode(document) }
+  description = "Each family boundary as rendered JSON, keyed by the policy ARN a role names as its permissions boundary, and the key use of each delivery boundary whose role holds a key grant."
+  value       = merge({ for key, document in local.project_boundary_documents : local.project_boundary_arn[key] => jsonencode(document) }, local.project_delivery_key_boundaries)
 }
 
 output "project_role_policies" {
   description = "Every inline policy of a project role, as the role name and the policy JSON."
-  value       = concat(local.project_role_policies, local.project_role_managed_policies)
+  value       = concat(local.project_role_policies, local.project_role_managed_policies, local.project_role_key_grants)
 }
 
 output "project_role_family" {

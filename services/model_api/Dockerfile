@@ -26,7 +26,7 @@ COPY --chmod=0444 scripts/features/__init__.py scripts/features/feast_registry_s
 COPY --chmod=0444 scripts/serving/__init__.py scripts/serving/api.py scripts/serving/body.py scripts/serving/canary.py scripts/serving/iceberg_sink.py scripts/serving/keys.py scripts/serving/limiter.py scripts/serving/main.py scripts/serving/manifests.py scripts/serving/metrics.py scripts/serving/mlflow_loader.py scripts/serving/predictions.py scripts/serving/service.py /app/scripts/serving/
 # The model code that the trusted types of the model contract need: exactly the files of data_contracts/training/model_code.json (a case compares the two lists),
 # its verifier and its record. The loader hashes these files at start and refuses to start when they differ from the record. skops loads a model's classes from here.
-COPY --chmod=0444 scripts/model_code.py /app/scripts/
+COPY --chmod=0444 scripts/model_code.py scripts/data_key.py /app/scripts/
 COPY --chmod=0444 scripts/training/__init__.py /app/scripts/training/
 COPY --chmod=0444 scripts/training/models/__init__.py scripts/training/models/common.py scripts/training/models/elastic.py scripts/training/models/linear.py scripts/training/models/preprocessing.py scripts/training/models/trees.py /app/scripts/training/models/
 COPY --chmod=0444 data_contracts/training/model_code.json /app/data_contracts/training/model_code.json

@@ -14,6 +14,8 @@
 # A run that stopped after a partial apply (one of the two updates is live, the record is still pending) is run again the same way: step 1 reads the live bucket for each update that
 # the new plan holds as no change, and checks and prints only the remaining change; you confirm that plan by its SHA-256 and step 2 applies it. When nothing remains (both updates are live
 # and only the read-back failed), the saved plan holds no change: step 2 applies it (it changes nothing) and the wrapper's read-back marks the record verified.
+# This step comes before the data key exists, so both wrapper calls take --before-data-key: the plan keeps the stack in its applied shape and creates no key. Detach the old logging
+# bucket from the storage state first (docs/terraform_state_migration.md, owner order).
 # Run it from any folder of the main checkout, in one shell. It makes one new folder under the ignored plans/ folder that holds every file it saves (RECORD_DIR). A long plan goes
 # to a file in that folder and only its change lines reach the terminal. Rollback: docs/terraform_state_migration.md.
 set -euo pipefail
@@ -37,7 +39,7 @@ printf '%s %s\n' "$RECORD_DIR" "$STATE_ADMIN"
 
 # Step 1: plan the storage stack with the state prefix on, then read the saved plan itself: exactly the two updates in place below and nothing else. The log has no color codes.
 STORAGE_PLAN="$PWD/$RECORD_DIR/storage.tfplan"
-bash scripts/infrastructure/terraform.sh --state-admin "$STATE_ADMIN" plan -no-color -out "$STORAGE_PLAN" > "$RECORD_DIR/storage_plan.txt"
+bash scripts/infrastructure/terraform.sh --before-data-key --state-admin "$STATE_ADMIN" plan -no-color -out "$STORAGE_PLAN" > "$RECORD_DIR/storage_plan.txt"
 grep -E '^  # |^Plan:|^No changes' "$RECORD_DIR/storage_plan.txt" || true
 .venv/bin/python -m scripts.infrastructure.state_migration approve-plan --stack storage --plan "$STORAGE_PLAN" --state-admin "$STATE_ADMIN" \
   --update aws_s3_bucket_lifecycle_configuration.data --update aws_s3_bucket_policy.tls | tee "$RECORD_DIR/approve_plan.txt"
@@ -45,7 +47,7 @@ PLAN_SHA="$(sed -n 's/^plan sha256: //p' "$RECORD_DIR/approve_plan.txt")"
 
 # Step 2: apply exactly that plan file. The typed words name its SHA-256, and the apply runs only if the file still has it (the confirm function checks both). The wrapper refuses a plan that does not match .env and the option.
 confirm "Apply exactly the storage plan above?" "$PLAN_SHA" "$STORAGE_PLAN"
-bash scripts/infrastructure/terraform.sh --state-admin "$STATE_ADMIN" apply "$STORAGE_PLAN" > "$RECORD_DIR/storage_apply.txt"
+bash scripts/infrastructure/terraform.sh --before-data-key --state-admin "$STATE_ADMIN" apply "$STORAGE_PLAN" > "$RECORD_DIR/storage_apply.txt"
 grep -E 'Apply complete|Error' "$RECORD_DIR/storage_apply.txt"
 
 # Step 3: read the live bucket: the identity, the version history, the state statements of the policy and the lifecycle rule must all be there.

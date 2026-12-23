@@ -41,6 +41,8 @@ from scripts.infrastructure.render_project_config import (
     derive_environment_inputs,
     load_configuration,
     load_preparation,
+    project_data_key,
+    stand_in_data_key,
 )
 from scripts.infrastructure.secret_store import (
     SecretStoreError,
@@ -115,7 +117,10 @@ def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, st
 
 
 def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The inputs of the IAM stack that the committed preparation and ``.env`` build, with the identity inputs and the ``overrides`` on top."""
+    """The inputs of the IAM stack that the committed preparation and ``.env`` build, with the identity inputs and the ``overrides`` on top.
+
+    The data key input is a stand-in key of the project account and region: the names that the stack evaluates for the boundaries never depend on the key.
+    """
     identity = {
         "aws_region": values["AWS_REGION"],
         "expected_account_id": values["AWS_ACCOUNT_ID"],
@@ -125,7 +130,7 @@ def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH
     # The publisher secret ARNs are built from the secret names of .env, so the names are applied before they are derived and again as stack inputs.
     names = {name: value for name, value in (overrides or {}).items() if name in PUBLISHER_SECRET_VARIABLES.values()}
     return {
-        **derive_environment_inputs(load_preparation(values["DATA_BUCKET_NAME"], preparation), {**identity, **names}),
+        **derive_environment_inputs(load_preparation(values["DATA_BUCKET_NAME"], preparation), {**identity, **names}, data_key=stand_in_data_key),
         **identity,
         "data_bucket_name": values["DATA_BUCKET_NAME"],
         "aws_profile": f"{identity['project_name']}_{identity['environment']}",
@@ -202,14 +207,14 @@ def render_template(
     scalars = found - set(PLACEHOLDER_NAMES) - set(NAME_PLACEHOLDERS)
     if names is None and (scalars or found & set(NAME_PLACEHOLDERS)):
         names = boundary_names(values, stack, overrides=overrides) if found & set(BOUNDARY_PLACEHOLDERS) else terraform_names(overrides=overrides)
-    unknown = sorted(scalars - {key for key in (names or {}) if key not in NAME_PLACEHOLDERS})
+    unknown = sorted(scalars - set(values) - {key for key in (names or {}) if key not in NAME_PLACEHOLDERS})
     if unknown:
         raise PolicyRenderError(f"unknown placeholders: {', '.join(unknown)}")
     missing = sorted(name for name in found & set(PLACEHOLDER_NAMES) if not values.get(name))
     if missing:
         raise PolicyRenderError(f"missing values for: {', '.join(missing)}")
     single: dict[str, str] = {}
-    for name in scalars:
+    for name in scalars - set(values):
         value = names[name] if names is not None else ""
         if not isinstance(value, str):
             raise PolicyRenderError("a single name placeholder needs one name, not a list")
@@ -285,11 +290,19 @@ def main() -> None:
         default=IAM_DIRECTORY,
         help="The initialized IAM stack folder that Terraform evaluates for the boundary names (default: infra/iam).",
     )
+    parser.add_argument(
+        "--data-key-arn",
+        help="The data bucket key (the storage stack output data_key_arn, a key of the project account and region) for the boundaries that name it: "
+        "the delivery boundaries and the five family boundaries. A boundary that names it is refused without it.",
+    )
     arguments = parser.parse_args()
     try:
         storage, iam = load_configuration(arguments.env_file)
+        values = placeholder_values(storage)
+        if arguments.data_key_arn is not None:
+            values["DATA_KEY_ARN"] = project_data_key(json.dumps(arguments.data_key_arn), storage)
         documents = load_documents(
-            placeholder_values(storage),
+            values,
             set(arguments.policies) if arguments.policies else None,
             arguments.stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
             stack=arguments.stack,

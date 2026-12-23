@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from scripts.infrastructure import render_jobs_config
 from scripts.infrastructure import render_project_config as renderer
 from scripts.infrastructure.render_project_config import (
     SECRET_NAME_SETTINGS,
@@ -432,6 +433,24 @@ def test_wrapper_rejects_inherited_arguments_before_configuration_checks(
     check(not result.stdout, "not result.stdout")
 
 
+# The options of the steps around the data key where they do not belong, with the words of each refusal.
+REFUSED_KEY_OPTIONS = {
+    "--platform --before-data-key plan": "use --before-data-key with --jobs or no stack option",
+    "--services --before-data-key plan": "use --before-data-key with --jobs or no stack option",
+    "--iam --admin-profile example_admin --before-data-key plan -out=example.tfplan": "The IAM stack waits for the key",
+    "--iam --admin-profile example_admin --before-data-key apply example.tfplan": "The IAM stack waits for the key",
+    "review-key example.tfplan": "needs --admin-profile",
+    "--data-key-cutover apply-key example.tfplan": "needs --admin-profile",
+    "--admin-profile example_admin --data-key-cutover plan -out=example.tfplan": "-target=aws_kms_key.data -target=aws_kms_alias.data",
+    "--admin-profile example_admin plan -out=example.tfplan": "Administrator profiles are allowed only with --iam",
+    "--jobs --before-data-key apply example.tfplan": "no jobs apply takes it",
+    "--before-data-key validate": "for a plan or an apply",
+    "--before-data-key --data-key-cutover plan": "give only one of the two options",
+    "--admin-profile example_admin --before-data-key review-key example.tfplan": "takes no option but --data-key-cutover",
+    "--admin-profile example_admin --mlflow-retention apply-key example.tfplan": "takes no option but --data-key-cutover",
+}
+
+
 @pytest.mark.parametrize("empty_exports", [False, True])
 @pytest.mark.parametrize(
     "arguments",
@@ -444,6 +463,10 @@ def test_wrapper_rejects_inherited_arguments_before_configuration_checks(
         ["--iam", "plan", "-out=example.tfplan"],
         ["--iam", "apply", "example.tfplan"],
         ["--iam", "validate"],
+        ["--before-data-key", "plan", "-out=example.tfplan"],
+        ["--before-data-key", "apply", "example.tfplan"],
+        ["--jobs", "--before-data-key", "plan", "-out=example.tfplan"],
+        *(line.split() for line in REFUSED_KEY_OPTIONS),
     ],
 )
 def test_wrapper_preserves_explicit_options_without_inherited_arguments(
@@ -458,12 +481,22 @@ def test_wrapper_preserves_explicit_options_without_inherited_arguments(
     if empty_exports:
         wrapper_environment.update({"TF_CLI_ARGS": "", "TF_CLI_ARGS_plan": "", "TF_CLI_ARGS_show": ""})
     result = run_command("/bin/bash", [str(script), *arguments], env=wrapper_environment, timeout=60)
+    refusal = REFUSED_KEY_OPTIONS.get(" ".join(arguments))
+    if refusal is not None:
+        check(result.returncode == 2 and refusal in result.stderr, f"refused by name: exit {result.returncode}: {result.stderr}")
+        check(not result.stdout, "the refusal comes before any render and any Terraform call")
+        return
+    iam = arguments[0] == "--iam"
+    before_key = "--before-data-key" in arguments
     check(result.returncode == 0, result.stderr)
     output = result.stdout.splitlines()
     terraform_arguments = output[output.index("terraform") + 1 :]
     iam = arguments[0] == "--iam"
     administrator = "--admin-profile" in arguments
-    action, *options = arguments[3:] if administrator else arguments[1:] if iam else arguments
+    check(("--before-data-key" in output[: output.index("terraform")]) == before_key, "the render carries --before-data-key exactly when it is given")
+    check("--before-data-key" not in terraform_arguments, "Terraform itself never sees --before-data-key")
+    skipped = 3 if administrator else 1 if iam else 0
+    action, *options = [argument for argument in arguments if argument not in ("--before-data-key", "--jobs")][skipped:]
     expected = [action, *([] if action == "validate" else ["-input=false"])]
     if administrator and action == "plan":
         expected.append("-var=admin_profile=example_admin")
@@ -518,7 +551,9 @@ def test_wrapper_refuses_an_administrator_profile_for_every_stack_but_iam(
     arguments = [*([stack] if stack else []), "--admin-profile", profile, "plan"]
     result = run_command("/bin/bash", [str(script), *arguments], env=wrapper_environment, timeout=60)
     check(result.returncode == 2, "result.returncode == 2")
-    check("Administrator profiles are allowed only with --iam." in result.stderr, "the refusal names the iam stack as the only one")
+    check(
+        "Administrator profiles are allowed only with --iam, and with --data-key-cutover for " in result.stderr, "the refusal names the iam stack and the key"
+    )
     check(not result.stdout, "not result.stdout")
 
 
@@ -567,8 +602,15 @@ def test_cli_checks_selected_saved_plan(environment: dict[str, Any], tmp_path: P
     if change:
         plan["variables"][change] = {"value": "example_unapproved"}
     monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, "--admin-profile", "example_admin", "--check-plan", str(tmp_path / "reviewed.tfplan")])
+    # The storage stack takes the administrator profile only for the plan of the key (--data-key-cutover), and refuses it otherwise.
+    administrator = ["--admin-profile", "example_admin"] if stack == "iam" else []
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, *administrator, "--check-plan", str(tmp_path / "reviewed.tfplan")])
     monkeypatch.setattr(renderer, "run_command", lambda program, args, **kwargs: CompletedProcess([program, *args], 0, json.dumps(plan), ""))
+    if stack == "storage" and change is None:
+        monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, "--admin-profile", "example_admin", "--check-plan", str(tmp_path / "reviewed.tfplan")])
+        with pytest.raises(SystemExit):
+            renderer.main()
+        monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, "--check-plan", str(tmp_path / "reviewed.tfplan")])
     if change:
         with pytest.raises(SystemExit):
             renderer.main()
@@ -700,7 +742,7 @@ def test_unknown_preparation_input_is_still_refused(tmp_path: Path) -> None:
 def render_committed_inputs(environment: dict[str, Any]) -> dict[str, object]:
     """The IAM preparation inputs a fresh render writes from the committed file and the .env values, as the CLI writes them."""
     _, iam = build_configuration(environment)
-    return renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    return renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
 
 
 def sanitize(document: dict[str, object], environment: dict[str, Any]) -> dict[str, object]:
@@ -710,6 +752,7 @@ def sanitize(document: dict[str, object], environment: dict[str, Any]) -> dict[s
         text = text.replace(environment[name], placeholder)
     text = text.replace(f"{environment['PROJECT_NAME']}_alerts_{environment['ENVIRONMENT']}", "<project>_alerts_<environment>")
     text = text.replace(f'"{environment["PROJECT_NAME"]}_{environment["ENVIRONMENT"]}"', '"<project>_<environment>"')
+    text = re.sub(r":key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", ":key/<key>", text)
     return json.loads(text)
 
 
@@ -854,6 +897,9 @@ def render_iam_cli(environment: dict[str, Any], tmp_path: Path, monkeypatch: pyt
     """Run the render command line for the IAM stack in a synthetic workspace and return the preparation file it writes."""
     (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
     monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        renderer, "storage_data_key_arn", lambda _iam, directory: storage_key(environment) if directory == tmp_path / "infra" else "wrong stack"
+    )
     monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "iam", "--admin-profile", "example_admin", *extra])
     renderer.main()
     return tmp_path / "infra" / "iam" / "preparation.auto.tfvars.json"
@@ -885,7 +931,7 @@ def test_cli_saved_plan_check_uses_the_derived_iam_inputs(
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin")
     # The saved plan holds the inputs the reviewed render must write, built here without the command line.
-    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
     variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
     if change:
         variables[change] = {"value": "arn:aws:sns:eu-west-1:" + "2" * 12 + ":example_project_alerts_dev"}
@@ -907,7 +953,7 @@ def test_the_github_oidc_provider_is_changed_only_by_the_administrator(
     """The project profile may refresh the GitHub OIDC provider, never create, change or remove it: that stays an owner apply with --admin-profile."""
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
-    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
     variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
     changes = [
         {"address": "aws_iam_openid_connect_provider.github[0]", "type": "aws_iam_openid_connect_provider", "change": {"actions": actions}},
@@ -948,7 +994,7 @@ def test_a_forward_document_is_changed_only_by_the_administrator(
     """The project profile starts sessions with the forward documents, so it may refresh them and never create, change, replace or delete one."""
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
-    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
     variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
     plan = {"complete": True, "variables": variables, "resource_changes": [{"address": address, "type": "aws_ssm_document", "change": {"actions": actions}}]}
     argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
@@ -977,7 +1023,7 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     (root / "infra" / "iam").mkdir(parents=True)
     (root / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
-    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam)
+    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
     plan = {
         "complete": True,
         "variables": {key: {"value": value} for key, value in {**iam, **reviewed}.items()},
@@ -989,7 +1035,14 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     tools.mkdir()
     identity = json.dumps({"Account": environment["AWS_ACCOUNT_ID"], "Arn": f"arn:aws:iam::{environment['AWS_ACCOUNT_ID']}:user/{TEST_PROJECT_PROFILE}"})
     programs = {
-        "terraform": f'''#!/bin/bash\ncase "$2" in\n  show) cat "{tmp_path / "plan.json"}" ;;\n  apply) : > "{called}" ;;\n  *) exit 9 ;;\nesac\n''',
+        "terraform": f"""#!/bin/bash
+case "$2" in
+  show) cat "{tmp_path / "plan.json"}" ;;
+  output) printf '%s' '"{storage_key(environment)}"' ;;
+  apply) : > "{called}" ;;
+  *) exit 9 ;;
+esac
+""",
         "aws": f"#!/bin/bash\nprintf '%s' '{identity}'\n",
     }
     for name, body in programs.items():
@@ -1008,3 +1061,262 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     else:
         check(result.returncode == 2, "a refused plan ends with exit code 2")
         check("--admin-profile" in result.stderr and "forward document" in result.stderr, f"the refusal names the owner route: {result.stderr[-600:]}")
+
+
+def storage_key(environment: dict[str, Any], key_id: str = "00000000-0000-0000-0000-000000000000") -> str:
+    return f"arn:aws:kms:{environment['AWS_REGION']}:{environment['AWS_ACCOUNT_ID']}:key/{key_id}"
+
+
+def test_the_data_key_flag_renders_the_storage_stack_key_and_is_no_stack_input(tmp_path: Path, environment: dict[str, Any]) -> None:
+    _, iam = build_configuration(environment)
+    preparation = renderer.load_preparation(environment["S3_BUCKET"], preparation_file(tmp_path, data_key_enabled=True))
+    inputs = renderer.derive_environment_inputs(preparation, iam, data_key=lambda _iam: storage_key(environment))
+    check(
+        inputs.get("data_bucket_kms_key_arn") == storage_key(environment),
+        f"the IAM inputs carry the storage stack's key: {inputs.get('data_bucket_kms_key_arn')}",
+    )
+    check("data_key_enabled" not in inputs, "the flag is no stack input")
+    off = renderer.derive_environment_inputs(
+        renderer.load_preparation(environment["S3_BUCKET"], preparation_file(tmp_path, data_key_enabled=False)), iam, data_key=lambda _iam: "unused"
+    )
+    check("data_bucket_kms_key_arn" not in off, "with the flag off the IAM stack keeps its default (no key grants)")
+    with pytest.raises(ConfigurationError, match="data_key_arn"):
+        renderer.derive_environment_inputs(preparation, iam)
+
+
+def test_the_storage_key_is_read_from_the_storage_output(environment: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _, iam = build_configuration(environment)
+    calls: list[tuple[str, list[str]]] = []
+
+    def run(program: str, args: list[str], **_kwargs: Any) -> CompletedProcess:
+        calls.append((program, args))
+        return CompletedProcess([program, *args], 0, json.dumps(storage_key(environment)), "")
+
+    monkeypatch.setattr(renderer, "run_command", run)
+    check(renderer.storage_data_key_arn(iam, Path("storage_stack")) == storage_key(environment), "the key is the storage stack output")
+    check(calls == [("terraform", ["-chdir=storage_stack", "output", "-json", "data_key_arn"])], f"one read of the storage output: {calls}")
+
+
+@pytest.mark.parametrize(
+    ("code", "stdout", "account"),
+    [
+        (1, "", None),
+        (0, "not json", None),
+        (0, "null", None),
+        (0, json.dumps(["arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"]), None),
+        (0, json.dumps("arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"), None),
+        (0, json.dumps("arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"), "2" * 12),
+        (0, json.dumps("arn:aws:kms:eu-west-1:111111111111:alias/example_project_data_dev"), None),
+        (0, json.dumps("arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000 "), None),
+    ],
+)
+def test_an_unusable_storage_key_is_refused_without_echo(
+    environment: dict[str, Any], monkeypatch: pytest.MonkeyPatch, code: int, stdout: str, account: str | None
+) -> None:
+    if account is not None:
+        environment["AWS_ACCOUNT_ID"] = account
+    _, iam = build_configuration(environment)
+    if stdout == json.dumps(storage_key(environment)):
+        pytest.fail("a refusal case equals the valid key")
+    monkeypatch.setattr(
+        renderer, "run_command", lambda program, args, **_kwargs: CompletedProcess([program, *args], code, stdout, "example private diagnostic")
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        renderer.storage_data_key_arn(iam, Path("storage_stack"))
+    check(
+        "data_key_arn" in str(refusal.value) and "example private diagnostic" not in str(refusal.value), f"the refusal names the output only: {refusal.value}"
+    )
+
+
+def test_the_cutover_option_requires_no_key_on_writes_for_the_first_storage_apply(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    (tmp_path / "infra").mkdir()
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "storage", "--data-key-cutover"])
+    renderer.main()
+    written = json.loads((tmp_path / "infra" / "deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    check(written.get("data_key_writes_required") is False, f"the cutover render turns the write requirement off: {written.get('data_key_writes_required')}")
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "storage"])
+    renderer.main()
+    written = json.loads((tmp_path / "infra" / "deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    check("data_key_writes_required" not in written, "every other render keeps the stack default (every write names the key)")
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "iam", "--admin-profile", "example_admin", "--data-key-cutover"])
+    with pytest.raises(SystemExit):
+        renderer.main()
+
+
+def storage_state(environment: dict[str, Any], resources: tuple[tuple[str, str | None], ...] = (), **extra: object) -> str:
+    """The JSON of ``terraform state pull`` for an applied storage stack: its bucket output, any ``extra`` outputs and the bucket resource, plus each
+    ``(address, status)`` in ``resources`` (``status`` ``"tainted"`` for a create that failed after the object existed, as Terraform writes it)."""
+    outputs = {"bucket_name": environment["S3_BUCKET"], **extra}
+    listed = (("aws_s3_bucket.data", None), *resources)
+    return json.dumps(
+        {
+            "version": 4,
+            "serial": 7,
+            "lineage": "00000000-0000-0000-0000-000000000000",
+            "outputs": {name: {"type": "string", "value": value} for name, value in outputs.items()},
+            "resources": [
+                {
+                    "mode": "managed",
+                    "type": address.split(".")[0],
+                    "name": address.split(".")[1],
+                    "provider": 'provider["registry.terraform.io/hashicorp/aws"]',
+                    "instances": [{"schema_version": 0, "attributes": {}} | ({"status": status} if status else {})],
+                }
+                for address, status in listed
+            ],
+        }
+    )
+
+
+def test_the_before_key_render_names_no_key_while_the_applied_storage_stack_has_none(tmp_path: Path, environment: dict[str, Any]) -> None:
+    _, iam = build_configuration(environment)
+    preparation = renderer.load_preparation(environment["S3_BUCKET"], preparation_file(tmp_path, data_key_enabled=True))
+    inputs = renderer.derive_environment_inputs(
+        preparation, iam, data_key=lambda settings: renderer.project_data_key_absent(storage_state(environment), settings)
+    )
+    check("data_bucket_kms_key_arn" in inputs and inputs["data_bucket_kms_key_arn"] is None, f"the before-key render names no key: {inputs}")
+    check("data_key_enabled" not in inputs, "the flag is no stack input")
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (None, "unreadable"),
+        ("not json", "unreadable"),
+        ("{}", "no applied storage state"),
+        ("[]", "unreadable"),
+        (json.dumps({"outputs": {"bucket_name": {"value": "another-example-bucket"}}, "resources": []}), "another bucket"),
+        (json.dumps({"outputs": {"bucket_name": {"value": "example-data-bucket"}}}), "no resource list"),
+        ("key", "the key exists"),
+        ("alias", "the key exists"),
+        ("tainted key", "the key exists"),
+        ("key resource", "the key exists"),
+        ("alias resource", "the key exists"),
+    ],
+)
+def test_the_before_key_render_refuses_unless_the_applied_storage_stack_shows_no_key(
+    tmp_path: Path, environment: dict[str, Any], output: str | None, reason: str
+) -> None:
+    _, iam = build_configuration(environment)
+    states = {
+        "key": lambda: storage_state(environment, data_key_arn=storage_key(environment)),
+        "alias": lambda: storage_state(environment, data_key_alias="alias/example_project_data_dev"),
+        "tainted key": lambda: storage_state(environment, (("aws_kms_key.data", "tainted"),)),
+        "key resource": lambda: storage_state(environment, (("aws_kms_key.data", None),)),
+        "alias resource": lambda: storage_state(environment, (("aws_kms_alias.data", None),)),
+    }
+    if output in states:
+        output = states[output]()
+    with pytest.raises(ConfigurationError) as refusal:
+        renderer.project_data_key_absent(output, iam)
+    text = str(refusal.value)
+    check(
+        environment["S3_BUCKET"] not in text and "another-example-bucket" not in text and "00000000" not in text, f"the refusal echoes no output value: {text}"
+    )
+    if reason == "the key exists":
+        check("--before-data-key" in text and "exists" in text, f"{reason}: the refusal says to render with the key: {text}")
+    else:
+        check("bucket_name" in text, f"{reason}: the refusal names the storage output it needs: {text}")
+
+
+def test_the_before_key_render_reads_the_storage_state_once(environment: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _, iam = build_configuration(environment)
+    calls: list[tuple[str, list[str]]] = []
+
+    def run(program: str, args: list[str], **_kwargs: Any) -> CompletedProcess:
+        calls.append((program, args))
+        return CompletedProcess([program, *args], 0, storage_state(environment), "")
+
+    monkeypatch.setattr(renderer, "run_command", run)
+    renderer.storage_before_data_key(iam, Path("storage_stack"))
+    check(calls == [("terraform", ["-chdir=storage_stack", "state", "pull"])], f"one read of the storage state: {calls}")
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **_kwargs: CompletedProcess([program, *args], 1, "", "example private diagnostic"))
+    with pytest.raises(ConfigurationError) as refusal:
+        renderer.storage_before_data_key(iam, Path("storage_stack"))
+    check("example private diagnostic" not in str(refusal.value), f"the refusal echoes nothing Terraform printed: {refusal.value}")
+
+
+def test_the_before_key_guard_names_every_key_resource_of_the_storage_stack() -> None:
+    text = (Path(__file__).resolve().parents[1] / "infra" / "kms.tf").read_text(encoding="utf-8")
+    declared = {f"{kind}.{name}" for kind, name in re.findall(r'^resource "(aws_kms_\w+)" "(\w+)"', text, re.MULTILINE)}
+    check(
+        declared and declared == set(renderer.DATA_KEY_RESOURCES),
+        f"the guard reads the key resources infra/kms.tf declares: {declared} {renderer.DATA_KEY_RESOURCES}",
+    )
+
+
+def test_cli_iam_render_always_reads_the_key_and_refuses_the_before_key_option(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The IAM stack is rendered once, with the key that the administrator created: no render of it runs before the key."""
+    (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    (tmp_path / "infra" / "iam").mkdir(parents=True)
+    monkeypatch.setattr(renderer, "storage_before_data_key", lambda _iam, _directory: pytest.fail("no IAM render reads the storage state before the key"))
+    for argv in (["--stack", "iam", "--admin-profile", "example_admin"], ["--stack", "both", "--admin-profile", "example_admin"]):
+        monkeypatch.setattr(sys, "argv", ["renderer", *argv, "--before-data-key"])
+        with pytest.raises(SystemExit):
+            renderer.main()
+        check(not (tmp_path / "infra" / "iam" / "preparation.auto.tfvars.json").exists(), f"a refused render writes nothing: {argv}")
+    reads: list[Path] = []
+
+    def no_key(_iam: Any, directory: Path) -> str:
+        reads.append(directory)
+        raise ConfigurationError(renderer.DATA_KEY_REFUSAL)
+
+    monkeypatch.setattr(renderer, "storage_data_key_arn", no_key)
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "iam", "--admin-profile", "example_admin"])
+    with pytest.raises(SystemExit):
+        renderer.main()
+    check(reads == [tmp_path / "infra"], f"the render reads the key output of the storage stack: {reads}")
+    check(not (tmp_path / "infra" / "iam" / "preparation.auto.tfvars.json").exists(), "with no key, no IAM input is written")
+    key = storage_key(environment)
+    monkeypatch.setattr(renderer, "storage_data_key_arn", lambda _iam, _directory: key)
+    renderer.main()
+    written = json.loads((tmp_path / "infra" / "iam" / "preparation.auto.tfvars.json").read_text(encoding="utf-8"))
+    check(written.get("data_bucket_kms_key_arn") == key, f"the written key input is the key of the storage stack: {written.get('data_bucket_kms_key_arn')}")
+
+
+def test_cli_before_key_storage_render_keeps_the_key_off_until_the_state_holds_one(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    (tmp_path / "infra").mkdir()
+    written = tmp_path / "infra" / "deployment.auto.tfvars.json"
+    state = {"text": storage_state(environment)}
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **_kwargs: CompletedProcess([program, *args], 0, state["text"], ""))
+    monkeypatch.setattr(sys, "argv", ["renderer", "--env-file", str(tmp_path / ".env"), "--stack", "storage", "--before-data-key"])
+    renderer.main()
+    values = json.loads(written.read_text(encoding="utf-8"))
+    check(
+        values.get("data_key_enabled") is False and values.get("data_key_writes_required") is False,
+        f"the stack plans no key and no deny that would name one: {sorted(values)}",
+    )
+    written.unlink()
+    state["text"] = storage_state(environment, data_key_arn=storage_key(environment))
+    with pytest.raises(SystemExit):
+        renderer.main()
+    check(not written.exists() and "already exists" in capsys.readouterr().err, "once the state holds the key, no render plans the stack without it")
+
+
+def test_jobs_plans_before_the_key_name_a_stand_in_and_no_apply_takes_it(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    storage, _ = build_configuration(environment)
+    state = {"text": storage_state(environment)}
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **_kwargs: CompletedProcess([program, *args], 0, state["text"], ""))
+    stand_in = render_jobs_config.data_key_before_it_exists(storage, tmp_path)
+    key_id = "-".join("0" * size for size in (8, 4, 4, 4, 12))
+    check(stand_in == f"arn:aws:kms:{storage['aws_region']}:{storage['expected_account_id']}:key/{key_id}", f"a key that cannot exist: {stand_in}")
+    state["text"] = storage_state(environment, (("aws_kms_key.data", "tainted"),))
+    with pytest.raises(ConfigurationError):
+        render_jobs_config.data_key_before_it_exists(storage, tmp_path)
+    monkeypatch.setattr(sys, "argv", ["renderer", "--before-data-key", "--check-plan", str(tmp_path / "jobs.tfplan")])
+    with pytest.raises(SystemExit):
+        render_jobs_config.main()
+    check("--before-data-key is for a plan only" in capsys.readouterr().err, "the check of an apply never compares with the stand-in")

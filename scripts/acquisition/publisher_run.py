@@ -35,7 +35,7 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from scripts import phase_failure, resource_peaks, s3_listing
+from scripts import data_key, phase_failure, resource_peaks, s3_listing
 from scripts.acquisition import (
     capture_mode,
     host_inputs,
@@ -205,7 +205,7 @@ def save_state(s3: Any, state_root: Path, environment: Mapping[str, str]) -> dic
         Key=key,
         Body=body,
         IfNoneMatch="*",
-        ServerSideEncryption="AES256",
+        **data_key.put_arguments(environment),
     )
     return {"key": key, "version_id": str(reply.get("VersionId", "")), "sha256": digest}
 
@@ -222,7 +222,7 @@ def save_run_record(s3: Any, state: Mapping[str, str], environment: Mapping[str,
     key = run_record_key(environment)
     named = {"Bucket": environment["DATA_BUCKET_NAME"], "ExpectedBucketOwner": environment["EXPECTED_ACCOUNT_ID"], "Key": key}
     try:
-        s3.put_object(**named, Body=body, IfNoneMatch="*", ServerSideEncryption="AES256")
+        s3.put_object(**named, Body=body, IfNoneMatch="*", **data_key.put_arguments(environment))
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") not in {"PreconditionFailed", "412", "ConditionalRequestConflict", "409"}:
             raise

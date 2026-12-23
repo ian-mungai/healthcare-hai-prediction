@@ -30,6 +30,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from feast.infra.registry.registry_store import RegistryStore
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 
+from scripts import data_key
+
 CONNECT_SECONDS = 5
 READ_SECONDS = 30
 ATTEMPTS = 3
@@ -73,7 +75,9 @@ class S3ObjectRegistryStore(RegistryStore):
     def _put(self, registry_proto: RegistryProto, **condition: str) -> None:
         registry_proto.version_id = str(uuid.uuid4())
         registry_proto.last_updated.FromDatetime(datetime.now(UTC))
-        self._client.put_object(Bucket=self._bucket, Key=self._key, Body=registry_proto.SerializeToString(), **self._put_options, **condition)
+        self._client.put_object(
+            Bucket=self._bucket, Key=self._key, Body=registry_proto.SerializeToString(), **{**self._put_options, **data_key.put_arguments()}, **condition
+        )
 
     def _created_missing(self) -> bool:
         """Whether the writer's conditional create of an empty registry succeeded, which shows that a denied read was of a missing object."""

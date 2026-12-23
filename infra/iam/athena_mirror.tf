@@ -98,8 +98,11 @@ resource "aws_athena_workgroup" "athena_mirror" {
     result_configuration {
       output_location = "s3://${var.data_bucket_name}/${local.athena_mirror_config.workgroup.results_prefix}"
 
+      # Athena names this encryption on every result it writes. The data bucket's policy denies a put that names any encryption but the data key, so once
+      # the key ARN is set the results use it (data_key.tf); before that the results stay SSE-S3.
       encryption_configuration {
-        encryption_option = "SSE_S3"
+        encryption_option = var.data_bucket_kms_key_arn == null ? "SSE_S3" : "SSE_KMS"
+        kms_key_arn       = var.data_bucket_kms_key_arn
       }
     }
   }

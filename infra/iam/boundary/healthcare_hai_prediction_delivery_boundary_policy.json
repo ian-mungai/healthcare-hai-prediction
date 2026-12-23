@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "PushAndReadProjectImages",
+      "Sid": "PushReadImages",
       "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",
@@ -20,7 +20,7 @@
       "Resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${PROJECT_NAME}_*_${ENVIRONMENT}"
     },
     {
-      "Sid": "ReadProjectCluster",
+      "Sid": "ReadCluster",
       "Effect": "Allow",
       "Action": [
         "ecs:DescribeCapacityProviders",
@@ -38,7 +38,7 @@
       ]
     },
     {
-      "Sid": "ReadProjectServices",
+      "Sid": "ReadServices",
       "Effect": "Allow",
       "Action": [
         "ecs:DescribeServiceDeployments",
@@ -54,7 +54,7 @@
       ]
     },
     {
-      "Sid": "ListProjectClusterTasks",
+      "Sid": "ListTasks",
       "Effect": "Allow",
       "Action": [
         "ecs:ListServices",
@@ -107,7 +107,7 @@
       }
     },
     {
-      "Sid": "ReadProjectMetadata",
+      "Sid": "ReadMetadata",
       "Effect": "Allow",
       "Action": [
         "cloudwatch:ListTagsForResource",
@@ -126,7 +126,7 @@
       ]
     },
     {
-      "Sid": "ReadSnapshotSchedules",
+      "Sid": "ReadSnapshots",
       "Effect": "Allow",
       "Action": [
         "dlm:GetLifecyclePolicy",
@@ -140,7 +140,7 @@
       }
     },
     {
-      "Sid": "ReadProjectBucket",
+      "Sid": "ReadBucket",
       "Effect": "Allow",
       "Action": [
         "s3:GetAccelerateConfiguration",
@@ -156,7 +156,7 @@
       ]
     },
     {
-      "Sid": "ReadProjectTerraformState",
+      "Sid": "ReadState",
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": [
@@ -166,7 +166,7 @@
       ]
     },
     {
-      "Sid": "SaveTerraformPlans",
+      "Sid": "SavePlans",
       "Effect": "Allow",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/terraform_plans/*"
@@ -178,13 +178,27 @@
       "Resource": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:${DHI_TOKEN_SECRET_NAME}-??????"
     },
     {
+      "Sid": "UseTheDataKeyThroughS3",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "${DATA_KEY_ARN}",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "s3.${AWS_REGION}.amazonaws.com"
+        }
+      }
+    },
+    {
       "Sid": "DenyIam",
       "Effect": "Deny",
       "Action": "iam:*",
       "Resource": "*"
     },
     {
-      "Sid": "DenyOrganizationsAccountAndBudgets",
+      "Sid": "DenyAccounts",
       "Effect": "Deny",
       "Action": [
         "account:*",

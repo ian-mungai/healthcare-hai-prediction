@@ -9,9 +9,21 @@ variable "publisher_job_enabled" {
       contains(keys(var.images), "analytics") &&
       contains(keys(var.job_role_arns), "execution") &&
       contains(keys(var.job_role_arns), "publisher_task") &&
-      var.log_group_name != null
+      var.log_group_name != null &&
+      var.data_key_arn != null
     )
-    error_message = "The publisher job needs the analytics image digest, the execution and publisher task roles and the jobs log group."
+    error_message = "The publisher job needs the analytics image digest, the execution and publisher task roles, the jobs log group and the data bucket key."
+  }
+}
+
+variable "data_key_arn" {
+  description = "ARN of the data bucket key, the storage stack output data_key_arn. Every job names it on each write to the data bucket and the publisher checks every object it stores against it (DATA_KEY_ARN); a job without it refuses to write."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.data_key_arn == null || can(regex("^arn:aws:kms:${var.aws_region}:${var.expected_account_id}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", coalesce(var.data_key_arn, "-")))
+    error_message = "Use the ARN of a key in the project account and region, as arn:aws:kms:REGION:ACCOUNT:key/KEY_ID. An alias ARN does not name a key."
   }
 }
 
@@ -73,6 +85,7 @@ locals {
     [
       { name = "EXPECTED_ACCOUNT_ID", value = var.expected_account_id },
       { name = "TASK_ROLE_NAME", value = "${var.project_name}_job_publisher_task_${var.environment}" },
+      { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
     ],
     # The secret that each key is read from, by the name that .env sets (scripts/acquisition/task_role.py reads these three; an unset name is the key's own name).
     var.publisher_keys_enabled ? [

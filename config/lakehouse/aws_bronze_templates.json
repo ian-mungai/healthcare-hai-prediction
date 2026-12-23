@@ -49,6 +49,7 @@
     "scripts/acquisition/source_registry.py",
     "scripts/acquisition/stale_record.py",
     "scripts/acquisition/transport.py",
+    "scripts/data_key.py",
     "scripts/lakehouse/__init__.py",
     "scripts/lakehouse/aws_bronze.py",
     "scripts/lakehouse/bootstrap_supersession.py",

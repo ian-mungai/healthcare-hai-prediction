@@ -487,6 +487,7 @@ SEQUENCE_SHIMS = {
 echo "terraform $*" >> "$SEQUENCE_LOG"
 case "$*" in
   *"output -raw bucket_name"*) echo example-project-data-dev ;;
+  *"output -raw data_key_arn"*) echo arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d ;;
   *"output -json host_code_fetch_role"*) echo '{"arn": "role"}' ;;
   *"output -json ecr_repository_urls"*) echo '{"training": "111111111111.dkr.ecr.us-west-2.amazonaws.com/example_project_training_dev"}' ;;
 esac
@@ -678,6 +679,7 @@ def prefix_shape_checked(body: str) -> bool:
 
 
 STATE_PLAN_BYTES = b"plan-bytes-v1\n"
+PREFIX_WRAPPER = 'terraform.sh --before-data-key --state-admin "$STATE_ADMIN"'
 STATE_SHIMS = {
     "scripts/infrastructure/terraform.sh": """#!/bin/bash
 echo "wrapper $*" >> "$SEQUENCE_LOG"
@@ -847,11 +849,11 @@ def state_sheet_checks(folder: Path) -> dict[str, bool]:
             checks[f"{name}: command {number} parses: {line[:110]}" + (f" -> {found[0][:150]}" if found else "")] = not found
     prefix, project = bodies[STATE_PREFIX], bodies[STATE_PROJECT]
     checks["the prefix sheet applies the saved plan only after its typed confirmation and checks the live bucket last"] = (
-        prefix.find('confirm "') < prefix.find('terraform.sh --state-admin "$STATE_ADMIN" apply') < prefix.find("state_migration check --stack storage")
+        prefix.find('confirm "') < prefix.find(f"{PREFIX_WRAPPER} apply") < prefix.find("state_migration check --stack storage")
     )
-    checks["the prefix sheet plans and applies with the same --state-admin option, so the wrapper compares the plan with it"] = (
-        prefix.count('terraform.sh --state-admin "$STATE_ADMIN"') == 2
-    )
+    checks[
+        "the prefix sheet plans and applies with the same --before-data-key and --state-admin options, so the plan holds no key and is compared with both"
+    ] = prefix.count(PREFIX_WRAPPER) == prefix.count("terraform.sh --") == 2
     checks["the prefix sheet reads the saved plan's shape before its typed confirmation and names exactly the two approved updates"] = prefix_shape_checked(
         prefix
     )

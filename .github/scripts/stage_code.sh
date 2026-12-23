@@ -23,6 +23,7 @@ stamp="${3:-}"
 commit="${4:-}"
 head_of_main="${5:-}"
 [[ "${DATA_BUCKET:-}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || refuse "Set DATA_BUCKET to the project bucket name."
+[[ "${DATA_KEY_ARN:-}" =~ ^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || refuse "Set DATA_KEY_ARN to the ARN of the data key."
 [[ "${CODE_RUN_PARAMETER:-}" =~ ^(/[A-Za-z0-9_]+)+$ ]] || refuse "Set CODE_RUN_PARAMETER to a parameter path of letters, digits and underscores."
 [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || refuse "Use the commit time as YYYYMMDDTHHMMSSZ."
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "Use the 40 hex digits of the commit."
@@ -38,7 +39,8 @@ prefix="lakehouse/run_stage/$run_id/inputs"
 create_once() {
   local key="$1" body="$2" errors
   errors="$(mktemp)"
-  if aws s3api put-object --bucket "$DATA_BUCKET" --key "$key" --body "$body" --if-none-match '*' --server-side-encryption AES256 > /dev/null 2> "$errors"; then
+  if aws s3api put-object --bucket "$DATA_BUCKET" --key "$key" --body "$body" --if-none-match '*' \
+      --server-side-encryption aws:kms --ssekms-key-id "$DATA_KEY_ARN" --bucket-key-enabled > /dev/null 2> "$errors"; then
     rm -f "$errors"
     return 0
   fi

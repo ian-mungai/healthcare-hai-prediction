@@ -7,16 +7,12 @@ mock_provider "aws" {
       arn = "arn:aws:s3:::example-project-ci-bucket"
     }
   }
-}
 
-# The mock gives every bucket the id of the project bucket unless a resource is overridden. The logging bucket gets its own id and ARN, so a logging
-# destination that points at the project bucket itself (a setting that logs into its own source) is a different value from the logging bucket and fails.
-override_resource {
-  target          = aws_s3_bucket.logs[0]
-  override_during = plan
-  values = {
-    id  = "example-project-ci-bucket-logs"
-    arn = "arn:aws:s3:::example-project-ci-bucket-logs"
+  mock_resource "aws_kms_key" {
+    defaults = {
+      key_id = "00000000-0000-0000-0000-000000000000"
+      arn    = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+    }
   }
 }
 
@@ -63,8 +59,11 @@ run "private_versioned_storage" {
   }
 
   assert {
-    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.data.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
-    error_message = "Default encryption must remain enabled."
+    condition = (
+      one(one(aws_s3_bucket_server_side_encryption_configuration.data.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      !one(aws_s3_bucket_server_side_encryption_configuration.data.rule).bucket_key_enabled
+    )
+    error_message = "Default encryption must remain enabled as SSE-S3 (the log delivery supports no other default); the data key is named by each write."
   }
 
   assert {
@@ -508,9 +507,9 @@ run "state_prefix_is_off_by_default" {
   assert {
     condition = (
       length(aws_s3_bucket_lifecycle_configuration.data.rule) == 6 &&
-      length(jsondecode(aws_s3_bucket_policy.tls.policy).Statement) == 1
+      join(",", [for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid]) == "DenyInsecureTransport,DenyWritesThatNameNoAwsKmsEncryption,DenyWritesThatNameNoDataKey,DenyLogPrefixWritesExceptLogDelivery"
     )
-    error_message = "With the flag off the lifecycle rules and the bucket policy must stay as they are."
+    error_message = "With the flag off the lifecycle rules and the bucket policy must stay as they are: the TLS deny, the two data key denies and the log prefix deny."
   }
 }
 
@@ -630,6 +629,30 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
           Condition = { Bool = { "aws:SecureTransport" = "false" } }
         },
         {
+          Sid         = "DenyWritesThatNameNoAwsKmsEncryption"
+          Effect      = "Deny"
+          Principal   = "*"
+          Action      = ["s3:PutObject"]
+          NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+        },
+        {
+          Sid         = "DenyWritesThatNameNoDataKey"
+          Effect      = "Deny"
+          Principal   = "*"
+          Action      = ["s3:PutObject"]
+          NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000" } }
+        },
+        {
+          Sid       = "DenyLogPrefixWritesExceptLogDelivery"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:PutObject"]
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition = { StringNotEquals = { "aws:PrincipalServiceName" = "logging.s3.amazonaws.com" } }
+        },
+        {
           Sid       = "ProjectUserUsesItsStateKeys"
           Effect    = "Allow"
           Principal = { AWS = "arn:aws:iam::111111111111:user/example_project_dev" }
@@ -692,7 +715,7 @@ run "state_keys_belong_to_the_project_user_and_ci_only" {
         }
       ]
     })
-    error_message = "With the state prefix on, the bucket policy is exactly the transport deny and the eight state and saved plan statements: every resource, action and principal set, and no other statement. state_protection.expected_policy compares the plan and the live bucket with the same policy."
+    error_message = "With the state prefix on, the bucket policy is exactly the transport deny, the two write denies of the data key, the deny of the log prefix and the eight state and saved plan statements: every resource, action and principal set, and no other statement. state_protection.expected_policy compares the plan and the live bucket with the same policy."
   }
 }
 
@@ -816,22 +839,18 @@ run "access_logging_is_off_by_default" {
 
   assert {
     condition = (
-      length(aws_s3_bucket.logs) == 0 &&
-      length(aws_s3_bucket_ownership_controls.logs) == 0 &&
-      length(aws_s3_bucket_public_access_block.logs) == 0 &&
-      length(aws_s3_bucket_server_side_encryption_configuration.logs) == 0 &&
-      length(aws_s3_bucket_lifecycle_configuration.logs) == 0 &&
-      length(aws_s3_bucket_policy.logs) == 0 &&
-      length(aws_s3_bucket_logging.data) == 0
+      length(aws_s3_bucket_logging.data) == 0 &&
+      !contains([for rule in aws_s3_bucket_lifecycle_configuration.data.rule : rule.id], "expire_access_logs") &&
+      !contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "AllowLogDeliveryFromTheProjectBucket") &&
+      !contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "DenyLogReadsToEveryoneElse")
     )
-    error_message = "With the flag off the stack must plan no logging bucket, no setting of it and no logging setting on the project bucket."
+    error_message = "With the flag off the stack plans no logging setting, no log expiry rule and no log delivery or log read statement."
   }
 }
 
-# The owner apply of access logging reviews the saved plan: exactly these seven resources are added, so a plan that adds an eighth or leaves one out is
-# wrong. A test plan cannot list its own resource actions, so the first assert reads the stack's source: the resources whose count is the access logging
-# switch, and every resource of logging.tf, are exactly the seven.
-run "access_logging_adds_exactly_the_logging_bucket_its_five_settings_and_the_logging_setting" {
+# One bucket: there is no logging bucket. The logs go under data_bucket_logs/ of the project bucket, whose default encryption stays SSE-S3 because AWS delivers
+# server access logs only to a target with SSE-S3 default encryption.
+run "there_is_no_logging_bucket" {
   command = plan
 
   variables {
@@ -840,16 +859,8 @@ run "access_logging_adds_exactly_the_logging_bucket_its_five_settings_and_the_lo
   }
 
   assert {
-    condition = (
-      length(aws_s3_bucket.logs) == 1 &&
-      length(aws_s3_bucket_ownership_controls.logs) == 1 &&
-      length(aws_s3_bucket_public_access_block.logs) == 1 &&
-      length(aws_s3_bucket_server_side_encryption_configuration.logs) == 1 &&
-      length(aws_s3_bucket_lifecycle_configuration.logs) == 1 &&
-      length(aws_s3_bucket_policy.logs) == 1 &&
-      length(aws_s3_bucket_logging.data) == 1
-    )
-    error_message = "With the flag on the stack must plan the logging bucket, its ownership controls, public access block, encryption, lifecycle and policy, and the logging setting of the project bucket."
+    condition     = length(regexall("resource \"aws_s3_bucket[a-z_]*\" \"logs\"", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")]))) == 0
+    error_message = "The stack declares no logging bucket resource."
   }
 
   assert {
@@ -858,43 +869,153 @@ run "access_logging_adds_exactly_the_logging_bucket_its_five_settings_and_the_lo
         for name in fileset(path.module, "*.tf") :
         regexall("resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\" \\{[^{}]*?count\\s*=\\s*var\\.access_logging_enabled", file("${path.module}/${name}"))
       ]...) : "${found[0]}.${found[1]}"
-      ])) == join(",", [
-      "aws_s3_bucket.logs",
-      "aws_s3_bucket_lifecycle_configuration.logs",
-      "aws_s3_bucket_logging.data",
-      "aws_s3_bucket_ownership_controls.logs",
-      "aws_s3_bucket_policy.logs",
-      "aws_s3_bucket_public_access_block.logs",
-      "aws_s3_bucket_server_side_encryption_configuration.logs",
-    ])
-    error_message = "The resources the access logging switch creates must be exactly the logging bucket, its ownership controls, public access block, encryption, lifecycle and policy, and the logging setting of the project bucket: an eighth resource changes the owner's reviewed plan."
+    ])) == "aws_s3_bucket_logging.data"
+    error_message = "The access logging switch creates exactly the logging setting of the project bucket."
   }
 
   assert {
     condition = var.access_logging_enabled && join(",", sort([
       for found in regexall("resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\" \\{", file("${path.module}/logging.tf")) : "${found[0]}.${found[1]}"
-      ])) == join(",", [
-      "aws_s3_bucket.logs",
-      "aws_s3_bucket_lifecycle_configuration.logs",
-      "aws_s3_bucket_logging.data",
-      "aws_s3_bucket_ownership_controls.logs",
-      "aws_s3_bucket_policy.logs",
-      "aws_s3_bucket_public_access_block.logs",
-      "aws_s3_bucket_server_side_encryption_configuration.logs",
-    ])
-    error_message = "logging.tf must declare exactly the seven logging resources, each gated by the switch."
+    ])) == "aws_s3_bucket_logging.data"
+    error_message = "logging.tf declares exactly the logging setting."
   }
 
   assert {
-    condition     = aws_s3_bucket.logs[0].bucket == "${aws_s3_bucket.data.bucket}-logs" && aws_s3_bucket_logging.data[0].target_bucket == aws_s3_bucket.logs[0].id
-    error_message = "The logging bucket is the project bucket name plus -logs, the one name the project profile may create, and the project bucket logs to it."
-  }
-
-  assert {
-    condition     = aws_s3_bucket.logs[0].id != aws_s3_bucket.data.id && aws_s3_bucket_logging.data[0].target_bucket != aws_s3_bucket.data.id && aws_s3_bucket_logging.data[0].bucket == aws_s3_bucket.data.id
-    error_message = "The project bucket must log into the logging bucket, never into itself."
+    condition = (
+      aws_s3_bucket_logging.data[0].bucket == aws_s3_bucket.data.id &&
+      aws_s3_bucket_logging.data[0].target_bucket == aws_s3_bucket.data.id &&
+      aws_s3_bucket_logging.data[0].target_prefix == "data_bucket_logs/"
+    )
+    error_message = "The project bucket delivers its access logs to itself under data_bucket_logs/."
   }
 }
+
+run "the_bucket_default_encryption_stays_sse_s3" {
+  command = plan
+
+  assert {
+    condition = (
+      one(one(aws_s3_bucket_server_side_encryption_configuration.data.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      length(regexall("kms_master_key_id", file("${path.module}/main.tf"))) == 0 &&
+      !one(aws_s3_bucket_server_side_encryption_configuration.data.rule).bucket_key_enabled
+    )
+    error_message = "The default encryption of the project bucket is SSE-S3: server access log delivery supports no other default."
+  }
+}
+
+# Access logs expire 30 days after delivery (current versions), and the versions that expiry replaces 1 day later; a second rule clears the delete markers.
+# S3 lets one rule carry the days or the marker cleanup, not both. Every other rule is under its own prefix, except the abort of incomplete uploads, which
+# touches no completed object.
+run "access_logs_expire_and_no_other_rule_touches_them" {
+  command = plan
+
+  variables {
+    access_logging_enabled               = true
+    access_logging_reader_principals     = ["role/example_admin"]
+    terraform_state_enabled              = true
+    terraform_state_admin_principals     = ["role/example_admin"]
+    mlflow_retention_enabled             = true
+    athena_retention_enabled             = true
+    prometheus_history_retention_enabled = true
+  }
+
+  assert {
+    condition = anytrue([
+      for rule in aws_s3_bucket_lifecycle_configuration.data.rule :
+      rule.id == "expire_access_logs" && rule.status == "Enabled" &&
+      one(rule.filter).prefix == "data_bucket_logs/" &&
+      one(rule.expiration).days == 30 &&
+      one(rule.noncurrent_version_expiration).noncurrent_days == 1
+    ])
+    error_message = "Access logs expire after 30 days, and the replaced versions after 1 more day."
+  }
+
+  assert {
+    condition = anytrue([
+      for rule in aws_s3_bucket_lifecycle_configuration.data.rule :
+      rule.id == "clear_access_log_delete_markers" && rule.status == "Enabled" &&
+      one(rule.filter).prefix == "data_bucket_logs/" &&
+      one(rule.expiration).expired_object_delete_marker
+    ])
+    error_message = "The delete markers that the log expiry leaves are cleared."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in aws_s3_bucket_lifecycle_configuration.data.rule :
+      contains(["abort_incomplete_uploads", "expire_access_logs", "clear_access_log_delete_markers"], rule.id) ||
+      (length(rule.filter) == 1 && one(rule.filter).prefix != null && one(rule.filter).prefix != "" && !startswith("data_bucket_logs/", one(rule.filter).prefix) && !startswith(one(rule.filter).prefix, "data_bucket_logs/"))
+    ])
+    error_message = "Every other lifecycle rule is under a prefix that neither contains nor lies under data_bucket_logs/."
+  }
+}
+
+run "log_delivery_is_scoped_to_the_project_bucket" {
+  command = plan
+
+  variables {
+    access_logging_enabled           = true
+    access_logging_reader_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement :
+      statement.Sid == "AllowLogDeliveryFromTheProjectBucket" &&
+      statement.Effect == "Allow" &&
+      statement.Principal.Service == "logging.s3.amazonaws.com" &&
+      statement.Action == "s3:PutObject" &&
+      statement.Resource == "arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*" &&
+      statement.Condition.ArnLike["aws:SourceArn"] == "arn:aws:s3:::example-project-ci-bucket" &&
+      statement.Condition.StringEquals["aws:SourceAccount"] == "111111111111"
+    ])
+    error_message = "The log delivery service may write under data_bucket_logs/ only for the project bucket of this account."
+  }
+}
+
+run "only_the_log_delivery_service_writes_under_the_log_prefix" {
+  command = plan
+
+  assert {
+    condition = [
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement if statement.Sid == "DenyLogPrefixWritesExceptLogDelivery"
+      ] == [{
+        Sid       = "DenyLogPrefixWritesExceptLogDelivery"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject"]
+        Resource  = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+        Condition = { StringNotEquals = { "aws:PrincipalServiceName" = "logging.s3.amazonaws.com" } }
+    }]
+    error_message = "Nobody but the log delivery service writes under data_bucket_logs/, with or without the key: nobody else may write SSE-S3."
+  }
+}
+
+run "only_the_owner_admin_path_reads_the_logs" {
+  command = plan
+
+  variables {
+    access_logging_enabled           = true
+    access_logging_reader_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement :
+      statement.Sid == "DenyLogReadsToEveryoneElse" &&
+      statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      join(",", sort(tolist(statement.Action))) == "s3:GetObject,s3:GetObjectAttributes,s3:GetObjectTagging,s3:GetObjectVersion,s3:GetObjectVersionTagging" &&
+      join(",", tolist(statement.Resource)) == "arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*" &&
+      join(",", tolist(statement.Condition.ArnNotLike["aws:PrincipalArn"])) == "arn:aws:iam::111111111111:role/example_admin"
+    ])
+    error_message = "Every principal except the named administrator path must be denied reading the logs and their tags, of the current version and of a named version."
+  }
+}
+
+# The owner apply of access logging reviews the saved plan: exactly these seven resources are added, so a plan that adds an eighth or leaves one out is
+# wrong. A test plan cannot list its own resource actions, so the first assert reads the stack's source: the resources whose count is the access logging
+# switch, and every resource of logging.tf, are exactly the seven.
 
 # A later routine storage plan that carries no logging inputs would remove the setting, and so stop the delivery of the logs. prevent_destroy on the setting
 # makes Terraform refuse such a plan. A test plan against a mock provider cannot plan a destroy, so the assert reads the resource block of logging.tf.
@@ -910,114 +1031,24 @@ run "the_logging_setting_cannot_be_planned_away" {
   }
 }
 
-run "logging_bucket_is_private_encrypted_tls_only_and_expires_logs" {
+# Losing the data key makes every object written with it unreadable, and losing the data bucket loses the data. prevent_destroy on both makes Terraform refuse
+# a plan that destroys either. A test plan against a mock provider cannot plan a destroy, so the assert reads the resource block of each file.
+run "the_data_key_and_the_data_bucket_cannot_be_planned_away" {
   command = plan
 
-  variables {
-    access_logging_enabled           = true
-    access_logging_reader_principals = ["role/example_admin"]
-  }
-
   assert {
-    condition = (
-      aws_s3_bucket.logs[0].bucket == "example-project-ci-bucket-logs" &&
-      aws_s3_bucket.logs[0].force_destroy == false &&
-      aws_s3_bucket.logs[0].tags == null &&
-      aws_s3_bucket_public_access_block.logs[0].block_public_acls &&
-      aws_s3_bucket_public_access_block.logs[0].block_public_policy &&
-      aws_s3_bucket_public_access_block.logs[0].ignore_public_acls &&
-      aws_s3_bucket_public_access_block.logs[0].restrict_public_buckets &&
-      one(one(aws_s3_bucket_server_side_encryption_configuration.logs[0].rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
-      one(aws_s3_bucket_ownership_controls.logs[0].rule).object_ownership == "BucketOwnerEnforced"
-    )
-    error_message = "The logging bucket must be private, encrypted with SSE-S3 (the only kind a log destination supports) and own its objects."
-  }
-
-  assert {
-    condition = alltrue([
-      for rule in aws_s3_bucket_lifecycle_configuration.logs[0].rule :
-      one(rule.expiration).days == 30 && length(rule.noncurrent_version_expiration) == 0 && one(rule.filter).prefix == "data_bucket_logs/"
-      if rule.id == "expire_access_logs"
-    ]) && length(aws_s3_bucket_lifecycle_configuration.logs[0].rule) == 2
-    error_message = "Access logs expire 30 days after delivery, and incomplete uploads are aborted."
-  }
-
-  assert {
-    condition = (
-      aws_s3_bucket_logging.data[0].target_prefix == "data_bucket_logs/" &&
-      aws_s3_bucket_logging.data[0].bucket == aws_s3_bucket.data.id
-    )
-    error_message = "The project bucket must deliver its access logs to the logging bucket under data_bucket_logs/."
+    condition = length(var.data_bucket_name) > 0 && alltrue([
+      for file_name, resource in { "kms.tf" = "aws_kms_key", "main.tf" = "aws_s3_bucket" } : length(regexall(
+        "\\blifecycle \\{\\s*prevent_destroy\\s*=\\s*true\\n",
+        one(regex("(?s)\\nresource \"${resource}\" \"data\" \\{\\n(.*?)\\n\\}\\n", file("${path.module}/${file_name}")))
+      )) == 1
+    ])
+    error_message = "aws_kms_key.data (kms.tf) and aws_s3_bucket.data (main.tf) must each carry prevent_destroy, so that a plan that destroys the data key or the data bucket is refused."
   }
 }
 
-run "log_delivery_is_scoped_to_the_project_bucket" {
-  command = plan
 
-  variables {
-    access_logging_enabled           = true
-    access_logging_reader_principals = ["role/example_admin"]
-  }
 
-  override_resource {
-    target          = aws_s3_bucket.logs[0]
-    override_during = plan
-    values = {
-      arn = "arn:aws:s3:::example-project-ci-bucket-logs"
-    }
-  }
-
-  assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_s3_bucket_policy.logs[0].policy).Statement :
-      statement.Sid == "AllowLogDeliveryFromTheProjectBucket" &&
-      statement.Effect == "Allow" &&
-      statement.Principal.Service == "logging.s3.amazonaws.com" &&
-      statement.Action == "s3:PutObject" &&
-      statement.Resource == "arn:aws:s3:::example-project-ci-bucket-logs/data_bucket_logs/*" &&
-      statement.Condition.ArnLike["aws:SourceArn"] == "arn:aws:s3:::example-project-ci-bucket" &&
-      statement.Condition.StringEquals["aws:SourceAccount"] == "111111111111"
-    ])
-    error_message = "The log delivery service may write under data_bucket_logs/ only for the project bucket of this account."
-  }
-
-  assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_s3_bucket_policy.logs[0].policy).Statement :
-      statement.Sid == "DenyInsecureTransport" && statement.Effect == "Deny" && statement.Condition.Bool["aws:SecureTransport"] == "false"
-    ])
-    error_message = "The logging bucket must refuse plain HTTP."
-  }
-}
-
-run "only_the_owner_admin_path_reads_the_logs" {
-  command = plan
-
-  variables {
-    access_logging_enabled           = true
-    access_logging_reader_principals = ["role/example_admin"]
-  }
-
-  override_resource {
-    target          = aws_s3_bucket.logs[0]
-    override_during = plan
-    values = {
-      arn = "arn:aws:s3:::example-project-ci-bucket-logs"
-    }
-  }
-
-  assert {
-    condition = anytrue([
-      for statement in jsondecode(aws_s3_bucket_policy.logs[0].policy).Statement :
-      statement.Sid == "DenyLogReadsToEveryoneElse" &&
-      statement.Effect == "Deny" &&
-      statement.Principal == "*" &&
-      join(",", sort(tolist(statement.Action))) == "s3:GetObject,s3:GetObjectAttributes,s3:GetObjectTagging,s3:GetObjectVersion" &&
-      join(",", tolist(statement.Condition.ArnNotLike["aws:PrincipalArn"])) == "arn:aws:iam::111111111111:role/example_admin"
-    ])
-    error_message = "Every principal except the named administrator path must be denied reading and listing the logs."
-  }
-}
 
 run "logging_needs_a_named_reader" {
   command = plan
@@ -1026,7 +1057,7 @@ run "logging_needs_a_named_reader" {
     access_logging_enabled = true
   }
 
-  expect_failures = [aws_s3_bucket_policy.logs]
+  expect_failures = [aws_s3_bucket_policy.tls]
 }
 
 run "logging_reader_a_reader_with_an_empty_name_is_refused" {
@@ -1098,22 +1129,11 @@ run "logging_reader_with_a_path_and_a_final_name_is_accepted" {
   }
 
   assert {
-    condition     = length(aws_s3_bucket_policy.logs) == 1
+    condition     = length(aws_s3_bucket_logging.data) == 1 && contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "DenyLogReadsToEveryoneElse")
     error_message = "A role or user path that ends in a name must be accepted."
   }
 }
 
-run "logging_bucket_name_must_fit" {
-  command = plan
-
-  variables {
-    access_logging_enabled           = true
-    access_logging_reader_principals = ["role/example_admin"]
-    data_bucket_name                 = "example-project-ci-bucket-name-that-is-already-long-for-a-su"
-  }
-
-  expect_failures = [aws_s3_bucket.logs]
-}
 
 # D18 saved plans: CI saves each Terraform plan and its digest under terraform_plans/. A plan holds values, so only the plan role writes there, only the project
 # user (the owner's apply path) and the named administrator read, and no other principal touches the prefix.
@@ -1123,16 +1143,42 @@ run "saved_plans_are_off_without_the_state_flag" {
   assert {
     condition = jsonencode(jsondecode(aws_s3_bucket_policy.tls.policy)) == jsonencode({
       Version = "2012-10-17"
-      Statement = [{
-        Sid       = "DenyInsecureTransport"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:*"
-        Resource  = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket/*"]
-        Condition = { Bool = { "aws:SecureTransport" = "false" } }
-      }]
+      Statement = [
+        {
+          Sid       = "DenyInsecureTransport"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket", "arn:aws:s3:::example-project-ci-bucket/*"]
+          Condition = { Bool = { "aws:SecureTransport" = "false" } }
+        },
+        {
+          Sid         = "DenyWritesThatNameNoAwsKmsEncryption"
+          Effect      = "Deny"
+          Principal   = "*"
+          Action      = ["s3:PutObject"]
+          NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+        },
+        {
+          Sid         = "DenyWritesThatNameNoDataKey"
+          Effect      = "Deny"
+          Principal   = "*"
+          Action      = ["s3:PutObject"]
+          NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000" } }
+        },
+        {
+          Sid       = "DenyLogPrefixWritesExceptLogDelivery"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:PutObject"]
+          Resource  = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+          Condition = { StringNotEquals = { "aws:PrincipalServiceName" = "logging.s3.amazonaws.com" } }
+        }
+      ]
     })
-    error_message = "With the flag off the bucket policy must name no saved plans prefix."
+    error_message = "With the flag off the bucket policy is exactly the transport deny, the two write denies of the data key and the deny of the log prefix, and names no saved plans prefix."
   }
 }
 
@@ -1312,4 +1358,393 @@ run "postgres_backups_expire_after_thirty_days_under_their_prefix_only" {
     )
     error_message = "Postgres dumps and markers under pg_backups/ expire after 30 days and their replaced versions after 1 day; no other prefix is covered by the rule."
   }
+}
+
+# Owner decision, Dec 9 2026: one customer managed key encrypts what the data bucket stores from now on. Existing object versions stay SSE-S3 and are not copied. The key
+# policy is compared whole with the rendered one below.
+run "the_data_bucket_key_is_a_rotating_customer_managed_key" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_kms_key.data[0].enable_key_rotation && aws_kms_key.data[0].rotation_period_in_days == 365 && aws_kms_key.data[0].deletion_window_in_days == 30 &&
+      aws_kms_key.data[0].customer_master_key_spec == "SYMMETRIC_DEFAULT" && aws_kms_key.data[0].key_usage == "ENCRYPT_DECRYPT" && !aws_kms_key.data[0].multi_region
+    )
+    error_message = "The key rotates every 365 days, waits 30 days before a deletion, is a single-region symmetric encryption key."
+  }
+
+  assert {
+    condition     = aws_kms_alias.data[0].name == "alias/example_project_data_dev" && aws_kms_alias.data[0].target_key_id == aws_kms_key.data[0].key_id
+    error_message = "The alias follows the project naming (alias/<project>_data_<environment>) and names the data key."
+  }
+
+  assert {
+    condition     = output.data_key_arn == aws_kms_key.data[0].arn && output.data_key_alias == "alias/example_project_data_dev"
+    error_message = "The stacks that grant the key take its ARN from the output."
+  }
+}
+
+# Design 4 (owner, Dec 19 2026): one renderer writes the key policy. scripts/infrastructure/data_key_policy.py renders it from the key policy table
+# (infra/kms_key_policy.json) and the project role table (infra/kms_key_roles.json) and writes the golden files of this deployment
+# (.venv/bin/python -m scripts.infrastructure.data_key_policy golden --write). Each run compares the whole planned key policy with its golden file, at both
+# stages (data_key_roles_named off for the administrator's first key policy, on for the update that names the roles) and with no, one and two administrators.
+run "the_first_key_policy_is_the_rendered_one_with_no_administrator" {
+  command = plan
+
+  variables {
+    data_key_roles_named     = false
+    data_key_writes_required = false
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_key.golden.json")).no_administrator
+    error_message = "The planned first key policy is the rendered one (no_administrator in infra/tests/data_key_policy_key.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+run "the_first_key_policy_is_the_rendered_one_with_one_administrator" {
+  command = plan
+
+  variables {
+    data_key_roles_named             = false
+    data_key_writes_required         = false
+    key_admin_profile                = "example_admin"
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_key.golden.json")).one_administrator
+    error_message = "The planned first key policy is the rendered one (one_administrator in infra/tests/data_key_policy_key.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+run "the_first_key_policy_is_the_rendered_one_with_two_administrators" {
+  command = plan
+
+  variables {
+    data_key_roles_named             = false
+    data_key_writes_required         = false
+    key_admin_profile                = "example_admin"
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin", "user/ops/example_second_admin"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_key.golden.json")).two_administrators
+    error_message = "The planned first key policy is the rendered one (two_administrators in infra/tests/data_key_policy_key.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_no_administrator" {
+  command = plan
+
+  variables {
+
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_roles_named.golden.json")).no_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_roles_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_one_administrator" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_roles_named.golden.json")).one_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (one_administrator in infra/tests/data_key_policy_roles_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_two_administrators" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin", "user/ops/example_second_admin"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_roles_named.golden.json")).two_administrators
+    error_message = "The planned key policy with the roles named is the rendered one (two_administrators in infra/tests/data_key_policy_roles_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+# The delivery switches are values of the project role table (delivery_switch), never inputs of the storage stack: the switch inputs of a checkout that took
+# them as variables (Terraform warns that this stack declares no such variable) name or leave out no delivery role.
+run "delivery_switch_inputs_of_another_checkout_switch_no_role_of_the_key_policy" {
+  command = plan
+
+  variables {
+    github_oidc_enabled           = false
+    github_oidc_plan_role_enabled = true
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_roles_named.golden.json")).no_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_roles_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+  }
+}
+
+# Every write names the data key (owner decision B, Dec 15 2026): the bucket default stays SSE-S3 for the log delivery, so a put that names nothing, names another
+# encryption or names another key is denied for every principal. The log prefix is the only exception, and its own deny lets only the log delivery write there.
+run "writes_that_do_not_name_the_data_key_are_denied" {
+  command = plan
+
+  assert {
+    condition = [
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement if statement.Sid == "DenyWritesThatNameNoAwsKmsEncryption"
+      ] == [{
+        Sid         = "DenyWritesThatNameNoAwsKmsEncryption"
+        Effect      = "Deny"
+        Principal   = "*"
+        Action      = ["s3:PutObject"]
+        NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+        Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+    }]
+    error_message = "A write that names no encryption, SSE-S3 or any encryption but aws:kms is denied for every principal outside the log prefix (a put, a multipart upload start or a copy)."
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement if statement.Sid == "DenyWritesThatNameNoDataKey"
+      ] == [{
+        Sid         = "DenyWritesThatNameNoDataKey"
+        Effect      = "Deny"
+        Principal   = "*"
+        Action      = ["s3:PutObject"]
+        NotResource = ["arn:aws:s3:::example-project-ci-bucket/data_bucket_logs/*"]
+        Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.data[0].arn } }
+    }]
+    error_message = "A write that names no key or a key other than the data key is denied for every principal outside the log prefix: S3 would use the AWS managed aws/s3 key for aws:kms with no key."
+  }
+
+  assert {
+    condition     = length(setintersection(["DenyPutsNamingAnotherEncryption", "DenyPutsNamingAnotherKey", "DenyKmsPutsNamingNoKey"], [for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid])) == 0
+    error_message = "The earlier put denies (they let a put that names nothing through) are gone."
+  }
+}
+
+# The cutover (docs/terraform_state_migration.md, data key cutover): the first storage apply creates the key and leaves writes unrestricted, so each writer can be
+# granted and deployed with the key before the denies apply.
+run "the_key_exists_before_the_writes_are_required_to_name_it" {
+  command = plan
+
+  variables {
+    data_key_writes_required = false
+  }
+
+  assert {
+    condition     = !contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "DenyWritesThatNameNoAwsKmsEncryption") && !contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "DenyWritesThatNameNoDataKey")
+    error_message = "Before the cutover no write is denied for its encryption."
+  }
+
+  assert {
+    condition     = contains([for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid], "DenyLogPrefixWritesExceptLogDelivery")
+    error_message = "The log prefix stays closed to every writer but the log delivery whatever the switch says."
+  }
+
+  assert {
+    condition = (
+      one(one(aws_s3_bucket_server_side_encryption_configuration.data.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      aws_kms_key.data[0].enable_key_rotation && output.data_key_arn == aws_kms_key.data[0].arn
+    )
+    error_message = "The key and its output exist before the cutover, so the IAM stack can grant it, and the bucket default is SSE-S3."
+  }
+}
+
+# The time before the key (docs/terraform_state_migration.md, owner order): terraform.sh --before-data-key plans the storage stack in the shape that is applied
+# today, so the first state protection apply changes the state statements and the state rules only. The logs still go to the earlier logging bucket.
+run "before_the_data_key_the_stack_keeps_the_shape_that_is_applied" {
+  command = plan
+
+  variables {
+    data_key_enabled                 = false
+    data_key_writes_required         = false
+    access_logging_enabled           = true
+    access_logging_reader_principals = ["role/example_admin"]
+  }
+
+  assert {
+    condition     = length(aws_kms_key.data) == 0 && length(aws_kms_alias.data) == 0 && output.data_key_arn == null && output.data_key_alias == null
+    error_message = "Before the key there is no key, no alias and no value of either output."
+  }
+
+  assert {
+    condition     = [for statement in jsondecode(aws_s3_bucket_policy.tls.policy).Statement : statement.Sid] == ["DenyInsecureTransport"]
+    error_message = "Before the key the bucket policy holds no write deny and no statement of the log prefix."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_logging.data[0].target_bucket == "example-project-ci-bucket-logs" && aws_s3_bucket_logging.data[0].target_prefix == "data_bucket_logs/" &&
+      length([for rule in aws_s3_bucket_lifecycle_configuration.data.rule : rule if contains(["expire_access_logs", "clear_access_log_delete_markers"], rule.id)]) == 0
+    )
+    error_message = "Before the key the logs still go to the earlier logging bucket and the project bucket has no lifecycle rule of a log prefix."
+  }
+}
+
+run "the_write_denies_need_the_data_key" {
+  command = plan
+
+  variables {
+    data_key_enabled = false
+  }
+
+  expect_failures = [var.data_key_writes_required]
+}
+
+# Separate identities: the administrator, the project user and the project roles are different IAM identities, compared by kind and name (IAM names are unique
+# in their kind whatever the path), so no input gives one of them the actions of another. The key refuses an overlap before the plan; the bucket policy, which
+# depends on the key, refuses it too, which the last case shows with the key off.
+run "an_administrator_that_is_the_project_user_is_refused" {
+  command = plan
+
+  variables {
+    data_key_roles_named             = false
+    key_admin_profile                = "example_admin"
+    data_key_writes_required         = false
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["user/example_project_dev"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_that_is_the_project_user_under_a_path_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["user/ops/example_project_dev"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_that_is_a_project_role_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin", "role/example_project_job_train_task_dev"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_that_is_a_lakehouse_role_under_a_path_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_reader"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_that_is_a_delivery_role_whose_switch_is_off_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_project_gh_terraform_plan_dev"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/example_admin", "role/ops/example_admin"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+# The lakehouse reader and writer are named by the role table (infra/kms_key_roles.json), never by an input: the inputs of a checkout that took them as
+# variables (Terraform warns that this stack declares no such variable) rename no role of the key policy and hide no committed role from the identity check.
+run "lakehouse_inputs_of_another_checkout_rename_no_role_of_the_key_policy" {
+  command = plan
+
+  variables {
+    lakehouse_reader_role_name = "example_other_reader"
+    lakehouse_writer_role_name = "example_other_writer"
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader")
+      if statement.Sid == "ProjectRolesReadWithTheKey"
+      ] == [true] && [
+      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer")
+      if statement.Sid == "ProjectRolesWriteWithTheKey"
+    ] == [true]
+    error_message = "The reader and writer statements name the lakehouse reader and writer of the role table, whatever the inputs say."
+  }
+
+  assert {
+    condition     = length(regexall("example_other_", aws_kms_key.data[0].policy)) == 0
+    error_message = "No input names a lakehouse role of the key policy."
+  }
+}
+
+run "the_committed_lakehouse_reader_is_refused_as_administrator_whatever_the_inputs_name" {
+  command = plan
+
+  variables {
+    lakehouse_reader_role_name       = "example_other_reader"
+    lakehouse_writer_role_name       = "example_other_writer"
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_reader"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "the_committed_lakehouse_writer_is_refused_as_administrator_whatever_the_inputs_name" {
+  command = plan
+
+  variables {
+    lakehouse_reader_role_name       = "example_other_reader"
+    lakehouse_writer_role_name       = "example_other_writer"
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_writer"]
+  }
+
+  expect_failures = [aws_kms_key.data]
+}
+
+run "an_administrator_that_is_the_project_user_is_refused_before_the_data_key" {
+  command = plan
+
+  variables {
+    data_key_enabled                 = false
+    data_key_writes_required         = false
+    terraform_state_enabled          = true
+    terraform_state_admin_principals = ["user/example_project_dev"]
+  }
+
+  expect_failures = [aws_s3_bucket_policy.tls]
+}
+
+run "only_an_administrator_profile_other_than_the_project_profile_creates_the_key" {
+  command = plan
+
+  variables {
+    key_admin_profile = "example_project_dev"
+  }
+
+  expect_failures = [var.key_admin_profile]
 }

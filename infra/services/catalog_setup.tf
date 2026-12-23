@@ -55,6 +55,7 @@ locals {
           { name = "CATALOG_SETUP_LOCK_PARAMETER", value = var.services_apply_lock_parameter_name },
           { name = "CATALOG_SETUP_ROLE_ARN", value = coalesce(var.catalog_setup_task_role_arn, "unset") },
           { name = "DATA_BUCKET_NAME", value = coalesce(var.code_bucket_name, "unset") },
+          { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
           { name = "HAI_JOB", value = "catalog_setup" },
           { name = "HOME", value = "/tmp" },
           { name = "PUSHGATEWAY_URL", value = "http://${coalesce(var.host_private_ip, "unset")}:9091" },

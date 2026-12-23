@@ -1,5 +1,5 @@
 provider "aws" {
-  profile             = var.aws_profile
+  profile             = coalesce(var.key_admin_profile, var.aws_profile)
   region              = var.aws_region
   allowed_account_ids = [var.expected_account_id]
 
@@ -17,7 +17,6 @@ provider "aws" {
 resource "aws_s3_bucket" "data" {
   #checkov:skip=CKV2_AWS_62:Approved acquisition-stage deferral; review when an event consumer is implemented.
   #checkov:skip=CKV_AWS_144:Approved acquisition-stage deferral; review recovery requirements and destination before production.
-  #checkov:skip=CKV_AWS_145:Approved acquisition-stage SSE-S3 use; review KMS with coordinated ingestion and IAM migration before production.
   bucket        = var.data_bucket_name
   force_destroy = false
 
@@ -51,13 +50,16 @@ resource "aws_s3_bucket_versioning" "data" {
   }
 }
 
-# Approved acquisition-stage SSE-S3 use (checkov CKV_AWS_145); review KMS with coordinated ingestion and IAM migration before
-# production.
+# The default encryption stays SSE-S3 (owner decision B, Dec 15 2026): AWS delivers server access logs only to a target bucket whose default encryption is SSE-S3,
+# and the logs go under data_bucket_logs/ of this bucket. Every writer names the data key of kms.tf on each write instead, and the bucket policy below denies a
+# write that does not. Object versions written before the key stay SSE-S3 and stay readable: they are not copied.
 #trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
   bucket = aws_s3_bucket.data.id
 
   rule {
+    bucket_key_enabled = false
+
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
@@ -305,6 +307,47 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
       }
     }
   }
+
+  # Server access logs of the project bucket (logging.tf) live under data_bucket_logs/ and expire 30 days after delivery: current objects after 30 days and the
+  # versions that the expiry replaces 1 day later. S3 lets a rule carry either days or the delete-marker cleanup, so a second rule clears the markers. The prefix
+  # is exact, and every other rule is under a prefix of its own (the abort of incomplete uploads touches no completed object), so no other rule covers the logs.
+  dynamic "rule" {
+    for_each = local.logs_in_data_bucket ? [1] : []
+
+    content {
+      id     = "expire_access_logs"
+      status = "Enabled"
+
+      filter {
+        prefix = local.logs_prefix
+      }
+
+      expiration {
+        days = 30
+      }
+
+      noncurrent_version_expiration {
+        noncurrent_days = 1
+      }
+    }
+  }
+
+  dynamic "rule" {
+    for_each = local.logs_in_data_bucket ? [1] : []
+
+    content {
+      id     = "clear_access_log_delete_markers"
+      status = "Enabled"
+
+      filter {
+        prefix = local.logs_prefix
+      }
+
+      expiration {
+        expired_object_delete_marker = true
+      }
+    }
+  }
 }
 
 # Terraform state sits in this bucket under terraform_state/<stack>/terraform.tfstate, with its lock file beside it. Only the project user
@@ -416,13 +459,48 @@ resource "aws_s3_bucket_policy" "tls" {
           "aws:SecureTransport" = "false"
         }
       }
-    }], local.state_statements)
+    }], local.data_key_write_denies, local.log_statements, local.state_statements)
   })
 
   lifecycle {
     precondition {
+      condition     = local.data_key_identities_separate
+      error_message = local.data_key_identities_refusal
+    }
+
+    precondition {
       condition     = !var.terraform_state_enabled || length(var.terraform_state_admin_principals) > 0
       error_message = "Name the administrator principal that can recover the state in terraform_state_admin_principals before turning the state prefix on."
     }
+
+    precondition {
+      condition     = !var.access_logging_enabled || length(var.access_logging_reader_principals) > 0
+      error_message = "Name the owner's administrator path in access_logging_reader_principals before turning access logging on."
+    }
   }
+}
+
+locals {
+  # Every write names the data key (owner decision B, Dec 15 2026). The bucket default is SSE-S3, so a write that names nothing would be stored SSE-S3: both denies
+  # refuse it, and so a write that names another encryption, no key (S3 would use the AWS managed aws/s3 key) or another key. They cover a put, the start of a
+  # multipart upload and a copy (the three requests that carry the encryption headers; the parts of an upload take the encryption of its start). The log prefix is
+  # the one exception: the log delivery service writes it with the default (SSE-S3), and DenyLogPrefixWritesExceptLogDelivery lets nobody else write there.
+  data_key_write_denies = [for statement in [
+    {
+      Sid         = "DenyWritesThatNameNoAwsKmsEncryption"
+      Effect      = "Deny"
+      Principal   = "*"
+      Action      = ["s3:PutObject"]
+      NotResource = [local.logs_objects]
+      Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+    },
+    {
+      Sid         = "DenyWritesThatNameNoDataKey"
+      Effect      = "Deny"
+      Principal   = "*"
+      Action      = ["s3:PutObject"]
+      NotResource = [local.logs_objects]
+      Condition   = { StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = local.data_key_arn } }
+    }
+  ] : statement if var.data_key_writes_required]
 }

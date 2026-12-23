@@ -27,6 +27,7 @@ from scripts.infrastructure.state_protection import Rule, Scope
 from scripts.lakehouse.layer_acceptance import BoundedStream
 from tests import test_startup_check_jobs, test_startup_check_planted
 from tests.test_bronze_completion_records import record_mode
+from tests.test_bronze_start import data_key_of_the_task
 from tests.test_bronze_writer_records import writer_environment
 from tests.test_pin_tables import fake_pyspark
 from tests.test_startup_check_cleanup_slow import pytestmark
@@ -73,6 +74,7 @@ def uses(
         member.linkname,  # tarfile reads it when the quality E2E builds its symbolic-link archive.
         stand_in_modes,  # pytest runs it by name: usefixtures("stand_in_modes") in four tests of test_capture_mode.
         isolated_environment,  # pytest runs the autouse fixture of test_publisher_host_run without a reference.
+        data_key_of_the_task,  # pytest runs autouse fixtures without a reference (eleven test files whose code writes to the data bucket).
         record_mode,  # pytest runs the autouse fixture of test_bronze_completion_records without a reference.
         writer_environment,  # pytest runs the autouse fixture of test_bronze_writer_records without a reference.
         test_startup_check_jobs.private_environment,  # pytest runs the autouse fixture of test_startup_check_jobs without a reference.

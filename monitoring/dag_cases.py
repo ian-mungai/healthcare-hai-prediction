@@ -30,7 +30,7 @@ from typing import Any, ClassVar
 from unittest import mock
 
 from monitoring import drift_gate
-from monitoring.aws_cases import MemoryS3
+from monitoring.aws_cases import STAND_IN_DATA_KEY, MemoryS3
 from orchestration.training_contract import (
     DAG_PARAM_DEFAULTS,
     HAI_TYPES,
@@ -48,6 +48,7 @@ from orchestration.training_contract import (
     trained_run_id,
     training_family,
 )
+from scripts import data_key
 from scripts.orchestration.airflow_api_fake import Cluster
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -601,8 +602,9 @@ class PromotionBase:
             from scripts.orchestration.airflow_mode_cases import Rig
 
             self.held = Rig()
-            for model in TRAINING_GROUP:
-                research_chain_cases.published(self.held, model, self.base)
+            with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+                for model in TRAINING_GROUP:
+                    research_chain_cases.published(self.held, model, self.base)
         return self.held
 
     def bind_training(self, model: str, **changes: Any) -> str:
@@ -611,7 +613,9 @@ class PromotionBase:
         from scripts.orchestration import research_chain_cases
 
         conf = {**training_conf_of(self, model), **changes}
-        research_chain_cases.trained(self.launches, model, self.base, **{name: conf[name] for name in ("features_run", "population", "hai_types", "trigger")})
+        settings = {name: conf[name] for name in ("features_run", "population", "hai_types", "trigger")}
+        with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+            research_chain_cases.trained(self.launches, model, self.base, **settings)
         return str(conf["run_id"])
 
     def publish_marker(self, model: str, drift: str) -> None:
@@ -654,7 +658,7 @@ class PromotionBase:
             CONTEXT["context"] = {"params": {**DAG_PARAM_DEFAULTS[DRIFT_DAG], **held}}
             try:
                 with (
-                    mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}),
+                    mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET, data_key.VARIABLE: STAND_IN_DATA_KEY}),
                     mock.patch.object(module, "s3_client", return_value=self.s3),
                     mock.patch.object(module.dag_runtime, "airflow_call", self.airflow),
                     mock.patch.object(importlib.import_module("orchestration.airflow_steps"), "services", lambda: self.launches.services),
@@ -1007,7 +1011,8 @@ def launch_held_training(world: PromotionBase, conf: dict[str, Any]) -> str | No
         spec = rig.preflight.prepare(SubmissionRequest("guard", run, "real", 1, "training_dag", "guard", "manual__test", None, training=training))
     except refused as error:
         return str(error)
-    research_chain_cases.launch_spec(rig, spec, "guard")
+    with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+        research_chain_cases.launch_spec(rig, spec, "guard")
     return None
 
 

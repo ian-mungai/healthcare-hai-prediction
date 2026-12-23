@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sys
 import tempfile
 from collections.abc import Callable
@@ -22,8 +23,10 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
-from scripts.infrastructure.postgres_backup_fakes import StandInS3
+from scripts import data_key
+from scripts.infrastructure.postgres_backup_fakes import STAND_IN_DATA_KEY, StandInS3
 from scripts.lakehouse import catalog_restore
 from scripts.lakehouse import gold_publish as publish
 from scripts.lakehouse.gold_publish import Context, FolderStore, Plan, PublishError, S3Store
@@ -376,21 +379,32 @@ def case_the_stores_create_an_object_only_once() -> dict[str, bool]:
     first, second = folder.put_new("one.json", b"first"), folder.put_new("one.json", b"second")
     client = StandInS3()
     s3 = S3Store(client, BUCKET, "lakehouse/silver/catalog_backups/")
-    created, repeated = s3.put_new("catalog_committed_x.json", b"first"), s3.put_new("catalog_committed_x.json", b"second")
     failing = StandInS3()
     failing.put_error = ConnectionError("lost")
-    try:
-        S3Store(failing, BUCKET, "lakehouse/silver/catalog_backups/").put_new("x.json", b"1")
-        raised = False
-    except ConnectionError:
-        raised = True
+    # The task definition names the bucket and the data key together.
+    with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+        created, repeated = s3.put_new("catalog_committed_x.json", b"first"), s3.put_new("catalog_committed_x.json", b"second")
+        try:
+            S3Store(failing, BUCKET, "lakehouse/silver/catalog_backups/").put_new("x.json", b"1")
+            raised = False
+        except ConnectionError:
+            raised = True
+    keyless = StandInS3()
+    with mock.patch.dict(os.environ):
+        os.environ.pop(data_key.VARIABLE, None)
+        try:
+            S3Store(keyless, BUCKET, "lakehouse/silver/catalog_backups/").put_new("x.json", b"1")
+            refusal = ""
+        except data_key.DataKeyError as error:
+            refusal = str(error)
     return {
         "a folder creates once and keeps the first bytes": (first, second) == (True, False)
         and folder.get("one.json") == b"first"
         and listing(folder) == ["one.json"],
         "S3 creates once with a conditional write and keeps the first bytes": (created, repeated) == (True, False)
         and client.objects["lakehouse/silver/catalog_backups/catalog_committed_x.json"] == b"first"
-        and all(put["if_none_match"] == "*" for put in client.puts),
+        and all(put["if_none_match"] == "*" and put["key_id"] == STAND_IN_DATA_KEY for put in client.puts),
+        "a write without the data key is refused by name and sent nowhere": data_key.VARIABLE in refusal and not keyless.puts,
         "any other S3 failure is raised, not read as 'exists'": raised,
     }
 

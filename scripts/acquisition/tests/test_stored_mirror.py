@@ -18,7 +18,7 @@ from scripts.acquisition.tests.held import hold
 from scripts.acquisition.transport import CaptureError
 from tests.support import check
 
-ACCOUNT = "synthetic_account"
+ACCOUNT = "1" * 12
 ROLE = "project_job_publisher_task_dev"
 BUCKET = "example-bucket"
 URL = "https://publisher.example.org/file.csv"
@@ -247,6 +247,7 @@ def environment_for(built: dict[str, Path]) -> dict[str, str]:
         "EXPECTED_ACCOUNT_ID": ACCOUNT,
         "TASK_ROLE_NAME": ROLE,
         "DATA_BUCKET_NAME": BUCKET,
+        "DATA_KEY_ARN": f"arn:aws:kms:us-west-2:{ACCOUNT}:key/00000000-0000-0000-0000-000000000000",
         "AWS_REGION": "us-west-2",
     }
 

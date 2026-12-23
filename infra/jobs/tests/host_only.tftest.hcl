@@ -12,6 +12,7 @@ variables {
   project_name           = "example_project"
   environment            = "dev"
   data_bucket_name       = "example-project-data-dev"
+  data_key_arn           = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
   host_job_memory_mib    = 23552
   # TEST FIXTURE ONLY, not measured values: the services output host_capacity_binding for a 30720 MiB usable host.
   host_capacity_binding = "job_memory_mib=23552 usable_memory_mib=30720 system_reserve_mib=2048 service_reservations_mib=5120"

@@ -41,8 +41,13 @@ SETTINGS = {
     "aws_region": "eu-west-1",
     "project_name": "example_project",
 }
+DATA_KEY = f"arn:aws:kms:{SETTINGS['aws_region']}:{SETTINGS['expected_account_id']}:key/00000000-0000-0000-0000-000000000000"
+OTHER_KEY = f"arn:aws:kms:{SETTINGS['aws_region']}:{SETTINGS['expected_account_id']}:key/11111111-1111-1111-1111-111111111111"
+# One bucket (owner decision B, Dec 15 2026): the bucket default stays SSE-S3 and every write names the data key.
+SSE_S3_DEFAULT = {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}}
 OUTPUTS = {
     "bucket_name": {"value": SETTINGS["data_bucket_name"]},
+    "data_key_arn": {"value": DATA_KEY},
     "collection_prefixes": {
         "value": {
             name: f"s3://{SETTINGS['data_bucket_name']}/{{publisher}}/{{collection}}/{name}/" for name in ("datasets", "references", "manifests", "audit")
@@ -269,7 +274,8 @@ def identity_bound(request: Callable[[], object], name: str, canary: str) -> Non
 
 class FakeS3(storage.AwsCli):
     def __init__(self) -> None:
-        self.configuration = SETTINGS.copy()
+        # The configuration after the preflight, which names the data key every new version must use.
+        self.configuration = SETTINGS.copy() | {"data_key_arn": DATA_KEY}
         self.storage_policy = {"enabled": False, "objects": {}, "evidence_objects": {}, "bootstrap_sha256": None}
         self.objects: dict[str, dict] = {}
         self.calls: list = []
@@ -277,6 +283,8 @@ class FakeS3(storage.AwsCli):
         self.race = False
         self.put_failure: str | None = None
         self.corrupt = False
+        self.written_encryption = "aws:kms"
+        self.written_key: str | None = DATA_KEY
 
     def call(self, service: str, operation: str, arguments: list[str] | None = None) -> dict:
         if service == "secretsmanager":
@@ -298,7 +306,7 @@ class FakeS3(storage.AwsCli):
             "get-public-access-block": {
                 "PublicAccessBlockConfiguration": dict.fromkeys(("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"), True)
             },
-            "get-bucket-encryption": {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}},
+            "get-bucket-encryption": SSE_S3_DEFAULT,
             "get-bucket-ownership-controls": {"OwnershipControls": {"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}},
         }
         if operation in configuration:
@@ -306,6 +314,10 @@ class FakeS3(storage.AwsCli):
         key = args[args.index("--key") + 1]
         if operation == "put-object":
             check(args[args.index("--if-none-match") + 1] == "*", 'args[args.index("--if-none-match") + 1] == "*"')
+            check(
+                "--server-side-encryption" not in args and "--ssekms-key-id" not in args,
+                "a caller names no encryption: the client adds the data key",
+            )
             check(key not in self.objects, "key not in self.objects")
             if self.put_failure:
                 raise storage.StorageError(operation, self.put_failure)
@@ -316,7 +328,8 @@ class FakeS3(storage.AwsCli):
                 "VersionId": f"version_{len(self.objects) + 1}",
                 "ContentLength": len(body),
                 "ChecksumSHA256": checksum,
-                "ServerSideEncryption": "AES256",
+                "ServerSideEncryption": self.written_encryption,
+                **({"SSEKMSKeyId": self.written_key} if self.written_key else {}),
                 "body": body,
             }
             if self.race:
@@ -607,6 +620,29 @@ def test_verification_failure_keeps_uploaded_object_for_retry(bundle: tuple) -> 
         ("get-bucket-versioning", {"Status": "Suspended"}, "versioning"),
         ("get-public-access-block", {"PublicAccessBlockConfiguration": {}}, "public-access"),
         ("get-bucket-encryption", {"ServerSideEncryptionConfiguration": {"Rules": []}}, "encryption"),
+        (
+            "get-bucket-encryption",
+            {
+                "ServerSideEncryptionConfiguration": {
+                    "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms", "KMSMasterKeyID": OTHER_KEY}, "BucketKeyEnabled": True}]
+                }
+            },
+            "encryption",
+        ),
+        (
+            "get-bucket-encryption",
+            {
+                "ServerSideEncryptionConfiguration": {
+                    "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms", "KMSMasterKeyID": DATA_KEY}, "BucketKeyEnabled": False}]
+                }
+            },
+            "encryption",
+        ),
+        (
+            "get-bucket-encryption",
+            {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}]}},
+            "encryption",
+        ),
         ("get-bucket-ownership-controls", {}, "ownership"),
     ],
 )
@@ -615,6 +651,111 @@ def test_preflight_holds_precede_writes(bundle: tuple, operation: str, payload: 
     with pytest.raises(storage.CaptureError, match=match):
         upload(bundle)
     check(not bundle[2].objects, "not bundle[2].objects")
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "alias/example_project_data_dev", OTHER_KEY.replace(":key/", ":alias/"), DATA_KEY.replace("eu-west-1", "us-east-1")]
+)
+def test_outputs_without_the_data_key_block_storage(bundle: tuple, value: str | None) -> None:
+    path, references, client, registry, validator = bundle
+    outputs = {name: item for name, item in OUTPUTS.items() if name != "data_key_arn"} | ({} if value is None else {"data_key_arn": {"value": value}})
+    with pytest.raises(storage.CaptureError, match="data key"):
+        storage.upload_snapshot(path, references, client, outputs, registry, validator)
+    check(not client.objects, "nothing is stored when the outputs name no data key")
+
+
+@pytest.mark.parametrize("envelope", [None, "", [], DATA_KEY, {"value": None}, {"value": [DATA_KEY]}])
+def test_a_malformed_data_key_output_is_a_storage_error(envelope: Any) -> None:
+    with pytest.raises(storage.CaptureError, match="data key"):
+        storage.data_key_of({"data_key_arn": envelope})
+
+
+class Readback(storage.AwsCli):
+    """The one get-object answer of an attended readback: the stored bytes and the encryption S3 reports for the version."""
+
+    configuration = {"data_key_arn": DATA_KEY}
+
+    def __init__(self, encryption: str, key: str | None = None) -> None:
+        self.encryption, self.key = encryption, key
+
+    def call(self, service: str, operation: str, arguments: list[str] | None = None) -> dict:
+        check((service, operation) == ("s3api", "get-object"), f"the readback only reads versions: {operation}")
+        Path((arguments or [""])[-1]).write_bytes(b"synthetic")
+        reply = {"VersionId": "v1", "ContentLength": 9, "ChecksumSHA256": base64.b64encode(hashlib.sha256(b"synthetic").digest()).decode()}
+        return reply | {"ServerSideEncryption": self.encryption} | ({} if self.key is None else {"SSEKMSKeyId": self.key})
+
+
+@pytest.mark.parametrize(
+    ("encryption", "key", "reused", "passes"),
+    [
+        ("AES256", None, True, True),
+        ("AES256", None, False, False),
+        ("aws:kms", DATA_KEY, False, True),
+        ("aws:kms", DATA_KEY, True, True),
+        ("aws:kms", OTHER_KEY, False, False),
+        ("aws:kms", None, False, False),
+    ],
+)
+def test_the_attended_readback_uses_the_store_rule_for_encryption(tmp_path: Path, encryption: str, key: str | None, reused: bool, passes: bool) -> None:
+    from scripts.acquisition import run_e2e
+
+    stored = {"raw/synthetic": {"sha256": hashlib.sha256(b"synthetic").hexdigest(), "byte_count": 9, "version_id": "v1"}}
+    checks: list[dict] = []
+    prior = {("raw/synthetic", "v1")} if reused else set()
+    try:
+        run_e2e.independent_readback(Readback(encryption, key), tmp_path, stored, checks, prior_versions=prior)
+    except storage.CaptureError:
+        check(not passes, "a valid version was refused")
+    check(
+        checks == [{"name": "independent_persistent_version_readback_1", "passed": passes}],
+        f"readback of {encryption} ({'reused' if reused else 'new'}): {checks}",
+    )
+
+
+def test_a_data_key_outside_the_project_region_is_refused_even_when_the_bucket_names_it(bundle: tuple) -> None:
+    path, references, client, registry, validator = bundle
+    foreign = DATA_KEY.replace(f":{SETTINGS['aws_region']}:", ":us-east-1:")
+    client.overrides["get-bucket-encryption"] = {
+        "ServerSideEncryptionConfiguration": {
+            "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms", "KMSMasterKeyID": foreign}, "BucketKeyEnabled": True}]
+        }
+    }
+    with pytest.raises(storage.CaptureError, match="account and region"):
+        storage.upload_snapshot(path, references, client, OUTPUTS | {"data_key_arn": {"value": foreign}}, registry, validator)
+    check(not client.objects, "nothing is stored under a key outside the project region")
+
+
+def test_a_new_object_stored_with_sse_s3_is_refused(bundle: tuple) -> None:
+    bundle[2].written_encryption, bundle[2].written_key = "AES256", None
+    with pytest.raises(storage.CaptureError, match="encryption"):
+        upload(bundle)
+
+
+def test_a_new_object_stored_under_another_key_is_refused(bundle: tuple) -> None:
+    bundle[2].written_key = OTHER_KEY
+    with pytest.raises(storage.CaptureError, match="encryption"):
+        upload(bundle)
+
+
+def test_a_version_stored_before_the_key_still_verifies_and_is_not_copied(bundle: tuple) -> None:
+    client = bundle[2]
+    upload(bundle)
+    for item in client.objects.values():
+        item["ServerSideEncryption"] = "AES256"
+        item.pop("SSEKMSKeyId", None)
+    versions = {key: item["VersionId"] for key, item in client.objects.items()}
+    second = upload(bundle)
+    check(second["objects_created"] == 0, f"an SSE-S3 version from before the key is verified in place, never written again: {second}")
+    check({key: item["VersionId"] for key, item in client.objects.items()} == versions, "no version changed")
+
+
+def test_an_existing_object_under_another_key_is_refused(bundle: tuple) -> None:
+    client = bundle[2]
+    upload(bundle)
+    for item in client.objects.values():
+        item["SSEKMSKeyId"] = OTHER_KEY
+    with pytest.raises(storage.CaptureError, match="encryption"):
+        upload(bundle)
 
 
 def test_terraform_mismatch_blocks_storage(bundle: tuple) -> None:

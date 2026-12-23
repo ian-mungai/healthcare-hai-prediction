@@ -164,8 +164,8 @@ def test_the_person_lane_saves_its_run_binding_and_each_browser_outcome_once_und
         local = (run.state_root / "outcomes" / f"{unit_id}.json").read_bytes()
         check(bucket.objects[f"{prefix}outcomes/{unit_id}.json"] == local, f"{unit_id}: the outcome is saved byte for byte")
     check(
-        all({"--checksum-sha256", "--server-side-encryption", "--metadata"} <= set(put) for put in bucket.puts),
-        "every put carries its checksum, encryption and digest",
+        all({"--checksum-sha256", "--metadata"} <= set(put) and "--server-side-encryption" not in put for put in bucket.puts),
+        "every put carries its checksum and digest and names no encryption itself: the storage client adds the data key",
     )
 
 

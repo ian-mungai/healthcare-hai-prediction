@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3, fake_dump, install_fakes, log_lines, server, server_state
+from scripts.infrastructure.postgres_backup_fakes import BUCKET, STAND_IN_DATA_KEY, StandInS3, fake_dump, install_fakes, log_lines, server, server_state, upload
 from scripts.process import run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -84,14 +84,19 @@ def marker_of(client: StandInS3, run: str) -> dict[str, Any] | None:
 
 
 def upload_case(
-    prepare: Callable[[Path], Any], *, client: StandInS3 | None = None, clock: Callable[[], float] | None = None, expected: tuple[str, ...] = DATABASES
+    prepare: Callable[[Path], Any],
+    *,
+    client: StandInS3 | None = None,
+    clock: Callable[[], float] | None = None,
+    expected: tuple[str, ...] = DATABASES,
+    key: str | None = STAND_IN_DATA_KEY,
 ) -> tuple[int, StandInS3, Path]:
     """Run the upload script once over a fresh backup folder that ``prepare`` fills; returns the exit code, the client and the folder."""
     script = load("pg_backup_upload")
     client = client or StandInS3()
     backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
     prepare(backups)
-    code = script.run(backups, BUCKET, client, expected, clock or (lambda: 0.0))
+    code = upload(script, backups, client, expected, clock or (lambda: 0.0), key=key)
     return code, client, backups
 
 
@@ -113,9 +118,20 @@ def case_upload_writes_every_dump_then_the_marker() -> dict[str, bool]:
         and marker["databases"]["polaris"]["bytes"] == len(fake_dump(5))
         and marker["databases"]["polaris"]["tables"] == 5,
         "the marker records the membership of the set when it was written": marker.get("members") == sorted(DATABASES),
+        "every put names the data key": bool(client.puts) and all(put["key_id"] == STAND_IN_DATA_KEY for put in client.puts),
         "every put is write-once and under pg_backups/": all(put["if_none_match"] == "*" and put["key"].startswith("pg_backups/") for put in client.puts),
         "the ready folder is removed": not (backups / f"{RUN_A}.ready").exists(),
         "the result says uploaded": status_of(backups).get("result") == "uploaded" and status_of(backups).get("run") == RUN_A,
+    }
+
+
+def case_upload_without_the_data_key_is_refused() -> dict[str, bool]:
+    """The same upload in a task that names no data key: nothing is written and the result names the variable."""
+    code, client, backups = upload_case(lambda b: ready_folder(b, RUN_A, {"airflow": 3, "mlflow": 2, "polaris": 5}), key=None)
+    return {
+        "the exit code is 1": code == 1,
+        "nothing is uploaded and no put is sent": not client.objects and not client.puts,
+        "the refusal names DATA_KEY_ARN": "DATA_KEY_ARN" in json.dumps(status_of(backups)),
     }
 
 
@@ -125,11 +141,11 @@ def case_upload_a_rerun_after_an_interruption_adds_nothing_twice() -> dict[str, 
     backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
     ready_folder(backups, RUN_A, {"airflow": 3, "mlflow": 2, "polaris": 5})
     script = load("pg_backup_upload")
-    first = script.run(backups, BUCKET, client, DATABASES, lambda: 0.0)
+    first = upload(script, backups, client, DATABASES)
     after_first = dict(client.objects)
     client.fail_put_after = None
-    second = script.run(backups, BUCKET, client, DATABASES, lambda: 0.0)
-    third = script.run(backups, BUCKET, client, DATABASES, lambda: 0.0)
+    second = upload(script, backups, client, DATABASES)
+    third = upload(script, backups, client, DATABASES)
     return {
         "the interrupted run fails and writes no marker": first == 1 and f"pg_backups/complete/{RUN_A}.json" not in after_first,
         "the first two dumps stayed": len(after_first) == 2,
@@ -199,7 +215,7 @@ def case_one_pass_upload_takes_only_the_set_its_dump_just_wrote() -> dict[str, b
     older = ready_folder(folder / "backup", RUN_A, {"airflow": 3, "polaris": 5}, truncate="polaris")
     first = stamped_pass(folder, databases, client)
     untouched = older.is_dir() and not (folder / "backup" / f"{RUN_A}.refused").exists() and not uploaded(client, RUN_A, "airflow")
-    service_pass = load("pg_backup_upload").run(folder / "backup", BUCKET, client, tuple(databases), lambda: 0.0)
+    service_pass = upload(load("pg_backup_upload"), folder / "backup", client, tuple(databases))
     return {
         "the one pass dumped and uploaded the new set although an older set is damaged": first[:2] == (0, 0) and marker_of(client, first[2]) is not None,
         "the older damaged set was not read, renamed or uploaded": untouched,
@@ -229,7 +245,7 @@ def case_one_pass_upload_refuses_when_its_dump_left_no_set() -> dict[str, bool]:
         except script.Refused:
             refusals[f"{label}: the one pass refuses"] = True
     ready_folder(backups, RUN_B, {"airflow": 3})
-    named = script.run(backups, BUCKET, client, ("airflow",), lambda: 0.0, only=RUN_A)
+    named = upload(script, backups, client, ("airflow",), only=RUN_A)
     (backups / "last_result.json").write_text(json.dumps({"result": "dumped", "run": RUN_A, "reason": "", "task": TASK, "at_utc": "y"}), encoding="utf-8")
     refusals["a task ID that is not set or has another form: the one pass refuses"] = all(
         refused(script, backups, task) for task in ("", "not-an-id", TASK.upper())
@@ -281,7 +297,7 @@ def case_upload_treats_a_client_library_error_as_a_failed_try() -> dict[str, boo
     backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
     ready_folder(backups, RUN_A, {"airflow": 3})
     script = load("pg_backup_upload")
-    codes = [script.run(backups, BUCKET, client, ("airflow",), lambda: 0.0) for _ in range(3)]
+    codes = [upload(script, backups, client, ("airflow",)) for _ in range(3)]
     return {"each try fails and none raises": codes == [1, 1, 1], "the set is set aside as failed": (backups / f"{RUN_A}.failed").is_dir()}
 
 
@@ -302,7 +318,7 @@ def case_upload_sets_a_set_aside_after_three_failed_tries() -> dict[str, bool]:
     backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
     ready_folder(backups, RUN_A, {"airflow": 3})
     script = load("pg_backup_upload")
-    codes = [script.run(backups, BUCKET, client, ("airflow",), lambda: 0.0) for _ in range(3)]
+    codes = [upload(script, backups, client, ("airflow",)) for _ in range(3)]
     return {
         "each try fails": codes == [1, 1, 1],
         "the third try sets the set aside as failed": (backups / f"{RUN_A}.failed").is_dir() and not (backups / f"{RUN_A}.ready").exists(),
@@ -738,7 +754,7 @@ def stamped_pass(folder: Path, databases: dict[str, int], client: StandInS3, *, 
         return dump_code, -1, run
     client.fail_put_after = fail_put_after
     script = load("pg_backup_upload")
-    return dump_code, script.run(folder / "backup", BUCKET, client, tuple(databases), lambda: 0.0, only=script.dumped_run(folder / "backup", task)), run
+    return dump_code, upload(script, folder / "backup", client, tuple(databases), only=script.dumped_run(folder / "backup", task)), run
 
 
 def restored_run(client: StandInS3, databases: dict[str, int]) -> tuple[str, dict[str, bytes]]:
@@ -775,7 +791,7 @@ def case_final_set_that_stopped_before_its_marker_is_never_restored() -> dict[st
     partial_keys = [key for key in client.objects if second[2] and second[2] in key]
     unmarked = marker_of(client, second[2]) is None
     chosen, dumps = restored_run(client, final)
-    retry = load("pg_backup_upload").run(folder / "backup", BUCKET, client, tuple(final), lambda: 0.0, only=second[2])
+    retry = upload(load("pg_backup_upload"), folder / "backup", client, tuple(final), only=second[2])
     retried, retried_dumps = restored_run(client, final)
     return {
         "the interval set is complete": first[:2] == (0, 0),
@@ -918,6 +934,7 @@ def case_one_pass_main_uploads_only_the_set_of_its_own_dump() -> dict[str, bool]
     run = ready_sets(folder)[-1].name.removesuffix(".ready")
     environment = {
         "DATA_BUCKET_NAME": BUCKET,
+        "DATA_KEY_ARN": STAND_IN_DATA_KEY,
         "PG_DATABASES": " ".join(databases),
         "BACKUP_DIR": str(backups),
         "PG_BACKUP_ONCE": "1",
@@ -1122,6 +1139,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "upload_stops_at_its_deadline": case_upload_stops_at_its_deadline,
     "upload_takes_the_oldest_set_first_and_leaves_partial_sets": case_upload_takes_the_oldest_set_first_and_leaves_partial_sets,
     "upload_writes_every_dump_then_the_marker": case_upload_writes_every_dump_then_the_marker,
+    "upload_without_the_data_key_is_refused": case_upload_without_the_data_key_is_refused,
     "fetch_reads_each_dump_in_bounded_chunks": case_fetch_reads_each_dump_in_bounded_chunks,
     "fetch_skips_a_newest_marker_with_an_empty_manifest": case_fetch_skips_a_newest_marker_with_an_empty_manifest,
     "fetch_skips_malformed_markers_and_falls_back": case_fetch_skips_malformed_markers_and_falls_back,

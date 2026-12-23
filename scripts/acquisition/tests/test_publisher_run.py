@@ -44,6 +44,12 @@ class Cloud:
 
     def put_object(self, **arguments: Any) -> dict:
         check(arguments["IfNoneMatch"] == "*", "a state is created once")
+        check(
+            arguments.get("ServerSideEncryption") == "aws:kms"
+            and arguments.get("SSEKMSKeyId") == "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+            and arguments.get("BucketKeyEnabled") is True,
+            "a put names the data key",
+        )
         if arguments["Key"] in self.objects:
             raise ClientError({"Error": {"Code": "PreconditionFailed", "Message": "synthetic"}}, "PutObject")
         self.puts.append(arguments["Key"])
@@ -75,6 +81,7 @@ def environment(workspace: Path, digest: str, **extra: str) -> dict[str, str]:
         "EXPECTED_ACCOUNT_ID": ACCOUNT,
         "TASK_ROLE_NAME": ROLE,
         "DATA_BUCKET_NAME": BUCKET,
+        "DATA_KEY_ARN": "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000",
         "PUBLISHER_INPUTS_SHA256": digest,
         "PUBLISHER_QUEUE_SHA256": QUEUE_SHA256,
         "PUBLISHER_PRIOR_STATE": "",

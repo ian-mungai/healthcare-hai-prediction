@@ -4,7 +4,8 @@ Failure modes 242 to 248 (data/acquisition_planning/brz011_manifest_correction_2
 specification names each manifest by key, version and SHA-256 and each change by object key, version, old role and new
 role. A corrected manifest keeps every other field, adds ``supersedes`` and ``correction``, and is stored under its own
 SHA-256 in the same manifests folder; the original is never replaced. Read-only by default: a dry run writes the
-corrected manifests locally. ``--store`` needs the specification's SHA-256, reads each written version back and writes
+corrected manifests locally. ``--store`` needs the specification's SHA-256, first runs the storage preflight (the bucket
+checks and the data key from the storage stack's outputs), reads each written version back under that key and writes
 a local record that the storage check counts. Run from the repository root:
 
     .venv/bin/python -m scripts.acquisition.correct_manifest_roles [--store --specification-sha256 <hash>]
@@ -21,9 +22,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition.s3_store import AwsCli, StorageError, encoded_json, fingerprint, store_file, write_once
+from scripts.acquisition.s3_store import AwsCli, StorageError, encoded_json, fingerprint, preflight, storage_outputs, store_file, write_once
 from scripts.acquisition.transport import CaptureError
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration, verify_project_identity
+from scripts.process import SubprocessError
 
 SPECIFICATION = REPO_ROOT / "config/acquisition/manifest_corrections.json"
 OUTPUT = REPO_ROOT / "data/datasets/manifest_corrections"
@@ -123,9 +125,14 @@ def main() -> int:
     try:
         settings, _ = load_configuration(REPO_ROOT / ".env")
         verify_project_identity(settings)
-        summary = run(args.specification, AwsCli(settings), args.output, args.store, args.specification_sha256)
+        client = AwsCli(settings)
+        if args.store:
+            preflight(client, storage_outputs())
+        summary = run(args.specification, client, args.output, args.store, args.specification_sha256)
     except (CaptureError, StorageError, ValueError, KeyError, OSError) as error:
         parser.error(str(error))
+    except SubprocessError:
+        parser.error("Local Terraform outputs could not be read.")
     for item in summary["corrections"]:
         item.pop("object", None)
     sys.stdout.write(json.dumps(summary, indent=1) + "\n")

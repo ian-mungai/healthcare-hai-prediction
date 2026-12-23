@@ -24,7 +24,7 @@ from typing import Any
 
 from scripts.infrastructure import systemd_model
 from scripts.infrastructure.stack_settings import INFRA, project_parameter_values
-from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULES, StateBucket, logs_policy, state_policy
+from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULES, StateBucket, key_plan, logging_plan_changes, logs_policy, state_policy
 from scripts.infrastructure.state_protection import deployment_digest
 from scripts.infrastructure.synthetic_workspace import add_repository_files
 from scripts.process import LaunchPool, TimeoutExpired, run_command
@@ -32,16 +32,61 @@ from scripts.process import LaunchPool, TimeoutExpired, run_command
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROFILE = "example_project_dev"
 ADMIN = "example_administrator"
+# The wrapper's refusal of an administrator profile outside the IAM stack and the data key cutover's key plan, review-key and apply-key.
+ADMIN_PROFILE_REFUSED = "Administrator profiles are allowed only with --iam, and with --data-key-cutover for the plan, review-key and apply-key of the key."
+# The one argument list of the administrator's key plan after "plan" (docs/terraform_state_migration.md, data key cutover step 1.2): the two targets in this
+# order and -out with one absolute path. The wrapper compares the whole list with it.
+KEY_PLAN_SAVED = "/example/plans/key.tfplan"
+KEY_PLAN_ARGUMENTS = ("-target=aws_kms_key.data", "-target=aws_kms_alias.data", "-out", KEY_PLAN_SAVED)
+# Argument lists of the administrator's key plan that the wrapper refuses: every spelling of a target other than the two approved -target= forms in order,
+# also beside them (rounds 1 and 2), and every other list (round 3): -out before or between the targets, a relative, empty or second path, -out= and --out,
+# no -out, a repeated target and any further option.
+_KEY, _ALIAS = KEY_PLAN_ARGUMENTS[:2]
+KEY_PLAN_ARGUMENTS_REFUSED: tuple[tuple[str, ...], ...] = (
+    ("-target", "aws_kms_key.data", "-target", "aws_kms_alias.data", "-out", KEY_PLAN_SAVED),
+    ("--target=aws_kms_key.data", "--target=aws_kms_alias.data", "-out", KEY_PLAN_SAVED),
+    ("--target", "aws_kms_key.data", "--target", "aws_kms_alias.data", "-out", KEY_PLAN_SAVED),
+    (_KEY, _ALIAS, "-target", "aws_s3_bucket.data", "-out", KEY_PLAN_SAVED),
+    (_KEY, _ALIAS, "--target=aws_s3_bucket.data", "-out", KEY_PLAN_SAVED),
+    (_ALIAS, _KEY, "-out", KEY_PLAN_SAVED),
+    (f"{_KEY} {_ALIAS}", "-out", KEY_PLAN_SAVED),
+    ("-target=aws_kms_key.data[0]", "-target=aws_kms_alias.data[0]", "-out", KEY_PLAN_SAVED),
+    ("-out", _KEY, "-out", _ALIAS, "-out", "actual.plan"),
+    ("-out", _KEY, "-out", _ALIAS, "-out", KEY_PLAN_SAVED),
+    ("-out", KEY_PLAN_SAVED, _KEY, _ALIAS),
+    (_KEY, "-out", KEY_PLAN_SAVED, _ALIAS),
+    (_KEY, _ALIAS),
+    (_KEY, _ALIAS, "-out"),
+    (_KEY, _ALIAS, "-out", "key.tfplan"),
+    (_KEY, _ALIAS, "-out", ""),
+    (_KEY, _ALIAS, "-out", "-destroy"),
+    (_KEY, _ALIAS, f"-out={KEY_PLAN_SAVED}"),
+    (_KEY, _ALIAS, "--out", KEY_PLAN_SAVED),
+    (_KEY, _ALIAS, "-out", KEY_PLAN_SAVED, "-out", "/example/plans/other.tfplan"),
+    (_KEY, _KEY, _ALIAS, "-out", KEY_PLAN_SAVED),
+    (_KEY, _ALIAS, "-out", KEY_PLAN_SAVED, "-destroy"),
+    (_KEY, _ALIAS, "-out", KEY_PLAN_SAVED, "-replace=aws_kms_key.data[0]"),
+    (_KEY, _ALIAS, "-out", KEY_PLAN_SAVED, "-generate-config-out=/example/generated.tf"),
+    (_KEY, _ALIAS, "-out", KEY_PLAN_SAVED, "-no-color"),
+    ("-refresh=false", _KEY, _ALIAS, "-out", KEY_PLAN_SAVED),
+)
 # Public synthetic value that must never appear in diagnostics or generated files.
 DISCLOSURE_SENTINEL = "example_e2e_value_do_not_print"
 # Production entry points copied unmodified into each synthetic workspace, including the process launcher they import.
 SOURCE_PATHS = (
     "scripts/process.py",
+    "scripts/data_key.py",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/data_key_cutover.py",
+    "scripts/infrastructure/policy_form.py",
+    "scripts/infrastructure/data_key_policy.py",
+    "infra/kms_key_policy.json",
+    "infra/kms_key_roles.json",
     "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/render_platform_config.py",
+    "scripts/infrastructure/render_jobs_config.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/stack_settings.py",
     "scripts/infrastructure/synthetic_workspace.py",
@@ -125,7 +170,9 @@ with (root / "terraform_calls.jsonl").open("a", encoding="utf-8") as log:
     credentials = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
     log.write(json.dumps({"arguments": arguments, "profile": os.environ.get("AWS_PROFILE"),
                          "static_credentials": any(os.environ.get(name) for name in credentials)}) + "\n")
-if arguments[1:] == ["output", "-json"] and arguments[0] == "-chdir=" + str(root / "infra/platform"):
+if arguments == ["-chdir=" + str(root / "infra"), "output", "-json", "data_key_arn"]:
+    sys.stdout.write(json.dumps("arn:aws:kms:eu-west-1:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"))
+elif arguments[1:] == ["output", "-json"] and arguments[0] == "-chdir=" + str(root / "infra/platform"):
     if (root / "output_error").is_file():
         sys.exit("example_e2e_value_do_not_print")
     sys.stdout.write((root / "platform_outputs.json").read_text(encoding="utf-8"))
@@ -201,9 +248,10 @@ if command == "plan":
 if command == "show":
     sys.stdout.write(Path(arguments[-1]).read_text(encoding="utf-8"))
 """
-# The owner sheet that turns access logging on. It runs in one shell from the repository root of the main checkout, inside a subshell so that the first failing
-# command stops it and not the owner's shell. The plan path is absolute. The saved plan must create exactly the seven logging resources before the apply, less
-# those that an earlier run of the sheet for the same reader already made; the sheet can be run again until the live buckets read back.
+# The owner sheet that turns access logging on, at the stage key of the data key cutover: every plan and apply keeps the write denies off. It runs in one shell
+# from the repository root of the main checkout, in a subshell, so the first failing command stops it and not the owner's shell. The plan path is absolute. The
+# saved plan must change exactly the three logging resources of the project bucket before the apply, less those that an earlier run of the sheet for the same
+# reader already made. The sheet can be run again until the live bucket reads back.
 ACCESS_LOGGING_SHEET = """\
 (
 set -euo pipefail
@@ -211,22 +259,19 @@ READER="role/NAME"
 PY="${PYTHON_BIN:-.venv/bin/python}"
 mkdir -p plans/access_logging
 PLAN="$PWD/plans/access_logging/storage.tfplan"
-bash scripts/infrastructure/terraform.sh --access-logging "$READER" plan -no-color -out "$PLAN"
+bash scripts/infrastructure/terraform.sh --data-key-cutover --access-logging "$READER" plan -no-color -out "$PLAN"
 "$PY" -m scripts.infrastructure.access_logging check-plan --access-logging "$READER" "$PLAN"
-bash scripts/infrastructure/terraform.sh --access-logging "$READER" apply "$PLAN"
-bash scripts/infrastructure/terraform.sh plan -no-color -detailed-exitcode
+bash scripts/infrastructure/terraform.sh --data-key-cutover --access-logging "$READER" apply "$PLAN"
+bash scripts/infrastructure/terraform.sh --data-key-cutover plan -no-color -detailed-exitcode
 )
 """
-# The seven resources of the plan the sheet accepts, written out here and not read from the code that checks them.
-LOGGING_CREATES = (
-    "aws_s3_bucket.logs[0]",
-    "aws_s3_bucket_ownership_controls.logs[0]",
-    "aws_s3_bucket_public_access_block.logs[0]",
-    "aws_s3_bucket_server_side_encryption_configuration.logs[0]",
-    "aws_s3_bucket_lifecycle_configuration.logs[0]",
-    "aws_s3_bucket_policy.logs[0]",
-    "aws_s3_bucket_logging.data[0]",
-)
+# The three changes of the plan the sheet accepts where the logs were off, written out here and not read from the code that checks them.
+LOGGING_SETTING = "aws_s3_bucket_logging.data[0]"
+LOGGING_POLICY = "aws_s3_bucket_policy.tls"
+LOGGING_LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.data"
+LOGGING_CHANGES: dict[str, list[str]] = {LOGGING_POLICY: ["update"], LOGGING_LIFECYCLE: ["update"], LOGGING_SETTING: ["create"]}
+# The input that keeps the write denies of the data key off, as --data-key-cutover renders it.
+DENIES_OFF = {"data_key_writes_required": False}
 BOOT_TEMPLATE = "infra/iam/host_boot.sh.tftpl"
 # The host paths the boot script names in its first lines, moved under a temporary root for each run.
 BOOT_PATHS = {
@@ -782,6 +827,19 @@ def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def workspace_files(workspace: Path) -> dict[str, str]:
+    """Every file of a workspace, by its path in the workspace, with the SHA-256 of its bytes."""
+    return {path.relative_to(workspace).as_posix(): sha256(path.read_bytes()) for path in sorted(workspace.rglob("*")) if path.is_file()}
+
+
+def workspace_changes(workspace: Path, before: dict[str, str]) -> list[str]:
+    """Each file that a run added, changed or removed in the workspace since the snapshot ``before``, named with what happened to it."""
+    after = workspace_files(workspace)
+    added = [f"added {path}" for path in sorted(after.keys() - before.keys())]
+    removed = [f"removed {path}" for path in sorted(before.keys() - after.keys())]
+    return added + removed + [f"changed {path}" for path in sorted(before.keys() & after.keys()) if before[path] != after[path]]
+
+
 def write_json(path: Path, value: Any) -> None:
     """Create owner-only JSON evidence without replacing earlier runs."""
     with path.open("x", encoding="utf-8") as handle:
@@ -868,11 +926,29 @@ class Evidence:
             step["duration_seconds"] = round(time.perf_counter() - started, 6)
 
     @staticmethod
-    def check(step: dict[str, Any], name: str, condition: bool) -> None:
-        """Append an assertion and stop the suite when it fails."""
+    def check(step: dict[str, Any], name: str, condition: bool, changes: list[str] | None = None) -> None:
+        """Append an assertion and stop the suite when it fails. The failure names each workspace change in ``changes`` (from ``run_refused``)."""
         step["assertions"].append({"name": name, "passed": condition})
         if not condition:
-            raise CheckFailed(f"{step['name']}: {name}")
+            raise CheckFailed(f"{step['name']}: {name}" + (f" ({', '.join(changes)})" if changes else ""))
+
+    def run_refused(
+        self, name: str, command: list[str], workspace: Path, extra_environment: dict[str, str] | None = None
+    ) -> tuple[dict[str, Any], Any, list[str]]:
+        """Run a command that must refuse, as ``run`` does, and return the files of the workspace that it added, changed or removed. The snapshot of every
+        file (with its SHA-256) is taken just before the run, so the files that the case copied or planted count as the workspace."""
+        before = workspace_files(workspace)
+        step, result = self.run(name, command, workspace, extra_environment)
+        written = workspace_changes(workspace, before)
+        if written:
+            step["workspace_changes"] = written
+        return step, result, written
+
+    @staticmethod
+    def check_no_output(step: dict[str, Any], result: Any, written: list[str], name: str = "no_output", condition: bool = True) -> None:
+        """A refused run printed nothing on stdout and added, changed or removed no file of its workspace (``written`` from ``run_refused``). The failure
+        names each file."""
+        Evidence.check(step, name, condition and not result.stdout and not written, written)
 
     def capture_outputs(self, step: dict[str, Any], workspace: Path, region: str, project: str = "example_project") -> dict[str, str]:
         """Verify exact synthetic outputs, private modes and stable hashes."""
@@ -1179,8 +1255,8 @@ def preparation_rejected(
         write_preparation(workspace, None, text)
     if tables is not None:
         (workspace / BRONZE_TABLES_PATH).write_text(tables, encoding="utf-8")
-    step, result = evidence.run(f"{prefix}_{label}", [sys.executable, "-m", RENDERER_MODULE, "--stack", "iam"], workspace)
-    clean = result.returncode == 2 and fragment in result.stderr and not result.stdout and not (workspace / "infra").exists()
+    step, result, written = evidence.run_refused(f"{prefix}_{label}", [sys.executable, "-m", RENDERER_MODULE, "--stack", "iam"], workspace)
+    clean = result.returncode == 2 and fragment in result.stderr and not result.stdout and not written
     return step, clean and (planted is None or planted not in result.stdout + result.stderr)
 
 
@@ -1226,7 +1302,7 @@ def run_preparation_cases(evidence: Evidence, sources: dict[str, bytes], rendere
     cases = preparation_rejections()
     for case in cases:
         step, rejected = preparation_rejected(evidence, sources, case)
-        evidence.check(step, "invalid_file_refused_cleanly", rejected)
+        evidence.check(step, "invalid_file_refused_cleanly", rejected, step.get("workspace_changes"))
     workspace = copied_workspace(evidence.temporary, "prep_tables_absent", sources, FIXTURE)
     (workspace / BRONZE_TABLES_PATH).unlink()
     write_preparation(workspace, prepared_document(bronze_qualification_collection=""))
@@ -1776,6 +1852,7 @@ def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str)
         "environment": "dev",
         "expected_account_id": "111111111111",
         "project_name": "example_project",
+        "data_key_arn": "arn:aws:kms:eu-west-1:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
         **SERVICES_FOUNDATION,
         **services_environment_inputs(),
     }
@@ -2272,6 +2349,218 @@ def run_storage_retention_cases(evidence: Evidence, sources: dict[str, bytes]) -
     run_state_protection_cases(evidence, workspace, stand_in, expected, state_plans, wrapper, output)
 
 
+def record_cutover_stage_key(workspace: Path) -> None:
+    """The durable record of the data key cutover at the stage key, which the access logging migration belongs to."""
+    path = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = f"arn:aws:kms:{FIXTURE['AWS_REGION']}:{FIXTURE['AWS_ACCOUNT_ID']}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    record = {"data_key_arn": key, "deployment": deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]), "stage": "key"}
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def run_data_key_enforcement_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
+    """A storage apply whose saved plan turns the write denies of the data key on runs only at the recorded cutover stage ``roles-named`` (after the key
+    policy update named the roles), for the recorded key, and only when it adds exactly the two denies. The stage comes from the durable record, not from the
+    plan's own variables."""
+    workspace = copied_workspace(evidence.temporary, "data_key_enforcement", sources, FIXTURE)
+    expected = {
+        "aws_profile": PROFILE,
+        "aws_region": FIXTURE["AWS_REGION"],
+        "data_bucket_name": FIXTURE["S3_BUCKET"],
+        "environment": "dev",
+        "expected_account_id": FIXTURE["AWS_ACCOUNT_ID"],
+        "project_name": FIXTURE["PROJECT_NAME"],
+    }
+    wrapper = ["/bin/bash", "scripts/infrastructure/terraform.sh"]
+    bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
+    key = f"arn:aws:kms:{FIXTURE['AWS_REGION']}:{account}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    other = f"arn:aws:kms:{FIXTURE['AWS_REGION']}:{account}:key/1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    plain = {"Version": "2012-10-17", "Statement": logs_policy(bucket_name, "role/example_admin", account)["Statement"][:1]}
+    conditions = {
+        "DenyWritesThatNameNoAwsKmsEncryption": {"s3:x-amz-server-side-encryption": "aws:kms"},
+        "DenyWritesThatNameNoDataKey": {"s3:x-amz-server-side-encryption-aws-kms-key-id": key},
+    }
+    shape = {"Effect": "Deny", "Principal": "*", "Action": ["s3:PutObject"], "NotResource": [f"arn:aws:s3:::{bucket_name}/data_bucket_logs/*"]}
+    denies = [{"Sid": sid, **shape, "Condition": {"StringNotEquals": condition}} for sid, condition in conditions.items()]
+    denied = {**plain, "Statement": [*plain["Statement"], *denies]}
+    change = {
+        "actions": ["update"],
+        "before": {"bucket": bucket_name, "policy": json.dumps(plain)},
+        "after": {"bucket": bucket_name, "policy": json.dumps(denied)},
+        "after_unknown": {},
+    }
+    enforcing = {"address": LOGGING_POLICY, "change": change}
+    versioning = {"address": "aws_s3_bucket_versioning.data", "change": {"actions": ["update"], "before": {}, "after": {}, "after_unknown": {}}}
+    saved = workspace / "enforcing_plan.json"
+    record = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    cases: dict[str, tuple[tuple[str, str] | None, list[dict[str, Any]], bool]] = {
+        "without_a_record": (None, [enforcing], False),
+        "before_the_key": (("pre-key", ""), [enforcing], False),
+        "at_the_stage_key": (("key", key), [enforcing], False),
+        "for_another_key": (("roles-named", other), [enforcing], False),
+        "with_another_change": (("roles-named", key), [enforcing, versioning], False),
+        "at_the_stage_roles_named": (("roles-named", key), [enforcing], True),
+    }
+    for name, (held, changes, applies) in cases.items():
+        saved.write_text(json.dumps(platform_plan(expected, {"data_key_writes_required": True}, resource_changes=changes)), encoding="utf-8")
+        record.unlink(missing_ok=True)
+        if held is not None:
+            document = {"data_key_arn": held[1], "deployment": deployment_digest(bucket_name, account), "stage": held[0]}
+            record.write_text(json.dumps(document), encoding="utf-8")
+        tools = evidence.temporary / f"data_key_enforcement_tools_{name}"
+        tools.mkdir()
+        (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
+        (tools / "terraform").chmod(0o700)
+        with storage_environment(evidence, workspace, tools) as (_, environment, _failing):
+            for command in ("dirname", "mkdir"):
+                if not (tools / command).is_symlink():
+                    (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+            step, result = evidence.run(f"data_key_enforcing_apply_{name}", [*wrapper, "apply", str(saved)], workspace, environment)
+        calls = (tools / "calls.log").read_text(encoding="utf-8").splitlines() if (tools / "calls.log").is_file() else []
+        applied = any(call.split()[1] == "apply" for call in calls)
+        if applies:
+            evidence.check(step, "the_last_step_applies_the_write_denies", result.returncode == 0 and applied)
+        else:
+            evidence.check(
+                step, "premature_enforcement_is_refused_before_the_apply", result.returncode == 2 and not applied and "data key cutover" in result.stderr
+            )
+
+
+def run_data_key_apply_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
+    """The data key is created through the wrapper's own key entry point, by the named administrator only: review-key checks the targeted saved plan like an
+    apply, prints its key policy and records its digest, and apply-key applies only that file. Both need --admin-profile, signed in as the approved state
+    administrator. The ordinary storage apply creates no key. The key policy update has its own two actions too (review-key-policy and apply-key-policy),
+    with the project profile only."""
+    workspace = copied_workspace(evidence.temporary, "data_key_apply", sources, FIXTURE)
+    expected = {
+        "aws_profile": PROFILE,
+        "aws_region": FIXTURE["AWS_REGION"],
+        "data_bucket_name": FIXTURE["S3_BUCKET"],
+        "environment": "dev",
+        "expected_account_id": FIXTURE["AWS_ACCOUNT_ID"],
+        "project_name": FIXTURE["PROJECT_NAME"],
+    }
+    wrapper = ["/bin/bash", "scripts/infrastructure/terraform.sh"]
+    record = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    document = {"data_key_arn": "", "deployment": deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]), "stage": "pre-key"}
+    record.write_text(json.dumps(document), encoding="utf-8")
+    tools = evidence.temporary / "data_key_apply_tools"
+    tools.mkdir()
+    (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
+    (tools / "terraform").chmod(0o700)
+    for command in ("dirname", "mkdir"):
+        (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+    account = FIXTURE["AWS_ACCOUNT_ID"]
+    callers = {
+        PROFILE: {"Account": account, "Arn": f"arn:aws:iam::{account}:user/{PROFILE}"},
+        ADMIN: {"Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/{ADMIN}/owner"},
+    }
+    (tools / "aws").write_text(
+        f"#!{sys.executable}\nimport json, sys\narguments = sys.argv[1:]\ncallers = {callers!r}\n"
+        "profile = arguments[arguments.index('--profile') + 1] if '--profile' in arguments else None\n"
+        "sys.stdout.write(json.dumps(callers[profile])) if profile in callers else sys.exit(255)\n",
+        encoding="utf-8",
+    )
+    (tools / "aws").chmod(0o700)
+    # The key is created by the approved state administrator: the verified record that the prefix apply keeps.
+    state_admin = f"role/{ADMIN}"
+    approval = {"terraform_state_admin_principals": [state_admin], "deployment": document["deployment"], "status": "verified"}
+    (record.parent / "state_protection.json").write_text(json.dumps(approval), encoding="utf-8")
+    key_inputs = {"data_key_roles_named": False, "key_admin_profile": ADMIN, "terraform_state_enabled": True, "terraform_state_admin_principals": [state_admin]}
+    key_creation = key_plan(FIXTURE["S3_BUCKET"], FIXTURE["PROJECT_NAME"], FIXTURE["AWS_REGION"])
+    creates, outputs = key_creation["resource_changes"], key_creation["output_changes"]
+    # The first key policy names only principals that exist before any role: the account root, the project user and the administrator. It is written out
+    # here and must equal, whole, the key policy that the review renders from the key policy table for the stage key.
+    user, administrator = f"arn:aws:iam::{account}:user/{PROFILE}", f"arn:aws:iam::{account}:role/{ADMIN}"
+    root_actions = ["kms:Describe*", "kms:Get*", "kms:List*", "kms:PutKeyPolicy", "kms:Enable*", "kms:Disable*", "kms:UpdateAlias", "kms:CreateAlias"]
+    root_actions += ["kms:DeleteAlias", "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion", "kms:EnableKeyRotation"]
+    root_actions += ["kms:DisableKeyRotation", "kms:GetKeyRotationStatus"]
+    administration = ["kms:DescribeKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags", "kms:PutKeyPolicy"]
+    lifecycle = ["kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DisableKey", "kms:EnableKey", "kms:ScheduleKeyDeletion"]
+    lifecycle += ["kms:TagResource", "kms:UntagResource", "kms:UpdateAlias"]
+    use = {"kms:ViaService": f"s3.{FIXTURE['AWS_REGION']}.amazonaws.com", "kms:CallerAccount": account}
+    first = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AccountRootAdministersTheKey",
+                "Effect": "Allow",
+                "Principal": {"AWS": f"arn:aws:iam::{account}:root"},
+                "Action": root_actions,
+                "Resource": "*",
+            },
+            {"Sid": "KeyAdministration", "Effect": "Allow", "Principal": {"AWS": [user, administrator]}, "Action": administration, "Resource": "*"},
+            {"Sid": "KeyLifecycleByTheAdministrator", "Effect": "Allow", "Principal": {"AWS": [administrator]}, "Action": lifecycle, "Resource": "*"},
+            {
+                "Sid": "ProjectIdentitiesUseTheKeyForStateAndPlans",
+                "Effect": "Allow",
+                "Principal": {"AWS": [user, administrator]},
+                "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+                "Resource": "*",
+                "Condition": {"StringEquals": use},
+            },
+        ],
+    }
+    creates[0]["change"]["after"]["policy"] = json.dumps(first)
+    policy = json.dumps(first, indent=2)
+
+    def planned(changes: list[dict[str, Any]], output_changes: dict[str, Any], complete: bool = False, denies_off: bool = True) -> str:
+        values = {**DENIES_OFF, **key_inputs} if denies_off else {}
+        defaults = {"data_key_writes_required": True, "data_key_roles_named": True, "key_admin_profile": None}
+        plan = platform_plan(expected, defaults, variables={name: {"value": value} for name, value in values.items()})
+        return json.dumps({**plan, "complete": complete, "resource_changes": changes, "output_changes": output_changes})
+
+    saved = workspace / "key.tfplan"
+    reviewed = planned(creates, outputs)
+    moved = [{"address": "aws_kms_key.data[0]", "previous_address": "aws_kms_key.other", "change": {"actions": ["no-op"]}}]
+
+    def applies() -> int:
+        log = tools / "calls.log"
+        calls = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        return len([call for call in calls if call.split()[1] == "apply"])
+
+    with storage_environment(evidence, workspace, tools) as (_, environment, _failing):
+        for action in ("review-key", "apply-key"):
+            saved.write_text(reviewed, encoding="utf-8")
+            step, result = evidence.run(
+                f"data_key_entry_{action.replace('-', '_')}_without_the_administrator", [*wrapper, action, str(saved)], workspace, environment
+            )
+            evidence.check(
+                step, "only_the_administrator_creates_the_key", result.returncode == 2 and "needs --admin-profile" in result.stderr and applies() == 0
+            )
+        steps: list[tuple[str, str, str, int, str, int]] = [
+            ("apply_without_a_review", "apply-key", reviewed, 2, "no reviewed key plan", 0),
+            ("review_of_a_move_only_plan", "review-key", planned(moved, {}), 2, "moved", 0),
+            ("review_of_a_plan_without_the_cutover_inputs", "review-key", planned(creates, outputs, denies_off=False), 2, "Saved plan inputs differ", 0),
+            ("the_ordinary_apply_creates_no_key", "apply", planned(creates, outputs, complete=True, denies_off=False), 2, "apply-key", 0),
+            ("review", "review-key", reviewed, 0, f"key policy of the saved plan:\n{policy}\ndata key cutover: the saved plan creates", 0),
+            ("apply_of_another_file", "apply-key", planned(creates[1:], outputs), 2, "not the reviewed file", 0),
+            ("apply_of_the_reviewed_file", "apply-key", reviewed, 0, "applied the reviewed key plan", 1),
+        ]
+        for name, action, plan, code, words, count in steps:
+            saved.write_text(plan, encoding="utf-8")
+            step, result = evidence.run(f"data_key_entry_{name}", [*wrapper, "--admin-profile", ADMIN, action, str(saved)], workspace, environment)
+            evidence.check(step, "expected_outcome", result.returncode == code and words in result.stdout + result.stderr and applies() == count)
+        options = (["--mlflow-retention"], ["--athena-retention"], ["--prometheus-history-retention"], ["--before-data-key"], ["--state-admin", state_admin])
+        for option in options:
+            arguments = [*wrapper, "--admin-profile", ADMIN, *option, "review-key", str(saved)]
+            step, result = evidence.run(f"data_key_entry_refuses_{option[0].strip('-')}", arguments, workspace, environment)
+            evidence.check(step, "no_option_is_dropped", result.returncode == 2 and "takes no option but --data-key-cutover" in result.stderr)
+        # The key policy update that names the project roles (cutover step 3.1) has its own two actions, signed by the project profile: no administrator
+        # profile and no option but --data-key-cutover, and the guard runs behind them (here the recorded stage pre-key refuses the review).
+        policy_steps: list[tuple[str, list[str], str]] = [
+            ("data_key_policy_entry_refuses_the_administrator", ["--admin-profile", ADMIN, "review-key-policy"], "runs with the project profile"),
+            ("data_key_policy_entry_refuses_state_admin", ["--state-admin", state_admin, "review-key-policy"], "takes no option but --data-key-cutover"),
+            ("data_key_policy_entry_refuses_before_the_key", ["--data-key-cutover", "review-key-policy"], "follows the administrator's key apply"),
+            ("data_key_policy_entry_applies_no_unreviewed_plan", ["apply-key-policy"], "no reviewed key policy plan"),
+        ]
+        for name, arguments, words in policy_steps:
+            step, result = evidence.run(name, [*wrapper, *arguments, str(saved)], workspace, environment)
+            evidence.check(step, "expected_outcome", result.returncode == 2 and words in result.stderr and applies() == 1)
+
+
 def run_access_logging_cases(
     evidence: Evidence,
     workspace: Path,
@@ -2282,7 +2571,7 @@ def run_access_logging_cases(
     output: Path,
     state_values: dict[str, Any],
 ) -> None:
-    """Server access logging creates a bucket and changes the data bucket: only the explicit option with the owner's administrator path renders the two
+    """Server access logging changes the data bucket: only the explicit option with the owner's administrator path renders the two
     inputs, a plan made without it or with another value is refused, and the principal is checked before it reaches a file."""
     enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
     values = {enabled: True, readers: ["role/example_admin"]}
@@ -2358,13 +2647,15 @@ def run_access_logging_record_cases(
 ) -> None:
     """Once the owner approved the logging reader, every storage render and apply carries it, so a routine plan keeps the logging setting and a saved plan that
     turns it off is refused. The approval is pending before the apply and counts only after the apply succeeded and the live buckets read back with the
-    logging: the project bucket logs into its logging bucket and only the reader may read the logs."""
+    logging: the project bucket logs into itself under the logs prefix and only the reader may read the logs."""
     enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
     reader, other = "role/example_admin", "role/other_admin"
-    option = ["--access-logging", reader]
+    cutover = ["--data-key-cutover"]
+    option = [*cutover, "--access-logging", reader]
     values = {enabled: True, readers: [reader]}
+    planned_values = {**values, **DENIES_OFF}
     bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
-    logs = f"{bucket_name}-logs"
+    record_cutover_stage_key(workspace)
     record = workspace / "plans" / "access_logging" / "access_logging.json"
     record.unlink(missing_ok=True)
     digest = deployment_digest(bucket_name, account)
@@ -2373,9 +2664,9 @@ def run_access_logging_record_cases(
         "default": default_plan,
         "enabled": platform_plan(
             expected,
-            {enabled: False, readers: []},
-            variables={name: {"value": value} for name, value in values.items()},
-            resource_changes=[{"address": address, "change": {"actions": ["create"]}} for address in LOGGING_CREATES],
+            {enabled: False, readers: [], "data_key_writes_required": True},
+            variables={name: {"value": value} for name, value in planned_values.items()},
+            resource_changes=logging_plan_changes(bucket_name, reader, LOGGING_CHANGES, account),
         ),
     }.items():
         plan_paths[label] = workspace / f"{label}_logging_record_plan.json"
@@ -2385,9 +2676,9 @@ def run_access_logging_record_cases(
         def stored() -> dict[str, Any]:
             return json.loads(record.read_bytes()) if record.is_file() else {}
 
-        def live(target: str = logs, prefix: str = "data_bucket_logs/", approved: str = reader) -> None:
+        def live(target: str = bucket_name, prefix: str = "data_bucket_logs/", approved: str = reader) -> None:
             bucket.logging = (target, prefix)
-            bucket.other_policies[logs] = logs_policy(bucket_name, approved, account)
+            bucket.policy = logs_policy(bucket_name, approved, account)
 
         def rendered(extra: dict[str, Any]) -> bool:
             return json.loads(output.read_bytes()) == {**expected, **extra}
@@ -2412,11 +2703,11 @@ def run_access_logging_record_cases(
         evidence.check(
             step, "no_logging_setting_stays_pending", result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr
         )
-        live(target=bucket_name)
-        step, result = evidence.run("logging_apply_into_the_project_bucket", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
+        live(target=f"{bucket_name}-logs")
+        step, result = evidence.run("logging_apply_into_a_separate_bucket", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
         evidence.check(
             step,
-            "a_bucket_that_logs_into_itself_stays_pending",
+            "a_bucket_that_logs_into_another_bucket_stays_pending",
             result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr,
         )
         live(prefix="other_prefix/")
@@ -2425,38 +2716,34 @@ def run_access_logging_record_cases(
         live(approved=other)
         step, result = evidence.run("logging_apply_with_another_reader_live", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
         evidence.check(step, "another_reader_in_the_policy_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
-        bucket.other_policies[logs] = None
+        bucket.policy = None
         step, result = evidence.run(
             "logging_apply_without_the_logging_policy", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment
         )
-        evidence.check(step, "a_logging_bucket_without_a_policy_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
-        # Each statement of the live logging bucket policy is read back whole: a statement that differs in any field, a missing one or an extra one is no
-        # approval.
-        logs_arn = f"arn:aws:s3:::{logs}"
+        evidence.check(step, "a_bucket_without_a_policy_stays_pending", result.returncode == 1 and stored().get("status") == "pending")
+        # Each statement of the log prefix in the live bucket policy is read back whole: a statement that differs in any field or a missing one is no approval.
+        bucket_arn = f"arn:aws:s3:::{bucket_name}"
         weakened: dict[str, Callable[[list[dict[str, Any]]], object]] = {
-            "a_read_deny_without_get_object": lambda statements: statements[2].update(
-                Action=["s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging"]
+            "a_read_deny_without_get_object": lambda statements: statements[3].update(
+                Action=["s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging", "s3:GetObjectVersionTagging"]
             ),
-            "a_read_deny_on_an_unrelated_prefix": lambda statements: statements[2].update(Resource=[f"{logs_arn}/unrelated/*"]),
-            "a_read_deny_with_a_second_condition": lambda statements: statements[2]["Condition"].update(Bool={"aws:SecureTransport": "true"}),
-            "a_log_delivery_from_another_bucket": lambda statements: statements[1]["Condition"].update(ArnLike={"aws:SourceArn": "arn:aws:s3:::other-bucket"}),
-            "a_transport_deny_on_the_logs_only": lambda statements: statements[0].update(Resource=[f"{logs_arn}/*"]),
-            "an_extra_statement_that_lets_another_reader_read": lambda statements: statements.append(
-                {
-                    "Sid": "AllowOtherReader",
-                    "Effect": "Allow",
-                    "Principal": {"AWS": f"arn:aws:iam::{account}:{other}"},
-                    "Action": "s3:GetObject",
-                    "Resource": f"{logs_arn}/*",
-                }
+            "a_read_deny_without_version_tags": lambda statements: statements[3].update(
+                Action=["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTagging"]
             ),
-            "a_missing_transport_deny": lambda statements: statements.pop(0),
+            "a_read_deny_on_an_unrelated_prefix": lambda statements: statements[3].update(Resource=[f"{bucket_arn}/unrelated/*"]),
+            "a_read_deny_with_a_second_condition": lambda statements: statements[3]["Condition"].update(Bool={"aws:SecureTransport": "true"}),
+            "a_missing_read_deny": lambda statements: statements.pop(3),
+            "a_log_delivery_from_another_bucket": lambda statements: statements[2]["Condition"].update(ArnLike={"aws:SourceArn": "arn:aws:s3:::other-bucket"}),
+            "a_write_deny_that_exempts_another_service": lambda statements: statements[1]["Condition"].update(
+                StringNotEquals={"aws:PrincipalServiceName": "other.amazonaws.com"}
+            ),
+            "a_missing_write_deny": lambda statements: statements.pop(1),
         }
         for label, weaken in weakened.items():
             live()
             policy = logs_policy(bucket_name, reader, account)
             weaken(policy["Statement"])
-            bucket.other_policies[logs] = policy
+            bucket.policy = policy
             step, result = evidence.run(f"logging_apply_with_{label}", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
             evidence.check(
                 step,
@@ -2465,9 +2752,9 @@ def run_access_logging_record_cases(
             )
         live()
         policy = logs_policy(bucket_name, reader, account)
-        policy["Statement"][2]["Condition"]["ArnNotLike"]["aws:PrincipalArn"] = f"arn:aws:iam::{account}:{reader}"
-        policy["Statement"][2]["Action"].reverse()
-        bucket.other_policies[logs] = policy
+        policy["Statement"][3]["Condition"]["ArnNotLike"]["aws:PrincipalArn"] = f"arn:aws:iam::{account}:{reader}"
+        policy["Statement"][3]["Action"].reverse()
+        bucket.policy = policy
         step, result = evidence.run(
             "logging_apply_with_the_reader_as_one_string", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment
         )
@@ -2483,9 +2770,29 @@ def run_access_logging_record_cases(
         )
         step, result = evidence.run("logging_validate_with_the_record", [*wrapper, "validate"], workspace, environment)
         evidence.check(step, "the_approved_inputs_render_without_the_option", result.returncode == 0 and rendered(values))
-        step, result = evidence.run("logging_routine_plan_with_the_record", [*wrapper, "plan", str(plan_paths["enabled"])], workspace, environment)
-        evidence.check(step, "a_follow_up_plan_without_the_option_keeps_the_logging", result.returncode == 0 and rendered(values))
-        step, result = evidence.run("logging_routine_apply_with_the_record", [*wrapper, "apply", str(plan_paths["enabled"])], workspace, environment)
+        step, result = evidence.run("logging_routine_plan_with_the_record", [*wrapper, *cutover, "plan", str(plan_paths["enabled"])], workspace, environment)
+        evidence.check(step, "a_follow_up_plan_without_the_option_keeps_the_logging", result.returncode == 0 and rendered(planned_values))
+        step, result = evidence.run(
+            "logging_apply_without_the_option_is_refused", [*wrapper, *cutover, "apply", str(plan_paths["enabled"])], workspace, environment
+        )
+        evidence.check(
+            step,
+            "a_plan_that_changes_the_logging_needs_the_logging_guard",
+            result.returncode == 2 and "--access-logging" in result.stderr and stored().get("status") == "verified",
+        )
+        unchanged = workspace / "unchanged_logging_record_plan.json"
+        unchanged.write_text(
+            json.dumps(
+                platform_plan(
+                    expected,
+                    {enabled: False, readers: [], "data_key_writes_required": True},
+                    variables={name: {"value": value} for name, value in planned_values.items()},
+                    resource_changes=logging_plan_changes(bucket_name, reader, dict.fromkeys(LOGGING_CHANGES, ["no-op"]), account),
+                )
+            ),
+            encoding="utf-8",
+        )
+        step, result = evidence.run("logging_routine_apply_with_the_record", [*wrapper, *cutover, "apply", str(unchanged)], workspace, environment)
         evidence.check(step, "the_approved_inputs_match_the_saved_plan", result.returncode == 0)
         step, result = evidence.run("logging_apply_of_a_plan_that_turns_logging_off", [*wrapper, "apply", str(plan_paths["default"])], workspace, environment)
         evidence.check(
@@ -2516,14 +2823,15 @@ def run_access_logging_record_cases(
             json.dumps(
                 platform_plan(
                     expected,
-                    {enabled: False, readers: [], "terraform_state_enabled": False, "terraform_state_admin_principals": []},
-                    variables={name: {"value": value} for name, value in {**values, **state_values}.items()},
-                    resource_changes=[{"address": address, "change": {"actions": ["create"]}} for address in LOGGING_CREATES],
+                    {enabled: False, readers: [], "terraform_state_enabled": False, "terraform_state_admin_principals": [], "data_key_writes_required": True},
+                    variables={name: {"value": value} for name, value in {**planned_values, **state_values}.items()},
+                    resource_changes=logging_plan_changes(bucket_name, reader, LOGGING_CHANGES, account),
                 )
             ),
             encoding="utf-8",
         )
         bucket.policy = state_policy(bucket_name, user_arn, f"arn:aws:iam::{account}:{reader}", plan_role)
+        bucket.policy["Statement"] += logs_policy(bucket_name, reader, account)["Statement"][1:]
         bucket.lifecycle = ["abort_incomplete_uploads", *STATE_RULES]
         state_record = workspace / "plans" / "state_migration" / "state_protection.json"
         step, result = evidence.run("logging_apply_with_both_options", [*wrapper, *option, "--state-admin", reader, "apply", str(both)], workspace, environment)
@@ -2567,21 +2875,22 @@ def run_access_logging_sheet_cases(
     evidence: Evidence, workspace: Path, expected: dict[str, Any], default_plan: dict[str, Any], wrapper: list[str], output: Path
 ) -> None:
     """The owner sheet runs through the real wrapper and renderer with inert tools (a terraform that makes the plans it is given, the loopback bucket and no
-    AWS). It uses an absolute plan path, applies only a saved plan that creates exactly the seven logging resources and changes nothing else (less those a
-    pending run for the same reader already made), and ends with a routine plan that shows no change: logging stays on without the option."""
+    AWS). It uses an absolute plan path, applies only a saved plan that changes exactly the three logging resources of the project bucket and nothing else (less
+    those a pending run for the same reader already made), and ends with a routine plan that shows no change: logging stays on without the option."""
     enabled, readers = "access_logging_enabled", "access_logging_reader_principals"
     reader = "role/example_admin"
-    values = {enabled: True, readers: [reader]}
+    values = {enabled: True, readers: [reader], **DENIES_OFF}
     bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
-    logs = f"{bucket_name}-logs"
+    record_cutover_stage_key(workspace)
     record = workspace / "plans" / "access_logging" / "access_logging.json"
     record.unlink(missing_ok=True)
     sheet = workspace / "access_logging_sheet.sh"
     sheet.write_text(ACCESS_LOGGING_SHEET.replace("role/NAME", reader), encoding="utf-8")
 
     def planned(changes: dict[str, list[str]], extra: tuple[dict[str, Any], ...] = (), outputs: dict[str, Any] | None = None) -> str:
-        plan = platform_plan(expected, {enabled: False, readers: []}, variables={name: {"value": value} for name, value in values.items()})
-        plan["resource_changes"] = [{"address": address, "change": {"actions": actions}} for address, actions in changes.items()] + list(extra)
+        declared = {enabled: False, readers: [], "data_key_writes_required": True}
+        plan = platform_plan(expected, declared, variables={name: {"value": value} for name, value in values.items()})
+        plan["resource_changes"] = logging_plan_changes(bucket_name, reader, changes, account) + list(extra)
         if outputs is not None:
             plan["output_changes"] = outputs
         return json.dumps(plan)
@@ -2591,19 +2900,46 @@ def run_access_logging_sheet_cases(
         record.write_text(json.dumps({readers: [approved], "deployment": deployment_digest(bucket_name, account), "status": status}) + "\n", encoding="utf-8")
         record.chmod(0o600)
 
-    creates = {address: ["create"] for address in LOGGING_CREATES}
-    nothing = {address: ["no-op"] for address in LOGGING_CREATES}
-    partial = {**creates, LOGGING_CREATES[0]: ["no-op"]}
+    def change_at(plan: dict[str, Any], address: str) -> dict[str, Any]:
+        found: dict[str, Any] = next(entry["change"]["after"] for entry in plan["resource_changes"] if entry["address"] == address)
+        return found
+
+    def with_extra_statement(text: str) -> str:
+        plan = json.loads(text)
+        after = change_at(plan, LOGGING_POLICY)
+        policy = json.loads(after["policy"])
+        policy["Statement"].append({"Sid": "AllowAnyoneToRead", "Effect": "Allow", "Principal": "*", "Action": "s3:GetObject", "Resource": "*"})
+        after["policy"] = json.dumps(policy)
+        return json.dumps(plan)
+
+    def with_extra_rule(text: str) -> str:
+        plan = json.loads(text)
+        rules = change_at(plan, LOGGING_LIFECYCLE)["rule"]
+        rules.append({**rules[0], "id": "expire_everything"})
+        return json.dumps(plan)
+
+    creates = dict(LOGGING_CHANGES)
+    nothing = {address: ["no-op"] for address in LOGGING_CHANGES}
+    partial = {**creates, LOGGING_POLICY: ["no-op"]}
     marker = "SYNTHETIC_INSTANCE_KEY_MARKER"
-    # Each refused plan, with the words its refusal must name. The plan's whole scope counts: a move, an import or an output change beside the seven creates
+    # Each refused plan, with the words its refusal must name. The plan's whole scope counts: a move, an import or an output change beside the logging changes
     # is not the reviewed plan, and an address is named without its instance key.
     refused: dict[str, tuple[str, str]] = {
-        "an_eighth_resource": (planned({**creates, "aws_s3_bucket_versioning.logs[0]": ["create"]}), "aws_s3_bucket_versioning.logs create"),
+        "a_fourth_resource": (planned({**creates, "aws_s3_bucket_versioning.data": ["update"]}), "aws_s3_bucket_versioning.data update"),
         "a_missing_resource": (
-            planned({address: actions for address, actions in creates.items() if address != "aws_s3_bucket_policy.logs[0]"}),
-            "missing ['aws_s3_bucket_policy.logs']",
+            planned({address: actions for address, actions in creates.items() if address != LOGGING_POLICY}),
+            "missing ['aws_s3_bucket_policy.tls']",
         ),
-        "an_update_of_the_project_bucket_policy": (planned({**creates, "aws_s3_bucket_policy.tls": ["update"]}), "aws_s3_bucket_policy.tls update"),
+        "a_replaced_bucket_policy": (planned({**creates, LOGGING_POLICY: ["delete", "create"]}), "aws_s3_bucket_policy.tls delete create"),
+        "a_changed_data_key": (planned({**creates, "aws_kms_key.data": ["update"]}), "aws_kms_key.data update"),
+        "a_created_data_key": (planned({**creates, "aws_kms_key.data": ["create"], "aws_kms_alias.data": ["create"]}), "aws_kms_key.data create"),
+        "the_write_denies_switched_on": (
+            json.dumps({**json.loads(planned(creates)), "variables": {"data_key_writes_required": {"value": True}}}),
+            "data_key_writes_required is not false",
+        ),
+        "an_extra_policy_statement": (with_extra_statement(planned(creates)), "changes a statement other than the three statements of the log prefix"),
+        "an_extra_lifecycle_rule": (with_extra_rule(planned(creates)), "change a rule other than the two rules of the access logs"),
+        "a_destroyed_old_logging_bucket": (planned({**creates, "aws_s3_bucket.logs[0]": ["delete"]}), "terraform state rm"),
         "a_replaced_logging_setting": (planned({**creates, "aws_s3_bucket_logging.data[0]": ["delete", "create"]}), "aws_s3_bucket_logging.data delete create"),
         "a_destroyed_resource": (planned({**creates, "aws_s3_bucket.data": ["delete"]}), "aws_s3_bucket.data delete"),
         "an_unrelated_state_move": (
@@ -2619,15 +2955,14 @@ def run_access_logging_sheet_cases(
             planned(creates, ({"address": f'aws_example.other["{marker}"]', "change": {"actions": ["update"]}},)),
             "aws_example.other update",
         ),
-        "a_logging_resource_updated_in_place": (planned({**partial, LOGGING_CREATES[0]: ["update"]}), "aws_s3_bucket.logs update"),
         "an_incomplete_plan": (json.dumps({**json.loads(planned(creates)), "complete": False}), "only a complete, successful saved plan"),
         "an_errored_plan": (json.dumps({**json.loads(planned(creates)), "errored": True}), "only a complete, successful saved plan"),
     }
     sheet_stand_in = evidence.temporary / "logging_sheet_stand_in"
     sheet_stand_in.mkdir(exist_ok=True)
     with storage_environment(evidence, workspace, sheet_stand_in) as (bucket, environment, _):
-        bucket.logging = (logs, "data_bucket_logs/")
-        bucket.other_policies[logs] = logs_policy(bucket_name, reader, account)
+        bucket.logging = (bucket_name, "data_bucket_logs/")
+        bucket.policy = logs_policy(bucket_name, reader, account)
 
         def stand_in_tools(name: str, plans: list[str], fail_apply: bool = False) -> Path:
             tools = evidence.temporary / f"logging_sheet_tools_{name}"
@@ -2657,13 +2992,13 @@ def run_access_logging_sheet_cases(
         def status() -> str | None:
             return json.loads(record.read_bytes()).get("status") if record.exists() else None
 
-        step, result, tools = run_sheet("accepts_the_seven_creates", [planned(creates), planned(nothing)])
+        step, result, tools = run_sheet("accepts_the_three_changes", [planned(creates), planned(nothing)])
         evidence.check(
             step,
             "the_sheet_plans_checks_applies_and_plans_again",
             result.returncode == 0
             and commands(tools) == ["plan", "apply", "plan"]
-            and "creates exactly the seven logging resources" in result.stdout
+            and "turns the access logging on in place" in result.stdout
             and "NAME" not in sheet.read_text(encoding="utf-8"),
         )
         evidence.check(
@@ -2686,7 +3021,7 @@ def run_access_logging_sheet_cases(
             evidence.check(
                 step,
                 "the_sheet_stops_before_the_apply",
-                result.returncode != 0 and "exactly the seven logging resources" in result.stderr and commands(tools) == ["plan"] and not record.exists(),
+                result.returncode != 0 and "must turn the access logging on in place" in result.stderr and commands(tools) == ["plan"] and not record.exists(),
             )
             evidence.check(
                 step, "the_refusal_names_the_change_without_an_instance_key", reason in result.stderr and marker not in result.stdout + result.stderr
@@ -2696,10 +3031,10 @@ def run_access_logging_sheet_cases(
         # read-back. A refused cell gives the same saved plan to the guard and to the wrapper's apply: both refuse it before the apply and keep the record.
         other_reader = "role/other_admin"
         shapes = {
-            "all_creates": creates,
-            "creates_and_no_ops": partial,
-            "all_no_ops": nothing,
-            "anything_else": {**creates, "aws_s3_bucket_policy.tls": ["update"]},
+            "turns_on": creates,
+            "part_made": partial,
+            "all_made": nothing,
+            "anything_else": {**creates, "aws_s3_bucket.data": ["update"]},
         }
         records: dict[str, tuple[str, str] | None] = {
             "absent": None,
@@ -2708,29 +3043,29 @@ def run_access_logging_sheet_cases(
             "verified_for_this_reader": ("verified", reader),
             "verified_for_another_reader": ("verified", other_reader),
         }
-        whole = "must create exactly the seven logging resources"
+        whole = "must turn the access logging on in place"
         needs_pending = "needs a pending access logging record of this reader"
         another = "belongs to another reader"
         cells: dict[tuple[str, str], tuple[str, str]] = {
-            ("absent", "all_creates"): ("apply", "creates exactly the seven logging resources"),
-            ("absent", "creates_and_no_ops"): ("refuse", needs_pending),
-            ("absent", "all_no_ops"): ("refuse", needs_pending),
+            ("absent", "turns_on"): ("apply", "turns the access logging on in place"),
+            ("absent", "part_made"): ("refuse", needs_pending),
+            ("absent", "all_made"): ("refuse", needs_pending),
             ("absent", "anything_else"): ("refuse", whole),
-            ("pending_for_this_reader", "all_creates"): ("apply", "creates exactly the seven logging resources"),
-            ("pending_for_this_reader", "creates_and_no_ops"): ("apply", "creates the 6 logging resources not made yet"),
-            ("pending_for_this_reader", "all_no_ops"): ("read_back", "goes on to the read-back"),
+            ("pending_for_this_reader", "turns_on"): ("apply", "turns the access logging on in place"),
+            ("pending_for_this_reader", "part_made"): ("apply", "makes the 2 logging changes not made yet"),
+            ("pending_for_this_reader", "all_made"): ("read_back", "goes on to the read-back"),
             ("pending_for_this_reader", "anything_else"): ("refuse", whole),
-            ("pending_for_another_reader", "all_creates"): ("refuse", another),
-            ("pending_for_another_reader", "creates_and_no_ops"): ("refuse", another),
-            ("pending_for_another_reader", "all_no_ops"): ("refuse", another),
+            ("pending_for_another_reader", "turns_on"): ("refuse", another),
+            ("pending_for_another_reader", "part_made"): ("refuse", another),
+            ("pending_for_another_reader", "all_made"): ("refuse", another),
             ("pending_for_another_reader", "anything_else"): ("refuse", another),
-            ("verified_for_this_reader", "all_creates"): ("apply", "recreates the seven logging resources"),
-            ("verified_for_this_reader", "creates_and_no_ops"): ("refuse", "only a recreation of all seven"),
-            ("verified_for_this_reader", "all_no_ops"): ("refuse", "the logging is on already"),
+            ("verified_for_this_reader", "turns_on"): ("apply", "turns the access logging on again in place"),
+            ("verified_for_this_reader", "part_made"): ("refuse", "only a plan that makes all three"),
+            ("verified_for_this_reader", "all_made"): ("refuse", "the logging is on already"),
             ("verified_for_this_reader", "anything_else"): ("refuse", whole),
-            ("verified_for_another_reader", "all_creates"): ("refuse", another),
-            ("verified_for_another_reader", "creates_and_no_ops"): ("refuse", another),
-            ("verified_for_another_reader", "all_no_ops"): ("refuse", another),
+            ("verified_for_another_reader", "turns_on"): ("refuse", another),
+            ("verified_for_another_reader", "part_made"): ("refuse", another),
+            ("verified_for_another_reader", "all_made"): ("refuse", another),
             ("verified_for_another_reader", "anything_else"): ("refuse", another),
         }
         saved = workspace / "plans" / "access_logging" / "storage.tfplan"
@@ -2770,7 +3105,7 @@ def run_access_logging_sheet_cases(
             refusal = "differs from the approved access logging reader" if state == "verified_for_another_reader" else words
             step, result = evidence.run(
                 f"logging_apply_preparation_{state}_{shape}",
-                [*wrapper, "--access-logging", reader, "apply", str(saved)],
+                [*wrapper, "--data-key-cutover", "--access-logging", reader, "apply", str(saved)],
                 workspace,
                 {**environment, "PATH": str(tools)},
             )
@@ -2782,36 +3117,36 @@ def run_access_logging_sheet_cases(
                 and "apply" not in commands(tools)
                 and (record.read_bytes() if record.exists() else None) == before,
             )
-        # A recreation from a verified record whose apply fails after one resource resumes: the record went to pending before the apply, so the retry, which
-        # holds the made resource unchanged and creates the other six, is applied and reads back.
+        # An apply from a verified record that fails after one resource resumes: the record went to pending before the apply, so the retry, which holds the made
+        # resource unchanged and makes the other two, is applied and reads back.
         kept("verified")
-        step, result, tools = run_sheet("recreation_fails_after_one_resource", [planned(creates)], fail_apply=True)
+        step, result, tools = run_sheet("apply_fails_after_one_resource", [planned(creates)], fail_apply=True)
         evidence.check(
             step,
-            "the_failed_recreation_leaves_the_record_pending",
+            "the_failed_apply_leaves_the_record_pending",
             result.returncode == 9 and logged(tools, "apply_record.log") == ["pending"] and status() == "pending" and "reader stays pending" in result.stderr,
         )
-        step, result, tools = run_sheet("recreation_retry_resumes", [planned(partial), planned(nothing)])
+        step, result, tools = run_sheet("apply_retry_resumes", [planned(partial), planned(nothing)])
         evidence.check(
             step,
-            "the_retry_creates_the_rest_and_reads_back",
+            "the_retry_makes_the_rest_and_reads_back",
             result.returncode == 0
-            and "creates the 6 logging resources not made yet" in result.stdout
+            and "makes the 2 logging changes not made yet" in result.stdout
             and commands(tools) == ["plan", "apply", "plan"]
             and logged(tools, "apply_record.log") == ["pending"]
             and status() == "verified",
         )
         kept("pending")
         weak = logs_policy(bucket_name, reader, account)
-        weak["Statement"][2]["Action"] = ["s3:GetObjectTagging"]
-        bucket.other_policies[logs] = weak
+        weak["Statement"][3]["Action"] = ["s3:GetObjectTagging"]
+        bucket.policy = weak
         step, result, tools = run_sheet("weak_read_back", [planned(creates)])
         evidence.check(
             step,
             "a_read_deny_without_get_object_stops_the_sheet_after_the_apply_and_stays_pending",
             result.returncode != 0 and commands(tools) == ["plan", "apply"] and status() == "pending",
         )
-        bucket.other_policies[logs] = logs_policy(bucket_name, reader, account)
+        bucket.policy = logs_policy(bucket_name, reader, account)
         record.unlink()
         for name, command in {
             "relative_path": ["--access-logging", reader, "storage.tfplan"],
@@ -2850,6 +3185,10 @@ def storage_environment(evidence: Evidence, workspace: Path, stand_in: Path) -> 
     credentials.write_text(f"[{PROFILE}]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n", encoding="utf-8")
     config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
     with StateBucket({"AKIAPROJECTSTANDIN": "project"}, name=FIXTURE["S3_BUCKET"]) as bucket:
+        # The durable record of the data key cutover lives in the bucket, and the file in the checkout is its cache: a case that wrote the file has both.
+        cutover_record = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+        if cutover_record.is_file():
+            bucket.objects["audit/terraform_state/data_key_cutover.json"] = cutover_record.read_bytes()
         environment = {
             "PATH": str(stand_in),
             "PYTHON_BIN": str(shim),
@@ -4473,6 +4812,8 @@ def run_suite(evidence: Evidence) -> None:
     evidence.check(step, "refreshed_inputs_accepted", result.returncode == 0 and "Verified .env-derived" in result.stdout)
     run_platform_cases(evidence, sources)
     run_storage_retention_cases(evidence, sources)
+    run_data_key_enforcement_cases(evidence, sources)
+    run_data_key_apply_cases(evidence, sources)
     run_services_cases(evidence, sources, bash)
     run_alerts_cases(evidence, sources, bash)
     run_host_boot_cases(evidence, bash)
@@ -4494,15 +4835,15 @@ def run_suite(evidence: Evidence) -> None:
     evidence.capture_outputs(step, alternate, "ap-southeast-2", "sample_project")
 
     isolated = copied_workspace(evidence.temporary, "unsupported_setting", sources, {**FIXTURE, "EXAMPLE_UNUSED_SETTING": DISCLOSURE_SENTINEL})
-    step, result = evidence.run("reject_unsupported_setting", renderer, isolated)
+    step, result, written = evidence.run_refused("reject_unsupported_setting", renderer, isolated)
     evidence.check(step, "unsupported_setting_rejected", result.returncode == 2 and "Unsupported .env settings" in result.stderr)
-    evidence.check(step, "no_output", not result.stdout and not (isolated / "infra").exists())
+    evidence.check_no_output(step, result, written)
 
     for admin in ("", " ", PROFILE):
         isolated = copied_workspace(evidence.temporary, f"invalid_admin_{len(admin)}", sources, FIXTURE)
-        step, result = evidence.run(f"reject_admin_{len(admin)}", [*renderer, "--admin-profile", admin], isolated)
+        step, result, written = evidence.run_refused(f"reject_admin_{len(admin)}", [*renderer, "--admin-profile", admin], isolated)
         evidence.check(step, "invalid_admin_rejected", result.returncode == 2 and "explicitly selected administrator" in result.stderr)
-        evidence.check(step, "no_output", not result.stdout and not (isolated / "infra").exists())
+        evidence.check_no_output(step, result, written)
 
     invalid_values = {
         "AWS_ACCOUNT_ID": "invalid_private_account",
@@ -4515,27 +4856,27 @@ def run_suite(evidence: Evidence) -> None:
     for key, value in invalid_values.items():
         evidence.redactions[value] = "<REDACTED_INVALID_VALUE>"
         isolated = copied_workspace(evidence.temporary, f"invalid_{key.lower()}", sources, {**FIXTURE, key: value})
-        step, result = evidence.run(f"reject_invalid_{key.lower()}", renderer, isolated)
+        step, result, written = evidence.run_refused(f"reject_invalid_{key.lower()}", renderer, isolated)
         evidence.check(step, "invalid_input_rejected", result.returncode == 2 and f"Set a valid {key}" in result.stderr)
         evidence.check(step, "offending_value_not_echoed", value not in result.stdout + result.stderr)
-        evidence.check(step, "no_output", not result.stdout and not (isolated / "infra").exists())
+        evidence.check_no_output(step, result, written)
 
     isolated = copied_workspace(evidence.temporary, "missing_env", sources, FIXTURE)
-    step, result = evidence.run("reject_missing_env", [*renderer, "--env-file", "missing.env"], isolated)
+    step, result, written = evidence.run_refused("reject_missing_env", [*renderer, "--env-file", "missing.env"], isolated)
     evidence.check(step, "missing_env_rejected", result.returncode == 2 and "selected .env file does not exist" in result.stderr)
-    evidence.check(step, "no_output", not result.stdout and not (isolated / "infra").exists())
+    evidence.check_no_output(step, result, written)
     isolated = copied_workspace(evidence.temporary, "shell_expansion", sources, {**FIXTURE, "AWS_ACCOUNT_ID": "${PRIVATE_ACCOUNT}"})
-    step, result = evidence.run("reject_shell_expansion", renderer, isolated, {"PRIVATE_ACCOUNT": "111111111111"})
+    step, result, written = evidence.run_refused("reject_shell_expansion", renderer, isolated, {"PRIVATE_ACCOUNT": "111111111111"})
     evidence.check(step, "shell_value_not_expanded", result.returncode == 2 and "Set a valid AWS_ACCOUNT_ID" in result.stderr)
-    evidence.check(step, "no_output_or_value_disclosure", not result.stdout and "${PRIVATE_ACCOUNT}" not in result.stderr and not (isolated / "infra").exists())
+    evidence.check_no_output(step, result, written, "no_output_or_value_disclosure", "${PRIVATE_ACCOUNT}" not in result.stderr)
 
     isolated = copied_workspace(evidence.temporary, "wrapper_guards", sources, FIXTURE)
     guards: list[tuple[list[str], dict[str, str], str]] = [
-        (["--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
-        (["--platform", "--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
+        (["--admin-profile", ADMIN, "plan"], {}, ADMIN_PROFILE_REFUSED),
+        (["--platform", "--admin-profile", ADMIN, "plan"], {}, ADMIN_PROFILE_REFUSED),
         (["--iam", "--platform", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
         (["--platform", "--platform", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
-        (["--services", "--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
+        (["--services", "--admin-profile", ADMIN, "plan"], {}, ADMIN_PROFILE_REFUSED),
         (["--services", "--platform", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
         (["--platform", "--services", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
         (["--services", "--services", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
@@ -4544,6 +4885,10 @@ def run_suite(evidence: Evidence) -> None:
         (["apply"], {}, "Apply requires one reviewed saved-plan path."),
         (["plan", "-var=aws_profile=example_unapproved"], {}, "Set project inputs only in .env."),
         (["plan", "-chdir=example_other"], {}, "Set project inputs only in .env."),
+        (["plan", "--var=aws_profile=example_unapproved"], {}, "Set project inputs only in .env."),
+        (["plan", "-var-file=example_unapproved.tfvars"], {}, "Set project inputs only in .env."),
+        (["plan", "--var-file=example_unapproved.tfvars"], {}, "Set project inputs only in .env."),
+        (["plan", "--chdir=example_other"], {}, "Set project inputs only in .env."),
     ]
     for name, arguments in (
         ("TF_CLI_ARGS", ["plan"]),
@@ -4561,7 +4906,7 @@ def run_suite(evidence: Evidence) -> None:
             (["--platform", "--jobs", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
             (["--jobs", "--platform", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
             (["--jobs", "--jobs", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
-            (["--jobs", "--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
+            (["--jobs", "--admin-profile", ADMIN, "plan"], {}, ADMIN_PROFILE_REFUSED),
             (["--jobs", "apply"], {}, "Apply requires one reviewed saved-plan path."),
             (["--services", "--jobs", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
             (["--jobs", "--services", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
@@ -4570,8 +4915,15 @@ def run_suite(evidence: Evidence) -> None:
             (["--platform", "--alerts", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
             (["--alerts", "--iam", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
             (["--jobs", "--alerts", "plan"], {}, "Choose one stack: --iam, --platform, --services, --jobs or --alerts."),
-            (["--alerts", "--admin-profile", ADMIN, "plan"], {}, "Administrator profiles are allowed only with --iam."),
+            (["--alerts", "--admin-profile", ADMIN, "plan"], {}, ADMIN_PROFILE_REFUSED),
             (["--alerts", "apply"], {}, "Apply requires one reviewed saved-plan path."),
+            (["--data-key-cutover", "--admin-profile", ADMIN, "apply", "example.tfplan"], {}, ADMIN_PROFILE_REFUSED),
+            (["--data-key-cutover", "--admin-profile", ADMIN, "validate"], {}, ADMIN_PROFILE_REFUSED),
+            (["--data-key-cutover", "--admin-profile", ADMIN, "plan"], {}, "--admin-profile plans only the key: give -target=aws_kms_key.data"),
+            *(
+                (["--data-key-cutover", "--admin-profile", ADMIN, "plan", *arguments], {}, "--admin-profile plans only the key: give -target=aws_kms_key.data")
+                for arguments in KEY_PLAN_ARGUMENTS_REFUSED
+            ),
             (
                 ["--alerts", "--preparation-inputs", "inputs.json", "--preparation-sha256", "0" * 64, "plan"],
                 {},
@@ -4585,7 +4937,7 @@ def run_suite(evidence: Evidence) -> None:
         ]
     )
     for index, (arguments, exports, message) in enumerate(guards, start=1):
-        step, result = evidence.run(
+        step, result, written = evidence.run_refused(
             f"wrapper_guard_{index:02d}",
             [bash, "scripts/infrastructure/terraform.sh", *arguments],
             isolated,
@@ -4593,8 +4945,27 @@ def run_suite(evidence: Evidence) -> None:
         )
         step["synthetic_environment_overrides"] = {key: evidence.redact(value) for key, value in exports.items()}
         evidence.check(step, "guard_rejected_before_renderer", result.returncode == 2 and message in result.stderr and "must_not_run" not in result.stderr)
-        evidence.check(step, "no_output", not result.stdout and not (isolated / "infra").exists())
+        evidence.check_no_output(step, result, written)
         evidence.check(step, "no_injected_value_disclosure", "example_unapproved" not in result.stderr)
+    # The administrator's plan of the key with --data-key-cutover and its one argument list passes the administrator-profile guard and reaches the renderer.
+    step, result, written = evidence.run_refused(
+        "wrapper_guard_admits_the_administrator_key_plan",
+        [
+            bash,
+            "scripts/infrastructure/terraform.sh",
+            "--data-key-cutover",
+            "--admin-profile",
+            ADMIN,
+            "plan",
+            *KEY_PLAN_ARGUMENTS,
+        ],
+        isolated,
+        {"PYTHON_BIN": str(isolated / "must_not_run")},
+    )
+    evidence.check(
+        step, "guard_passed_to_the_renderer", result.returncode != 0 and ADMIN_PROFILE_REFUSED not in result.stderr and "must_not_run" in result.stderr
+    )
+    evidence.check_no_output(step, result, written)
 
     check_saved_plans(evidence, sources, renderer, shell_renderer)
     run_preparation_cases(evidence, sources, renderer, shell_renderer)

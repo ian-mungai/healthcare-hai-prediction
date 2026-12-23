@@ -48,6 +48,7 @@ from typing import Any, Protocol
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError, ResponseStreamingError
 
 from orchestration import ecs_lineage
+from scripts import data_key
 from scripts.infrastructure import openmetadata_mlmodel_edges as mlmodel_edges
 from scripts.infrastructure.openmetadata_raw_files import TIMEOUT_SECONDS, WriteFailed, http_request
 
@@ -380,7 +381,9 @@ def write_report(s3: Any, bucket: str, key: str, result: Mapping[str, Any]) -> s
         return "no S3 client or no DATA_BUCKET_NAME"
     body = json.dumps(result, indent=2, sort_keys=True).encode()
     try:
-        bounded(lambda: s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json"), REPORT_SECONDS, "report_write")
+        bounded(
+            lambda: s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **data_key.put_arguments()), REPORT_SECONDS, "report_write"
+        )
     except CheckFailed:
         return f"{UNCONFIRMED}: the write got no answer within {REPORT_SECONDS:g} seconds, so a report may or may not exist"
     except ClientError as error:

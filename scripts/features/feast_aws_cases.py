@@ -43,7 +43,7 @@ from scripts.features import publication_reads as reads
 from scripts.features.feast_harness import Checker, fake_module, stop_worker
 from scripts.features.publication_reads import ReadError
 from scripts.orchestration.ecs_fake import client_error
-from scripts.orchestration.ecs_launch_fake import FakeLaunchBucket
+from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY, FakeLaunchBucket
 from scripts.training import promote_receipt
 
 SENTINEL = "sentinel-secret-9f31c2"
@@ -1085,8 +1085,10 @@ def registry_store_module(real: bool) -> Iterator[Any]:
 
 @contextlib.contextmanager
 def s3_client_environment(server: Any) -> Iterator[None]:
-    """The client settings of a loopback S3 call: obviously fake credentials, no profile, no instance metadata lookup, no config file."""
+    """The client settings of a loopback S3 call: obviously fake credentials, no profile, no instance metadata lookup, no config file, and the data key that a
+    write to the bucket names."""
     settings = {
+        "DATA_KEY_ARN": STAND_IN_DATA_KEY,
         "AWS_ENDPOINT_URL_S3": f"http://127.0.0.1:{server.server_port}",
         "AWS_ACCESS_KEY_ID": "registry-case-key-id",
         "AWS_SECRET_ACCESS_KEY": "registry-case-secret",

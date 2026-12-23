@@ -8,6 +8,8 @@ from pathlib import Path
 from scripts.process import CompletedProcess, run_command
 
 SUBREAPER_EXEC_VARIABLE = "HAI_SUBREAPER_EXEC_DIR"
+# The data key of the synthetic stack. Every writer names it and refuses to write without it, so a test that reaches a write sets DATA_KEY_ARN to it.
+SYNTHETIC_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 
 
 def check(condition: object, message: str) -> None:

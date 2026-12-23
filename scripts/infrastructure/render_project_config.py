@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +53,13 @@ OPTIONAL_PREPARATION_FLAGS = (
     "prometheus_history_prepared",
     "publisher_secret_arns_enabled",
     "restore_after_teardown_prepared",
+    "data_key_enabled",
 )
 # Flags that are no stack inputs: each one builds an input that holds a .env value (the account, the region, the project name), so the committed file
 # holds the flag and never the value. derive_environment_inputs replaces them with the inputs they build.
-DERIVED_PREPARATION_FLAGS = ("alerts_topic_enabled", "athena_owner_is_project_user", "publisher_secret_arns_enabled")
+DERIVED_PREPARATION_FLAGS = ("alerts_topic_enabled", "athena_owner_is_project_user", "publisher_secret_arns_enabled", "data_key_enabled")
+# The data bucket key that data_key_enabled renders as data_bucket_kms_key_arn: a key (not an alias) in the account and region of .env.
+DATA_KEY_ARN = "arn:aws:kms:{region}:{account}:key/[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}"
 # Text inputs that may be left out. The IAM user name the Athena reader role trusts and the alerts topic ARN hold .env values, so the tracked file sets their
 # derived flags instead and no tracked file holds a value; the literals stay valid for a local file.
 OPTIONAL_PREPARATION_TEXT = ("athena_owner_user", "model_api_registry_key", "model_api_manifest_prefix", "airflow_launch_record_prefix", "alerts_topic_arn")
@@ -116,6 +119,8 @@ OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, *SECRET_NAME_SETTIN
 # role/, role//, user//x and role/x/ name no one; no wildcard, no full ARN, no account ID.
 OWNER_PRINCIPAL = re.compile(r"(user|role)/([A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]+")
 OWNER_PRINCIPAL_RULE = "role/NAME or user/NAME with no empty name, no wildcard, no full ARN and no 12-digit account ID"
+# The credentials of the caller, which no call of the project profile may use.
+CREDENTIAL_VARIABLES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN")
 DVC_LOCAL_CONFIG = REPO_ROOT / ".dvc" / "config.local"
 DVC_REMOTE_NAME = "data"
 
@@ -180,6 +185,16 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
 def owner_principal(name: object) -> bool:
     """True when ``name`` follows OWNER_PRINCIPAL_RULE."""
     return isinstance(name, str) and OWNER_PRINCIPAL.fullmatch(name) is not None and re.search(r"[0-9]{12}", name) is None
+
+
+def principal_inputs(state_admin: str | None, logging_reader: str | None) -> dict[str, object]:
+    """The storage inputs of the approved state administrator and the approved access logging reader; a principal that is not given leaves its switch off."""
+    inputs: dict[str, object] = {}
+    if state_admin:
+        inputs |= {"terraform_state_enabled": True, "terraform_state_admin_principals": [state_admin]}
+    if logging_reader:
+        inputs |= {"access_logging_enabled": True, "access_logging_reader_principals": [logging_reader]}
+    return inputs
 
 
 def alert_email_input(environment: Mapping[str, str | None]) -> dict[str, str]:
@@ -356,8 +371,86 @@ def load_preparation(bucket: str, path: Path = PREPARATION_PATH, tables: Path = 
     return {**document, "bronze_live_locations": locations if document["bronze_live_locations"] else {}}
 
 
-def derive_environment_inputs(preparation: Mapping[str, object], iam: Mapping[str, str]) -> dict[str, object]:
+def stand_in_data_key(settings: Mapping[str, str]) -> str:
+    """A well-formed key ARN of the account and region of ``settings``, for a render that needs the stack to plan with a data key but whose result never
+    depends on the key: the boundary names (``render_policy.boundary_names``) and the plans of the role boundary matrix. Its key ID is all zeros."""
+    return f"arn:aws:kms:{settings['aws_region']}:{settings['expected_account_id']}:key/00000000-0000-0000-0000-000000000000"
+
+
+DATA_KEY_REFUSAL = (
+    "The inputs need the data bucket key from the storage stack output data_key_arn (a key of the project account and region). "
+    "Apply the storage stack's key first, then render again. No Terraform action was run."
+)
+
+
+def project_data_key(output: str | None, settings: Mapping[str, str]) -> str:
+    """The key that the JSON of the storage output data_key_arn names, when it is a key of the account and region of ``settings``; else a refusal that
+    echoes nothing the output holds. ``None`` is an output that could not be read."""
+    try:
+        key = json.loads(output) if output is not None else None
+    except ValueError:
+        key = None
+    pattern = DATA_KEY_ARN.format(region=re.escape(settings["aws_region"]), account=re.escape(settings["expected_account_id"]))
+    if not isinstance(key, str) or not re.fullmatch(pattern, key):
+        raise ConfigurationError(DATA_KEY_REFUSAL)
+    return key
+
+
+def storage_data_key_arn(iam: Mapping[str, str], directory: Path) -> str:
+    """The data bucket key from the output data_key_arn of the storage stack in ``directory``, or a refusal that echoes nothing the output or Terraform
+    printed."""
+    try:
+        result = run_command("terraform", [f"-chdir={directory}", "output", "-json", "data_key_arn"], timeout=120)
+    except (OSError, TimeoutExpired):
+        raise ConfigurationError(DATA_KEY_REFUSAL) from None
+    return project_data_key(result.stdout if result.returncode == 0 else None, iam)
+
+
+BEFORE_DATA_KEY_REFUSAL = (
+    "The render before the data key needs the state of the applied storage stack (its bucket_name output for the bucket of .env). No Terraform action was run."
+)
+DATA_KEY_EXISTS_REFUSAL = "The data key already exists in the storage stack: render the inputs without --before-data-key. No Terraform action was run."
+# The key resources of infra/kms.tf. A create that failed after KMS made the key leaves it in the state as tainted, before its output exists.
+DATA_KEY_RESOURCES = ("aws_kms_key.data", "aws_kms_alias.data")
+DATA_KEY_OUTPUTS = ("data_key_arn", "data_key_alias")
+
+
+def project_data_key_absent(state: str | None, settings: Mapping[str, str]) -> None:
+    """``None`` (no key yet) when the JSON of the storage stack's state is an applied storage stack of the bucket of ``settings`` with no data key resource,
+    tainted or not, and no data key output; else a refusal that echoes nothing the state holds. ``None`` as ``state`` is a state that could not be read."""
+    try:
+        document = json.loads(state) if state is not None else None
+    except ValueError:
+        document = None
+    outputs = document.get("outputs") if isinstance(document, dict) else None
+    resources = document.get("resources") if isinstance(document, dict) else None
+    if not isinstance(outputs, dict) or not isinstance(resources, list) or not all(isinstance(item, dict) for item in resources):
+        raise ConfigurationError(BEFORE_DATA_KEY_REFUSAL)
+    bucket = outputs.get("bucket_name")
+    if not isinstance(bucket, dict) or bucket.get("value") != settings["data_bucket_name"]:
+        raise ConfigurationError(BEFORE_DATA_KEY_REFUSAL)
+    addresses = {f"{item.get('type')}.{item.get('name')}" for item in resources if "module" not in item and item.get("mode") == "managed"}
+    if any(name in outputs for name in DATA_KEY_OUTPUTS) or addresses & set(DATA_KEY_RESOURCES):
+        raise ConfigurationError(DATA_KEY_EXISTS_REFUSAL)
+
+
+def storage_before_data_key(iam: Mapping[str, str], directory: Path) -> None:
+    """``None`` while the applied storage stack in ``directory`` holds no data key, read from one fresh read of its state (``terraform state pull``); else
+    a refusal that echoes nothing the state or Terraform printed."""
+    try:
+        result = run_command("terraform", [f"-chdir={directory}", "state", "pull"], timeout=120)
+    except (OSError, TimeoutExpired):
+        raise ConfigurationError(BEFORE_DATA_KEY_REFUSAL) from None
+    project_data_key_absent(result.stdout if result.returncode == 0 else None, iam)
+
+
+def derive_environment_inputs(
+    preparation: Mapping[str, object], iam: Mapping[str, str], data_key: Callable[[Mapping[str, str]], str | None] | None = None
+) -> dict[str, object]:
     """Build the inputs that hold .env values from the committed flags, and return the stack inputs without those flags.
+
+    ``data_key_enabled`` renders the storage stack's data key as ``data_bucket_kms_key_arn``, which ``data_key`` reads; the flag without a reader is refused.
+    The IAM render reads the key that the administrator created (``storage_data_key_arn``): no IAM render runs before the key.
 
     The topic, the Athena owner user and the secret ARNs follow the same naming rules as their stack validations: the topic is the platform alerts topic of the
     project, environment, account and region, and the owner is the project policy user (the profile name). A built value that fails its rule is refused.
@@ -382,13 +475,17 @@ def derive_environment_inputs(preparation: Mapping[str, object], iam: Mapping[st
             name: f"arn:aws:secretsmanager:{region}:{account}:secret:{iam.get(PUBLISHER_SECRET_VARIABLES[name], name)}-??????"
             for name in sorted(PUBLISHER_SECRET_NAMES)
         }
+    if preparation.get("data_key_enabled"):
+        if data_key is None:
+            raise ConfigurationError(DATA_KEY_REFUSAL)
+        inputs["data_bucket_kms_key_arn"] = data_key(iam)
     return inputs
 
 
 def verify_project_identity(storage: dict[str, str]) -> None:
     """Reject identities outside the configured account and same-named project user."""
     environment = os.environ.copy()
-    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
+    for name in CREDENTIAL_VARIABLES:
         environment.pop(name, None)
     command = [
         "aws",
@@ -421,11 +518,13 @@ def verify_project_identity(storage: dict[str, str]) -> None:
         raise ConfigurationError("The project profile must authenticate as its same-named IAM user in the configured account. No plan or apply was run.")
 
 
-def dvc_local_config(storage: Mapping[str, str]) -> str:
-    """The ignored DVC configuration that names the remote: the ``dvc/`` prefix of the data bucket."""
+def dvc_local_config(storage: Mapping[str, str], data_key_arn: str | None) -> str:
+    """The ignored DVC configuration that names the remote: the ``dvc/`` prefix of the data bucket, with the data key its uploads name. ``None`` is a storage
+    stack that has no key yet."""
+    naming = "" if data_key_arn is None else f"    sse = aws:kms\n    sse_kms_key_id = {data_key_arn}\n"
     return (
         f"[core]\n    remote = {DVC_REMOTE_NAME}\n"
-        f"['remote \"{DVC_REMOTE_NAME}\"']\n    url = s3://{storage['data_bucket_name']}/dvc/\n    region = {storage['aws_region']}\n"
+        f"['remote \"{DVC_REMOTE_NAME}\"']\n    url = s3://{storage['data_bucket_name']}/dvc/\n    region = {storage['aws_region']}\n{naming}"
     )
 
 
@@ -454,9 +553,12 @@ def write_text_or_check(path: Path, content: str, check: bool = False) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def verify_plan_variables(plan: dict[str, Any], expected: Mapping[str, object], preparation: Mapping[str, object] | None = None) -> None:
-    """Reject incomplete saved plans, any mismatch in the written inputs or IAM preparation inputs and any other input that is not its committed default."""
-    if plan.get("errored") or not plan.get("complete"):
+def verify_plan_variables(
+    plan: dict[str, Any], expected: Mapping[str, object], preparation: Mapping[str, object] | None = None, targeted: bool = False
+) -> None:
+    """Reject incomplete saved plans (a ``targeted`` plan is never complete), any mismatch in the written inputs or IAM preparation inputs and any other input
+    that is not its committed default."""
+    if plan.get("errored") or not (plan.get("complete") or targeted):
         raise ConfigurationError("Only a complete, successful saved plan may be applied.")
     actual = {name: item.get("value") for name, item in plan.get("variables", {}).items()}
     if {name: value for name, value in actual.items() if name in expected} != expected:
@@ -557,6 +659,16 @@ def main() -> None:
         help="Render prometheus_history_retention_enabled for the storage stack; without it the stack keeps its default (off).",
     )
     parser.add_argument(
+        "--data-key-cutover",
+        action="store_true",
+        help="Render data_key_writes_required = false for the first storage apply of the data key cutover: the key exists, no write is denied yet.",
+    )
+    parser.add_argument(
+        "--before-data-key",
+        action="store_true",
+        help="Render the storage inputs or the DVC remote with no data key, for the time before the key exists; refused once it does (no IAM render).",
+    )
+    parser.add_argument(
         "--state-admin",
         metavar="role/NAME",
         help="Render terraform_state_enabled and terraform_state_admin_principals for the storage stack (the state prefix of the project bucket, with the "
@@ -588,24 +700,39 @@ def main() -> None:
             if arguments.stack != "storage":
                 raise ConfigurationError("--prometheus-history-retention belongs to the storage stack: select --stack storage.")
             storage_inputs["prometheus_history_retention_enabled"] = True
+        if arguments.data_key_cutover:
+            if arguments.stack != "storage":
+                raise ConfigurationError("--data-key-cutover belongs to the storage stack: select --stack storage.")
+            storage_inputs["data_key_writes_required"] = False
+        if arguments.admin_profile is not None and arguments.stack == "storage":
+            # The administrator's first key apply: no project role exists yet, so the key policy names none, and the administrator profile signs it.
+            if not arguments.data_key_cutover:
+                raise ConfigurationError("An administrator profile plans the storage stack only for the first key apply: add --data-key-cutover.")
+            storage_inputs |= {"data_key_roles_named": False, "key_admin_profile": arguments.admin_profile}
         if arguments.state_admin is not None:
             if arguments.stack != "storage":
                 raise ConfigurationError("--state-admin belongs to the storage stack: select --stack storage.")
             if not owner_principal(arguments.state_admin):
                 raise ConfigurationError(f"--state-admin takes {OWNER_PRINCIPAL_RULE}.")
-            storage_inputs["terraform_state_enabled"] = True
-            storage_inputs["terraform_state_admin_principals"] = [arguments.state_admin]
         if arguments.access_logging is not None:
             if arguments.stack != "storage":
                 raise ConfigurationError("--access-logging belongs to the storage stack: select --stack storage.")
             if not owner_principal(arguments.access_logging):
                 raise ConfigurationError(f"--access-logging takes {OWNER_PRINCIPAL_RULE}.")
-            storage_inputs["access_logging_enabled"] = True
-            storage_inputs["access_logging_reader_principals"] = [arguments.access_logging]
+        storage_inputs |= principal_inputs(arguments.state_admin, arguments.access_logging)
+        if arguments.before_data_key:
+            if arguments.stack in ("both", "iam") or arguments.data_key_cutover:
+                raise ConfigurationError(
+                    "--before-data-key needs --stack storage or dvc and cannot be combined with --data-key-cutover. The IAM stack is rendered once, with the "
+                    "key that the administrator created."
+                )
+            storage_inputs |= {"data_key_enabled": False, "data_key_writes_required": False}
+        selected = {"storage": (REPO_ROOT / "infra", storage_inputs), "iam": (REPO_ROOT / "infra" / "iam", iam)}
+        if arguments.before_data_key and arguments.stack == "storage":
+            storage_before_data_key(storage, selected["storage"][0])
         preparation = load_preparation(storage["data_bucket_name"]) if arguments.stack in ("iam", "both") else None
         if preparation is not None:
-            preparation = derive_environment_inputs(preparation, iam)
-        selected = {"storage": (REPO_ROOT / "infra", storage_inputs), "iam": (REPO_ROOT / "infra" / "iam", iam)}
+            preparation = derive_environment_inputs(preparation, iam, lambda settings: storage_data_key_arn(settings, selected["storage"][0]))
         if arguments.check_plan:
             if arguments.stack in ("both", "dvc"):
                 raise ConfigurationError("Select one Terraform stack when checking a saved plan.")
@@ -623,10 +750,23 @@ def main() -> None:
             if arguments.stack == "iam" and arguments.admin_profile is None:
                 verify_owner_only_resources(plan)
             verify_plan_variables(plan, values, preparation)
-        if arguments.verify_identity:
+        if arguments.verify_identity and arguments.admin_profile is not None and arguments.stack == "storage":
+            from scripts.infrastructure.data_key_cutover import verify_administrator_identity
+            from scripts.infrastructure.state_protection import Refused
+
+            try:
+                verify_administrator_identity(storage, arguments.admin_profile, arguments.state_admin or "")
+            except Refused as refusal:
+                raise ConfigurationError(f"{refusal}. No plan or apply was run.") from None
+        elif arguments.verify_identity:
             verify_project_identity(storage)
         if arguments.stack == "dvc":
-            write_text_or_check(arguments.dvc_config, dvc_local_config(storage), arguments.check)
+            dvc_key: str | None = None
+            if arguments.before_data_key:
+                storage_before_data_key(iam, selected["storage"][0])
+            else:
+                dvc_key = storage_data_key_arn(iam, selected["storage"][0])
+            write_text_or_check(arguments.dvc_config, dvc_local_config(storage, dvc_key), arguments.check)
         for name, (directory, values) in selected.items():
             if arguments.stack in (name, "both"):
                 stored_values = {key: value for key, value in values.items() if key != "admin_profile"}

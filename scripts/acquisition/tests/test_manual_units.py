@@ -160,6 +160,7 @@ class Bucket:
             return {"Contents": [{"Key": name} for name in found], "IsTruncated": False} if found else {"IsTruncated": False}
         if operation == "put-object":
             check(options.get("--if-none-match") == "*", "an object was written without the create-once condition")
+            check("--server-side-encryption" not in options, "a caller names no encryption: the client adds the data key")
             if self.inject:
                 raise StorageError("put-object", self.inject.pop(0))
             if key in self.versions:

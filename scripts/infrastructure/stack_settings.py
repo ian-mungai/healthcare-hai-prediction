@@ -89,10 +89,15 @@ def needed_images(selection: dict[str, Any]) -> dict[str, tuple[str, ...]]:
     return {group: tuple(key for key in JOB_IMAGES[group] if key in keys) for group, keys in wanted.items() if keys}
 
 
+def renderer_files(directory: Path) -> list[Path]:
+    """Every ``*.tf`` entry directly inside ``directory`` in sorted order: the entries the renderers and plan checks read."""
+    return sorted(directory.glob("*.tf"))
+
+
 def stack_variables(directory: Path) -> dict[str, str]:
     """The body of every variable block declared in the ``.tf`` files directly inside a stack folder."""
     blocks: dict[str, str] = {}
-    for source in sorted(directory.glob("*.tf")):
+    for source in renderer_files(directory):
         for found in VARIABLE_BLOCK.finditer(source.read_text(encoding="utf-8")):
             blocks[found["name"]] = found["body"]
     return blocks
@@ -101,7 +106,7 @@ def stack_variables(directory: Path) -> dict[str, str]:
 def stack_resources(directory: Path) -> set[str]:
     """The ``type.name`` of every resource block declared in the ``.tf`` files directly inside a stack folder."""
     found: set[str] = set()
-    for source in sorted(directory.glob("*.tf")):
+    for source in renderer_files(directory):
         found |= {f"{block['type']}.{block['name']}" for block in RESOURCE_BLOCK.finditer(source.read_text(encoding="utf-8"))}
     return found
 

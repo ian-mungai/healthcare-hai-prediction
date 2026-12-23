@@ -27,7 +27,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from jsonschema import Draft202012Validator
 
 from orchestration.ecs_adapter import SendWithheld, TaskRefused, TaskUnavailable, end_reason
-from orchestration.ecs_launch import RETRYABLE_CODES, JobSpec, LaunchRefused, LaunchStore, LaunchUnavailable, Resources
+from orchestration.ecs_launch import RETRYABLE_CODES, JobSpec, LaunchRefused, LaunchStore, LaunchUnavailable, Resources, data_key_arguments
 from orchestration.ecs_lineage import invocation_text
 from orchestration.ingestion_schedule import RETRY_FIRST_DAY, RETRY_KIND, RETRY_LAST_DAY, retry_run_id
 from orchestration.ingestion_schedule import RUN_ID_PATTERN as INGESTION_RUN_PATTERN
@@ -580,7 +580,7 @@ class S3CodeRuns:
     def bind(self, run_id: str, code_run: str) -> None:
         body = json.dumps({"code_run": code_run}, sort_keys=True).encode()
         try:
-            self.client.put_object(Bucket=self.bucket, Key=self.key(run_id), Body=body, IfNoneMatch="*")
+            self.client.put_object(Bucket=self.bucket, Key=self.key(run_id), Body=body, IfNoneMatch="*", **data_key_arguments())
             return
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))

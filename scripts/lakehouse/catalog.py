@@ -17,7 +17,8 @@ This script is a launcher client: it makes no Docker call. The launcher (orchest
 ``docker-compose.yaml`` and the template table. ``up`` is idempotent. On first use it generates the PostgreSQL password and the Polaris
 root secret straight into AWS Parameter Store and never prints them or saves them in a file. It asks the launcher to start the
 database, bootstrap the Polaris realm once and start Polaris, then creates the ``hai_lakehouse`` catalog whose only allowed
-location is ``lakehouse/`` in the project bucket. A catalog that already exists must match that location exactly.
+location is ``lakehouse/`` in the project bucket. A catalog that already exists must match that location exactly. The catalog names the data key in its
+``table-default`` properties, so ``up`` needs ``DATA_KEY_ARN`` (the storage output ``data_key_arn``): an existing catalog without them is updated once.
 It also creates a read-only principal for the DuckDB viewer once and stores its credentials in Parameter Store; a
 principal whose stored secret is missing has its credentials reset, never recreated. ``down`` stops the containers and
 keeps the database files, so the tables survive a restart. ``up`` first asks the launcher to start Docker Desktop when it does not
@@ -44,6 +45,7 @@ from typing import Any
 
 from orchestration import launcher
 from orchestration.training_contract import compose_run_id, new_run_hex
+from scripts import data_key
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import polaris_writer, principal_credentials, run_lock
 
@@ -161,20 +163,29 @@ def token(secret: dict[str, str]) -> str:
 
 
 def ensure_catalog(access: str, settings: dict[str, str]) -> str:
-    """Create the catalog once; refuse an existing catalog whose location differs."""
+    """Create the catalog once, with the data key in its table defaults; refuse an existing catalog whose location differs and bring one without the key
+    defaults up to them."""
+    try:
+        key_properties = polaris_writer.catalog_key_properties()
+    except data_key.DataKeyError as error:
+        raise CatalogError(str(error)) from None
     location = f"s3://{settings['data_bucket_name']}/lakehouse/"
     status, body = request("GET", f"/api/management/v1/catalogs/{CATALOG}", access)
     if status == 200:
         storage = body["storageConfigInfo"]
         if body["properties"].get("default-base-location") != location or storage.get("allowedLocations") != [location] or not storage.get("stsUnavailable"):
             raise CatalogError(f"catalog {CATALOG} exists with a different location or credential mode; resolve it before loading")
-        outcome = "already present"
+        try:
+            updated = polaris_writer.ensure_catalog_properties(request, access, CATALOG, body, key_properties)
+        except polaris_writer.CatalogPropertiesError as error:
+            raise CatalogError(str(error)) from None
+        outcome = "updated" if updated else "already present"
     elif status == 404:
         catalog = {
             "name": CATALOG,
             "type": "INTERNAL",
             "readOnly": False,
-            "properties": {"default-base-location": location},
+            "properties": {"default-base-location": location, **key_properties},
             "storageConfigInfo": {"storageType": "S3", "allowedLocations": [location], "region": settings["aws_region"], "stsUnavailable": True},
         }
         status, _ = request("POST", "/api/management/v1/catalogs", access, body={"catalog": catalog})

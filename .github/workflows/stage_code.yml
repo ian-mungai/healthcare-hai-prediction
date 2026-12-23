@@ -30,6 +30,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       DATA_BUCKET: ${{ secrets.TERRAFORM_STATE_BUCKET }}
+      DATA_KEY_ARN: ${{ secrets.DATA_KEY_ARN }}
       CODE_RUN_PARAMETER: ${{ vars.CODE_RUN_PARAMETER }}
       COMMIT: ${{ github.sha }}
     steps:

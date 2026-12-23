@@ -17,6 +17,8 @@ from scripts.lakehouse.catalog_setup_state import client_options
 
 # A synthetic account ID, built at run time so no file holds a twelve-digit number.
 ACCOUNT = "".join(["1"] * 12)
+# The writers under test name the data key on every write and refuse without one, so each case names this stand-in key in its environment.
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
 
 def refusal(code: str, operation: str) -> ClientError:

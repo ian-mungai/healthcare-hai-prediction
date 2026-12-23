@@ -66,6 +66,10 @@ CLIENT_CONFIG = Config(retries={"max_attempts": 2, "mode": "standard"}, connect_
 LOOPBACK_CONFIG = Config(retries={"max_attempts": 2, "mode": "standard"}, connect_timeout=10, read_timeout=60, s3={"addressing_style": "path"})
 
 
+# Groups of bucket policy statements, as JSON objects, that a policy may hold beside the ones of the state prefix.
+Additions = tuple[tuple[dict[str, Any], ...], ...]
+
+
 class Refused(Exception):
     """A refusal with a reason that is safe to print."""
 
@@ -323,9 +327,9 @@ def plan_role_of(user: str) -> str:
     return f"{account}:role/{project}_gh_terraform_plan_{environment}"
 
 
-def expected_policy(bucket: str, user: str, administrator: str) -> Policy:
-    """The one definition of the project bucket's policy with the state prefix on, as ``infra/main.tf`` writes it for the project user and the ARN of the
-    administrator, in canonical form."""
+def expected_document(bucket: str, user: str, administrator: str) -> dict[str, Any]:
+    """The one definition of the project bucket's policy with the state prefix on and no data key, as ``infra/main.tf`` writes it for the project user and the
+    ARN of the administrator."""
     arn = f"arn:aws:s3:::{bucket}"
     plans = [f"{arn}/terraform_plans/*"]
     keys = [f"{arn}/{state_key(stack)}" for stack in STATE_STACKS]
@@ -341,7 +345,7 @@ def expected_policy(bucket: str, user: str, administrator: str) -> Policy:
     writes = {"Action": ["s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject", "s3:DeleteObjectVersion"]}
     excepted = [user, plan_role, administrator]
     who = "aws:PrincipalArn"
-    document = {
+    return {
         "Version": "2012-10-17",
         "Statement": [
             deny("DenyInsecureTransport", everything, [arn, f"{arn}/*"], "Bool", "aws:SecureTransport", "false"),
@@ -355,6 +359,15 @@ def expected_policy(bucket: str, user: str, administrator: str) -> Policy:
             deny("DenyThePlanRoleAnythingButSavingPlans", {"NotAction": ["s3:PutObject"]}, plans, "ArnLike", who, [plan_role]),
         ],
     }
+
+
+def expected_policy(bucket: str, user: str, administrator: str, additions: Additions = (), held: frozenset[str] = frozenset()) -> Policy:
+    """``expected_document`` in canonical form, with each group of ``additions`` of which ``held``, the Sids of the policy under check, names a statement. A
+    group is whole or absent, so a policy that holds a part of one differs."""
+    document = expected_document(bucket, user, administrator)
+    for group in additions:
+        if any(statement["Sid"] in held for statement in group):
+            document["Statement"] += group
     return normal_policy(json.dumps(document))
 
 
@@ -362,11 +375,12 @@ def invalid_policy(sid: str, reason: str) -> Refused:
     return Refused(f"bucket policy: state statements invalid ({sid}: {reason})")
 
 
-def check_policy(text: str | None, bucket: str, stack: str, user: str, administrator: str) -> None:
+def check_policy(text: str | None, bucket: str, stack: str, user: str, administrator: str, additions: Additions = ()) -> None:
     """The one comparator of the bucket policy, for plan approval (an update and a no-change entry), the read-back, a retry, the check before a state move and
     the sheet's final check. Refuse unless ``text`` (None for a bucket without a policy) maps to exactly ``expected_policy``: every resource, action and
     principal set, no other statement and nothing that cannot be mapped. ``administrator`` is the ARN of the approved administrator; it is never taken from
-    the policy under check."""
+    the policy under check. ``additions`` are the statements of the data key and of the access logs that the policy may also hold, each group whole
+    (``data_key_cutover.policy_additions``, from the recorded key and the approved reader)."""
     if text is None:
         raise Refused("bucket policy: state statements missing")
     try:
@@ -379,7 +393,7 @@ def check_policy(text: str | None, bucket: str, stack: str, user: str, administr
     for sid, suffix in zip(OBJECT_STATEMENTS, ("", ".tflock"), strict=True):
         if f"arn:aws:s3:::{bucket}/{state_key(stack)}{suffix}" not in held[sid].resource[1]:
             raise Refused("bucket policy: state statements missing (the state key of this stack is not allowed)")
-    expected = expected_policy(bucket, user, administrator)
+    expected = expected_policy(bucket, user, administrator, additions, frozenset(held))
     for sid in [*expected.statements, *(sid for sid in held if sid not in expected.statements)]:
         if sid not in held:
             raise invalid_policy(sid, "the statement is missing")
@@ -777,10 +791,15 @@ def live_rules(s3: Any, bucket: str) -> list[Rule]:
     return normal_rules(answer.get("Rules", []), planned=False)
 
 
-def policy_back(target: Deployment, principal: str) -> None:
-    """Refuse unless the live bucket policy is the policy of ``infra/main.tf`` for the administrator ``principal``."""
-    user = f"arn:aws:iam::{target.account}:user/{target.profile}"
-    check_policy(policy_text(s3_client(target), target.bucket), target.bucket, "storage", user, f"arn:aws:iam::{target.account}:{principal}")
+def policy_back(target: Deployment, principal: str, root: Path) -> None:
+    """Refuse unless the live bucket policy is the policy of ``infra/main.tf`` for the administrator ``principal`` and the recorded stage of the data key
+    cutover."""
+    from scripts.infrastructure.data_key_cutover import policy_additions
+
+    account = f"arn:aws:iam::{target.account}"
+    text = policy_text(s3_client(target), target.bucket)
+    additions = policy_additions(root, target, text) if text is not None else ()
+    check_policy(text, target.bucket, "storage", f"{account}:user/{target.profile}", f"{account}:{principal}", additions)
 
 
 def lifecycle_back(target: Deployment) -> None:
@@ -788,9 +807,9 @@ def lifecycle_back(target: Deployment) -> None:
     check_lifecycle(live_rules(s3_client(target), target.bucket))
 
 
-def read_back(target: Deployment, principal: str) -> None:
+def read_back(target: Deployment, principal: str, root: Path) -> None:
     """Refuse unless the live policy is exactly the one of ``infra/main.tf`` for the administrator and the live lifecycle rules pass their comparator."""
-    policy_back(target, principal)
+    policy_back(target, principal, root)
     lifecycle_back(target)
 
 
@@ -835,7 +854,7 @@ def verify(root: Path, given: str) -> None:
     found = load(root / RECORD, target.digest)
     if found is None or found[0] != given:
         raise Refused("no state protection record of this administrator was kept before the apply")
-    read_back(target, given)
+    read_back(target, given, root)
     write(root / RECORD, given, target.digest, VERIFIED)
 
 

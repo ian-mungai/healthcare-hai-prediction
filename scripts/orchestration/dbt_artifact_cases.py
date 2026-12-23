@@ -11,14 +11,20 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from scripts import data_key
 from scripts.lakehouse import dbt_catalog_artifacts as artifacts
 from scripts.orchestration.ecs_launch_cases import refuses, require
 
+# The task definition names the data key beside the bucket. This one is synthetic: no account and no key has these numbers.
+BUCKET = "example-private-bucket"
+KEY_ENVIRONMENT = {data_key.VARIABLE: "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}
 ROOT_CONFIG = Path(__file__).resolve().parents[2] / "config/metadata/ingestion/dbt.json"
 LAYER_MODELS = {"silver": ("int_hospital_windows", "int_county_values"), "gold": ("fact_hai_measure", "dim_hospital"), "features": ("feature_matrix_hospital",)}
 TABLES = {model: layer for layer, models in LAYER_MODELS.items() for model in models}
@@ -350,10 +356,12 @@ class WriteOnceBucket:
         self.puts: list[str] = []
         self.failures: dict[str, Exception] = {}
 
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, IfNoneMatch: str) -> dict[str, Any]:
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, IfNoneMatch: str, **encryption: Any) -> dict[str, Any]:
         from botocore.exceptions import ClientError
 
         self.puts.append(Key)
+        if encryption != data_key.put_arguments(KEY_ENVIRONMENT):
+            raise AssertionError(f"every dbt copy names the data key: {encryption}")
         if IfNoneMatch != "*":
             raise AssertionError("every dbt copy is a write-once put")
         if Key in self.objects:
@@ -376,6 +384,14 @@ class WriteOnceBucket:
         Path(path).write_bytes(self.objects[key])
 
 
+def upload_run_copy(job: Any, client: Any, *tables: dict[str, str]) -> list[str]:
+    """The per-run copy of a layer task, with the bucket and the data key that its task definition names."""
+    from scripts.lakehouse import layer_run
+
+    with mock.patch.dict(os.environ, KEY_ENVIRONMENT):
+        return layer_run.upload_dbt_run_artifacts(job, BUCKET, client, *tables)
+
+
 def layer_upload_is_write_once() -> None:
     """Each layer copies its dbt files once to metadata/dbt/<layer>/<run>/; a repeat finds the same bytes, a different copy is reported and never replaced."""
     import contextlib
@@ -392,17 +408,17 @@ def layer_upload_is_write_once() -> None:
             for name in ("manifest.json", "run_results.json"):
                 (target / name).write_text(f'{{"layer": "{layer}", "file": "{name}"}}')
             bucket = WriteOnceBucket()
-            sent = layer_run.upload_dbt_run_artifacts(job, "example-private-bucket", bucket)
+            sent = upload_run_copy(job, bucket)
             require(sent == ["manifest.json", "run_results.json", "table_inputs.json"], f"{layer}: sent {sent}")
             require(
                 sorted(bucket.objects) == [f"metadata/dbt/{layer}/{run}/{name}" for name in ("manifest.json", "run_results.json", "table_inputs.json")],
                 f"{layer} keys",
             )
-            require(layer_run.upload_dbt_run_artifacts(job, "example-private-bucket", bucket) == sent, f"{layer}: a repeat with the same bytes passes")
+            require(upload_run_copy(job, bucket) == sent, f"{layer}: a repeat with the same bytes passes")
             (target / "manifest.json").write_text("{}")
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
-                again = layer_run.upload_dbt_run_artifacts(job, "example-private-bucket", bucket)
+                again = upload_run_copy(job, bucket)
             require(
                 again == ["run_results.json", "table_inputs.json"] and "differs" in errors.getvalue(),
                 f"{layer}: a different copy is reported, not sent: {again}",
@@ -416,7 +432,9 @@ class FileUploads:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
 
-    def upload_file(self, path: str, bucket: str, key: str) -> None:
+    def upload_file(self, path: str, bucket: str, key: str, ExtraArgs: dict[str, Any]) -> None:
+        if ExtraArgs != data_key.upload_extra_args(KEY_ENVIRONMENT):
+            raise AssertionError(f"every dbt copy names the data key: {ExtraArgs}")
         self.objects[key] = Path(path).read_bytes()
 
 
@@ -437,7 +455,7 @@ def copies_name_the_published_tables() -> None:
             (target / "manifest.json").write_text(json.dumps(manifest(layer)))
             (target / "catalog.json").write_text(json.dumps(catalog(layer)))
             bucket = WriteOnceBucket()
-            sent = layer_run.upload_dbt_run_artifacts(job, "example-private-bucket", bucket, TABLES)
+            sent = upload_run_copy(job, bucket, TABLES)
             require(sent == ["manifest.json", "catalog.json", "table_inputs.json"], f"{layer}: sent {sent}")
             wanted_inputs = artifacts.encoded(artifacts.table_inputs(json.loads((target / "manifest.json").read_text()), TABLES, layer, run))
             require(
@@ -449,7 +467,9 @@ def copies_name_the_published_tables() -> None:
                 require(stored == wanted and b'"main"' not in stored, f"{layer} {name}: the per-run copy is the rewrite")
             if layer == "gold":
                 uploads = FileUploads()
-                require(layer_run.upload_dbt_artifacts(job, "example-private-bucket", uploads, TABLES) == ["manifest.json", "catalog.json"], "gold fixed keys")
+                with mock.patch.dict(os.environ, KEY_ENVIRONMENT):
+                    fixed = layer_run.upload_dbt_artifacts(job, BUCKET, uploads, TABLES)
+                require(fixed == ["manifest.json", "catalog.json"], "gold fixed keys")
                 stored = uploads.objects["metadata/dbt/manifest.json"]
                 require(
                     b'"main"' not in stored and json.loads(stored)["nodes"]["model.hai.fact_hai_measure"]["schema"] == "gold",
@@ -458,7 +478,7 @@ def copies_name_the_published_tables() -> None:
             unmapped = {name: value for name, value in TABLES.items() if name != LAYER_MODELS[layer][0]}
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
-                left = layer_run.upload_dbt_run_artifacts(job, "example-private-bucket", WriteOnceBucket(), unmapped)
+                left = upload_run_copy(job, WriteOnceBucket(), unmapped)
             require(
                 "manifest.json" in left and "no published table and stay as built" in errors.getvalue(),
                 f"{layer}: a model with no published table is reported and left as built, and the copy is made: {left}",

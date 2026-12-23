@@ -20,11 +20,16 @@ import pytest
 from botocore.exceptions import ClientError
 
 from monitoring import prometheus_history as history
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 BUCKET = "example-project-ci-bucket"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 HOUR = 3_600_000
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def ulid(number: int) -> str:

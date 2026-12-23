@@ -627,7 +627,7 @@ variables {
         }
       },
       {
-        Sid    = "DenyOrganizationsAccountAndBudgets"
+        Sid    = "DenyAccounts"
         Effect = "Deny"
         Action = [
           "account:*",
@@ -673,6 +673,13 @@ variables {
         ]
       },
       {
+        Sid       = "UseTheDataKeyThroughS3"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+        Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
+      },
+      {
         Sid      = "DenyIam"
         Effect   = "Deny"
         Action   = "iam:*"
@@ -684,7 +691,7 @@ variables {
         }
       },
       {
-        Sid    = "DenyOrganizationsAccountAndBudgets"
+        Sid    = "DenyAccounts"
         Effect = "Deny"
         Action = [
           "account:*",
@@ -706,7 +713,7 @@ variables {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "PushAndReadProjectImages"
+        Sid    = "PushReadImages"
         Effect = "Allow"
         Action = [
           "ecr:BatchCheckLayerAvailability",
@@ -724,7 +731,7 @@ variables {
         Resource = "arn:aws:ecr:us-west-2:111111111111:repository/example_project_*_dev"
       },
       {
-        Sid    = "ReadProjectCluster"
+        Sid    = "ReadCluster"
         Effect = "Allow"
         Action = [
           "ecs:DescribeCapacityProviders",
@@ -742,7 +749,7 @@ variables {
         ]
       },
       {
-        Sid    = "ReadProjectServices"
+        Sid    = "ReadServices"
         Effect = "Allow"
         Action = [
           "ecs:DescribeServiceDeployments",
@@ -758,7 +765,7 @@ variables {
         ]
       },
       {
-        Sid       = "ListProjectClusterTasks"
+        Sid       = "ListTasks"
         Effect    = "Allow"
         Action    = ["ecs:ListServices", "ecs:ListTasks"]
         Resource  = "*"
@@ -800,7 +807,7 @@ variables {
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-west-2" } }
       },
       {
-        Sid    = "ReadProjectMetadata"
+        Sid    = "ReadMetadata"
         Effect = "Allow"
         Action = [
           "cloudwatch:ListTagsForResource",
@@ -819,14 +826,14 @@ variables {
         ]
       },
       {
-        Sid       = "ReadSnapshotSchedules"
+        Sid       = "ReadSnapshots"
         Effect    = "Allow"
         Action    = ["dlm:GetLifecyclePolicy", "dlm:ListTagsForResource"]
         Resource  = "arn:aws:dlm:us-west-2:111111111111:policy/*"
         Condition = { StringEquals = { "aws:ResourceTag/Project" = "example_project" } }
       },
       {
-        Sid    = "ReadProjectBucket"
+        Sid    = "ReadBucket"
         Effect = "Allow"
         Action = [
           "s3:GetAccelerateConfiguration",
@@ -839,7 +846,7 @@ variables {
         Resource = ["arn:aws:s3:::example-data-bucket", "arn:aws:s3:::example-data-bucket-logs"]
       },
       {
-        Sid    = "ReadProjectTerraformState"
+        Sid    = "ReadState"
         Effect = "Allow"
         Action = "s3:GetObject"
         Resource = [
@@ -849,7 +856,7 @@ variables {
         ]
       },
       {
-        Sid      = "SaveTerraformPlans"
+        Sid      = "SavePlans"
         Effect   = "Allow"
         Action   = "s3:PutObject"
         Resource = "arn:aws:s3:::example-data-bucket/terraform_plans/*"
@@ -861,13 +868,20 @@ variables {
         Resource = "arn:aws:secretsmanager:us-west-2:111111111111:secret:dhi_token-??????"
       },
       {
+        Sid       = "UseTheDataKeyThroughS3"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+        Condition = { StringEquals = { "kms:ViaService" = "s3.us-west-2.amazonaws.com" } }
+      },
+      {
         Sid      = "DenyIam"
         Effect   = "Deny"
         Action   = "iam:*"
         Resource = "*"
       },
       {
-        Sid      = "DenyOrganizationsAccountAndBudgets"
+        Sid      = "DenyAccounts"
         Effect   = "Deny"
         Action   = ["account:*", "budgets:*", "organizations:*"]
         Resource = "*"
@@ -936,6 +950,8 @@ variables {
     "ecs:TagResource",
     "ecs:UpdateService",
     "iam:PassRole",
+    "kms:Decrypt",
+    "kms:GenerateDataKey",
     "logs:DescribeLogGroups",
     "logs:ListTagsForResource",
     "logs:ListTagsLogGroup",
@@ -972,6 +988,7 @@ variables {
     "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
     "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
     "arn:aws:iam::111111111111:role/example_project_streamlit_task_dev",
+    "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000",
     "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
     "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
     "arn:aws:s3:::example-data-bucket",
@@ -990,7 +1007,7 @@ variables {
     "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run",
   ]
   want_boundary_actions = {
-    code_staging = ["s3:PutObject", "ssm:PutParameter"]
+    code_staging = ["kms:Decrypt", "kms:GenerateDataKey", "s3:PutObject", "ssm:PutParameter"]
     delivery = [
       "autoscaling:DescribeAutoScalingGroups",
       "autoscaling:DescribeAutoScalingInstances",
@@ -1043,6 +1060,8 @@ variables {
       "ecs:ListTaskDefinitionFamilies",
       "ecs:ListTaskDefinitions",
       "ecs:ListTasks",
+      "kms:Decrypt",
+      "kms:GenerateDataKey",
       "logs:DescribeLogGroups",
       "logs:ListTagsForResource",
       "logs:ListTagsLogGroup",
@@ -1087,6 +1106,7 @@ variables {
     "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_*_dev",
     "arn:aws:ecs:us-west-2:111111111111:service/example_project_cluster_dev/example_project_dev_*",
     "arn:aws:ecs:us-west-2:111111111111:task/example_project_cluster_dev/*",
+    "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000",
     "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev",
     "arn:aws:logs:us-west-2:111111111111:log-group:example_project_*_dev:*",
     "arn:aws:s3:::example-data-bucket",
@@ -2646,10 +2666,10 @@ run "the_code_staging_boundary_allows_exactly_the_role_work" {
 
   assert {
     condition = (
-      join(",", output.github_oidc_boundary_actions.code_staging) == "s3:PutObject,ssm:PutParameter" &&
-      join(",", output.github_oidc_boundary_resources.code_staging) == "arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*,arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run"
+      join(",", output.github_oidc_boundary_actions.code_staging) == "kms:Decrypt,kms:GenerateDataKey,s3:PutObject,ssm:PutParameter" &&
+      join(",", output.github_oidc_boundary_resources.code_staging) == "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000,arn:aws:s3:::example-data-bucket/lakehouse/run_stage/*/inputs/code.*,arn:aws:ssm:us-west-2:111111111111:parameter/example_project/current_code_run"
     )
-    error_message = "The code staging boundary allows the two code file puts and the one parameter put, and nothing else."
+    error_message = "The code staging boundary allows the two code file puts, the one parameter put and the data key use those puts need, and nothing else."
   }
 
   assert {

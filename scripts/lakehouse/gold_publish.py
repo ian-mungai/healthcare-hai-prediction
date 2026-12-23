@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from scripts import data_key
 from scripts.lakehouse import glue_mirror
 from scripts.lakehouse.gold_publish_record import (
     IDENT_MAX,
@@ -297,12 +298,12 @@ class S3Store:
             raise PublishError("the backup prefix must be a folder under lakehouse/")
 
     def put(self, name: str, data: bytes) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=self.prefix + name, Body=data)
+        self.client.put_object(Bucket=self.bucket, Key=self.prefix + name, Body=data, **data_key.put_arguments())
 
     def put_new(self, name: str, data: bytes) -> bool:
         """Create the object with a conditional write: S3 refuses a key that exists (412), which answers False. Any other refusal raises."""
         try:
-            self.client.put_object(Bucket=self.bucket, Key=self.prefix + name, Body=data, IfNoneMatch="*")
+            self.client.put_object(Bucket=self.bucket, Key=self.prefix + name, Body=data, IfNoneMatch="*", **data_key.put_arguments())
         except Exception as error:
             response = getattr(error, "response", None)
             code = str((response or {}).get("Error", {}).get("Code", "")) if isinstance(response, dict) else ""

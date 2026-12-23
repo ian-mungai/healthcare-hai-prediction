@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from scripts import data_key
+
 
 class ManifestConflict(Exception):
     """A write that would replace a record the writer did not read, or change a history record."""
@@ -134,7 +136,7 @@ class S3ManifestStore:
     def put_history(self, hai_type: str, deployment_id: str, body: bytes) -> None:
         key = self._key("history", hai_type, f"{deployment_id}.json")
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json")
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
         except self.client.exceptions.ClientError as error:
             if error.response.get("Error", {}).get("Code") not in ("PreconditionFailed", "ConditionalRequestConflict"):
                 raise
@@ -146,7 +148,7 @@ class S3ManifestStore:
         key = self._key("active", f"{hai_type}.json")
         condition = {"IfNoneMatch": "*"} if expected_token is None else {"IfMatch": expected_token}
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType="application/json", **condition)
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType="application/json", **condition, **data_key.put_arguments())
         except self.client.exceptions.ClientError as error:
             if error.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
                 raise ManifestConflict("the active deployment changed since it was read") from None
@@ -159,7 +161,7 @@ class S3ManifestStore:
     def bind_canary(self, hai_type: str, research_run: str, version: str, body: bytes) -> bytes:
         key = self._key("canaries", hai_type, f"{research_run}-{version}.json")
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json")
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
         except self.client.exceptions.ClientError as error:
             if error.response.get("Error", {}).get("Code") not in ("PreconditionFailed", "ConditionalRequestConflict"):
                 raise

@@ -37,7 +37,14 @@ ROLE = "example_project_job_publisher_task_dev"
 DEFAULT_NAMES = {"BLS_SECRET_NAME": "bls_api_key", "CENSUS_SECRET_NAME": "census_api_key", "HUD_SECRET_NAME": "hud_api_key"}
 CUSTOM_NAMES = {"BLS_SECRET_NAME": "team/bls_key", "CENSUS_SECRET_NAME": "team/census_key", "HUD_SECRET_NAME": "team.hud+key"}
 VARIABLE_OF_KEY = {"bls_api_key": "BLS_SECRET_NAME", "census_api_key": "CENSUS_SECRET_NAME", "hud_api_key": "HUD_SECRET_NAME"}
-ENVIRONMENT = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": ROLE, "DATA_BUCKET_NAME": "example-bucket", **DEFAULT_NAMES}
+ENVIRONMENT = {
+    "AWS_REGION": "us-west-2",
+    "EXPECTED_ACCOUNT_ID": ACCOUNT,
+    "TASK_ROLE_NAME": ROLE,
+    "DATA_BUCKET_NAME": "example-bucket",
+    "DATA_KEY_ARN": f"arn:aws:kms:us-west-2:{ACCOUNT}:key/00000000-0000-0000-0000-000000000000",
+    **DEFAULT_NAMES,
+}
 PLANTED = {name: f"planted{name.split('_')[0].upper()}value{'0123456789' * 2}" for name in ("bls_api_key", "census_api_key", "hud_api_key")}
 KEY_OF_MODE = {"bls_api_v2": "bls_api_key", "census_acs_api": "census_api_key", "census_acs_detailed": "census_api_key", "hud_api": "hud_api_key"}
 TASK_IDENTITY = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/session"}

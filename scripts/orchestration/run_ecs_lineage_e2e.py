@@ -10,12 +10,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
-from scripts.orchestration import ecs_lineage_cases, job_lineage_cases, raw_lineage_cases
+from scripts import data_key
+from scripts.orchestration import ecs_launch_fake, ecs_lineage_cases, job_lineage_cases, raw_lineage_cases
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,7 +61,8 @@ def main() -> int:
         if args.case and args.case != name:
             continue
         try:
-            case()
+            with mock.patch.dict(os.environ, {data_key.VARIABLE: ecs_launch_fake.STAND_IN_DATA_KEY}):
+                case()
             results.append({"case": name, "outcome": "pass"})
         except Exception as error:
             detail = "".join(traceback.format_exception_only(type(error), error)).strip()

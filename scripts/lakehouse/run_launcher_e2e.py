@@ -8766,6 +8766,11 @@ def catalog_client(env: Env) -> dict[str, bool]:
     saved = (catalog.STATE, catalog.BOOTSTRAPPED, catalog.DEPLOYMENT, catalog.TEST_REGISTRY, catalog.request)
     location = "s3://fake-bucket/lakehouse/"
     reader_seen: list[int] = []
+    # An existing catalog from before the data key, and the updates it receives.
+    data_key_arn = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    catalog_record: dict[str, Any] = {"properties": {"default-base-location": location, "owner-note": "kept"}, "entityVersion": 3}
+    catalog_updates: list[Any] = []
+    catalog_requests: list[str] = []
 
     def fake_request(
         method: str,
@@ -8778,8 +8783,16 @@ def catalog_client(env: Env) -> dict[str, bool]:
     ) -> tuple[int, Any]:
         if path.endswith("/oauth/tokens"):
             return (401, None) if (form or {}).get("client_id", "").startswith("stale-") else (200, {"access_token": "t"})
+        if path.endswith(f"/catalogs/{catalog.CATALOG}"):
+            catalog_requests.append(method)
         if method == "GET" and path.endswith(f"/catalogs/{catalog.CATALOG}"):
-            return 200, {"properties": {"default-base-location": location}, "storageConfigInfo": {"allowedLocations": [location], "stsUnavailable": True}}
+            return 200, {**catalog_record, "storageConfigInfo": {"allowedLocations": [location], "stsUnavailable": True}}
+        if method == "PUT" and path.endswith(f"/catalogs/{catalog.CATALOG}"):
+            catalog_updates.append(body)
+            if (body or {}).get("currentEntityVersion") != catalog_record["entityVersion"]:
+                return 409, None
+            catalog_record.update(properties=dict((body or {})["properties"]), entityVersion=catalog_record["entityVersion"] + 1)
+            return 200, {}
         if method == "GET" and path.endswith(f"/principals/{catalog.READER}"):
             reader_seen.append(1)
             return (404, None) if len(reader_seen) == 1 else (200, {})
@@ -8802,6 +8815,9 @@ def catalog_client(env: Env) -> dict[str, bool]:
     outputs: dict[str, str] = {}
     fixture_writer: list[str | None] = []
     writes: dict[str, int] = {}
+    saved_data_key = os.environ.get("DATA_KEY_ARN")
+    keyless: str | None = None
+    keyless_requests: list[str] = []
 
     def refusal_text(call: Callable[[], Any]) -> str | None:
         """The catalog client's refusal text of a call, or None when it was accepted."""
@@ -8845,6 +8861,10 @@ def catalog_client(env: Env) -> dict[str, bool]:
         refusals = [
             a["detail"] for a in env.state()["attempts"].values() if a["owner"].startswith("service:") and a["reason"] == "create_failed" and a["detail"]
         ]
+        os.environ.pop("DATA_KEY_ARN", None)
+        keyless = refusal_text(lambda: catalog.ensure_catalog("t", catalog.deployment()))
+        keyless_requests = list(catalog_requests)
+        os.environ["DATA_KEY_ARN"] = data_key_arn
         for label, call in (
             ("up", lambda: catalog.up()),
             ("up_again", lambda: catalog.up()),
@@ -8870,12 +8890,31 @@ def catalog_client(env: Env) -> dict[str, bool]:
 
     finally:
         (catalog.STATE, catalog.BOOTSTRAPPED, catalog.DEPLOYMENT, catalog.TEST_REGISTRY, catalog.request) = saved
+        os.environ.pop("DATA_KEY_ARN", None)
+        if saved_data_key is not None:
+            os.environ["DATA_KEY_ARN"] = saved_data_key
     stored = {name: env.stand_in.values.get(name, "") for name in first_use}
     # Fixed client IDs (prefixes without a trailing dash) are not secrets and other checks write them too; only this run's random values are leak markers.
     fixed = {prefix for prefix in COMPOSE_ENV_NAMES.values() if not prefix.endswith("-")}
     values = [value for value in (*env.stand_in.values.values(), *issued.values()) if value not in fixed]
     return {
         "up started Polaris through the launcher and reported it": "Polaris is running on 127.0.0.1:8181" in outputs["up"],
+        "without the data key the catalog is refused before any catalog request": keyless is not None and "DATA_KEY_ARN" in keyless and not keyless_requests,
+        "the first start brought the existing catalog to the data key in one update and kept its other properties": "catalog hai_lakehouse updated"
+        in outputs["up"]
+        and "catalog hai_lakehouse already present" in outputs["up_again"]
+        and catalog_updates
+        == [
+            {
+                "currentEntityVersion": 3,
+                "properties": {
+                    "default-base-location": location,
+                    "owner-note": "kept",
+                    "table-default.s3.sse.type": "kms",
+                    "table-default.s3.sse.key": data_key_arn,
+                },
+            }
+        ],
         "the first start generated the catalog secrets in Parameter Store": all(stored.values())
         and stored[secret_store.POLARIS_READER_CLIENT_SECRET] == issued["clientSecret"],
         "a second start changed nothing in Parameter Store": writes["up_again"] == writes["up"],

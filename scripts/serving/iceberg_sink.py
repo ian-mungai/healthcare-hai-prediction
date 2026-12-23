@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts import data_key
 from scripts.features import publication_reads as reads
 
 CONTRACT = Path(__file__).resolve().parents[2] / "data_contracts/serving/predictions.json"
@@ -50,6 +51,8 @@ class IcebergSink:
         self._id, self._secret = environ["POLARIS_CLIENT_ID"], environ["POLARIS_CLIENT_SECRET"]
         # With the region PyIceberg's S3 file writer makes no HeadBucket call to find it. The task definition sets AWS_REGION.
         self._region = {"s3.region": environ["AWS_REGION"]} if environ.get("AWS_REGION") else {}
+        # The one-bucket design: every write names the data key (pyiceberg's fsspec FileIO, s3fs).
+        self._data_key = data_key.fsspec_properties(environ)
         self._contract = json.loads(CONTRACT.read_text())
         self._write: Writer = writer if writer is not None else self._append_to_table
         self._lock = threading.Lock()
@@ -70,6 +73,7 @@ class IcebergSink:
                 "s3.connect-timeout": reads.S3_CONNECT_TIMEOUT,
                 "s3.request-timeout": reads.S3_REQUEST_TIMEOUT,
                 **self._region,
+                **self._data_key,
             },
         )
 
@@ -141,7 +145,13 @@ def create_table(environ: Mapping[str, str]) -> None:
     ]
     token = reads.polaris_token(environ["POLARIS_URI"], environ["POLARIS_CLIENT_ID"], environ["POLARIS_CLIENT_SECRET"])
     catalog = importlib.import_module("pyiceberg.catalog").load_catalog(
-        reads.CATALOG_NAME, type="rest", uri=environ["POLARIS_URI"], warehouse=reads.WAREHOUSE, token=token, **{reads.ACCESS_DELEGATION_PROPERTY: None}
+        reads.CATALOG_NAME,
+        type="rest",
+        uri=environ["POLARIS_URI"],
+        warehouse=reads.WAREHOUSE,
+        token=token,
+        **{reads.ACCESS_DELEGATION_PROPERTY: None},
+        **data_key.fsspec_properties(environ),
     )
     catalog.create_namespace_if_not_exists(contract["namespace"])
     catalog.create_table_if_not_exists(f"{contract['namespace']}.{contract['table']}", schema=schema_module.Schema(*fields))

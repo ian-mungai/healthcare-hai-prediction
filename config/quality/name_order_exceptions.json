@@ -290,6 +290,21 @@
       "path": "infra/iam/tests/github_oidc.tftest.hcl",
       "text": "example_project_cluster_dev/example_project_d",
       "reason": "row E (lead, Dec 19 2026): the delivery boundary keeps the old service pattern beside the new one until the cleanup commit, as row B does, so the plan role can read the old services; the test pins hold that old pattern"
+    },
+    {
+      "path": "scripts/infrastructure/data_key_cutover.py",
+      "text": "ALIAS_COMPUTED = (\"arn\", \"id\", ",
+      "reason": "owner A, Dec 22 2026: the line lists the fields that the AWS provider fills in on aws_kms_alias, its name prefix field included; no resource name is built there"
+    },
+    {
+      "path": "scripts/infrastructure/state_migration_s3_stand_in.py",
+      "text": "\"target_key_arn\", \"target_key_id\")",
+      "reason": "owner A, Dec 22 2026: the line lists the fields that the AWS provider fills in on aws_kms_alias, its name prefix field included; no resource name is built there"
+    },
+    {
+      "path": "tests/test_data_key_cutover.py",
+      "text": "\"target_key_arn\", *((",
+      "reason": "owner A, Dec 22 2026: the line lists the fields that the AWS provider fills in on aws_kms_alias, its name prefix field included; no resource name is built there"
     }
   ]
 }

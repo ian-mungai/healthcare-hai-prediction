@@ -37,6 +37,8 @@ from scripts.acquisition.tests.test_s3_store import FakeS3
 from scripts.acquisition.transport import APPROVED_HOSTS_APPROVAL_VARIABLE, APPROVED_HOSTS_VARIABLE, hosts_digest
 
 SENSITIVE_TEXT = "synthetic-registration-value"
+# The data bucket key the synthetic bucket reports and the synthetic task storage expects.
+SYNTHETIC_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 
 
 class Headers(Message):
@@ -479,8 +481,10 @@ class MemoryBucket:
         return {"VersionId": "v1", "ContentLength": len(self.objects[arguments["Key"]]), **self.fields[arguments["Key"]]}
 
     def put_object(self, **arguments: Any) -> dict:
+        if (arguments.get("ServerSideEncryption"), arguments.get("SSEKMSKeyId"), arguments.get("BucketKeyEnabled")) != ("aws:kms", SYNTHETIC_DATA_KEY, True):
+            raise ValueError("a put names the data key: the bucket policy denies one that does not")
         self.objects[arguments["Key"]] = arguments["Body"].read()
-        self.fields[arguments["Key"]] = {"ChecksumSHA256": arguments["ChecksumSHA256"], "ServerSideEncryption": arguments["ServerSideEncryption"]}
+        self.fields[arguments["Key"]] = {"ChecksumSHA256": arguments["ChecksumSHA256"], "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": SYNTHETIC_DATA_KEY}
         return {"VersionId": "v1", **self.fields[arguments["Key"]]}
 
     def get_object(self, **arguments: Any) -> dict:
@@ -612,6 +616,7 @@ def real_bls_adapter(scenario: Any, root: Path) -> None:
                 "TASK_ROLE_NAME": "example_publisher_task",
                 "DATA_BUCKET_NAME": "bucket",
                 **names,
+                "DATA_KEY_ARN": SYNTHETIC_DATA_KEY,
             }
             bucket = MemoryBucket()
             state = root / "bls_task_state"
@@ -621,7 +626,9 @@ def real_bls_adapter(scenario: Any, root: Path) -> None:
                 base=base,
                 stored_root=base,
                 task_keys=partial(task_role.TaskKeys, environment=environment, factory=lambda _service, _region: Cloud()),
-                task_storage=task_role.TaskStorage(bucket, {"data_bucket_name": "bucket", "expected_account_id": account, "aws_region": "us-west-2"}),
+                task_storage=task_role.TaskStorage(
+                    bucket, {"data_bucket_name": "bucket", "expected_account_id": account, "aws_region": "us-west-2", "data_key_arn": SYNTHETIC_DATA_KEY}
+                ),
                 sleep=lambda _s: None,
             )
             control_e2e.approve_fixture(task)

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # State move of one stack into the project bucket (project profile): storage, iam, jobs, platform, services or alerts.
 #
-# Nothing in this script has run against AWS. Run state_prefix_apply.sh first (the bucket must hold the state protection), then this script once for each stack, as
+# Nothing in this script has run against AWS. Run state_prefix_apply.sh first (the bucket must hold the state protection) and record the time before the data key once
+# (.venv/bin/python -m scripts.infrastructure.data_key_cutover record pre-key: without that record nothing is copied), then this script once for each stack, as
 #     scripts/infrastructure/owner/state_migration.sh storage
-# and the same for alerts, jobs, platform, services and, last, iam. Run it from the checkout whose stack folders hold the live terraform.tfstate files and start no apply, host session change
+# and the same for alerts, jobs, platform, services and, last, iam. The iam stack moves after the administrator created the data key and the stage key is recorded (its render needs
+# the key), with the recorded key in DATA_KEY_ARN (docs/terraform_state_migration.md, data key cutover step 2). Run it from the checkout whose stack folders hold the live terraform.tfstate files and start no apply, host session change
 # or other Terraform command of the stack while it runs. When that file is a link (the run tree links to the files of the checkout that applied), Terraform empties the file the
 # link points to: its content stays in the record backup below and in terraform.tfstate.backup beside the link. It makes one folder, plans/state_migration/, with every file it
 # saves, and it prints status words only. Each step stops at the first problem and changes nothing it did not finish:

@@ -22,6 +22,7 @@ from unittest import mock
 
 from monitoring import drift_cases, reader_cases
 from monitoring.drift_check import HAI_TYPES, CheckError
+from scripts import data_key
 from scripts.infrastructure import startup_check
 from scripts.process import run_command
 from scripts.training import lane_b_cases
@@ -31,6 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = str(ROOT / ".venv/bin/python")
 EVIDENTLY_PROGRAM = str(ROOT / ".tools/evidently/bin/python")
 RUN = drift_cases.RUN_ID
+# The task definition names the bucket and the data key together. The key is a synthetic ARN: no account and no key has these numbers.
+BUCKET = "bucket-for-tests"
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 Problems = list[str]
 
 
@@ -87,6 +91,17 @@ class MemoryS3:
         if key not in self.objects:
             raise Missing(f"no object {key}")
         return {"Body": io.BytesIO(self.objects[key])}
+
+
+def publish(s3: Any, work: Path, *live: str, run: str = RUN, key: str | None = STAND_IN_DATA_KEY) -> Any:
+    """The publish phase as the task runs it, with the data key in its environment (``key`` None leaves it out). ``live`` names the type of a live
+    run, which has a publish phase of its own."""
+    with mock.patch.dict(os.environ):
+        os.environ.pop(data_key.VARIABLE, None)
+        if key is not None:
+            os.environ[data_key.VARIABLE] = key
+        phase = aws_run().publish_live_phase if live else aws_run().publish_phase
+        return phase(s3, BUCKET, work, run, *live)
 
 
 def aws_run() -> Any:
@@ -224,9 +239,9 @@ def check_phase_excludes_a_feature_and_the_gate_still_decides(folder: Path) -> P
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
     s3 = MemoryS3()
-    aws_run().publish_phase(s3, "bucket-for-tests", work, RUN)
-    record = json.loads(s3.objects[("bucket-for-tests", f"drift/{RUN}/drift_HAI_1.json")])
-    marker = json.loads(s3.objects[("bucket-for-tests", f"drift/{RUN}/_complete.json")])
+    publish(s3, work)
+    record = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/drift_HAI_1.json")])
+    marker = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/_complete.json")])
     problems = (
         []
         if record["excluded_features"] == [{"name": "f_num_d", "reason": "all_missing_in_reference"}]
@@ -259,29 +274,48 @@ def publish_records(folder: Path, s3: MemoryS3, *, records: bool = True, gate_mo
     if not records:
         for path in (work / "drift" / RUN / "records").glob("*.json"):
             path.rename(path.with_suffix(".moved"))
-    return work, aws_run().publish_phase(s3, "bucket-for-tests", work, RUN)
+    return work, publish(s3, work)
 
 
 def publish_writes_records_then_the_marker(folder: Path) -> Problems:
     s3 = MemoryS3()
     work, done = publish_records(folder, s3)
     record = (work / "drift" / RUN / "records" / "drift_HAI_1.json").read_bytes()
-    marker = json.loads(s3.objects[("bucket-for-tests", f"drift/{RUN}/_complete.json")])
+    marker = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/_complete.json")])
     problems = []
     if s3.puts != [f"drift/{RUN}/drift_HAI_1.json", f"drift/{RUN}/_complete.json"]:
         problems.append(f"the writes were {s3.puts}; the marker must come last")
-    if s3.objects[("bucket-for-tests", f"drift/{RUN}/drift_HAI_1.json")] != record:
+    if s3.objects[(BUCKET, f"drift/{RUN}/drift_HAI_1.json")] != record:
         problems.append("the uploaded record differs from the file")
     if marker != {"run_id": RUN, "monitored": ["HAI_1"], "unmonitored": {}, "files": {"drift_HAI_1.json": hashlib.sha256(record).hexdigest()}}:
         problems.append(f"the marker is {marker}")
     return problems or ([] if done["files"] == ["drift_HAI_1.json"] else [f"the phase reports {done}"])
 
 
+def publish_without_the_data_key_is_refused(folder: Path) -> Problems:
+    """The same publish in a task that names no data key: it is refused by name before any object is written, for the scheduled run and for a live run."""
+    s3 = MemoryS3()
+    work, _ = publish_records(folder, MemoryS3())
+    live = work / "drift_live" / RUN
+    live.mkdir(parents=True)
+    for name in aws_run().live_names("HAI_1"):
+        (live / name).write_text(json.dumps({"run_id": RUN}))
+    problems = []
+    for label, kind in (("scheduled", ()), ("live", ("HAI_1",))):
+        try:
+            publish(s3, work, *kind, key=None)
+        except data_key.DataKeyError as error:
+            problems += [] if data_key.VARIABLE in str(error) else [f"the {label} refusal does not name the variable: {error}"]
+        else:
+            problems.append(f"the {label} publish without the data key was not refused")
+    return problems + ([f"a refused publish wrote {s3.puts}"] if s3.puts else [])
+
+
 def publish_repeats_to_the_same_result(folder: Path) -> Problems:
     s3 = MemoryS3()
     work, _ = publish_records(folder, s3)
     first = dict(s3.objects)
-    aws_run().publish_phase(s3, "bucket-for-tests", work, RUN)
+    publish(s3, work)
     return [] if s3.objects == first and len(s3.objects) == 2 else ["a second publish changed or added objects"]
 
 
@@ -292,8 +326,8 @@ def publish_with_no_records_still_marks_the_run(folder: Path) -> Problems:
     (work / "drift" / RUN / "baseline.done.json").write_text(
         json.dumps({"phase": "baseline", "run_id": RUN, "monitored": [], "unmonitored": {"HAI_1": "no_production_model"}}) + "\n"
     )
-    aws_run().publish_phase(s3, "bucket-for-tests", work, RUN)
-    marker = json.loads(s3.objects[("bucket-for-tests", f"drift/{RUN}/_complete.json")])
+    publish(s3, work)
+    marker = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/_complete.json")])
     return (
         [] if marker["files"] == {} and marker["monitored"] == [] and marker["unmonitored"] == {"HAI_1": "no_production_model"} else [f"the marker is {marker}"]
     )
@@ -315,7 +349,7 @@ def publish_refuses_a_record_of_another_run(folder: Path) -> Problems:
     path = work / "drift" / RUN / "records" / "drift_HAI_1.json"
     path.write_text(path.read_text().replace(RUN, "drift_elastic_net_ffffffff"))
     try:
-        aws_run().publish_phase(s3, "bucket-for-tests", work, RUN)
+        publish(s3, work)
     except CheckError as error:
         return [] if "record_stale" in str(error) and not s3.objects else [f"unexpected: {error}, objects {len(s3.objects)}"]
     return ["a record of another run was published"]
@@ -564,6 +598,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("task_check_checks_with_evidently", check_phase_checks_with_evidently),
         ("task_check_excludes_a_feature_and_the_gate_still_decides", check_phase_excludes_a_feature_and_the_gate_still_decides),
         ("task_publish_writes_records_then_the_marker", publish_writes_records_then_the_marker),
+        ("task_publish_without_the_data_key_is_refused", publish_without_the_data_key_is_refused),
         ("task_publish_repeats_to_the_same_result", publish_repeats_to_the_same_result),
         ("task_publish_with_no_records_still_marks_the_run", publish_with_no_records_still_marks_the_run),
         ("task_publish_refuses_a_monitored_type_without_a_record", publish_refuses_a_monitored_type_without_a_record),

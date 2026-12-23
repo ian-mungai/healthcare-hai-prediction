@@ -11,11 +11,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scripts import data_key
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import principal_credentials
 
@@ -54,6 +55,51 @@ class SetupError(RuntimeError):
 def check(status: int, action: str, allowed: tuple[int, ...] = (200, 201, 204)) -> None:
     if status not in allowed:
         raise SetupError(f"{action} failed (HTTP {status})")
+
+
+class CatalogPropertiesError(RuntimeError):
+    """A catalog's properties could not be brought to the data key; the message names properties and an HTTP status, never a property value."""
+
+
+def catalog_key_properties() -> dict[str, str]:
+    """The catalog properties that make the Polaris server write table metadata with SSE-KMS under the data key; ``DataKeyError`` without the key.
+
+    Polaris builds its own S3FileIO from the catalog's ``table-default.*`` properties with the prefix taken off (Polaris 1.8.0
+    ``DefaultFileIOFactory.loadFileIO``), so they are the Iceberg properties of ``data_key.iceberg_spark_properties`` behind that prefix.
+    """
+    return {f"table-default.{name}": value for name, value in data_key.iceberg_spark_properties().items()}
+
+
+def ensure_catalog_properties(request: Request, access: str, catalog: str, body: Any, wanted: Mapping[str, str]) -> bool:
+    """Bring the properties of the existing ``catalog`` that was read as ``body`` to ``wanted``; return whether an update was sent.
+
+    UpdateCatalog replaces the whole properties map and is refused unless it names the current entity version (Polaris 1.8.0
+    ``PolarisAdminService.updateCatalog``). So the update carries every property that was read beside the wanted ones, at the version that was read, and the
+    catalog is read back: a property that it no longer holds fails the run. A conflict is not repeated here; a rerun reads the catalog again.
+    """
+    document = body if isinstance(body, dict) else {}
+    properties, version = document.get("properties"), document.get("entityVersion")
+    if not isinstance(properties, dict):
+        raise CatalogPropertiesError(f"catalog {catalog} read back without properties; no update was sent")
+    if all(properties.get(name) == value for name, value in wanted.items()):
+        return False
+    if type(version) is not int:
+        raise CatalogPropertiesError(f"catalog {catalog} read back without its entity version; no update was sent")
+    merged = {**properties, **wanted}
+    path = f"/api/management/v1/catalogs/{catalog}"
+    status, _ = request("PUT", path, access, body={"currentEntityVersion": version, "properties": merged})
+    if status == 409:
+        raise CatalogPropertiesError(f"catalog {catalog} changed while its properties were updated (HTTP 409); nothing was overwritten, rerun the step")
+    if status != 200:
+        raise CatalogPropertiesError(f"updating the properties of catalog {catalog} failed (HTTP {status})")
+    status, after = request("GET", path, access)
+    found = after.get("properties") if status == 200 and isinstance(after, dict) else None
+    if not isinstance(found, dict):
+        raise CatalogPropertiesError(f"catalog {catalog} could not be read back after its properties were updated (HTTP {status})")
+    lost = sorted(name for name, value in merged.items() if found.get(name) != value)
+    if lost:
+        raise CatalogPropertiesError(f"catalog {catalog} does not hold these properties as they were sent: {', '.join(lost)}")
+    return True
 
 
 def catalog_paths(writer: Writer, catalog: str) -> dict[str, str]:

@@ -122,6 +122,7 @@ run "no_container_of_a_hardened_image_needs_a_shell" {
 
   variables {
     host_jobs_enabled     = true
+    data_key_arn          = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
     publisher_job_enabled = true
     job_role_arns = {
       execution           = "arn:aws:iam::111111111111:role/example_project_job_execution_dev"

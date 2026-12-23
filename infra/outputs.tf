@@ -32,3 +32,13 @@ output "collection_prefixes" {
     audit      = "s3://${aws_s3_bucket.data.id}/{publisher}/{collection}/audit/"
   }
 }
+
+output "data_key_arn" {
+  description = "ARN of the customer managed key that every write to the data bucket names. The IAM stack takes it as data_bucket_kms_key_arn. Null while data_key_enabled is off."
+  value       = local.data_key_arn
+}
+
+output "data_key_alias" {
+  description = "Alias of the data bucket key. Null while data_key_enabled is off."
+  value       = one(aws_kms_alias.data[*].name)
+}

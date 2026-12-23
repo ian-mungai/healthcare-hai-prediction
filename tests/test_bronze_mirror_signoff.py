@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from scripts.lakehouse import bronze_mirror, bronze_mirror_signoff
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_mirror_attempts import BUCKET, FAILED, OK, RUN, Client, receipt, record, report
 
 JOBS = json.loads((Path(__file__).resolve().parents[1] / "config/orchestration/ecs_broker_jobs.json").read_text(encoding="utf-8"))["jobs"]["bronze"]
@@ -28,6 +28,11 @@ JOBS = json.loads((Path(__file__).resolve().parents[1] / "config/orchestration/e
 LATEST: weakref.WeakKeyDictionary[Client, bytes] = weakref.WeakKeyDictionary()
 DEFINITION = "arn:aws:ecs:us-west-2:111111111111:task-definition/example_project_job_bronze_host_dev:7"
 TASK = "arn:aws:ecs:us-west-2:111111111111:task/example_cluster/" + "a" * 32
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def described(run: str = RUN, exits: dict[str, int] | None = None, status: str = "STOPPED", definition: str = DEFINITION, tasks: int = 1) -> dict[str, Any]:

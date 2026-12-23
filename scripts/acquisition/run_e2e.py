@@ -19,7 +19,7 @@ from scripts.acquisition.batch import validate_batch
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.data_paths import current
-from scripts.acquisition.s3_store import AwsCli, encoded_json, fingerprint, preflight, write_once
+from scripts.acquisition.s3_store import AwsCli, approved_encryption, encoded_json, fingerprint, preflight, write_once
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.transport import CaptureError
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
@@ -60,8 +60,9 @@ def records(reconciliation: dict) -> dict[str, dict]:
     return result
 
 
-def independent_readback(client: AwsCli, output: Path, stored: dict[str, dict], assertions: list[dict]) -> None:
-    """Read each exact S3 version and preserve hash, size and encryption verification evidence."""
+def independent_readback(client: AwsCli, output: Path, stored: dict[str, dict], assertions: list[dict], *, prior_versions: set[tuple[str, str]]) -> None:
+    """Read each exact S3 version and preserve hash, size and encryption verification evidence. ``prior_versions`` holds the (key, version) pairs that
+    existed before the run: like the store verifier, such a version may stay SSE-S3, and every other version uses the data key."""
     checked = []
     for index, (key, record) in enumerate(sorted(stored.items()), 1):
         directory = output / "readback" / hashlib.sha256(key.encode()).hexdigest()
@@ -76,7 +77,7 @@ def independent_readback(client: AwsCli, output: Path, stored: dict[str, dict], 
             and size == record["byte_count"]
             and response.get("VersionId") == record["version_id"]
             and response.get("ContentLength") == size
-            and response.get("ServerSideEncryption") == "AES256"
+            and approved_encryption(client, response, written_now=(key, record["version_id"]) not in prior_versions)
             and response.get("ChecksumSHA256") == base64.b64encode(bytes.fromhex(digest)).decode()
         )
         evidence(directory / "response.json", response)
@@ -243,7 +244,8 @@ def execute(output: Path, batch: dict, baseline: dict, assertions: list[dict], c
         assertions,
     )
     writes.update(new_objects=len(after_keys - before_keys), new_versions=len(after_versions) - len(before_versions), replay_new_objects=0, deletions=0)
-    independent_readback(client, output, expected_records, assertions)
+    prior = {(item["Key"], item["VersionId"]) for item in before["versions"]}
+    independent_readback(client, output, expected_records, assertions, prior_versions=prior)
 
 
 def main() -> None:

@@ -6,7 +6,8 @@ requirements file with one wrong hash, one with a package's hashes removed and t
 or macOS wheels (whichever this host is not) are downloaded into a temporary folder with ``--require-hashes`` to prove that the hashes cover both
 platforms. The tracked ``.dvc`` files are read for the owner's settings and for the absence of any account value. The remote renderer runs on a synthetic
 ``.env`` in a temporary folder (the project ``.env`` is never opened): its output must hold the bucket only in the ignored file, the rerun must give the same
-bytes, a missing bucket must fail without writing, and DVC itself must read the rendered remote.
+bytes and name the data key of the storage output (a fake ``terraform`` on PATH answers that one read), a missing bucket or an output that cannot be read
+must fail without writing, and DVC itself must read the rendered remote.
 Results go to ``data/e2e/dvc_setup/<UTC>/report.json``.
 """
 
@@ -43,6 +44,7 @@ SYNTHETIC_ENV = "\n".join(
     )
 )
 RENDERER = "scripts.infrastructure.render_project_config"
+DATA_KEY = f"arn:aws:kms:eu-west-1:{'1' * 12}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 DOWNLOAD_DEADLINE = 900
 HOST_PLATFORMS = {
     "Darwin": ("Linux x86_64", ["manylinux2014_x86_64", "manylinux_2_17_x86_64", "manylinux_2_28_x86_64", "manylinux_2_34_x86_64", "linux_x86_64"]),
@@ -69,10 +71,16 @@ def tracked_config() -> configparser.ConfigParser:
     return parser
 
 
-def render(env_file: Path, target: Path, *extra: str) -> tuple[int, str]:
-    result = run_command(
-        sys.executable, ["-m", RENDERER, "--env-file", str(env_file), "--stack", "dvc", "--dvc-config", str(target), *extra], cwd=ROOT, timeout=120
-    )
+def render(env_file: Path, target: Path, *extra: str, output: str | None = DATA_KEY) -> tuple[int, str]:
+    """Run the renderer with a fake ``terraform`` first on PATH: it answers ``output`` as the storage output data_key_arn, or fails when ``output`` is None."""
+    tools = env_file.parent / "tools"
+    tools.mkdir(exist_ok=True)
+    fake = tools / "terraform"
+    fake.write_text("#!/bin/sh\nexit 1\n" if output is None else f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(output)}'\n")
+    fake.chmod(0o755)
+    environment = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '')}"}
+    arguments = ["-m", RENDERER, "--env-file", str(env_file), "--stack", "dvc", "--dvc-config", str(target), *extra]
+    result = run_command(sys.executable, arguments, cwd=ROOT, env=environment, timeout=120)
     return result.returncode, result.stdout + result.stderr
 
 
@@ -211,6 +219,12 @@ def rendered_remote(top: Path) -> Problems:
     first = target.read_bytes()
     if f"url = s3://{BUCKET}/dvc/" not in first.decode():
         problems.append("the rendered file does not hold the dvc/ prefix URL")
+    if "    sse = aws:kms\n" not in first.decode() or f"    sse_kms_key_id = {DATA_KEY}\n" not in first.decode():
+        problems.append("the rendered remote does not name the data key for its uploads")
+    refused = top / "unread" / "config.local"
+    code, output = render(env, refused, output=None)
+    if code == 0 or refused.exists():
+        problems.append("a remote was rendered although the storage output data_key_arn could not be read")
     if target.stat().st_mode & 0o077:
         problems.append("the rendered file is readable by others")
     code, output = render(env, target)
@@ -250,7 +264,7 @@ def dvc_reads_the_rendered_remote(top: Path) -> Problems:
         return ["dvc init failed in the temporary project"]
     shutil.copyfile(ROOT / ".dvc/config", project / ".dvc/config")
     storage, _ = build_configuration({line.split("=")[0]: line.split("=")[1] for line in SYNTHETIC_ENV.splitlines()})
-    (project / ".dvc/config.local").write_text(dvc_local_config(storage))
+    (project / ".dvc/config.local").write_text(dvc_local_config(storage, DATA_KEY))
     listing = run_command(dvc, ["remote", "list"], cwd=project, timeout=120)
     if listing.returncode or f"s3://{BUCKET}/dvc/" not in listing.stdout:
         return [f"dvc does not list the rendered remote: {(listing.stdout + listing.stderr)[-300:]}"]

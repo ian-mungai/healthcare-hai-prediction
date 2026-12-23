@@ -1636,6 +1636,7 @@
       "case:athena_mirror_prepared=false": 105.2,
       "case:athena_owner_user=\"\"": 120.4,
       "case:bronze_writer_prepared=false": 111.8,
+      "case:data_bucket_kms_key_arn=null": 136.5,
       "case:drift_prepared=false": 129.8,
       "case:evidently_ui_prepared=false": 132.3,
       "case:github_oidc_enabled=false": 131.7,

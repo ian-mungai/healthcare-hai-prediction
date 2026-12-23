@@ -16,7 +16,9 @@ ECS. The failure modes, each with the case that covers it:
    binding keeps it when the parameter moves, an unreadable parameter waits and launches nothing, and a parameter that is not a run id is refused
    (``scheduled_run_takes_the_current_code_run_and_keeps_it``, ``current_code_run_that_is_unreadable_or_malformed_launches_nothing``). A deployment that
    names no code run keeps the run's own staged code (``without_a_current_code_run_the_run_uses_its_own_code``).
-5. A hand trigger in production that names no run is refused before any cloud call, one that names its run keeps the kind it names, and a hand trigger in
+5. A deployment that names no data key binds its run to no code and launches nothing: the first write of the preflight refuses and names the variable
+   (``a_scheduled_run_without_the_data_key_is_refused``).
+6. A hand trigger in production that names no run is refused before any cloud call, one that names its run keeps the kind it names, and a hand trigger in
    development still requires its run (``hand_trigger_in_production_must_name_its_run``, ``development_form_still_requires_its_run``).
 """
 
@@ -35,6 +37,7 @@ from orchestration import ingestion_schedule as schedule
 from orchestration.ecs_adapter import TaskRefused
 from orchestration.ecs_preflight import TaskUnavailable, ssm_current_code_run_reader
 from orchestration.training_contract import PIPELINE_DAG
+from scripts import data_key
 from scripts.orchestration.airflow_mode_cases import (
     CURRENT_CODE_PARAMETER,
     HOLD_PARAMETER,
@@ -51,6 +54,7 @@ from scripts.orchestration.ecs_adapter_cases import require
 from scripts.orchestration.ecs_chain_cases import Dag
 from scripts.orchestration.ecs_fake import client_error
 from scripts.orchestration.ecs_launch_cases import refuses
+from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY
 
 LOGICAL_DATE = datetime(2026, 12, 1, tzinfo=UTC)
 CURRENT_CODE = "20261110T130000Z-0a1b2c3d"
@@ -77,8 +81,10 @@ def scheduled(
     run_type: str,
     dag: str = "ingestion_dag",
     logical_date: datetime = LOGICAL_DATE,
+    key: str | None = STAND_IN_DATA_KEY,
 ) -> Iterator[tuple[World, list[dict[str, Any]]]]:
-    """The DAG runtime under ``environment`` with each task's context holding a DAG run of ``run_type`` and the logical date, and the DAG settings seen."""
+    """The DAG runtime under ``environment`` with each task's context holding a DAG run of ``run_type`` and the logical date, and the DAG settings seen. The
+    services stack names the data key in the same environment, so ``key`` joins it here, and None leaves it out."""
     seen: list[dict[str, Any]] = []
     original = Dag.__init__
 
@@ -86,6 +92,7 @@ def scheduled(
         seen.append(settings)
         original(self, **settings)
 
+    held = environment if key is None else {**environment, data_key.VARIABLE: key}
     with world(rig, dag, params) as current:
         enter = current.enter
 
@@ -94,7 +101,7 @@ def scheduled(
             current.context["dag_run"] = SimpleNamespace(run_type=run_type, logical_date=logical_date)
 
         with (
-            mock.patch.dict("os.environ", environment, clear=True),
+            mock.patch.dict("os.environ", held, clear=True),
             mock.patch.object(Dag, "__init__", recording),
             mock.patch.object(current, "enter", entering),
         ):
@@ -148,6 +155,17 @@ def scheduled_run_launches_the_monthly_kind_once_per_date() -> None:
     with scheduled(rig, PRODUCTION, {"mode": "real"}, "scheduled") as (again, _):
         again.run_dag("ingestion_dag.py")
     require(rig.tasks_started() == 1, "the same logical date started a second task")
+
+
+def a_scheduled_run_without_the_data_key_is_refused() -> None:
+    rig = Rig()
+    run = schedule.scheduled_run_id(LOGICAL_DATE)
+    rig.stage_runs(run)
+    with scheduled(rig, PRODUCTION, {"mode": "real"}, "scheduled", key=None) as (current, _):
+        states = current.run_dag("ingestion_dag.py")
+    require(states["preflight"] == "failed" and states["job"] == "upstream_failed", f"a run without the data key did not stop: {states}")
+    require(data_key.VARIABLE in str(current.results["preflight"]), f"the refusal does not name the variable: {current.results['preflight']}")
+    require(rig.tasks_started() == 0 and rig.preflight.code_runs.stored(run) is None, "a run without the data key wrote or started something")
 
 
 def reader_of(value: str | None | Exception) -> Callable[[], str | None]:
@@ -517,6 +535,7 @@ def the_timetables_name_a_scheduled_run_as_its_job_and_leave_a_hand_run_alone() 
 
 
 CASES: dict[str, Callable[[], None]] = {
+    "a_scheduled_run_without_the_data_key_is_refused": a_scheduled_run_without_the_data_key_is_refused,
     "the_timetables_name_a_scheduled_run_as_its_job_and_leave_a_hand_run_alone": the_timetables_name_a_scheduled_run_as_its_job_and_leave_a_hand_run_alone,
     "schedule_is_production_only": schedule_is_production_only,
     "scheduled_run_launches_the_monthly_kind_once_per_date": scheduled_run_launches_the_monthly_kind_once_per_date,

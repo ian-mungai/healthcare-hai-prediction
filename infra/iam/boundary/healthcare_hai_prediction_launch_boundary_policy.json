@@ -131,6 +131,20 @@
       "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}"
     },
     {
+      "Sid": "UseTheDataKeyThroughS3",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "${DATA_KEY_ARN}",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "s3.${AWS_REGION}.amazonaws.com"
+        }
+      }
+    },
+    {
       "Sid": "DenyOrganizationsAccountAndBudgets",
       "Effect": "Deny",
       "Action": [

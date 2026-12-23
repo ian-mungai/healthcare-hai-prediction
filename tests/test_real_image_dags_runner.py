@@ -21,7 +21,7 @@ import pytest
 from scripts.orchestration import offline_checks, real_image_dags
 from scripts.orchestration import run_real_image_dags_e2e as runner
 from scripts.quality.repo_checks import load_yaml
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 KNOWN_DAGS = {
@@ -46,6 +46,11 @@ KNOWN_DAGS = {
     "silver_transform_dag",
     "training_dag",
 }
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def _step(dag_id: str, state: str = "success", expected: str | None = None) -> dict[str, Any]:

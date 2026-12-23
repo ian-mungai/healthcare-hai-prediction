@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError
 from scripts.acquisition import bls_api_transport as bls
 from scripts.acquisition import publisher_run, task_role, transport
 from scripts.acquisition import redownload as harness
+from scripts.acquisition.run_redownload_e2e import SYNTHETIC_DATA_KEY as DATA_KEY
 from scripts.acquisition.run_redownload_e2e import Fixture
 from scripts.acquisition.s3_store import AwsCli, encoded_json
 from scripts.acquisition.tests.task_fixture import task_run
@@ -76,6 +77,12 @@ class Ledger:
         if self.fail_put:
             raise failure("PutObject", "AccessDenied")
         check(arguments["IfNoneMatch"] == "*", "a ledger entry is created once")
+        check(
+            arguments.get("ServerSideEncryption") == "aws:kms"
+            and arguments.get("SSEKMSKeyId") == "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+            and arguments.get("BucketKeyEnabled") is True,
+            "a ledger entry names the data key",
+        )
         while self.race:
             self.objects[self.race.pop()] = {"Body": b"{}", "LastModified": NOW}
         if arguments["Key"] in self.objects:
@@ -447,7 +454,7 @@ def evidence(cloud: VersionedS3, body: bytes, key: str = "raw/x/y/manifests/m/ma
 def state_for(tmp_path: Path, cloud: VersionedS3, fields: dict) -> harness.Run:
     fixture = Fixture(tmp_path)
     unit = fixture.stored("ALPHA", "a.csv", b"a\n1\n")
-    storage = task_role.TaskStorage(cloud, {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2"})
+    storage = task_role.TaskStorage(cloud, {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2", "data_key_arn": DATA_KEY})
     run = task_run(tmp_path, fixture, task_storage=storage)
     harness.execute(run, max_units=0)
     (run.state_root / "outcomes").mkdir(exist_ok=True)

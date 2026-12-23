@@ -165,6 +165,7 @@ LONGEST_VALUES = {
     "PROJECT_NAME": "healthcare_hai_prediction",
     "ENVIRONMENT": "prod",
     "DATA_BUCKET_NAME": "healthcare-hai-prediction-data-bucket-0123456789ab",
+    "DATA_KEY_ARN": "arn:aws:kms:ap-southeast-2:111111111111:key/00000000-0000-0000-0000-000000000000",
 }
 ANY_RESOURCE = {item.action for requests in policy_cases.approved_requests().values() for item in requests if item.resource == "*"}
 
@@ -312,6 +313,7 @@ PLAN_UNREADABLE = frozenset(
         "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags",
         "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls",
         "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints",
+        "kms:ListAliases",
     }
 )  # fmt: skip
 # The policies of the project profile as the project's administrator, which the plan role never mirrors (``github_plan_excluded_policies`` in github_oidc.tf).
@@ -414,16 +416,16 @@ def load_all() -> dict[str, dict[str, Any]]:
     """The project user policies by template stem, the policies the IAM stack renders, as ``owner_<name>``, the role boundary, the delivery
     boundary, every role policy as ``role/<role>/<policy>`` and every delivery role policy as ``delivery/<role>/<policy>``."""
     documents = load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=project_names())
-    documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
+    # The boundaries that carry the data key statement (the five family boundaries and the two delivery boundaries that need it) take the key ARN.
+    keyed = {**policy_cases.VALUES, "DATA_KEY_ARN": policy_cases.DATA_KEY}
+    documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
     for key, file in FAMILY_BOUNDARY_FILES.items():
-        documents[key] = render_template((BOUNDARY_DIRECTORY / file).read_text(encoding="utf-8"), policy_cases.VALUES)
+        documents[key] = render_template((BOUNDARY_DIRECTORY / file).read_text(encoding="utf-8"), keyed)
     documents["owner_snapshots"] = render_template((OWNER_DIRECTORY / "snapshots.json").read_text(encoding="utf-8"), policy_cases.VALUES)
     documents[TASK_EXECUTION] = render_task_execution(OWNER_DIRECTORY)
-    documents[policy_cases.DELIVERY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DELIVERY_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
+    documents[policy_cases.DELIVERY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DELIVERY_BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
     documents[policy_cases.DEPLOY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DEPLOY_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
-    documents[policy_cases.CODE_STAGING_BOUNDARY] = render_template(
-        (BOUNDARY_DIRECTORY / CODE_STAGING_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES
-    )
+    documents[policy_cases.CODE_STAGING_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / CODE_STAGING_BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
     documents["owner_serving_execution"] = render_template((OWNER_DIRECTORY / "serving_execution.json").read_text(encoding="utf-8"), policy_cases.VALUES)
     return {**documents, **load_roles(), **load_delivery(documents)}
 
@@ -1711,12 +1713,14 @@ def evaluated_name_bounds(stack: Path, environment: str = "prod") -> dict[str, s
     def accepted(length: int, make: Callable[[int], dict[str, str]]) -> bool:
         return stack_accepts(stack, make(length), environment)
 
+    longest_region = region(longest_accepted(8, 40, lambda length: accepted(length, lambda n: {"aws_region": region(n)})))
     return {
-        "AWS_REGION": region(longest_accepted(8, 40, lambda length: accepted(length, lambda n: {"aws_region": region(n)}))),
+        "AWS_REGION": longest_region,
         "AWS_ACCOUNT_ID": "9" * 12,
         "PROJECT_NAME": "p" * longest_accepted(3, 64, lambda length: accepted(length, project)),
         "ENVIRONMENT": environment,
         "DATA_BUCKET_NAME": "b" * longest_accepted(3, 63, lambda length: accepted(length, lambda n: {"data_bucket_name": "b" * n})),
+        "DATA_KEY_ARN": f"arn:aws:kms:{longest_region}:{'9' * 12}:key/{'k' * 36}",
     }
 
 

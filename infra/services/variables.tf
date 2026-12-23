@@ -252,6 +252,17 @@ variable "host_private_ip" {
   }
 }
 
+variable "data_key_arn" {
+  description = "ARN of the data bucket key, the storage stack output data_key_arn. Every task of this stack that writes the data bucket (MLflow artifacts, Prometheus history, PostgreSQL backups) names it on each write: the bucket default stays SSE-S3 and the bucket policy denies a write that does not. Null before the key exists: the tasks then hold no key and refuse to write."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.data_key_arn == null || can(regex("^arn:aws:kms:${var.aws_region}:${var.expected_account_id}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", coalesce(var.data_key_arn, "-")))
+    error_message = "Use the ARN of a key in the project account and region, as arn:aws:kms:REGION:ACCOUNT:key/KEY_ID. An alias ARN does not name a key."
+  }
+}
+
 variable "mlflow_artifact_bucket" {
   description = "Name of the data bucket. MLflow stores its artifacts under the mlflow/ prefix. Required when mlflow_enabled is true."
   type        = string

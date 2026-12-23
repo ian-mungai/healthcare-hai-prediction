@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 # The inputs of config/aws/iam_preparation.json, as the render of scripts/infrastructure/render_project_config.py builds them: the committed flags and lists
-# as they are, the three derived inputs (alerts topic, Athena owner user, publisher secret ARNs) from the names below, and the bronze locations from the bucket.
+# as they are, the four derived inputs (alerts topic, Athena owner user, publisher secret ARNs, data key) from the names below, and the bronze locations from the bucket.
 # The file is read here, so a changed flag changes this run and a key the run does not map fails the run every_preparation_input_is_mapped.
 # Every grant of every role that these inputs prepare must sit inside the boundary of its role.
 variables {
@@ -35,6 +35,7 @@ variables {
   bronze_live_locations            = jsondecode(file("../../config/aws/iam_preparation.json")).bronze_live_locations ? { bronze = "s3://example-data-bucket/lakehouse/bronze/", bronze_dictionary = "s3://example-data-bucket/lakehouse/bronze_dictionary/" } : {}
   bronze_qualification_collection  = jsondecode(file("../../config/aws/iam_preparation.json")).bronze_qualification_collection
   bronze_writer_prepared           = jsondecode(file("../../config/aws/iam_preparation.json")).bronze_writer_prepared
+  data_bucket_kms_key_arn          = jsondecode(file("../../config/aws/iam_preparation.json")).data_key_enabled ? "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000" : null
   drift_prepared                   = jsondecode(file("../../config/aws/iam_preparation.json")).drift_prepared
   evidently_ui_prepared            = jsondecode(file("../../config/aws/iam_preparation.json")).evidently_ui_prepared
   host_catalog_setup_prepared      = jsondecode(file("../../config/aws/iam_preparation.json")).host_catalog_setup_prepared
@@ -86,6 +87,7 @@ run "every_preparation_input_is_mapped" {
       "bronze_live_locations",
       "bronze_qualification_collection",
       "bronze_writer_prepared",
+      "data_key_enabled",
       "drift_prepared",
       "evidently_ui_prepared",
       "host_catalog_setup_prepared",
@@ -193,8 +195,13 @@ run "committed_preparation_real_names" {
   }
 
   assert {
-    condition     = length(output.project_role_boundaries) > 20 && alltrue([for name, arn in output.project_role_boundaries : startswith(arn, "arn:aws:iam::111111111111:policy/healthcare_hai_prediction_dev_")])
+    condition     = length(output.project_role_boundaries) > 20 && alltrue([for name, arn in output.project_role_boundaries : startswith(arn, "arn:aws:iam::111111111111:policy/healthcare_hai_prediction_dev_") if name != "healthcare_hai_prediction_gh_code_staging_dev"])
     error_message = "Every role of the committed preparation carries a boundary named for the project and environment: ${jsonencode(output.project_role_boundaries)}"
+  }
+
+  assert {
+    condition     = lookup(output.project_role_boundaries, "healthcare_hai_prediction_gh_code_staging_dev", "") == "arn:aws:iam::111111111111:policy/healthcare_hai_prediction_code_staging_boundary"
+    error_message = "The code staging role holds a key grant, so it is listed with the delivery boundary of its own: ${jsonencode(output.project_role_boundaries)}"
   }
 }
 

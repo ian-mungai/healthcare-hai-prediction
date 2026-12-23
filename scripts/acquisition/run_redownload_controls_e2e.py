@@ -38,7 +38,12 @@ class StateCloud:
         return {"Body": io.BytesIO(self.objects[arguments["Key"]])}
 
 
-TASK_SETTINGS = {"DATA_BUCKET_NAME": "example-project-data-dev", "EXPECTED_ACCOUNT_ID": "2" * 12, "PUBLISHER_QUEUE_SHA256": "a" * 64}
+TASK_SETTINGS = {
+    "DATA_BUCKET_NAME": "example-project-data-dev",
+    "DATA_KEY_ARN": "arn:aws:kms:us-west-2:" + "2" * 12 + ":key/00000000-0000-0000-0000-000000000000",
+    "EXPECTED_ACCOUNT_ID": "2" * 12,
+    "PUBLISHER_QUEUE_SHA256": "a" * 64,
+}
 
 
 def approve_fixture(run: Any) -> None:

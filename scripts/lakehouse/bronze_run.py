@@ -56,7 +56,7 @@ from typing import Any
 
 from orchestration import ingestion_schedule
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, compose_run_id, run_id_parts, run_id_pattern
-from scripts import metrics_push, phase_failure, resource_peaks, s3_listing
+from scripts import data_key, metrics_push, phase_failure, resource_peaks, s3_listing
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, provenance, task_capacity
 from scripts.lakehouse.bronze_dispatch import NAMESPACES, SKIPPED_REASON, DispatchError, check_dispatch, check_skipped
@@ -561,7 +561,7 @@ def put_once(client: Any, bucket: str, key: str, body: bytes) -> bool:
     from botocore.exceptions import ClientError
 
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ServerSideEncryption="AES256")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **data_key.put_arguments())
     except ClientError as error:
         if str(error.response.get("Error", {}).get("Code")) != "PreconditionFailed":
             raise

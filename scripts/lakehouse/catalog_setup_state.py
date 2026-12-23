@@ -39,6 +39,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, ReadTimeoutError
 
 from orchestration.ecs_adapter import FamilyNames
+from scripts import data_key
 from scripts.lakehouse import object_lease
 from scripts.lakehouse.object_lease import utc
 
@@ -207,7 +208,7 @@ class CatalogState:
     def create(self, key: str, document: dict[str, Any]) -> str | None:
         """Create the record only while the key is absent: its version, or None when it exists."""
         try:
-            reply = self.call("put_object", Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfNoneMatch="*")
+            reply = self.call("put_object", Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
             if error_code(error) in REFUSED_CODES:
                 return None
@@ -217,7 +218,7 @@ class CatalogState:
     def replace(self, key: str, document: dict[str, Any], version: str, *, window: Deadline | None = None) -> str | None:
         """Replace the record only while it is still at this version: the new version, or None when another run replaced it since."""
         try:
-            reply = self.call("put_object", window=window, Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfMatch=version)
+            reply = self.call("put_object", window=window, Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfMatch=version, **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
             if error_code(error) in (*REFUSED_CODES, *MISSING_CODES):
                 return None
@@ -291,6 +292,14 @@ class CatalogState:
         return PendingMark(self, role)
 
 
+def data_key_arguments() -> dict[str, Any]:
+    """What a ``put_object`` of a setup record adds to name the data key. The bucket policy denies a write without it, so a task with no key fails here."""
+    try:
+        return data_key.put_arguments()
+    except data_key.DataKeyError as error:
+        raise StateError("state", f"the record cannot be written: {error}") from None
+
+
 @dataclass(frozen=True)
 class PendingMark:
     """The mark of one principal's unconfirmed pair write: ``set`` before the locks go, ``clear`` when the write ends. Both run in their own window,
@@ -302,7 +311,13 @@ class PendingMark:
     def set(self) -> None:
         key, until = self.state.key("pending", self.role), self.state.clock() + WRITE_MAY_COMMIT_SECONDS
         try:
-            self.state.call("put_object", window=self.state.own_window(), Key=key, Body=json.dumps({"until": until, "until_utc": utc(until)}).encode())
+            self.state.call(
+                "put_object",
+                window=self.state.own_window(),
+                Key=key,
+                Body=json.dumps({"until": until, "until_utc": utc(until)}).encode(),
+                **data_key_arguments(),
+            )
         except (ClientError, BotoCoreError) as error:
             raise StateError("credentials", f"the pending-write mark of principal {self.role} could not be written ({error_code(error)})") from None
 

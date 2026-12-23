@@ -20,7 +20,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from scripts.lakehouse import bronze_mirror, bronze_run
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 RUN = "bronze_3f9a1c07"
 BUCKET = "example-bucket"
@@ -31,6 +31,11 @@ FAILED = {
     "tables": {"alpha_data": "failed: AccessDeniedException from Glue"},
 }
 RECEIPT_KEY = f"lakehouse/bronze_runs/{RUN}/check.json"
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def report(mirror: dict[str, Any], stamp: str = "20261118T230000Z", generation: str = "7") -> tuple[dict[str, Any], str]:

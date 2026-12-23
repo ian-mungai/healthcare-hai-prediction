@@ -1,0 +1,100 @@
+[
+  {
+    "sid": "AccountRootAdministersTheKey",
+    "principal": [
+      "account_root"
+    ],
+    "action": [
+      "kms:Describe*",
+      "kms:Get*",
+      "kms:List*",
+      "kms:PutKeyPolicy",
+      "kms:Enable*",
+      "kms:Disable*",
+      "kms:UpdateAlias",
+      "kms:CreateAlias",
+      "kms:DeleteAlias",
+      "kms:TagResource",
+      "kms:UntagResource",
+      "kms:ScheduleKeyDeletion",
+      "kms:CancelKeyDeletion",
+      "kms:EnableKeyRotation",
+      "kms:DisableKeyRotation",
+      "kms:GetKeyRotationStatus"
+    ],
+    "condition": "none",
+    "from_stage": "key"
+  },
+  {
+    "sid": "KeyAdministration",
+    "principal": [
+      "project_user",
+      "administrator"
+    ],
+    "action": [
+      "kms:DescribeKey",
+      "kms:EnableKeyRotation",
+      "kms:GetKeyPolicy",
+      "kms:GetKeyRotationStatus",
+      "kms:ListResourceTags",
+      "kms:PutKeyPolicy"
+    ],
+    "condition": "none",
+    "from_stage": "key"
+  },
+  {
+    "sid": "KeyLifecycleByTheAdministrator",
+    "principal": [
+      "administrator"
+    ],
+    "action": [
+      "kms:CancelKeyDeletion",
+      "kms:CreateAlias",
+      "kms:DeleteAlias",
+      "kms:DisableKey",
+      "kms:EnableKey",
+      "kms:ScheduleKeyDeletion",
+      "kms:TagResource",
+      "kms:UntagResource",
+      "kms:UpdateAlias"
+    ],
+    "condition": "none",
+    "from_stage": "key"
+  },
+  {
+    "sid": "ProjectIdentitiesUseTheKeyForStateAndPlans",
+    "principal": [
+      "project_user",
+      "administrator"
+    ],
+    "action": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "condition": "through_s3_in_the_account",
+    "from_stage": "key"
+  },
+  {
+    "sid": "ProjectRolesReadWithTheKey",
+    "principal": [
+      "reader_role"
+    ],
+    "action": [
+      "kms:Decrypt"
+    ],
+    "condition": "through_s3",
+    "from_stage": "roles-named"
+  },
+  {
+    "sid": "ProjectRolesWriteWithTheKey",
+    "principal": [
+      "writer_role"
+    ],
+    "action": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "condition": "through_s3",
+    "from_stage": "roles-named"
+  }
+]

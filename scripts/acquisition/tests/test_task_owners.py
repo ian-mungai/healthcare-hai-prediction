@@ -46,6 +46,13 @@ def no_hosts_file_between_cases(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name)
 
 
+# The data key every new object of the stand-in is stored under.
+TASK_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+
+
+TASK_PUT = {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": TASK_DATA_KEY, "BucketKeyEnabled": True}
+
+
 class TaskS3:
     """A versioned bucket stand-in with the boto3 call shape of the S3 client. It records every stored key. Real AWS is never reached."""
 
@@ -68,8 +75,12 @@ class TaskS3:
         if self.refuse_puts:
             raise self.missing("PutObject", "AccessDenied")
         check(arguments["IfNoneMatch"] == "*", "an object is created once")
+        check(
+            arguments.get("ServerSideEncryption") == "aws:kms" and arguments.get("SSEKMSKeyId") == TASK_DATA_KEY and arguments.get("BucketKeyEnabled") is True,
+            "a put names the data key",
+        )
         data = arguments["Body"].read()
-        fields = {"ChecksumSHA256": arguments["ChecksumSHA256"], "ServerSideEncryption": arguments["ServerSideEncryption"]}
+        fields = {"ChecksumSHA256": arguments["ChecksumSHA256"], "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": TASK_DATA_KEY}
         self.objects[arguments["Key"]] = (f"version{len(self.objects)}", data, fields)
         return {"VersionId": self.objects[arguments["Key"]][0], **fields}
 
@@ -89,7 +100,7 @@ class TaskS3:
 
 
 def storage(bucket: TaskS3) -> task_role.TaskStorage:
-    return task_role.TaskStorage(bucket, {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2"})
+    return task_role.TaskStorage(bucket, {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2", "data_key_arn": TASK_DATA_KEY})
 
 
 class Answer(urllib.response.addinfourl):
@@ -270,3 +281,66 @@ def test_a_failing_onc_unit_is_blocked_and_stores_no_file(monkeypatch: pytest.Mo
     summary = harness.execute(run)
     check(summary["outcomes"] == {"blocked": 1}, f"outcome: {summary}")
     check(not any(key.endswith(".csv") for key in bucket.objects), "no file reached S3")
+
+
+def test_the_task_storage_takes_the_data_key_from_its_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(task_role, "require_task_identity", lambda *_arguments: None)
+    environment = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": "example_task", "DATA_BUCKET_NAME": BUCKET}
+    storage = task_role.storage_from_environment(environment | {"DATA_KEY_ARN": TASK_DATA_KEY}, lambda _service, _region: TaskS3())
+    check(storage.configuration.get("data_key_arn") == TASK_DATA_KEY, f"the task storage names the data key of its environment: {storage.configuration}")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        None,
+        "",
+        TASK_DATA_KEY.replace(":key/", ":alias/"),
+        TASK_DATA_KEY.replace("us-west-2", "us-east-1"),
+        TASK_DATA_KEY.replace(ACCOUNT, "2" * 12),
+        TASK_DATA_KEY + " ",
+    ],
+)
+def test_a_task_without_the_exact_data_key_gets_no_storage(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
+    monkeypatch.setattr(task_role, "require_task_identity", lambda *_arguments: None)
+    environment = {"AWS_REGION": "us-west-2", "EXPECTED_ACCOUNT_ID": ACCOUNT, "TASK_ROLE_NAME": "example_task", "DATA_BUCKET_NAME": BUCKET}
+    with pytest.raises(StorageError, match="data_key_unset"):
+        task_role.storage_from_environment(environment | ({} if key is None else {"DATA_KEY_ARN": key}), lambda _service, _region: TaskS3())
+
+
+def test_the_verifier_accepts_only_the_exact_data_key() -> None:
+    other = TASK_DATA_KEY.replace("00000000-0000", "11111111-1111")
+    stored = {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": TASK_DATA_KEY}
+    knows = task_role.TaskStorage(
+        TaskS3(), {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2", "data_key_arn": TASK_DATA_KEY}
+    )
+    knows_other = task_role.TaskStorage(
+        TaskS3(), {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2", "data_key_arn": other}
+    )
+    unaware = task_role.TaskStorage(TaskS3(), {"data_bucket_name": BUCKET, "expected_account_id": ACCOUNT, "aws_region": "us-west-2"})
+    check(s3_store.approved_encryption(knows, stored, written_now=True), "an object under the data key is accepted")
+    check(not s3_store.approved_encryption(knows_other, stored, written_now=True), "an object under another key is refused")
+    check(not s3_store.approved_encryption(unaware, stored, written_now=True), "a client that does not know the key accepts no KMS object")
+    check(not s3_store.approved_encryption(knows, {"ServerSideEncryption": "aws:kms"}, written_now=True), "a KMS answer that names no key is refused")
+    check(not s3_store.approved_encryption(knows, {"ServerSideEncryption": "AES256"}, written_now=True), "a new SSE-S3 object is refused")
+    check(s3_store.approved_encryption(knows, {"ServerSideEncryption": "AES256"}, written_now=False), "a version from before the key may stay SSE-S3")
+
+
+@pytest.mark.parametrize("encryption", ["AES256", "aws:kms:dsse"])
+def test_task_storage_refuses_a_put_that_names_an_encryption_other_than_the_data_key(tmp_path: Path, encryption: str) -> None:
+    bucket = TaskS3()
+    client = storage(bucket)
+    (tmp_path / "plain.csv").write_text("a")
+    arguments = [
+        "--key",
+        "raw/a/b.csv",
+        "--body",
+        str(tmp_path / "plain.csv"),
+        "--if-none-match",
+        "*",
+        "--checksum-sha256",
+        "ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=",
+    ]
+    with pytest.raises(StorageError, match="encryption_named"):
+        client.call("s3api", "put-object", [*arguments, "--server-side-encryption", encryption, "--metadata", "{}"])
+    check(not bucket.objects, "a put that names another encryption reaches no bucket: the task storage names the data key itself")

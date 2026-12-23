@@ -79,6 +79,7 @@ def shell_values(record_dir: Path, overrides: dict[str, str] | None = None) -> d
         "SERVICES_PLAN": "/work/services.tfplan",
         "SERVICES_INPUTS_SHA256": "b" * 64,
         "CODE_DIR": str(record_dir / "code_20261031T120000Z-abcdef12"),
+        "DATA_KEY_ARN": f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
         "PWD": "/work",
         "RESOLVE_STATEMENT": "checked the failed apply and the services",
         "LOCK_TOKEN": "example-host:4242:20261112T000000Z:0123abcd",

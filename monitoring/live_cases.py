@@ -503,7 +503,7 @@ def published(
     done = {"phase": "baseline", "run_id": run, "monitored": ["HAI_1"], "unmonitored": {}, "model": model}
     (work / "drift" / run / "baseline.done.json").write_text(json.dumps(done) + "\n")
     shutil.copytree(out, work / "drift_live" / run)
-    importlib.import_module("monitoring.aws_run").publish_live_phase(s3, BUCKET, work, run, "HAI_1")
+    aws_cases.publish(s3, work, "HAI_1", run=run)
     return []
 
 
@@ -975,7 +975,7 @@ def live_publish(folder: Path, s3: aws_cases.MemoryS3, *, outputs: bool = True) 
         (out / "report_HAI_1.html").write_text("<html>report</html>\n")
         (out / "snapshot_HAI_1.json").write_text(json.dumps({"id": "01a1eacb-e868-74d7-b7f3-8795aab9b89f", "metadata": {"run_id": RUN}}) + "\n")
         (out / "project_HAI_1.json").write_text(json.dumps({"id": "01a1eacb-e867-7d8d-94f8-d8cac187f378", "name": "m2 Elastic Net HAI_1 CLABSI"}) + "\n")
-    return work, importlib.import_module("monitoring.aws_run").publish_live_phase(s3, BUCKET, work, RUN, "HAI_1")
+    return work, aws_cases.publish(s3, work, "HAI_1")
 
 
 def publish_writes_the_demo_prefix_then_the_marker(folder: Path) -> Problems:
@@ -998,7 +998,7 @@ def publish_repeats_to_the_same_result(folder: Path) -> Problems:
     s3 = aws_cases.MemoryS3()
     work, _ = live_publish(folder, s3)
     first = dict(s3.objects)
-    importlib.import_module("monitoring.aws_run").publish_live_phase(s3, BUCKET, work, RUN, "HAI_1")
+    aws_cases.publish(s3, work, "HAI_1")
     return [] if s3.objects == first and len(first) == 5 else ["a second publish changed or added objects"]
 
 
@@ -1009,7 +1009,7 @@ def publish_again(folder: Path, s3: aws_cases.MemoryS3, *, html: str | None = No
         (out / "report_HAI_1.html").write_text(html)
     if record is not None:
         (out / "drift_HAI_1.json").write_text(json.dumps(record) + "\n")
-    return importlib.import_module("monitoring.aws_run").publish_live_phase(s3, BUCKET, folder / "work", RUN, "HAI_1")
+    return aws_cases.publish(s3, folder / "work", "HAI_1")
 
 
 def publish_creates_each_object_once_and_the_marker_last(folder: Path) -> Problems:

@@ -611,19 +611,114 @@ run "no_secret_in_command_arguments" {
   }
 }
 
+# The name rule is computed in tests/flow, so that the cases below run the same rule on changed definitions.
 run "no_secret_in_environment_literals" {
   command = plan
 
-  assert {
-    condition = alltrue(flatten([
-      for key, definition in merge(aws_ecs_task_definition.service, aws_ecs_task_definition.one_shot) : [
-        for container in jsondecode(definition.container_definitions) : [
-          for entry in lookup(container, "environment", []) : !can(regex("(?i)(password|secret|token|key|credential)", entry.name)) || can(regex("_CMD$", entry.name))
-        ]
-      ]
-    ]))
-    error_message = "An environment entry must not carry a secret: its name suggests a credential."
+  module {
+    source = "./tests/flow"
   }
+
+  variables {
+    tasks       = run.container_definitions_for_review.task_definition_settings
+    definitions = run.container_definitions_for_review.container_definitions
+  }
+
+  assert {
+    condition     = length(output.credential_named_environment) == 0
+    error_message = "An environment entry must not carry a secret: its name suggests a credential. Entries: ${join(", ", output.credential_named_environment)}"
+  }
+}
+
+run "the_data_key_name_with_a_key_arn_passes" {
+  command = plan
+
+  module {
+    source = "./tests/flow"
+  }
+
+  variables {
+    tasks = run.container_definitions_for_review.task_definition_settings
+    definitions = {
+      airflow_apiserver = replace(run.container_definitions_for_review.container_definitions["airflow_apiserver"], "{\"name\":\"DATA_KEY_ARN\",\"value\":\"-\"}", "{\"name\":\"DATA_KEY_ARN\",\"value\":\"arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\"}")
+    }
+  }
+
+  assert {
+    condition = (
+      strcontains(var.definitions["airflow_apiserver"], "key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+      && length(output.credential_named_environment) == 0
+    )
+    error_message = "DATA_KEY_ARN holding a KMS key ARN is an identifier and must pass."
+  }
+}
+
+run "a_token_like_value_under_the_data_key_name_is_caught" {
+  command = plan
+
+  module {
+    source = "./tests/flow"
+  }
+
+  variables {
+    tasks = run.container_definitions_for_review.task_definition_settings
+    definitions = {
+      airflow_apiserver = replace(run.container_definitions_for_review.container_definitions["airflow_apiserver"], "{\"name\":\"DATA_KEY_ARN\",\"value\":\"-\"}", "{\"name\":\"DATA_KEY_ARN\",\"value\":\"example-token-7f3a9c\"}")
+    }
+  }
+
+  assert {
+    condition = toset(output.credential_named_environment) == toset([
+      "airflow_apiserver/airflow_migrate: DATA_KEY_ARN", "airflow_apiserver/airflow_apiserver: DATA_KEY_ARN",
+    ])
+    error_message = "DATA_KEY_ARN holding anything but a KMS key ARN or the placeholder - must fail."
+  }
+}
+
+run "a_key_arn_with_text_around_it_under_the_data_key_name_is_caught" {
+  command = plan
+
+  module {
+    source = "./tests/flow"
+  }
+
+  variables {
+    tasks = run.container_definitions_for_review.task_definition_settings
+    definitions = {
+      airflow_apiserver = replace(run.container_definitions_for_review.container_definitions["airflow_apiserver"], "{\"name\":\"DATA_KEY_ARN\",\"value\":\"-\"}", "{\"name\":\"DATA_KEY_ARN\",\"value\":\"arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d example-token\"}")
+    }
+  }
+
+  assert {
+    condition     = contains(output.credential_named_environment, "airflow_apiserver/airflow_apiserver: DATA_KEY_ARN")
+    error_message = "The key ARN must be the whole value of DATA_KEY_ARN."
+  }
+}
+
+run "a_key_arn_under_another_key_name_is_caught" {
+  command = plan
+
+  module {
+    source = "./tests/flow"
+  }
+
+  variables {
+    tasks = run.container_definitions_for_review.task_definition_settings
+    definitions = {
+      airflow_apiserver = replace(run.container_definitions_for_review.container_definitions["airflow_apiserver"], "{\"name\":\"DATA_KEY_ARN\",\"value\":\"-\"}", "{\"name\":\"OTHER_KEY_ARN\",\"value\":\"arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\"}")
+    }
+  }
+
+  assert {
+    condition = toset(output.credential_named_environment) == toset([
+      "airflow_apiserver/airflow_migrate: OTHER_KEY_ARN", "airflow_apiserver/airflow_apiserver: OTHER_KEY_ARN",
+    ])
+    error_message = "Only the exact name DATA_KEY_ARN may hold a key ARN: every other name with a refused word stays refused."
+  }
+}
+
+run "no_secret_in_environment_values" {
+  command = plan
 
   assert {
     condition = alltrue(flatten([
@@ -1160,11 +1255,11 @@ run "container_definitions_match_the_approved_versions" {
 
   assert {
     condition = output.execution_digests == {
-      "airflow_apiserver/airflow_apiserver"         = "4c2da3b06e5b98ccd107f1ecd29e38224d88165f370da4c073f79c1b7ef5872b"
-      "airflow_apiserver/airflow_migrate"           = "14f5dcd72893053e150569e225d3c7a81558377119eef640aae5997821ecd9ab"
-      "airflow_dag_processor/airflow_dag_processor" = "b4a1e0668815298b399b26aab3ded3d99df51bf4aff3a99e97b8c6ec0820d657"
-      "airflow_scheduler/airflow_scheduler"         = "0eec1b82ff5334ce9fa4a720365a90f2a9800426a692dc6419f3171add4a6000"
-      "airflow_triggerer/airflow_triggerer"         = "4c1f9be4ac8ecc567e4c3e862768a8ef866246ebe993192c52f42add2d81a801"
+      "airflow_apiserver/airflow_apiserver"         = "eed61892bcfe6b2b35b33371491d39d7a7d071bef2ae5030db1c850ccd053dd7"
+      "airflow_apiserver/airflow_migrate"           = "32e271a2080bfeab725cac504dc44fd4f8d4eaf79a5fa4d4ddbd0fb1cfcdd47c"
+      "airflow_dag_processor/airflow_dag_processor" = "d68ee559bb67b7b198e294f2e922a11733374c05ce9ec4c95ec7b854aa91ed80"
+      "airflow_scheduler/airflow_scheduler"         = "e3d72d2561ead2a90b6b00c453e944e96198803601f6aedf5df2da47be5dfe15"
+      "airflow_triggerer/airflow_triggerer"         = "d5454f2c39b7aa44cabf92e87b5b6f69462e04bc1279c0ddb033b8c9309024bf"
       "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
       "polaris/polaris"                             = "5ccebba38cbf1cf5c8a873b8a2d3781cd4f37813f11b2f03969910d029c8efc7"
       "polaris_bootstrap/polaris_bootstrap"         = "e0982f642ed4e8d606e64cafb24b612b71e041e5e0d61a2a17cbf66f67783679"
@@ -2438,7 +2533,7 @@ run "serving_container_definitions_match_the_approved_versions" {
   assert {
     condition = alltrue([
       for pin in [
-        { id = "model_api/model_api", digest = "f7b2716af770347a57b8219c4bf30a52069ed01a27a013e277d46a4c40f04cec" },
+        { id = "model_api/model_api", digest = "4e501dc77176600d00d8676ca7a33eb8da6719f3a1730dbac978c4de6f8e0d24" },
         { id = "redis/redis", digest = "ce2af684b34847e0b02ae2da433793198429e5f24b6feb6487a1a5b2971d8dfb" },
         { id = "streamlit/streamlit", digest = "1e8be34c12260f376122a08cb81384caeed59b5869ef570738274fe876f685af" },
       ] : output.execution_digests[pin.id] == pin.digest
@@ -2862,5 +2957,64 @@ run "no_launch_role_and_no_launch_bucket_plan_with_an_empty_bucket_setting" {
       ])
     ]) && aws_ecs_task_definition.service["airflow_scheduler"].task_role_arn == var.control_plane_task_role_arn
     error_message = "Without a launch role and a launch bucket every Airflow container gets an empty HAI_LAUNCH_BUCKET and the scheduler keeps the control-plane role."
+  }
+}
+
+# One bucket (owner decision B, Dec 15 2026): the server names the data key on every artifact upload (MLflow 3.18.0 reads MLFLOW_S3_UPLOAD_EXTRA_ARGS as the ExtraArgs of its S3
+# uploads), and the bucket default stays SSE-S3. Without the key the placeholder - is no key, so the upload fails closed.
+run "mlflow_names_the_data_key_on_every_upload" {
+  command = plan
+
+  variables {
+    mlflow_enabled = true
+    data_key_arn   = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+  }
+
+  assert {
+    condition = anytrue([
+      for container in jsondecode(aws_ecs_task_definition.service["mlflow"].container_definitions) :
+      contains([for item in container.environment : "${item.name}=${item.value}"],
+      "MLFLOW_S3_UPLOAD_EXTRA_ARGS={\"SSEKMSKeyId\":\"arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000\",\"ServerSideEncryption\":\"aws:kms\"}")
+    ])
+    error_message = "The MLflow server must name aws:kms and the data key in MLFLOW_S3_UPLOAD_EXTRA_ARGS."
+  }
+}
+
+run "mlflow_without_the_data_key_holds_no_key" {
+  command = plan
+
+  variables {
+    mlflow_enabled = true
+  }
+
+  assert {
+    condition = anytrue([
+      for container in jsondecode(aws_ecs_task_definition.service["mlflow"].container_definitions) :
+      contains([for item in container.environment : "${item.name}=${item.value}"], "MLFLOW_S3_UPLOAD_EXTRA_ARGS={\"SSEKMSKeyId\":\"-\",\"ServerSideEncryption\":\"aws:kms\"}")
+    ])
+    error_message = "Before the key exists the upload names the placeholder -, which is no key."
+  }
+}
+
+run "an_alias_is_no_data_key" {
+  command = plan
+
+  variables {
+    data_key_arn = "arn:aws:kms:us-west-2:111111111111:alias/example_project_data_dev"
+  }
+
+  expect_failures = [var.data_key_arn]
+}
+
+run "the_tasks_that_write_the_bucket_name_the_data_key" {
+  command = plan
+
+  assert {
+    condition = (
+      length(regexall("name = \"DATA_KEY_ARN\", value = coalesce\\(var\\.data_key_arn, \"-\"\\)", file("${path.module}/postgres_backup.tf"))) == 1 &&
+      length(regexall("name = \"DATA_KEY_ARN\", value = coalesce\\(var\\.data_key_arn, \"-\"\\)", file("${path.module}/prometheus_history.tf"))) == 1 &&
+      length(regexall("DATA_KEY_ARN\\s+= coalesce\\(var\\.data_key_arn, \"-\"\\)", file("${path.module}/model_api.tf"))) == 1
+    )
+    error_message = "The PostgreSQL backup uploader, the Prometheus history shipper and the model API (its Iceberg sink) name the data key (DATA_KEY_ARN) on each write."
   }
 }

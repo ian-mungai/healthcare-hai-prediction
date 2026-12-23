@@ -72,6 +72,10 @@ STORAGE: list[FakeStorage] = []
 STAGED: dict[str, bytes] = {}
 
 
+# The data key of the synthetic stack: every write of the run names it, as the bucket policy requires.
+SYNTHETIC_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+
+
 class FakeClient:
     """The S3 client of the check phase's records: no ingestion run record exists in these cases. A write that carries ``IfNoneMatch`` is refused when the key
     exists, as the bucket does, and a key that was never written answers 403, because the task role cannot list its folders."""
@@ -83,6 +87,9 @@ class FakeClient:
         return {"Versions": [], "IsTruncated": False}
 
     def put_object(self, **arguments: Any) -> dict[str, Any]:
+        # The bucket policy denies a write that does not name SSE-KMS with the data key.
+        if (arguments.get("ServerSideEncryption"), arguments.get("SSEKMSKeyId"), arguments.get("BucketKeyEnabled")) != ("aws:kms", SYNTHETIC_DATA_KEY, True):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "the write names no data key"}}, "PutObject")
         if arguments.get("IfNoneMatch") == "*" and arguments["Key"] in self.puts:
             raise ClientError({"Error": {"Code": "PreconditionFailed", "Message": "exists"}}, "PutObject")
         self.puts[arguments["Key"]] = arguments["Body"]
@@ -394,7 +401,15 @@ def patched(root: Path) -> Iterator[Case]:
         mock.patch.object(bronze_run, "notice_storage", lambda: STORAGE[0]),
         mock.patch.object(bronze_run, "read_staged", staged_object),
         mock.patch.dict(
-            os.environ, {"BRONZE_DRY_RUN": "", "BRONZE_TABLES": "", "BRONZE_TARGET": "", "BRONZE_REQUEST_SHA256": "", "BRONZE_INVENTORY_SHA256": ""}
+            os.environ,
+            {
+                "BRONZE_DRY_RUN": "",
+                "BRONZE_TABLES": "",
+                "BRONZE_TARGET": "",
+                "BRONZE_REQUEST_SHA256": "",
+                "BRONZE_INVENTORY_SHA256": "",
+                "DATA_KEY_ARN": SYNTHETIC_DATA_KEY,
+            },
         ),
     ):
         yield Case(root)

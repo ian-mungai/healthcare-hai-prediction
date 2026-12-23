@@ -24,6 +24,7 @@ variables {
   project_name           = "example_project"
   environment            = "dev"
   data_bucket_name       = "example-project-data-dev"
+  data_key_arn           = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
   job_role_arns = {
     execution      = "arn:aws:iam::111111111111:role/example_project_job_execution_dev"
     publisher_task = "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev"
@@ -200,10 +201,29 @@ run "publisher_containers_fetch_the_code_then_run_the_publisher" {
         { name = "HAI_CAPTURE_ROOT", value = "raw/" },
         { name = "EXPECTED_ACCOUNT_ID", value = "111111111111" },
         { name = "TASK_ROLE_NAME", value = "example_project_job_publisher_task_dev" },
+        { name = "DATA_KEY_ARN", value = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000" },
       ] : contains(jsondecode(output.publisher_host_container_definitions)[2].environment, item)
     ])
-    error_message = "The run container captures under raw/ unless the launch names a test folder, and runs as the publisher task role."
+    error_message = "The run container captures under raw/ unless the launch names a test folder, runs as the publisher task role and checks every stored object against the data key."
   }
+}
+
+run "publisher_needs_the_data_key" {
+  command = plan
+  variables {
+    publisher_job_enabled = true
+    data_key_arn          = null
+  }
+  expect_failures = [var.publisher_job_enabled]
+}
+
+run "the_data_key_is_a_key_of_the_project_account_and_region" {
+  command = plan
+  variables {
+    publisher_job_enabled = true
+    data_key_arn          = "arn:aws:kms:us-west-2:111111111111:alias/example_project_data_dev"
+  }
+  expect_failures = [var.data_key_arn]
 }
 
 run "the_key_switch_sets_its_variable_on_the_run_container_and_no_filtered_switch_exists" {

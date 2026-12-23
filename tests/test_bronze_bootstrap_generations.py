@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from scripts.lakehouse import bootstrap_supersession, bronze, bronze_metadata, bronze_pin, bronze_run, unit_records
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_bootstrap_supersession import entry, install
 from tests.test_bronze_completion_records import COLLECTION as COMPLETION_COLLECTION
 from tests.test_bronze_completion_records import (
@@ -42,6 +42,11 @@ BUCKET = "bucket"
 COLLECTION = "state/hospitals"
 NOTES_OLD = b"name,meaning\nx,y\n"
 NAMES = ["hospitals", "hospital_notes"]
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def table_map(tmp_path: Path) -> dict[str, Any]:

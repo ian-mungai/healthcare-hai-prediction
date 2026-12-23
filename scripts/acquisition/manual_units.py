@@ -437,7 +437,7 @@ def create_once(client: Any, key: str, body: bytes, folder: Path) -> bytes:
     digest = hashlib.sha256(body).hexdigest()
     arguments = ["--key", key, "--body", str(path), "--if-none-match", "*", "--checksum-algorithm", "SHA256", "--checksum-sha256", encoded_digest(digest)]
     try:
-        client.call("s3api", "put-object", [*arguments, "--server-side-encryption", "AES256", "--metadata", json.dumps({"sha256": digest})])
+        client.call("s3api", "put-object", [*arguments, "--metadata", json.dumps({"sha256": digest})])
     except StorageError as conflict:
         if conflict.code not in CREATE_CONFLICTS:
             raise

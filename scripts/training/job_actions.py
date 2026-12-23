@@ -634,7 +634,7 @@ def run_version_extract(context: Any, record: Mapping[str, Any]) -> None:
                 try:
                     (project / ".dvc").mkdir()
                     (project / ".dvc/config").write_text(DVC_CONFIG)
-                    dvc_baseline.run_dvc(["remote", "add", "--local", "--default", "store", remote], project, 120)
+                    dvc_baseline.configure_remote(project, remote)
                     for hai_type, manifest in manifests.items():
                         matrix = project / "data/training" / context.run / manifest["file"]
                         matrix.parent.mkdir(parents=True, exist_ok=True)

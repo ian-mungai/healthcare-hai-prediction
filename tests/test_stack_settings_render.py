@@ -24,6 +24,7 @@ IMAGE_RECORD_FIXTURE = FIXTURES / "image_record_sanitized.json"
 ACCOUNT = "111111111111"
 BUCKET = "example-data-bucket"
 HOST_IP = "10.0.0.5"
+KEY_ID = "0123abcd-0123-4567-89ab-0123456789ab"
 PROJECT = "healthcare_hai_prediction"
 SERVICES_SETTINGS = {
     "airflow_lineage_http_enabled",
@@ -52,7 +53,7 @@ JOBS_SETTINGS = {
     "train_enabled",
 }
 # The jobs inputs that come from stack outputs, never from .env or a file.
-JOBS_STACK_OUTPUTS = {"host_capacity_binding", "host_job_memory_mib", "host_private_ip", "alerts_topic_arn"}
+JOBS_STACK_OUTPUTS = {"host_capacity_binding", "host_job_memory_mib", "host_private_ip", "alerts_topic_arn", "data_key_arn"}
 IMAGE_RECORD_NAMES = {
     ("images", "analytics"): "analytics",
     ("images", "quality"): "quality",
@@ -87,12 +88,12 @@ def write_environment(tmp_path: Path, project: str = PROJECT, bucket: str = BUCK
 
 
 def sanitize(document: object) -> Any:
-    text = json.dumps(document, sort_keys=True).replace(ACCOUNT, "<account>").replace(BUCKET, "<bucket>").replace(HOST_IP, "<host_ip>")
+    text = json.dumps(document, sort_keys=True).replace(ACCOUNT, "<account>").replace(BUCKET, "<bucket>").replace(HOST_IP, "<host_ip>").replace(KEY_ID, "<key>")
     return json.loads(text)
 
 
 def restore(document: object) -> Any:
-    return json.loads(json.dumps(document).replace("<account>", ACCOUNT).replace("<bucket>", BUCKET).replace("<host_ip>", HOST_IP))
+    return json.loads(json.dumps(document).replace("<account>", ACCOUNT).replace("<bucket>", BUCKET).replace("<host_ip>", HOST_IP).replace("<key>", KEY_ID))
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -139,7 +140,14 @@ def reviewed(tmp_path: Path, root: str, variables: dict[str, Any], at: Path | No
 
 
 def render_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, project: str = PROJECT, bucket: str = BUCKET) -> dict[str, Any]:
-    """Run the services render command line in a synthetic workspace with the platform outputs of the live inputs."""
+    """Run the services render command line in a synthetic workspace with the platform outputs of the live inputs, which are of a storage stack with no data
+    key yet: the key output cannot be read and the state shows no key."""
+
+    def no_key(*_: object) -> str:
+        raise services_renderer.ConfigurationError("the storage stack has no data_key_arn output")
+
+    monkeypatch.setattr(services_renderer, "storage_data_key_arn", no_key)
+    monkeypatch.setattr(services_renderer, "storage_before_data_key", lambda *_: None)
     live = json.loads(json.dumps(restore(load(SERVICES_LIVE))).replace(PROJECT, project))
     outputs = {name: {"value": live[name]} for name in services_renderer.SERVICES_PLATFORM_KEYS}
     monkeypatch.setattr(services_renderer, "terraform_document", lambda *arguments, **keywords: outputs)
@@ -165,6 +173,7 @@ def stack_outputs(binding: str | None = None) -> dict[tuple[str, str], object]:
         ("services", "host_capacity_binding"): binding or live["host_capacity_binding"],
         ("platform", "host_private_ip"): live["host_private_ip"],
         ("platform", "alerts_topic_arn"): live["alerts_topic_arn"],
+        ("infra", "data_key_arn"): live["data_key_arn"],
     }
 
 
@@ -311,6 +320,7 @@ def test_one_off_services_overrides_take_the_named_file_and_leave_every_other_in
 def test_one_off_jobs_overrides_take_the_named_file_and_leave_every_other_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plain = render_jobs(tmp_path, monkeypatch)
     overridden = render_jobs(tmp_path, monkeypatch, *reviewed(tmp_path, "jobs", {"publisher_job_enabled": False, "host_jobs": ["silver"]}))
+    # Every job that writes the data bucket names the data key, so the key stays with the jobs that are left.
     unneeded = {"host_private_ip", "alerts_topic_arn", "openmetadata_images"}
     check(
         overridden == {name: value for name, value in plain.items() if name not in unneeded} | {"publisher_job_enabled": False, "host_jobs": ["silver"]},
@@ -334,6 +344,23 @@ def test_an_unusable_job_room_renders_nothing(tmp_path: Path, monkeypatch: pytes
     with pytest.raises(SystemExit):
         render_jobs(tmp_path, monkeypatch, outputs=stack_outputs(answer))
     check("job room" in capsys.readouterr().err and not (tmp_path / "infra" / "jobs").exists(), "the render refuses by name and writes nothing")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        f"arn:aws:kms:us-west-2:{ACCOUNT}:alias/example_project_data_dev",
+        f"arn:aws:kms:us-east-1:{ACCOUNT}:key/{KEY_ID}",
+        f"arn:aws:kms:us-west-2:{'2' * 12}:key/{KEY_ID}",
+    ],
+)
+def test_the_publisher_needs_the_storage_stack_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: str | None
+) -> None:
+    with pytest.raises(SystemExit):
+        render_jobs(tmp_path, monkeypatch, outputs=stack_outputs() | {("infra", "data_key_arn"): answer})
+    check("data_key_arn" in capsys.readouterr().err and not (tmp_path / "infra" / "jobs").exists(), "the render refuses by name and writes nothing")
 
 
 def project_outputs() -> dict[tuple[str, str], object]:
@@ -385,9 +412,13 @@ def test_a_silver_only_selection_needs_only_its_own_images_and_outputs(tmp_path:
     record = image_record(tmp_path, drop=("training", "feature_store", "drift", "openmetadata_ingestion"))
     binding = stack_outputs()[("services", "host_capacity_binding")]
     rendered = render_jobs(
-        tmp_path, monkeypatch, *reviewed(tmp_path, "jobs", SILVER_ONLY), record=record, outputs={("services", "host_capacity_binding"): binding}
+        tmp_path,
+        monkeypatch,
+        *reviewed(tmp_path, "jobs", SILVER_ONLY),
+        record=record,
+        outputs={("services", "host_capacity_binding"): binding, ("infra", "data_key_arn"): stack_outputs()[("infra", "data_key_arn")]},
     )
-    check(OUTPUTS_ASKED == ["host_capacity_binding"], f"only the job room is read, not {OUTPUTS_ASKED}")
+    check(OUTPUTS_ASKED == ["host_capacity_binding", "data_key_arn"], f"only the job room and the data key are read, not {OUTPUTS_ASKED}")
     check(rendered["images"].keys() == {"analytics", "quality", "spark"}, "the layer images are rendered")
     unused = {"train_images", "drift_images", "openmetadata_images", "host_private_ip", "alerts_topic_arn"}
     check(not unused & rendered.keys(), f"inputs of disabled jobs are not rendered: {sorted(unused & rendered.keys())}")

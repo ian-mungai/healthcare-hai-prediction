@@ -17,11 +17,18 @@ import pytest
 
 from infra.iam.scripts import render_policy
 from scripts.infrastructure.policy_evaluator import build_request, decide, decide_bounded
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "healthcare_hai_prediction"
-VALUES = {"AWS_REGION": "us-west-2", "AWS_ACCOUNT_ID": "111111111111", "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-bucket"}
+VALUES = {
+    "AWS_REGION": "us-west-2",
+    "AWS_ACCOUNT_ID": "111111111111",
+    "PROJECT_NAME": PROJECT,
+    "ENVIRONMENT": "dev",
+    "DATA_BUCKET_NAME": "example-bucket",
+    "DATA_KEY_ARN": SYNTHETIC_DATA_KEY,
+}
 KEY = f"arn:aws:ssm:us-west-2:111111111111:parameter/{PROJECT}/pseudonym_key_v1"
 NEXT_KEY = KEY.replace("_v1", "_v2")
 OTHER = KEY.replace("pseudonym_key_v1", "redis_password")

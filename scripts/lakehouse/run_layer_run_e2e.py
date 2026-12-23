@@ -39,6 +39,7 @@ from unittest import mock
 import duckdb
 
 from orchestration.training_contract import MODEL_NAMES
+from scripts import data_key
 from scripts.features import feature_sets, features_input, features_publish
 from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, pins
 from scripts.lakehouse.layer_run import Job, StepError
@@ -52,6 +53,8 @@ FEATURES_RUN = "features_2c3d4e5f"
 CODE_RUN = "20261029T230000Z-c0dec0de"  # the run whose staged code every layer task fetches: not the layer run's own ID
 CODE_RUN_EXPECTED = [CODE_RUN]  # the prefix the stand-in bucket serves; the walk cases set it to the run the launch names
 BUCKET = "hai-test-bucket"
+# The task definition names the bucket and the data key together, so a case names the stand-in key wherever it names the stand-in bucket.
+KEY_ENVIRONMENT = {data_key.VARIABLE: catalog_setup_stand_in.STAND_IN_DATA_KEY}
 BASE_RUN = "features_3d4e5f60"  # the committed base run that the six model sets read
 SET_RUNS = {f"m{number}": f"features_{MODEL_NAMES[f'm{number}']}_4e5f607{number}" for number in range(1, 7)}  # one run of each model set, pinned together
 CHAIN = {"silver": SILVER_RUN, "gold": GOLD_RUN, "features": FEATURES_RUN}
@@ -637,8 +640,11 @@ STAGED_VERSION = ["1"]  # the object version of the staged code files; a case ch
 
 
 class FakeS3:
-    def upload_file(self, filename: str, bucket: str, key: str) -> None:
+    """The data bucket. Its policy denies a write that does not name the data key, so a write without the key fails the case."""
+
+    def upload_file(self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any]) -> None:
         require(bucket == BUCKET, bucket)
+        require(ExtraArgs == data_key.upload_extra_args(KEY_ENVIRONMENT), f"an upload does not name the data key: {key}")
         time.sleep(SLOW_UPLOAD[0])
         UPLOADS.append((bucket, key))
         shared_write("upload", key=key)
@@ -650,7 +656,9 @@ class FakeS3:
 
     exceptions = SimpleNamespace()
 
-    def put_object(self, Bucket: str, Key: str, Body: bytes | str, IfNoneMatch: str = "", **conditions: str) -> dict[str, Any]:
+    def put_object(self, Bucket: str, Key: str, Body: bytes | str, IfNoneMatch: str = "", **conditions: Any) -> dict[str, Any]:
+        named = {name: conditions.pop(name, None) for name in data_key.put_arguments(KEY_ENVIRONMENT)}
+        require(named == data_key.put_arguments(KEY_ENVIRONMENT), f"a put does not name the data key: {Key}")
         if Key.startswith(LEASE_PREFIX):
             require(Bucket == BUCKET, Bucket)
             return LOCKS[0].put_object(Key=Key, Body=Body, **({"IfNoneMatch": IfNoneMatch} if IfNoneMatch else {}), **conditions)
@@ -849,7 +857,7 @@ def patched(root: Path) -> Iterator[Case]:
         mock.patch.object(layer_run, "MEMORY_SAMPLE_SECONDS", 0.03, create=True),
         mock.patch.object(layer_run, "BUCKET_FILE", root / "deployment.auto.tfvars.json"),
         mock.patch.object(layer_run, "s3_client", lambda: FakeS3()),
-        mock.patch.dict(os.environ, {"LAYER_DRY_RUN": "", "INPUT_RUN_ID": ""}),
+        mock.patch.dict(os.environ, {"LAYER_DRY_RUN": "", "INPUT_RUN_ID": "", **KEY_ENVIRONMENT}),
     ):
         yield Case(root)
 
@@ -922,10 +930,10 @@ def case_features_pins_only_the_newest_gold_run(case: Case) -> None:
 class FailingDbtS3(FakeS3):
     """A bucket that refuses the catalog's dbt files and takes every other object."""
 
-    def upload_file(self, filename: str, bucket: str, key: str) -> None:
+    def upload_file(self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any]) -> None:
         if key.startswith("metadata/dbt/"):
             raise OSError("access denied")
-        super().upload_file(filename, bucket, key)
+        super().upload_file(filename, bucket, key, ExtraArgs)
 
 
 def case_dbt_upload_failure_does_not_fail_the_gold_upload(case: Case) -> None:
@@ -954,6 +962,20 @@ def case_retry_of_a_run_is_refused_at_the_pin(case: Case) -> None:
     rows = model("publish_runs.json", [])
     require(case.phase("silver", "publish", label="first") == 0, case.err)
     require(model("publish_runs.json", []) == rows, "publish twice in one workspace writes no second row")
+
+
+def case_a_task_without_the_data_key_claims_no_run(case: Case) -> None:
+    """The same pin in a task that names no data key: its first write is refused, the refusal names the variable and the run ID stays free."""
+    refusal = ""
+    with mock.patch.dict(os.environ):
+        del os.environ[data_key.VARIABLE]
+        try:
+            case.phase("silver", "pin", label="keyless")
+        except data_key.DataKeyError as error:
+            refusal = str(error)
+    require(data_key.VARIABLE in refusal, f"a pin without the data key was not refused by name: {refusal!r}")
+    require(not STATE and not UPLOADS, "a pin without the data key wrote to the bucket")
+    require(case.phase("silver", "pin") == 0 and len(STATE) == 1, case.err)
 
 
 def case_plain_git_archive_is_refused_before_the_run_id_is_claimed(case: Case) -> None:
@@ -2599,6 +2621,7 @@ def case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends(case: Ca
 
 
 CASES: dict[str, Callable[[Case], None]] = {
+    "a task without the data key is refused by name and claims no run": case_a_task_without_the_data_key_claims_no_run,
     "silver chain publishes once, uploads under its run prefix": case_silver_chain,
     "gold and features chains follow silver, features uploads its evidence": case_gold_and_features_chain,
     "gold maintenance is the last gold phase and runs under the chain rule": case_gold_maintenance_runs_last_under_the_chain_rule,

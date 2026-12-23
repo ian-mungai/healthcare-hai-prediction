@@ -33,6 +33,7 @@ SERVICES = (
     "ecs",
     "glue",
     "iam",
+    "kms",
     "logs",
     "s3",
     "secretsmanager",
@@ -105,6 +106,8 @@ ALERT_SUBSCRIPTION_ACTIONS = ("GetSubscriptionAttributes", "SetSubscriptionAttri
 ALERT_TOPICS = {"the alerts topic": TOPIC, "the budget alerts topic": BUDGET_TOPIC}
 ALARM = arn("cloudwatch", f"alarm:{P}_run_failed_{E}")
 SCHEDULE = arn("dlm", "policy/policy-0123456789abcdef0")
+DATA_KEY = arn("kms", "key/00000000-0000-0000-0000-000000000000")
+DATA_KEY_ALIAS = arn("kms", f"alias/{P}_data_{E}")
 VOLUME = arn("ec2", "volume/vol-0123456789abcdef0")
 ADDRESS = arn("ec2", "elastic-ip/eipalloc-0123456789abcdef0")
 INSTANCE = arn("ec2", "instance/i-0123456789abcdef0")
@@ -361,6 +364,7 @@ def approved_requests() -> dict[str, list[Request]]:
         add("iam", "PassRole", role(name), region=None, extra={"iam:PassedToService": "ecs-tasks.amazonaws.com"})
     for simulated in (role("job_execution"), READER, WRITER, f"arn:aws:iam::{A}:user/{USER}"):
         add("iam", "SimulatePrincipalPolicy", simulated, region=None, extra={"aws:username": USER})
+    add("kms", "ListAliases", "*")
     add("logs", "CreateLogGroup", LOG_GROUP, region=None, **tagged)
     for action in (
         "DeleteLogGroup",
@@ -780,6 +784,54 @@ CREATES: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("dlm:CreateLifecyclePolicy", "*", {}),
     ("cloudwatch:PutMetricAlarm", ALARM, {}),
 )
+
+
+def kms_cases() -> Iterator[Case]:
+    """The administrator creates the data key, tags it and names its alias (design 3, key-first bootstrap). The project user's IAM policy only lists the
+    aliases of the project region: it creates, tags or names no key, never uses the key and never changes the key policy (the key policy names the user)."""
+    yield Case("kms: create the data key alias", request("kms:CreateAlias", DATA_KEY_ALIAS, region=None), False)
+    yield Case("kms: no kms:CreateKey through the project user's IAM policy", request("kms:CreateKey", "*", tags=TAG), False)
+    yield Case("kms: no kms:CreateKey without tags", request("kms:CreateKey", "*"), False)
+    for alias in (f"alias/{P}_other_{E}", "alias/aws/s3", f"alias/{P}_data_{E}x"):
+        yield Case(f"kms: create the alias {alias}", request("kms:CreateAlias", arn("kms", alias), region=None), False)
+    for action in ("kms:UpdateAlias", "kms:DeleteAlias"):
+        yield Case(f"kms: {action} on the data key alias", request(action, DATA_KEY_ALIAS, region=None), False)
+    yield Case("kms: list aliases in the project region", request("kms:ListAliases", "*"), True, "ListAliasesInTheProjectRegion")
+    yield Case("kms: list aliases in another region", request("kms:ListAliases", "*", region="us-east-1"), False)
+    yield Case("kms: tag a key with another project value", request("kms:TagResource", DATA_KEY, tags={"Project": "other_project"}, region=None), False)
+    yield Case("kms: tag a key without the Project key", request("kms:TagResource", DATA_KEY, tags={"Owner": "x"}, region=None), False)
+    other = DATA_KEY[:-1] + "1"
+    yield Case(
+        "kms: tag a key that another project owns",
+        request("kms:TagResource", other, tags=TAG, region=None, extra={"aws:ResourceTag/Project": "other_project"}),
+        False,
+    )
+    # The administrator tags the key inside its create, so the project user holds no TagResource grant at all (the Dec 10 trade-off is retired).
+    yield Case("kms: tag a key that carries no Project tag", request("kms:TagResource", other, tags=TAG, region=None), False)
+    yield Case(
+        "kms: no kms:TagResource through the project user's IAM policy",
+        request("kms:TagResource", DATA_KEY, tags=TAG, extra={"aws:ResourceTag/Project": P}),
+        False,
+    )
+    yield Case(
+        "kms: tag a key that carries no Project tag with another project value",
+        request("kms:TagResource", other, tags={"Project": "other_project"}, region=None),
+        False,
+    )
+    for action in (
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:Encrypt",
+        "kms:ScheduleKeyDeletion",
+        "kms:PutKeyPolicy",
+        "kms:DisableKey",
+        "kms:EnableKeyRotation",
+    ):
+        yield Case(
+            f"kms: no {action} through the project user's IAM policy",
+            request(action, DATA_KEY, tags=TAG, region=None, extra={"aws:ResourceTag/Project": P}),
+            False,
+        )
 
 
 def container_instance_cases() -> Iterator[Case]:
@@ -2240,7 +2292,6 @@ FORBIDDEN = {
         "GenerateDataKey",
         "GenerateDataKeyWithoutPlaintext",
         "CreateGrant",
-        "CreateKey",
         "DescribeKey",
         "ScheduleKeyDeletion",
         "PutKeyPolicy",
@@ -2360,6 +2411,12 @@ WIDE_ROLE_POLICY = {
                 "ec2:CreateSnapshot",
                 "ec2:DeleteSnapshot",
                 "ec2:RunInstances",
+                "kms:Decrypt",
+                "kms:GenerateDataKey",
+                "kms:Encrypt",
+                "kms:CreateGrant",
+                "kms:DescribeKey",
+                "kms:ReEncryptFrom",
             ],
             "Resource": "*",
         }
@@ -2631,11 +2688,39 @@ DELIVERY_WIDE_POLICY = {
         {
             "Sid": "Everything",
             "Effect": "Allow",
-            "Action": ["ecr:*", "ecs:*", "s3:*", "ec2:*", "iam:*", "logs:*", "ssm:*", "secretsmanager:*", "sns:*", "sts:AssumeRole", "budgets:*"],
+            "Action": ["ecr:*", "ecs:*", "s3:*", "ec2:*", "iam:*", "logs:*", "ssm:*", "secretsmanager:*", "sns:*", "sts:AssumeRole", "budgets:*", "kms:*"],
             "Resource": "*",
         }
     ],
 }
+
+
+def data_key_boundary_cases() -> Iterator[Case]:
+    """Every boundary that carries the data key statement lets its wide role use the data key through S3 only: Decrypt and GenerateDataKey on that key with
+    the S3 service of the project region as the caller. Every other use of KMS stays refused: the key outside S3 or through another service or region,
+    another key, and every other action. The deploy boundary carries no key statement, so its wide role gets no key use at all."""
+    through_s3 = {"kms:ViaService": f"s3.{R}.amazonaws.com"}
+    other_key = DATA_KEY[:-1] + "1"
+    carriers = {
+        "bounded role family": WIDE_ROLE,
+        **{f"bounded {family} family": wide for family, wide in WIDE_FAMILY_ROLES.items()},
+        "delivery boundary": DELIVERY_WIDE,
+        "code staging boundary": CODE_STAGING_WIDE,
+    }
+    for name, principal in carriers.items():
+        for action in ("kms:Decrypt", "kms:GenerateDataKey"):
+            yield Case(f"{name}: {action} on the data key through S3", request(action, DATA_KEY, extra=through_s3), True, None, principal)
+            yield Case(f"{name}: {action} on the data key outside S3", request(action, DATA_KEY), False, None, principal)
+            yield Case(f"{name}: {action} on another key through S3", request(action, other_key, extra=through_s3), False, None, principal)
+            for service in ("ssm", "secretsmanager", "athena"):
+                via = {"kms:ViaService": f"{service}.{R}.amazonaws.com"}
+                yield Case(f"{name}: {action} on the data key through {service}", request(action, DATA_KEY, extra=via), False, None, principal)
+            elsewhere = {"kms:ViaService": "s3.us-east-1.amazonaws.com"}
+            yield Case(f"{name}: {action} on the data key through S3 of another region", request(action, DATA_KEY, extra=elsewhere), False, None, principal)
+        for action in ("kms:Encrypt", "kms:CreateGrant", "kms:DescribeKey", "kms:ReEncryptFrom"):
+            yield Case(f"{name}: {action} on the data key through S3", request(action, DATA_KEY, extra=through_s3), False, None, principal)
+    for action in ("kms:Decrypt", "kms:GenerateDataKey", "kms:Encrypt", "kms:CreateGrant"):
+        yield Case(f"deploy boundary: {action} on the data key through S3", request(action, DATA_KEY, extra=through_s3), False, None, DEPLOY_WIDE)
 
 
 def delivery_cases() -> Iterator[Case]:
@@ -2832,8 +2917,8 @@ def delivery_cases() -> Iterator[Case]:
     yield from wide("passes a task role without a service", "iam:PassRole", DEPLOY_TASK_ROLES[0], sid="DenyIam")
     for action in ("iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy", "iam:CreateUser", "iam:GetRole"):
         yield from wide(action, action, f"arn:aws:iam::{A}:role/{P}_x_{E}", sid="DenyIam")
-    yield from wide("budgets:ModifyBudget", "budgets:ModifyBudget", BUDGET, sid="DenyOrganizationsAccountAndBudgets")
-    yield from wide("organizations:LeaveOrganization", "organizations:LeaveOrganization", "*", sid="DenyOrganizationsAccountAndBudgets")
+    yield from wide("budgets:ModifyBudget", "budgets:ModifyBudget", BUDGET, sid="DenyAccounts")
+    yield from wide("organizations:LeaveOrganization", "organizations:LeaveOrganization", "*", sid="DenyAccounts")
     for name in (f"{P}_gh_terraform_plan_{E}", f"{P}_gh_image_push_{E}", "administrator"):
         yield from wide(f"assumes {name}", "sts:AssumeRole", f"arn:aws:iam::{A}:role/{name}")
     yield from wide("assumes a role of another project", "sts:AssumeRole", f"arn:aws:iam::{A}:role/other_project_x", sid="DenyAssumeRoleOutsideProject")
@@ -3647,6 +3732,7 @@ def all_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from bounded_role_cases()
     yield from host_boundary_scope_cases()
     yield from family_boundary_scope_cases()
+    yield from data_key_boundary_cases()
     yield from delivery_cases()
     yield from code_staging_cases()
     yield from serving_execution_cases()
@@ -3663,6 +3749,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from logging_bucket_cases()
     yield from removal_cases()
     yield from tag_cases()
+    yield from kms_cases()
     yield from container_instance_cases()
     yield from session_cases()
     yield from console_cases()
@@ -4669,11 +4756,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     delivery_defects: dict[str, tuple[str, Mutation]] = {
         "delivery defect: image push reaches the repositories of every environment": (
             "delivery refused: push to a repository of another environment",
-            delivery_resource("PushAndReadProjectImages", arn("ecr", f"repository/{P}_*")),
+            delivery_resource("PushReadImages", arn("ecr", f"repository/{P}_*")),
         ),
         "delivery defect: the boundary lacks ecr:PutImage": (
             "delivery allowed: image_push access PushProjectImages ecr:PutImage",
-            delivery_without_action("PushAndReadProjectImages", "ecr:PutImage"),
+            delivery_without_action("PushReadImages", "ecr:PutImage"),
         ),
         "delivery defect: UpdateService reaches every service of the cluster": (
             "delivery refused: ecs:UpdateService on a service outside the project service names",
@@ -4697,11 +4784,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "delivery defect: state access covers the whole bucket": (
             "delivery refused: reads a lakehouse object",
-            delivery_resource("ReadProjectTerraformState", f"{BUCKET}/*"),
+            delivery_resource("ReadState", f"{BUCKET}/*"),
         ),
         "delivery defect: state access covers every stack": (
             "delivery refused: reads the IAM stack state",
-            delivery_resource("ReadProjectTerraformState", f"{state}/*"),
+            delivery_resource("ReadState", f"{state}/*"),
         ),
         "delivery defect: lock release deletes state objects": (
             "delivery refused: deletes a state object",
@@ -4709,15 +4796,15 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "delivery defect: the metadata reads reach every secret that ends in _api_key": (
             "delivery refused: describes the secret another_project_api_key",
-            delivery_add_resource("ReadProjectMetadata", arn("secretsmanager", "secret:*_api_key-??????")),
+            delivery_add_resource("ReadMetadata", arn("secretsmanager", "secret:*_api_key-??????")),
         ),
         "delivery defect: the metadata reads reach a log group with any suffix": (
             "delivery refused: lists the tags of a devops log group of the environment",
-            delivery_add_resource("ReadProjectMetadata", arn("logs", f"log-group:{P}_*_{E}*")),
+            delivery_add_resource("ReadMetadata", arn("logs", f"log-group:{P}_*_{E}*")),
         ),
         "delivery defect: state reads reach every key that starts with terraform.tfstate": (
             "delivery refused: reads a platform state key with the suffix .backup",
-            delivery_add_resource("ReadProjectTerraformState", f"{STATE_KEYS[0]}*"),
+            delivery_add_resource("ReadState", f"{STATE_KEYS[0]}*"),
         ),
         "delivery defect: the boundary lets a delivery role read the alert subscriptions": (
             "delivery refused: reads the attributes of a subscription of the alerts topic",
@@ -4739,11 +4826,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "delivery defect: the boundary lacks a shared secret": (
             "delivery allowed: boundary describes the shared secret jev_api_key",
-            delivery_remove_resource("ReadProjectMetadata", "jev_api_key"),
+            delivery_remove_resource("ReadMetadata", "jev_api_key"),
         ),
         "delivery defect: the boundary lacks a state key": (
             "delivery allowed: boundary reads the state key jobs",
-            delivery_remove_resource("ReadProjectTerraformState", "/jobs/"),
+            delivery_remove_resource("ReadState", "/jobs/"),
         ),
         "delivery defect: the push and plan boundary has no IAM deny": (
             "delivery refused: iam:CreateRole",
@@ -4852,7 +4939,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "saved plans: the plan role cannot save": ("delivery allowed: terraform_plan saves", plan_role_drops("SaveTerraformPlans")),
         "saved plans: the boundary lacks the plan save": (
             "delivery allowed: boundary lets a delivery role save",
-            delivery_without_action("SaveTerraformPlans", "s3:PutObject"),
+            delivery_without_action("SavePlans", "s3:PutObject"),
         ),
         "saved plans: the plan role writes the whole bucket": (
             "delivery refused: saved plans: terraform_plan puts a lakehouse object",
@@ -4868,15 +4955,15 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "saved plans: the boundary allows every object": (
             "delivery refused: saved plans: boundary puts a lakehouse object",
-            delivery_resource("SaveTerraformPlans", f"{BUCKET}/*"),
+            delivery_resource("SavePlans", f"{BUCKET}/*"),
         ),
         "saved plans: the boundary resource drops the slash of the prefix": (
             "delivery refused: saved plans: boundary puts a prefix that only starts like the plans prefix",
-            delivery_resource("SaveTerraformPlans", f"{BUCKET}/{PLAN_PREFIX}*"),
+            delivery_resource("SavePlans", f"{BUCKET}/{PLAN_PREFIX}*"),
         ),
         "saved plans: the boundary allows the plans of every bucket": (
             "delivery refused: saved plans: boundary puts the plans prefix of another bucket",
-            delivery_resource("SaveTerraformPlans", f"arn:aws:s3:::*/{PLAN_PREFIX}/*"),
+            delivery_resource("SavePlans", f"arn:aws:s3:::*/{PLAN_PREFIX}/*"),
         ),
         "alert subscriptions: the plan role reads a subscription of the alerts topic": (
             "delivery refused: terraform_plan reads the attributes of a subscription of the alerts topic",
@@ -5357,11 +5444,64 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the delegated administrator changes the OIDC provider": ("admin: CreateOpenIDConnectProvider stays with the administrator", admin_provider_changes),
     }
 
+    def kms_grants(*actions: str, resource: str = "*") -> Mutation:
+        def mutate(documents: dict[str, dict[str, Any]]) -> None:
+            by_sid(documents, "kms", "ListAliasesInTheProjectRegion")["Action"] = ["kms:ListAliases", *actions]
+            by_sid(documents, "kms", "ListAliasesInTheProjectRegion")["Resource"] = resource
+            del by_sid(documents, "kms", "ListAliasesInTheProjectRegion")["Condition"]
+
+        return mutate
+
+    def kms_any_region(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "kms", "ListAliasesInTheProjectRegion")["Condition"]
+
+    kms_defects: dict[str, tuple[str, Mutation]] = {
+        "kms: the project user's IAM policy uses the data key": (
+            "kms: no kms:Decrypt through the project user's IAM policy",
+            kms_grants("kms:Decrypt", "kms:GenerateDataKey"),
+        ),
+        "kms: the project user creates a key": ("kms: no kms:CreateKey through the project user's IAM policy", kms_grants("kms:CreateKey")),
+        "kms: the project user tags a key": ("kms: no kms:TagResource through the project user's IAM policy", kms_grants("kms:TagResource")),
+        "kms: any alias may be created": ("kms: create the alias alias/aws/s3", kms_grants("kms:CreateAlias", resource=f"arn:aws:kms:{R}:{A}:alias/*")),
+        "kms: aliases are listed in every region": ("kms: list aliases in another region", kms_any_region),
+        "kms: the project user changes a key policy or schedules its deletion": (
+            "kms: no kms:PutKeyPolicy through the project user's IAM policy",
+            kms_grants("kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"),
+        ),
+    }
+
+    key_boundaries = {
+        "role": (BOUNDARY, "bounded role family"),
+        **{family: (FAMILY_BOUNDARIES[family], f"bounded {family} family") for family in WIDE_FAMILY_ROLES},
+        "delivery": (DELIVERY_BOUNDARY, "delivery boundary"),
+        "code staging": (CODE_STAGING_BOUNDARY, "code staging boundary"),
+    }
+    key_sid = "UseTheDataKeyThroughS3"
+    data_key_defects: dict[str, tuple[str, Mutation]] = {}
+    for family, (boundary, label) in key_boundaries.items():
+        data_key_defects |= {
+            f"the {family} boundary lacks the data key statement": (f"{label}: kms:Decrypt on the data key through S3", boundary_without(boundary, key_sid)),
+            f"the {family} boundary uses the data key outside S3": (
+                f"{label}: kms:Decrypt on the data key outside S3",
+                boundary_edit(boundary, key_sid, without_condition),
+            ),
+            f"the {family} boundary uses every key": (
+                f"{label}: kms:GenerateDataKey on another key through S3",
+                boundary_edit(boundary, key_sid, lambda statement: statement.update({"Resource": "*"})),
+            ),
+            f"the {family} boundary encrypts with the data key": (
+                f"{label}: kms:Encrypt on the data key through S3",
+                boundary_edit(boundary, key_sid, with_action("kms:Encrypt")),
+            ),
+        }
+
     return {
         **admin_defects,
         **project_infra_cases.defects(),
         **job_defects,
         **dhi_delivery_defects,
+        **kms_defects,
+        **data_key_defects,
         **serving_execution_defects,
         **research_defects,
         **delivery_defects,

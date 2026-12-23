@@ -13,6 +13,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts import data_key
 from scripts.features import feast_job, feast_sets
 from scripts.features import publication_reads as reads
 from scripts.features.feast_harness import Checker
@@ -27,6 +29,8 @@ from scripts.features.publication_reads import ReadError
 
 BASE_RUN, HELD_RUN = "features_0000b001", "features_0000a001"
 OLD_HASH = "0" * 64
+# The features task definition names the data key beside the bucket. This one is synthetic: no account and no key has these numbers.
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
 
 class Online:
@@ -354,8 +358,11 @@ class ListedBucket:
             raise self.ClientError("AccessDenied")
         return {"Body": io.BytesIO(self.objects[Key])}
 
-    def put_object(self, *, Bucket: str, Key: str, Body: str, IfNoneMatch: str) -> None:
+    def put_object(self, *, Bucket: str, Key: str, Body: str, IfNoneMatch: str, **encryption: Any) -> None:
+        """The bucket policy denies a put that does not name the data key, so this bucket does too."""
         self.calls.append(f"put {Key}")
+        if encryption != data_key.put_arguments({data_key.VARIABLE: STAND_IN_DATA_KEY}):
+            raise self.ClientError("AccessDenied")
         if Key in self.objects:
             raise self.ClientError("PreconditionFailed")
         self.objects[Key] = Body.encode()
@@ -370,10 +377,20 @@ def case_e33_s3_store_lists_before_it_reads(c: Checker) -> None:
     run = HELD_RUN
     c.check("a record that is not there reads as absent, not as a denied read", store.read(feast_sets.HOLD_NAME, run) is None)
     c.check("the absence was settled by a listing of that key and no read", client.calls == [f"list {feast_sets.RUN_PREFIX}/{run}/{feast_sets.HOLD_NAME}"])
-    c.check(
-        "a record is written once",
-        store.write_new(feast_sets.HOLD_NAME, run, {"held": True}) and not store.write_new(feast_sets.HOLD_NAME, run, {"held": False}),
-    )
+    before = list(client.calls)
+    with mock.patch.dict(os.environ):
+        os.environ.pop(data_key.VARIABLE, None)
+        refusal = ""
+        try:
+            store.write_new(feast_sets.HOLD_NAME, run, {"held": True})
+        except (data_key.DataKeyError, client.ClientError) as error:
+            refusal = str(error)
+    c.check("a write without the data key is refused by name and reaches no bucket", data_key.VARIABLE in refusal and client.calls == before)
+    with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+        c.check(
+            "a record is written once",
+            store.write_new(feast_sets.HOLD_NAME, run, {"held": True}) and not store.write_new(feast_sets.HOLD_NAME, run, {"held": False}),
+        )
     c.check("a record that is there is read back as it was first written", store.read(feast_sets.HOLD_NAME, run) == {"held": True})
     client.objects[f"{feast_sets.RUN_PREFIX}/{run}/{feast_sets.RELEASE_NAME}.old"] = b"{}"
     c.check("a key that only starts with the name is not the record", store.read(feast_sets.RELEASE_NAME, run) is None)

@@ -41,6 +41,7 @@ locals {
     code_lakehouse_pins       = "scripts/lakehouse/pins.py"
     code_version_listing      = "scripts/lakehouse/version_listing.py"
     code_process              = "scripts/process.py"
+    code_data_key             = "scripts/data_key.py"
   }
 
   airflow_launch_volumes = merge({ for name, path in local.airflow_launch_files : name => "${local.code_path}/${path}" }, { job_scratch = var.airflow_launch_scratch_path })
@@ -64,6 +65,8 @@ locals {
   airflow_launch_environment = {
     AWS_REGION      = var.aws_region
     HAI_LAUNCH_POOL = local.airflow_launch_pool
+    # The bucket policy denies a write that does not name the data key; the launch records name it, and "-" is refused by the writer.
+    DATA_KEY_ARN = coalesce(var.data_key_arn, "-")
     # What orchestration/dag_runtime.py weighs a job by: the pool's slots and the CPU units of one slot.
     HAI_LAUNCH_POOL_SLOTS          = tostring(local.airflow_pool_slots)
     HAI_LAUNCH_POOL_SLOT_CPU_UNITS = tostring(local.airflow_pool_slot_cpu_units)

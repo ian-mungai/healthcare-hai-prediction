@@ -98,6 +98,7 @@ locals {
     { name = "AWS_DEFAULT_REGION", value = var.aws_region },
     { name = "AWS_REGION", value = var.aws_region },
     { name = "DATA_BUCKET_NAME", value = local.pg_bucket },
+    { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
     { name = "HOME", value = "/tmp" },
     { name = "PYTHONDONTWRITEBYTECODE", value = "1" },
     { name = "PYTHONUNBUFFERED", value = "1" },

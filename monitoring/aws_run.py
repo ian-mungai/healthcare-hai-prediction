@@ -41,7 +41,7 @@ from typing import Any
 from monitoring import baseline, current_window, drift_check, drift_config, drift_gate, live_check
 from monitoring.drift_check import HAI_TYPES, CheckError, deadline
 from orchestration.training_contract import MODELS, RUN_ID
-from scripts import metrics_push, phase_failure, resource_peaks
+from scripts import data_key, metrics_push, phase_failure, resource_peaks
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import task_capacity
 from scripts.training import dvc_baseline, run_tracking
@@ -223,9 +223,13 @@ def publish_phase(client: Any, bucket: str, work: Path, run: str) -> dict[str, A
         marker["model"] = base["model"]
         marker["gate"] = drift_gate.decide(base["model"], base, records)
     for name, body in bodies.items():
-        client.put_object(Bucket=bucket, Key=f"drift/{run}/{name}", Body=body, ContentType="application/json")
+        client.put_object(Bucket=bucket, Key=f"drift/{run}/{name}", Body=body, ContentType="application/json", **data_key.put_arguments())
     client.put_object(
-        Bucket=bucket, Key=f"drift/{run}/{MARKER}", Body=(json.dumps(marker, indent=2, sort_keys=True) + "\n").encode(), ContentType="application/json"
+        Bucket=bucket,
+        Key=f"drift/{run}/{MARKER}",
+        Body=(json.dumps(marker, indent=2, sort_keys=True) + "\n").encode(),
+        ContentType="application/json",
+        **data_key.put_arguments(),
     )
     return {"phase": "publish", "run_id": run, "files": sorted(bodies)}
 
@@ -288,7 +292,7 @@ def create_object(client: Any, bucket: str, key: str, body: bytes, content_type:
     """Create the object only when the key is free (If-None-Match). An object that is there with the same bytes is the result of an earlier try and stays; one
     with other bytes is never replaced."""
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=content_type, IfNoneMatch="*")
+        client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=content_type, IfNoneMatch="*", **data_key.put_arguments())
     except Exception as error:
         if error_code_of(error) not in ("PreconditionFailed", "ConditionalRequestConflict"):
             raise

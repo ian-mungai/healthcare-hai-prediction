@@ -188,6 +188,7 @@ services:
       - ${HAI_ORCH_REPO}/orchestration:/opt/hai/repo/orchestration:ro
       - ${HAI_ORCH_REPO}/scripts/orchestration:/opt/hai/repo/scripts/orchestration:ro
       - ${HAI_ORCH_REPO}/scripts/process.py:/opt/hai/repo/scripts/process.py:ro
+      - ${HAI_ORCH_REPO}/scripts/data_key.py:/opt/hai/repo/scripts/data_key.py:ro
       - ${HAI_ORCH_REPO}/scripts/quality/lock_env.py:/opt/hai/repo/scripts/quality/lock_env.py:ro
       # The lakehouse modules that the launch library imports (orchestration/layer_report.py, orchestration/ecs_preflight.py): the files that infra/services/airflow.tf mounts.
       - ${HAI_ORCH_REPO}/scripts/lakehouse/__init__.py:/opt/hai/repo/scripts/lakehouse/__init__.py:ro

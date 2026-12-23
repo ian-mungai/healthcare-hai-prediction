@@ -176,6 +176,7 @@ locals {
 
   model_api_environment = {
     AWS_REGION                      = var.aws_region
+    DATA_KEY_ARN                    = coalesce(var.data_key_arn, "-")
     DO_NOT_TRACK                    = "true"
     FEAST_REDIS_HOST                = "127.0.0.1"
     FEAST_REGISTRY_PATH             = var.model_api_registry_uri

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3
+from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3, upload
 from scripts.infrastructure.run_postgres_backup_e2e import SCRIPTS, load
 from scripts.process import run_command, start, stop_launch
 
@@ -401,7 +401,7 @@ def take_backup(client: StandInS3, run: str, work: Path) -> bytes:
     ready = next(backups.glob("*.ready")).rename(backups / f"{run}.ready")
     data = (ready / "airflow.dump").read_bytes()
     with contextlib.redirect_stdout(io.StringIO()):
-        if load("pg_backup_upload").run(backups, BUCKET, client, ("airflow",), lambda: 0.0) != 0:
+        if upload(load("pg_backup_upload"), backups, client, ("airflow",)) != 0:
             raise AssertionError("the upload script failed")
     return data
 

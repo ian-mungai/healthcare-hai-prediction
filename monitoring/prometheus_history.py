@@ -177,6 +177,18 @@ def block_files(block: Path) -> list[str]:
     return [name for name in names if name.startswith("chunks/")] + ["index", "tombstones", "meta.json"]
 
 
+DATA_KEY = re.compile(r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def key_arguments() -> dict[str, Any]:
+    """The arguments that make a put name the data key (``DATA_KEY_ARN``), as ``scripts/data_key.py`` builds them: this module imports nothing outside the
+    standard library and boto3, so it keeps its own copy, and ``tests/test_data_key_writes.py`` holds the two equal. Without the key the write is refused."""
+    key = os.environ.get("DATA_KEY_ARN", "")
+    if not DATA_KEY.fullmatch(key):
+        raise HistoryError("DATA_KEY_ARN is not set to the ARN of the data key: the write is refused")
+    return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": key, "BucketKeyEnabled": True}
+
+
 def put_new(client: Any, bucket: str, key: str, body: Any, size: int, existing: dict[str, int]) -> bool:
     """Create ``key`` once. An object that exists must have the same size; answer whether this call created it."""
     if key in existing:
@@ -184,7 +196,7 @@ def put_new(client: Any, bucket: str, key: str, body: Any, size: int, existing: 
             raise HistoryError(f"{key} is in S3 with {existing[key]} bytes and differs from the local {size} bytes; nothing is overwritten")
         return False
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **key_arguments())
     except Exception as problem:
         code = getattr(problem, "response", {}).get("Error", {}).get("Code")
         if code != "PreconditionFailed":

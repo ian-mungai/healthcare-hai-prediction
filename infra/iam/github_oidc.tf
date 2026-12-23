@@ -35,6 +35,9 @@ locals {
   # the real names and for the longest names the variable validations accept: a 37 character project name, a 63 character bucket, a 14 character region
   # code, a 12 digit account and the environment "prod". The test run "the_delivery_boundary_fits_the_policy_limit_at_the_name_bounds" sets exactly those.
   github_boundary_limit = 6144
+  # The data key the two delivery boundaries name (data_key.tf). Before the storage stack has made it, a key ARN of the same length stands in for the size and
+  # coverage checks; the administrator renders the boundaries with the real ARN.
+  github_boundary_data_key = coalesce(var.data_bucket_kms_key_arn, "arn:aws:kms:${var.aws_region}:${var.expected_account_id}:key/00000000-0000-0000-0000-000000000000")
   github_boundary_names = {
     actual = {
       AWS_REGION            = var.aws_region
@@ -42,6 +45,7 @@ locals {
       PROJECT_NAME          = var.project_name
       ENVIRONMENT           = var.environment
       DATA_BUCKET_NAME      = var.data_bucket_name
+      DATA_KEY_ARN          = local.github_boundary_data_key
       DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     }
     at_bounds = {
@@ -50,6 +54,7 @@ locals {
       PROJECT_NAME          = join("", [for position in range(37) : "p"])
       ENVIRONMENT           = "prod"
       DATA_BUCKET_NAME      = join("", [for position in range(63) : "b"])
+      DATA_KEY_ARN          = "arn:aws:kms:${join("", [for position in range(14) : "r"])}:${join("", [for position in range(12) : "9"])}:key/${join("", [for position in range(36) : "k"])}"
       DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     }
   }
@@ -168,8 +173,9 @@ locals {
   # ssm:DescribeParameters and ssm:ListTagsForResource are not in the delivery boundary, so the plan role does not mirror them (owner A, Nov 10 2026:
   # delivery plan role; the project user's ssm policy listed them for the host job cap parameter until Nov 11 2026).
   # sns:GetSubscriptionAttributes returns the alert address of a subscription. The project user may read the subscriptions of the project alert topics, and
-  # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI).
-  github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes", "autoscaling:DescribeInstanceRefreshes", "autoscaling:DescribeLifecycleHooks", "autoscaling:DescribeNotificationConfigurations", "autoscaling:DescribePolicies", "autoscaling:DescribeScheduledActions", "autoscaling:DescribeTags", "autoscaling:DescribeTrafficSources", "autoscaling:DescribeWarmPool", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags", "iam:ListInstanceProfilesForRole", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags", "iam:GetInstanceProfile", "iam:ListInstanceProfileTags", "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags", "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints"]
+  # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI). kms:ListAliases stays away too: the data key's alias is read by the
+  # owner's apply path, and a CI plan of the storage stack needs a delivery boundary that names the key first (see the key grants of the plan role in data_key.tf).
+  github_plan_unreadable = ["secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters", "ssm:ListTagsForResource", "logs:GetLogEvents", "logs:FilterLogEvents", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetPasswordData", "logs:GetLogRecord", "logs:GetQueryResults", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "sns:GetSubscriptionAttributes", "autoscaling:DescribeInstanceRefreshes", "autoscaling:DescribeLifecycleHooks", "autoscaling:DescribeNotificationConfigurations", "autoscaling:DescribePolicies", "autoscaling:DescribeScheduledActions", "autoscaling:DescribeTags", "autoscaling:DescribeTrafficSources", "autoscaling:DescribeWarmPool", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags", "iam:ListInstanceProfilesForRole", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags", "iam:GetInstanceProfile", "iam:ListInstanceProfileTags", "iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags", "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeNetworkAcls", "ec2:DescribeNetworkInterfaceAttribute", "ec2:DescribePrefixLists", "ec2:DescribeVpcEndpointServices", "ec2:DescribeVpcEndpoints", "kms:ListAliases"]
   # The four API key secrets that the plan role and the delivery boundary describe, as before the Docker read token: the plan role never describes or reads the token, and
   # the boundary names the token on its own (ReadDhiToken) for the one read of the image push role.
   github_policy_shared_secrets = [var.census_secret_name, var.bls_secret_name, var.hud_secret_name, var.jev_secret_name]
@@ -412,6 +418,7 @@ locals {
   github_boundary_documents = {
     for key, boundary in local.github_boundaries : key => jsondecode(templatefile("${path.module}/boundary/${boundary.file}", merge(local.owner_policy_values, {
       DATA_BUCKET_NAME      = var.data_bucket_name
+      DATA_KEY_ARN          = local.github_boundary_data_key
       API_KEY_SECRET_NAME   = "%API_KEY_SECRET_NAME%"
       DHI_TOKEN_SECRET_NAME = var.dhi_token_secret_name
     })))

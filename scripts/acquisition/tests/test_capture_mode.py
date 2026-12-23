@@ -53,7 +53,7 @@ from scripts.acquisition.run_onc_mu_e2e import body as onc_body
 from scripts.acquisition.run_onc_mu_e2e import locked as onc_locked
 from scripts.acquisition.s3_store import encoded_json
 from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, read_json
-from scripts.acquisition.tests.test_task_owners import ACCOUNT, BUCKET, Answer, Publisher, TaskS3, Web, opener, storage
+from scripts.acquisition.tests.test_task_owners import ACCOUNT, BUCKET, TASK_PUT, Answer, Publisher, TaskS3, Web, opener, storage
 from tests.support import check
 
 ROOT = "raw/"
@@ -252,9 +252,7 @@ class World:
 
 
 def plant(bucket: Bucket, key: str, body: bytes) -> None:
-    bucket.put_object(
-        Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT, Key=key, Body=io.BytesIO(body), IfNoneMatch="*", ChecksumSHA256="x", ServerSideEncryption="AES256"
-    )
+    bucket.put_object(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT, Key=key, Body=io.BytesIO(body), IfNoneMatch="*", ChecksumSHA256="x", **TASK_PUT)
 
 
 def unplant(bucket: Bucket, key: str) -> None:
@@ -2388,8 +2386,6 @@ def test_a_put_through_the_bounded_call_is_journaled_like_any_other_create(tmp_p
         "*",
         "--checksum-sha256",
         "e30=",
-        "--server-side-encryption",
-        "AES256",
     ]
     journaled.call_bounded("s3api", "put-object", [*arguments, "--checksum-algorithm", "SHA256", "--metadata", "{}"], timeout=5)
     journaled.call("s3api", "head-object", ["--key", f"{ROOT}ingestion_runs/x/run.json"])
@@ -2446,7 +2442,7 @@ def forge_manifest(world: World, key: str, body: dict, change: Callable[[dict], 
         Body=io.BytesIO(raw),
         IfNoneMatch="*",
         ChecksumSHA256=mode.base_text(digest),
-        ServerSideEncryption="AES256",
+        **TASK_PUT,
     )
     forged = {"key": forged_key, "version_id": answer["VersionId"], "sha256": digest, "byte_count": len(raw)}
     rewrite_record(world, key, body | {"manifests": [forged]})

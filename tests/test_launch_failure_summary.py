@@ -21,7 +21,7 @@ from scripts import phase_failure
 from scripts.orchestration import ecs_launch_cases
 from scripts.orchestration.ecs_launch_cases import RUN, Rig, spec
 from tests.failure_support import engine_facts
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYER = ["fetch", "pin", "build", "validate", "export", "publish", "upload", "maintain"]
@@ -44,6 +44,11 @@ HOSTILE = [
 FLOOR = phase_failure.record("build", ["capacity_engine_floor"], engine_facts())
 # What the messages of the end record say for that refusal: every figure comes from the record itself, and the wording from fixed templates.
 FLOOR_TEXT = "only -0.25 GiB is left for the engines, below the floor of 2.00 GiB (memory 1.00 GiB, headroom 1.00 GiB, 1 other containers)"
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def gold_spec(attempt: int = 1, containers: list[str] | None = None) -> Any:

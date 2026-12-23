@@ -15,12 +15,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scripts import s3_listing
+from scripts import data_key, s3_listing
 from scripts.acquisition.api_keys import SECRET_NAME_SETTING, SOURCE_NAME, ApiKeyError, number_shaped
 from scripts.acquisition.bls_api_transport import QuotaPause
 from scripts.acquisition.collection_layout import RAW_ROOT, capture_root
 from scripts.acquisition.raw_root import is_test_root
-from scripts.acquisition.s3_store import StorageError, encoded_json
+from scripts.acquisition.s3_store import KEY_ARN, StorageError, encoded_json
 from scripts.acquisition.stored_mirror import require_task_identity
 from scripts.sdk_logs import quiet_sdk_logs
 
@@ -28,6 +28,8 @@ KEYS_VARIABLE = "HAI_TASK_KEYS"
 # The container variable that names the secret of each key: the jobs stack sets it from the rendered .env settings (infra/jobs/publisher.tf).
 SECRET_NAME_VARIABLE = SECRET_NAME_SETTING
 BUCKET_VARIABLE = "DATA_BUCKET_NAME"
+# The ARN of the data bucket key (storage stack output data_key_arn); every stored object is checked against it.
+DATA_KEY_VARIABLE = "DATA_KEY_ARN"
 KEY_OF_MODE = {
     "bls_api_v2": "bls_api_key",
     "census_acs_api": "census_api_key",
@@ -148,7 +150,7 @@ class TaskKeys:
         body = encoded_json({"batch_id": identity})
         try:
             key = f"{BLS_LEDGER_PREFIX}{max(numbers, default=0) + 1:010d}.json"
-            s3.put_object(**named, Key=key, Body=body, IfNoneMatch="*", ServerSideEncryption="AES256")
+            s3.put_object(**named, Key=key, Body=body, IfNoneMatch="*", **data_key.put_arguments(self.environment))
         except Exception as error:
             if error_code(error) in CONFLICT_CODES:
                 return False
@@ -223,9 +225,23 @@ class TaskStorage:
 
     @staticmethod
     def _answer(reply: Mapping[str, Any]) -> dict:
-        return {name: reply[name] for name in ("VersionId", "ContentLength", "ChecksumSHA256", "ServerSideEncryption", "LastModified") if name in reply}
+        return {
+            name: reply[name]
+            for name in ("VersionId", "ContentLength", "ChecksumSHA256", "ServerSideEncryption", "SSEKMSKeyId", "LastModified")
+            if name in reply
+        }
 
     def _put(self, named: dict, given: list[str]) -> dict:
+        # Every put names the data key (the bucket default is SSE-S3 and the bucket policy denies a put that does not name the key). A caller that names an
+        # encryption must name exactly the configured key, and a task without the key refuses to write.
+        try:
+            naming = data_key.put_arguments({DATA_KEY_VARIABLE: self.configuration.get("data_key_arn", "")})
+        except data_key.DataKeyError:
+            raise StorageError("put-object", "data_key_unset") from None
+        if ("--server-side-encryption" in given and _argument(given, "--server-side-encryption") != naming["ServerSideEncryption"]) or (
+            "--ssekms-key-id" in given and _argument(given, "--ssekms-key-id") != naming["SSEKMSKeyId"]
+        ):
+            raise StorageError("put-object", "encryption_named")
         body = Path(_argument(given, "--body"))
         if _argument(given, "--if-none-match") != "*":
             raise StorageError("put-object", "create_once_required")
@@ -239,8 +255,8 @@ class TaskStorage:
                     IfNoneMatch="*",
                     ChecksumAlgorithm="SHA256",
                     ChecksumSHA256=checksum,
-                    ServerSideEncryption=_argument(given, "--server-side-encryption"),
                     Metadata=json.loads(_argument(given, "--metadata")),
+                    **naming,
                 )
             )
 
@@ -263,5 +279,9 @@ def storage_from_environment(environment: Mapping[str, str], factory: ClientFact
     """The task's storage client, made only after the identity check passes."""
     region = environment["AWS_REGION"]
     require_task_identity(factory("sts", region), environment["EXPECTED_ACCOUNT_ID"], environment["TASK_ROLE_NAME"])
-    configuration = {"data_bucket_name": environment[BUCKET_VARIABLE], "expected_account_id": environment["EXPECTED_ACCOUNT_ID"], "aws_region": region}
+    account = environment["EXPECTED_ACCOUNT_ID"]
+    key = environment.get(DATA_KEY_VARIABLE, "")
+    if not KEY_ARN.fullmatch(key) or not key.startswith(f"arn:aws:kms:{region}:{account}:key/"):
+        raise StorageError("task-storage", "data_key_unset")
+    configuration = {"data_bucket_name": environment[BUCKET_VARIABLE], "expected_account_id": account, "aws_region": region, "data_key_arn": key}
     return TaskStorage(factory("s3", region), configuration)

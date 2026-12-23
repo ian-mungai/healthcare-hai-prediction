@@ -29,9 +29,9 @@ its role. Every plan of every run is judged against its own outputs, whatever it
 problem whatever the evaluator run is called. An
 error of any run, or of the test file, and a test file that ends with a failed status make the case a problem.
 
-A value that ``render_project_config.derive_environment_inputs`` builds from ``.env`` (the alerts topic, the Athena owner user, the publisher secret ARNs) is
-written in the registry as that function builds it for dev. The plan of each environment takes the value that the function builds for that environment, so
-a production plan never carries a development name.
+A value that ``render_project_config.derive_environment_inputs`` builds from ``.env`` (the alerts topic, the Athena owner user, the publisher secret ARNs, the
+data key) is written in the registry as that function builds it for dev. The plan of each environment takes the value that the function builds for that
+environment, so a production plan never carries a development name.
 """
 
 from __future__ import annotations
@@ -277,7 +277,7 @@ def identity(environment: str) -> dict[str, Any]:
 
 def derived_inputs(environment: str) -> dict[str, Any]:
     """The inputs that ``derive_environment_inputs`` builds from ``.env`` in ``environment`` when every flag that builds one is on."""
-    return config.derive_environment_inputs(dict.fromkeys(config.DERIVED_PREPARATION_FLAGS, True), identity(environment))
+    return config.derive_environment_inputs(dict.fromkeys(config.DERIVED_PREPARATION_FLAGS, True), identity(environment), data_key=config.stand_in_data_key)
 
 
 def case_variables(case: Case, environment: str) -> dict[str, Any]:

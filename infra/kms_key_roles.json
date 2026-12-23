@@ -1,0 +1,47 @@
+{
+  "reader_role": [
+    "control_plane_task",
+    "evidently_ui_task",
+    "host_code_fetch_task",
+    "postgres_restore_task",
+    "prometheus_restore_task"
+  ],
+  "writer_role": [
+    "airflow_launch_task",
+    "athena_reader",
+    "host_catalog_setup_task",
+    "job_drift_task",
+    "job_openmetadata_task",
+    "job_publisher_task",
+    "job_serve_task",
+    "job_train_task",
+    "job_try_writer",
+    "job_write_bronze_task",
+    "job_write_e2e_task",
+    "job_write_features_task",
+    "job_write_gold_task",
+    "job_write_silver_task",
+    "mlflow_task",
+    "model_api_task",
+    "polaris_task",
+    "postgres_backup_task",
+    "prometheus_history_task"
+  ],
+  "delivery_writer_role": {
+    "gh_code_staging": [
+      "github_oidc_enabled"
+    ],
+    "gh_terraform_plan": [
+      "github_oidc_enabled",
+      "github_oidc_plan_role_enabled"
+    ]
+  },
+  "lakehouse_role": {
+    "reader_role": "healthcare_hai_prediction_lakehouse_reader",
+    "writer_role": "healthcare_hai_prediction_lakehouse_writer"
+  },
+  "delivery_switch": {
+    "github_oidc_enabled": true,
+    "github_oidc_plan_role_enabled": false
+  }
+}

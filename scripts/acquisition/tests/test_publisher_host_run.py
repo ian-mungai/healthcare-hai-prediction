@@ -26,7 +26,7 @@ from scripts.acquisition import completion_record as record
 from scripts.acquisition.tests.test_capture_mode import Bucket, World, csv_body
 from scripts.acquisition.tests.test_manual_stale import plant_manifest
 from scripts.acquisition.tests.test_task_keys import ACCOUNT, ROLE, TASK_IDENTITY
-from scripts.acquisition.tests.test_task_owners import BUCKET, opener
+from scripts.acquisition.tests.test_task_owners import BUCKET, TASK_DATA_KEY, opener
 from tests.support import check
 
 RUN_ID = "ingestion_0a1b2c3d"
@@ -128,6 +128,7 @@ class Host:
             "EXPECTED_ACCOUNT_ID": ACCOUNT,
             "TASK_ROLE_NAME": ROLE,
             "DATA_BUCKET_NAME": BUCKET,
+            "DATA_KEY_ARN": TASK_DATA_KEY,
             "PUBLISHER_WORKSPACE": str(self.workspace),
         } | changes
 

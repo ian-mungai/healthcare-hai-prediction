@@ -1082,7 +1082,7 @@ def create_new(storage: Any, key: str, body: bytes) -> bool:
         local.write_bytes(body)
         arguments = ["--key", key, "--body", str(local), "--if-none-match", "*", "--checksum-algorithm", "SHA256", "--checksum-sha256", base_text(digest)]
         try:
-            storage.call("s3api", "put-object", [*arguments, "--server-side-encryption", "AES256", "--metadata", json.dumps({"sha256": digest})])
+            storage.call("s3api", "put-object", [*arguments, "--metadata", json.dumps({"sha256": digest})])
         except StorageError as conflict:
             if conflict.code not in redownload.CREATE_CONFLICTS:
                 raise

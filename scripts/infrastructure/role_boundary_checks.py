@@ -12,7 +12,8 @@ Terraform is the only evaluator: this check never reads Terraform source. It ask
    unknown, so a state that no plan reached is reported, never counted as covered. The check holds each planned instance to the outputs of its own plan that
    hand the decisions to the plan test ``project_role_boundaries``, so an instance that one environment or one case creates is judged in the plan that
    creates it, and so is each grant. Each created role is a key of ``project_role_boundaries`` with its planned boundary, which a family boundary of
-   ``project_boundary_policies`` names. Each planned inline policy is an exact (role, policy) pair of ``project_role_policies``, and so is each planned
+   ``project_boundary_policies`` names. A delivery role that holds a data key grant is a key too, with its planned boundary. Each planned inline policy
+   is an exact (role, policy) pair of ``project_role_policies``, and so is each planned
    attachment, resolved to the planned ``aws_iam_policy`` that its ``policy_arn`` names (each planned policy has its own mock ARN in the fixture). A
    reference that drops an instance, a comment, a string or an unrelated output does not count: only the instance in the output does. An attachment of a
    policy that the stack does not plan and a role, inline policy, managed policy or attachment whose relied attribute is not known at plan time fail: an
@@ -233,6 +234,18 @@ def created_iam(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ]
 
 
+def created_delivery_roles(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The delivery roles that a plan creates: one is in project_role_boundaries while it holds a data key grant."""
+    return [
+        change
+        for change in plan.get("resource_changes", [])
+        if change.get("mode") == "managed"
+        and change.get("type") == ROLE
+        and "create" in (change.get("change") or {}).get("actions", [])
+        and instance_base(change["address"]) in DELIVERY_RESOURCES
+    ]
+
+
 def attributes(change: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """The planned values of an instance and the marks of the values that are not known until apply."""
     return change["change"].get("after") or {}, change["change"].get("after_unknown") or {}
@@ -259,8 +272,11 @@ def plan_environment(created: Sequence[Mapping[str, Any]]) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
-def check_roles(created: Sequence[Mapping[str, Any]], boundaries: Mapping[Any, Any], documents: Mapping[Any, Any]) -> list[str]:
-    """Each created role has a known boundary of a family, is a key of project_role_boundaries and grants nothing itself."""
+def check_roles(
+    created: Sequence[Mapping[str, Any]], delivery: Sequence[Mapping[str, Any]], boundaries: Mapping[Any, Any], documents: Mapping[Any, Any]
+) -> list[str]:
+    """Each created role has a known boundary of a family, is a key of project_role_boundaries and grants nothing itself. A delivery role of ``delivery`` may be
+    listed too, only with the boundary that it carries."""
     problems: list[str] = []
     roles = {}
     for change in created:
@@ -282,6 +298,16 @@ def check_roles(created: Sequence[Mapping[str, Any]], boundaries: Mapping[Any, A
             problems.append(f"{address}: inline_policy grants outside the decided policies")
         if after.get("managed_policy_arns") not in (None, OMITTED_MANAGED_POLICIES):
             problems.append(f"{address}: managed_policy_arns grants outside the decided policies")
+    for change in delivery:
+        after, _ = attributes(change)
+        address, name, boundary = change["address"], after.get("name"), after.get("permissions_boundary")
+        if name not in boundaries:
+            continue
+        roles[name] = address
+        if boundaries[name] != boundary:
+            problems.append(f"{address} carries {boundary} but project_role_boundaries lists {boundaries[name]}")
+        elif boundary not in documents:
+            problems.append(f"{address} has the permissions_boundary {boundary}, which no boundary of project_boundary_policies names")
     problems += [f"project_role_boundaries lists {name}, which no planned role has" for name in sorted(set(boundaries) - set(roles), key=str)]
     return problems
 
@@ -355,7 +381,7 @@ def check_contribution(plan: Mapping[str, Any]) -> list[str]:
         return unknown_policy_problems(created) + [
             f"the plan holds no known {', '.join(unknown) or 'decision'} output, so no grant of it was decided: an unknown policy or ARN decides nothing"
         ]
-    return check_roles(created, boundaries, documents) + check_policies(created, policies)
+    return check_roles(created, created_delivery_roles(plan), boundaries, documents) + check_policies(created, policies)
 
 
 def hold(plan: Mapping[str, Any], environment: str) -> tuple[list[str], set[str]]:
@@ -724,7 +750,13 @@ def defects() -> dict[str, Defect]:
             "aws_iam_role.mlflow_task[0] is not read by project_role_boundaries",
         ),
         "a managed policy attachment is filtered out of the decided policies": Defect(
-            lambda root: planted(root, boundaries, lambda text: text.replace(".policy }]", '.policy } if key != "owner_notice"]', 1)),
+            lambda root: planted(
+                root,
+                boundaries,
+                lambda text: text.replace(
+                    "aws_iam_policy.bronze_writer[key].policy }]", 'aws_iam_policy.bronze_writer[key].policy } if key != "owner_notice"]', 1
+                ),
+            ),
             'bronze_writer["owner_notice"] attaches aws_iam_policy.bronze_writer["owner_notice"], which project_role_policies does not list',
         ),
         "a new role without a boundary": Defect(

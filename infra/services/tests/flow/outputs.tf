@@ -39,3 +39,19 @@ output "mutation_paths" {
     for id, subject in local.subjects : id => sort([for variant in local.mutated : variant.path if variant.id == id])
   }
 }
+
+output "credential_named_environment" {
+  description = "Every plain environment entry whose name suggests a credential, as task/container: name (never the value). One exception (owner, Dec 16 2026): a KMS key ARN is an identifier, so the exact name DATA_KEY_ARN passes while its whole value is a key ARN or the placeholder - of a stack without the key."
+  value = flatten([
+    for key, json in var.definitions : [
+      for container in jsondecode(json) : [
+        for entry in lookup(container, "environment", []) : "${key}/${container.name}: ${entry.name}"
+        if can(regex("(?i)(password|secret|token|key|credential)", entry.name)) && !can(regex("_CMD$", entry.name)) && !(
+          entry.name == "DATA_KEY_ARN" && (
+            entry.value == "-" || can(regex("^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", entry.value))
+          )
+        )
+      ]
+    ]
+  ])
+}

@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -35,7 +36,7 @@ from scripts.infrastructure.secret_store_stand_in import CIPHERTEXT_MARKER, Stan
 from scripts.lakehouse import aws_catalog_setup as setup
 from scripts.lakehouse import catalog_setup_state as state_module
 from scripts.lakehouse import polaris_writer, principal_credentials
-from scripts.lakehouse.catalog_setup_stand_in import ACCOUNT, FakeClock, FakeEcs, FakeHold, FakeS3, TimedClients
+from scripts.lakehouse.catalog_setup_stand_in import ACCOUNT, STAND_IN_DATA_KEY, FakeClock, FakeEcs, FakeHold, FakeS3, TimedClients
 from scripts.lakehouse.catalog_setup_state import CatalogState, Deadline, LaunchGuard, LaunchSpec, StateError, client_options
 from scripts.loopback_trickle import trickling_server
 
@@ -61,6 +62,9 @@ class Polaris:
         self.root_secret = root_secret
         self.tokens: dict[str, str] = {}
         self.catalog: dict[str, Any] | None = None
+        # The entity version the catalog reads back with, and the bodies of the catalog updates that arrived.
+        self.version = 1
+        self.updates: list[Any] = []
         self.namespaces: set[str] = set()
         self.principal_roles: dict[str, set[str]] = {}
         self.grants: dict[str, list[dict[str, Any]]] = {}
@@ -139,7 +143,12 @@ class Polaris:
         management, catalog = "/api/management/v1", f"/api/catalog/v1/{setup.CATALOG}"
         roles = f"{setup.CATALOG_PATH}/catalog-roles"
         if path == setup.CATALOG_PATH and method == "GET":
-            return (200, self.catalog, False) if self.catalog is not None else (404, None, False)
+            if self.catalog is None:
+                return 404, None, False
+            version = {} if "no_entity_version" in self.faults else {"entityVersion": self.version}
+            return 200, {**self.catalog, **version}, False
+        if path == setup.CATALOG_PATH and method == "PUT":
+            return self.update_catalog(body)
         if path == f"{management}/catalogs" and method == "POST":
             if "conflict" in self.faults:
                 self.catalog = body["catalog"]
@@ -219,6 +228,40 @@ class Polaris:
                 self.assigned.setdefault(name, set()).add(body["principalRole"]["name"])
                 return 201, None, False
         return 404, None, False
+
+    def update_catalog(self, body: Any) -> tuple[int, Any, bool]:
+        """UpdateCatalog as Polaris 1.8.0 answers it: a version that is not the current one is a conflict, and ``properties`` replaces the whole map, except
+        that an absent ``default-base-location`` keeps the stored one."""
+        self.updates.append(body)
+        if self.catalog is None:
+            return 404, None, False
+        if "update_conflict" in self.faults:
+            # Another writer changed the catalog between this caller's read and its update.
+            self.faults.discard("update_conflict")
+            self.catalog = {**self.catalog, "properties": {**self.catalog["properties"], "someone-else": "kept"}}
+            self.version += 1
+        if body.get("currentEntityVersion") != self.version:
+            return 409, None, False
+        stored = dict(body["properties"])
+        stored.setdefault("default-base-location", self.catalog["properties"]["default-base-location"])
+        if "update_drops" in self.faults:
+            stored.pop("owner-note", None)
+        self.catalog = {**self.catalog, "properties": stored}
+        self.version += 1
+        return 200, {**self.catalog, "entityVersion": self.version}, "lose_update_reply" in self.faults
+
+    def holds(self, catalog: dict[str, Any], version: int = 1) -> None:
+        """Start with ``catalog`` already created, with the role that every Polaris catalog has from its creation."""
+        self.catalog, self.version = catalog, version
+        self.grants.setdefault("catalog_admin", [])
+
+    def properties(self) -> dict[str, str]:
+        """The stored properties of the catalog, empty while there is none."""
+        return dict((self.catalog or {}).get("properties", {}))
+
+    def storage(self) -> dict[str, Any]:
+        """The stored storage configuration of the catalog, empty while there is none."""
+        return dict((self.catalog or {}).get("storageConfigInfo", {}))
 
     def issue(self, name: str) -> dict[str, str]:
         """A new pair for the principal; the old one stops working at once, as Polaris resets it."""
@@ -325,7 +368,7 @@ def case_catalog_created(_: Path) -> dict[str, bool]:
             "the step succeeds": code == 0,
             "the outcome is created": (outcome(out) or {}).get("outcome") == "created",
             "one create was sent": polaris.count("POST", "/api/management/v1/catalogs") == 1,
-            "the body is the Mac catalog body on the project bucket": polaris.catalog == setup.catalog_body(BUCKET, REGION),
+            "the body is the Mac catalog body on the project bucket": polaris.catalog == older_catalog(**KEY_PROPERTIES),
             "table management was granted": polaris.count("PUT", f"{setup.CATALOG_PATH}/catalog-roles/catalog_admin/grants") == 1,
             "no parameter was written": ssm.writes() == 0,
         }
@@ -347,7 +390,7 @@ def case_catalog_rerun(_: Path) -> dict[str, bool]:
 def case_catalog_differs(_: Path) -> dict[str, bool]:
     """P10: an existing catalog with another location is refused and never changed."""
     with world() as (ssm, polaris, root):
-        polaris.catalog = setup.catalog_body("another-bucket", REGION)
+        polaris.catalog = setup.catalog_body("another-bucket", REGION, KEY_PROPERTIES)
         before = json.dumps(polaris.catalog, sort_keys=True)
         code, _out, err = call(["catalog"], Services(ssm, polaris), root)
         return {
@@ -385,6 +428,149 @@ def case_create_conflict(_: Path) -> dict[str, bool]:
             "one create was sent": polaris.count("POST", "/api/management/v1/catalogs") == 1,
             "the catalog was read back": polaris.count("GET", setup.CATALOG_PATH) == 2,
         }
+
+
+# The two catalog properties that make the Polaris server write table metadata under the data key, spelled out here and not taken from the code under test.
+KEY_PROPERTIES = {"table-default.s3.sse.type": "kms", "table-default.s3.sse.key": STAND_IN_DATA_KEY}
+LOCATION = f"s3://{BUCKET}/lakehouse/"
+
+
+def older_catalog(**properties: str) -> dict[str, Any]:
+    """A catalog created before the data key: the right location and credential mode, and whatever properties it has gathered since."""
+    return {
+        "name": setup.CATALOG,
+        "type": "INTERNAL",
+        "readOnly": False,
+        "properties": {"default-base-location": LOCATION, **properties},
+        "storageConfigInfo": {"storageType": "S3", "allowedLocations": [LOCATION], "region": REGION, "stsUnavailable": True},
+    }
+
+
+def case_catalog_key_on_create(_: Path) -> dict[str, bool]:
+    """A new catalog names the data key as a table default, so the Polaris server's own FileIO writes table metadata with SSE-KMS under the key."""
+    with world() as (ssm, polaris, root):
+        code, out, _err = call(["catalog"], Services(ssm, polaris), root)
+        return {
+            "the step succeeds": code == 0 and (outcome(out) or {}).get("outcome") == "created",
+            "the created properties are the location and the two key defaults": (polaris.catalog or {}).get("properties")
+            == {"default-base-location": LOCATION, **KEY_PROPERTIES},
+            "a new catalog needs no update": not polaris.updates,
+        }
+
+
+def case_catalog_key_added(_: Path) -> dict[str, bool]:
+    """An existing catalog gets the two key defaults in one update at the version that was read, with every other property kept; a rerun changes nothing."""
+    with world() as (ssm, polaris, root):
+        polaris.holds(older_catalog(**{"owner-note": "kept", "table-default.commit.retry.num-retries": "7"}), version=4)
+        storage = dict(polaris.storage())
+        services = Services(ssm, polaris)
+        first = call(["catalog"], services, root)
+        sent = list(polaris.updates)
+        second = call(["catalog"], services, root)
+        wanted = {"default-base-location": LOCATION, "owner-note": "kept", "table-default.commit.retry.num-retries": "7", **KEY_PROPERTIES}
+        return {
+            "the first run reports the update": first[0] == 0 and (outcome(first[1]) or {}).get("outcome") == "updated",
+            "one update was sent with the version read and every property": sent == [{"currentEntityVersion": 4, "properties": wanted}],
+            "the catalog reads back with the key and its other properties": polaris.properties() == wanted,
+            "the storage configuration is unchanged": polaris.storage() == storage,
+            "the rerun reports already present": second[0] == 0 and (outcome(second[1]) or {}).get("outcome") == "already present",
+            "the rerun sent no update": len(polaris.updates) == 1 and polaris.version == 5,
+            "no create was sent": polaris.count("POST", "/api/management/v1/catalogs") == 0,
+        }
+
+
+def case_catalog_key_replaced(_: Path) -> dict[str, bool]:
+    """A catalog whose defaults name another key, or only one of the two values, is brought to the data key."""
+    with world() as (ssm, polaris, root):
+        other = STAND_IN_DATA_KEY[:-1] + "e"
+        polaris.holds(older_catalog(**{"table-default.s3.sse.type": "kms", "table-default.s3.sse.key": other}))
+        replaced = call(["catalog"], Services(ssm, polaris), root)
+        after_replaced = dict(polaris.properties())
+        polaris.holds(older_catalog(**{"table-default.s3.sse.key": STAND_IN_DATA_KEY}))
+        completed = call(["catalog"], Services(ssm, polaris), root)
+        wanted = {"default-base-location": LOCATION, **KEY_PROPERTIES}
+        return {
+            "another key is replaced": replaced[0] == 0 and after_replaced == wanted,
+            "a missing type is added": completed[0] == 0 and polaris.properties() == wanted,
+            "each took one update": len(polaris.updates) == 2,
+        }
+
+
+def case_catalog_key_conflict(_: Path) -> dict[str, bool]:
+    """Two writers: the catalog changes between the read and the update. The update is refused by its version and not repeated in the run; the rerun reads
+    again and keeps what the other writer added."""
+    with world(faults={"update_conflict"}) as (ssm, polaris, root):
+        polaris.holds(older_catalog())
+        services = Services(ssm, polaris)
+        first = call(["catalog"], services, root)
+        after_first = dict(polaris.properties())
+        sent = len(polaris.updates)
+        second = call(["catalog"], services, root)
+        return {
+            "the first run fails on the conflict": first[0] == 1 and "(catalog_properties)" in first[2] and "HTTP 409" in first[2],
+            "the update was sent once and overwrote nothing": sent == 1 and after_first == {"default-base-location": LOCATION, "someone-else": "kept"},
+            "no grant was sent by the failed run": polaris.count("PUT", f"{setup.CATALOG_PATH}/catalog-roles/catalog_admin/grants") == 1,
+            "the rerun keeps the other writer's property": second[0] == 0
+            and polaris.properties() == {"default-base-location": LOCATION, "someone-else": "kept", **KEY_PROPERTIES},
+        }
+
+
+def case_catalog_key_lost_reply(_: Path) -> dict[str, bool]:
+    """Lost reply: the update lands but its reply is lost. The run fails without a second update and the rerun finds the catalog at the key."""
+    with world(faults={"lose_update_reply"}) as (ssm, polaris, root):
+        polaris.holds(older_catalog())
+        services = Services(ssm, polaris)
+        first = call(["catalog"], services, root)
+        polaris.faults.clear()
+        second = call(["catalog"], services, root)
+        return {
+            "the first run fails visibly": first[0] == 1 and "(catalog_http)" in first[2],
+            "the rerun reports already present": second[0] == 0 and (outcome(second[1]) or {}).get("outcome") == "already present",
+            "one update was ever sent": len(polaris.updates) == 1,
+        }
+
+
+def case_catalog_key_dropped_property(_: Path) -> dict[str, bool]:
+    """The update is read back: a property that the catalog no longer holds after it fails the step and is named, without its value."""
+    with world(faults={"update_drops"}) as (ssm, polaris, root):
+        polaris.holds(older_catalog(**{"owner-note": "a-value-that-is-not-printed"}))
+        code, out, err = call(["catalog"], Services(ssm, polaris), root)
+        return {
+            "the step fails on the properties": code == 1 and "(catalog_properties)" in err,
+            "the dropped property is named": "owner-note" in err,
+            "no property value is printed": "a-value-that-is-not-printed" not in out + err and STAND_IN_DATA_KEY not in out + err,
+        }
+
+
+def case_catalog_key_no_version(_: Path) -> dict[str, bool]:
+    """A catalog that reads back without an entity version cannot be updated safely: nothing is sent."""
+    with world(faults={"no_entity_version"}) as (ssm, polaris, root):
+        polaris.holds(older_catalog())
+        code, _out, err = call(["catalog"], Services(ssm, polaris), root)
+        return {
+            "the step fails on the properties": code == 1 and "(catalog_properties)" in err and "entity version" in err,
+            "no update was sent": not polaris.updates,
+        }
+
+
+def case_catalog_key_required(_: Path) -> dict[str, bool]:
+    """Without the ARN of the data key the step is refused before any catalog request, whether the catalog exists or not."""
+    with world() as (ssm, polaris, root):
+        services = Services(ssm, polaris)
+        results: dict[str, bool] = {}
+        for label, value in (("unset", None), ("placeholder", "-"), ("alias", "alias/example")):
+            for state, catalog in (("absent", None), ("present", older_catalog())):
+                polaris.catalog = catalog
+                polaris.calls.clear()
+                with mock.patch.dict(os.environ):
+                    if value is None:
+                        os.environ.pop("DATA_KEY_ARN", None)
+                    else:
+                        os.environ["DATA_KEY_ARN"] = value
+                    code, _out, err = call(["catalog"], services, root)
+                results[f"key {label}, catalog {state}: the step is refused"] = code == 1 and "(data_key)" in err and "DATA_KEY_ARN" in err
+                results[f"key {label}, catalog {state}: no request is sent"] = not polaris.calls and polaris.catalog == catalog
+        return results
 
 
 def case_root_refused(_: Path) -> dict[str, bool]:
@@ -506,7 +692,7 @@ def case_features_pair(_: Path) -> dict[str, bool]:
     pairs = setup.configured_pairs()["features"]
     with world() as (ssm, polaris, root):
         services = Services(ssm, polaris)
-        polaris.catalog = setup.catalog_body(BUCKET, REGION)
+        polaris.catalog = older_catalog()
         argv = ["principal", "--identity", "features", "--namespace-approval", "approval-1"]
         code, out, err = call(argv, services, root)
         SECRETS_SEEN.extend(polaris.issued)
@@ -528,7 +714,7 @@ def case_check_catalog(_: Path) -> dict[str, bool]:
     with world() as (ssm, polaris, root):
         services = Services(ssm, polaris)
         absent = call(["inspect"], services, root)
-        polaris.catalog = setup.catalog_body(BUCKET, REGION)
+        polaris.catalog = older_catalog()
         present = call(["inspect"], services, root)
         return {
             "an absent catalog is reported": absent[0] == 0 and (outcome(absent[1]) or {}).get("catalog") == "absent",
@@ -592,7 +778,7 @@ def catalog_world(seeded: dict[str, str] | None = None) -> contextlib.AbstractCo
     @contextlib.contextmanager
     def made() -> Iterator[tuple[StandIn, Polaris, str]]:
         with world(seeded) as (ssm, polaris, root):
-            polaris.catalog = setup.catalog_body(BUCKET, REGION)
+            polaris.catalog = older_catalog()
             polaris.grants["catalog_admin"] = []
             yield ssm, polaris, root
 
@@ -1782,6 +1968,7 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         "scripts.metrics_push",
         # catalog_restore lists S3 through it (the S3 listing truncation fix); it imports only the standard library.
         "scripts.s3_listing",
+        "scripts.data_key",
     }
     standard = sys.stdlib_module_names
     seen: set[str] = set()
@@ -1839,6 +2026,14 @@ CASES: dict[str, Case] = {
     "catalog_differs": case_catalog_differs,
     "lost_create_reply": case_lost_create_reply,
     "create_conflict": case_create_conflict,
+    "catalog_key_on_create": case_catalog_key_on_create,
+    "catalog_key_added": case_catalog_key_added,
+    "catalog_key_replaced": case_catalog_key_replaced,
+    "catalog_key_conflict": case_catalog_key_conflict,
+    "catalog_key_lost_reply": case_catalog_key_lost_reply,
+    "catalog_key_dropped_property": case_catalog_key_dropped_property,
+    "catalog_key_no_version": case_catalog_key_no_version,
+    "catalog_key_required": case_catalog_key_required,
     "root_refused": case_root_refused,
     "stalled_catalog": case_stalled_catalog,
     "identity_refused": case_identity_refused,
@@ -1899,7 +2094,8 @@ def run_cases(out: Path, deadline: float) -> dict[str, dict[str, bool]]:
         folder = out / name
         folder.mkdir(mode=0o700)
         try:
-            results[name] = case(folder)
+            with mock.patch.dict(os.environ, {"DATA_KEY_ARN": STAND_IN_DATA_KEY}):
+                results[name] = case(folder)
         except Exception as error:
             results[name] = {f"the case ended with {type(error).__name__}": False}
     return results
@@ -1972,7 +2168,17 @@ MUTATIONS: dict[str, tuple[str, str, Plant]] = {
     "a conflict is a failure": (
         "create_conflict",
         "the outcome is already present",
-        lambda: mock.patch.object(setup, "verify_catalog", lambda request, access, bucket: "absent"),
+        lambda: mock.patch.object(setup, "read_catalog", lambda request, access, bucket: None),
+    ),
+    "an existing catalog is left without the data key": (
+        "catalog_key_added",
+        "the catalog reads back with the key and its other properties",
+        lambda: mock.patch.object(polaris_writer, "ensure_catalog_properties", lambda request, access, catalog, body, wanted: False),
+    ),
+    "the data key is not required": (
+        "catalog_key_required",
+        "key unset, catalog absent: the step is refused",
+        lambda: mock.patch.object(polaris_writer, "catalog_key_properties", lambda: {}),
     ),
     "the grant comparison is skipped": (
         "extra_grant",
@@ -2106,7 +2312,8 @@ def run_mutations(out: Path, deadline: float) -> dict[str, dict[str, Any]]:
         error = ""
         with plant():
             try:
-                checks = CASES[intended](folder)
+                with mock.patch.dict(os.environ, {"DATA_KEY_ARN": STAND_IN_DATA_KEY}):
+                    checks = CASES[intended](folder)
             except Exception as raised:
                 checks, error = {}, type(raised).__name__
         failed = [name for name, ok in checks.items() if not ok]

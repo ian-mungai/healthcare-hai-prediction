@@ -33,7 +33,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any, Protocol
 
-from scripts import s3_listing
+from scripts import data_key, s3_listing
 from scripts.features import feast_job, feature_schema, feature_sets, historical
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
@@ -155,7 +155,7 @@ class S3HoldStore:
     def write_new(self, name: str, run: str, document: Mapping[str, Any]) -> bool:
         body = json.dumps(document, indent=2, sort_keys=True) + "\n"
         try:
-            self.client.put_object(Bucket=self.bucket, Key=self.key(name, run), Body=body, IfNoneMatch="*")
+            self.client.put_object(Bucket=self.bucket, Key=self.key(name, run), Body=body, IfNoneMatch="*", **data_key.put_arguments())
         except self.client.exceptions.ClientError as error:
             if error.response["Error"]["Code"] not in PRECONDITION_CODES:
                 raise

@@ -19,6 +19,8 @@ from scripts.infrastructure.render_project_config import (
     ConfigurationError,
     load_alert_email,
     load_configuration,
+    storage_before_data_key,
+    storage_data_key_arn,
     verify_project_identity,
     write_or_check,
 )
@@ -180,6 +182,15 @@ def services_values(storage: dict[str, str]) -> dict[str, Any]:
             raise ConfigurationError("Invalid platform output type: alerts_topic_arn. Supply a nonempty string.")
         # Grafana's SNS contact point publishes to this one topic; the platform without the output renders none, and the services plan refuses monitoring then.
         values["alerts_topic_arn"] = topic["value"]
+    # The data key of the storage stack, for the tasks that write the data bucket; no file carries it. An output that cannot be read is keyless only when the
+    # state shows a storage stack that has no key yet, because tasks rendered without the key could write nothing.
+    try:
+        values["data_key_arn"] = storage_data_key_arn(storage, INFRA)
+    except ConfigurationError as error:
+        try:
+            storage_before_data_key(storage, INFRA)
+        except ConfigurationError:
+            raise error from None
     return values
 
 

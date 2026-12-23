@@ -65,8 +65,8 @@ locals {
   # The environments the stack supports. scripts/infrastructure/role_boundary_matrix.py plans every case of config/iam/activation_cases.json in each one.
   supported_environments = ["dev", "prod"]
   # The longest name of a shared secret (the four API keys and the Docker read token). The delivery boundary and the project user's Secrets Manager policy repeat each name,
-  # and a managed policy holds 6,144 characters: at the longest region, account, project and bucket names the delivery boundary is 5,836 characters with names of 9
-  # characters and grows by 5 for each more, so 60 keeps it at 6,091. The test run "the_delivery_boundary_fits_at_the_longest_shared_secret_names" and
+  # and a managed policy holds 6,144 characters: at the longest region, account, project and bucket names the delivery boundary is 5,883 characters with names of 9
+  # characters and grows by 5 for each more, so 60 keeps it at 6,138. The test run "the_delivery_boundary_fits_at_the_longest_shared_secret_names" and
   # tests/test_iam_policy_scripts.py check the size at this limit, so a higher limit that does not fit is refused.
   shared_secret_name_max = 60
 }

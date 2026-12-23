@@ -48,7 +48,7 @@ from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.mapped_archives import expand_tree
 from scripts.acquisition.raw_root import RAW_ROOT
-from scripts.acquisition.s3_store import StorageError, encoded_json, fingerprint, upload_snapshot, write_once
+from scripts.acquisition.s3_store import StorageError, data_key_of, encoded_json, fingerprint, upload_snapshot, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, canonical_hash, load_registry, read_json, require
 from scripts.acquisition.storage_controls import queue_approved_registry, route_id_of
 from scripts.acquisition.transport import (
@@ -552,7 +552,7 @@ def create_once(client: Any, key: str, path: Path) -> dict[str, str]:
     checksum = base64.b64encode(bytes.fromhex(digest)).decode()
     arguments = ["--key", key, "--body", str(path), "--if-none-match", "*", "--checksum-algorithm", "SHA256", "--checksum-sha256", checksum]
     try:
-        reply = client.call("s3api", "put-object", [*arguments, "--server-side-encryption", "AES256", "--metadata", json.dumps({"sha256": digest})])
+        reply = client.call("s3api", "put-object", [*arguments, "--metadata", json.dumps({"sha256": digest})])
     except StorageError as conflict:
         if conflict.code not in CREATE_CONFLICTS:
             raise
@@ -1878,9 +1878,11 @@ def report(run: Run) -> dict:
     }
 
 
-def person_storage(configuration: Mapping[str, str], session_factory: Callable[[str, str], Any] | None = None) -> Any:
+def person_storage(configuration: Mapping[str, str], data_key_arn: str, session_factory: Callable[[str, str], Any] | None = None) -> Any:
     """The person lane's storage on the owner's Mac: the task's storage calls (create once under ``raw/`` only, never from an original's folder) with the
-    project profile, after the project identity check."""
+    project profile, after the project identity check. ``data_key_arn`` is the storage stack's data key, the only key a stored version may use."""
+    if not data_key_arn.startswith(f"arn:aws:kms:{configuration['aws_region']}:{configuration['expected_account_id']}:key/"):
+        raise StorageError("person-storage", "data_key_outside_project")
     from scripts.infrastructure.render_project_config import verify_project_identity
 
     def boto_session(profile: str, region: str) -> Any:
@@ -1894,7 +1896,7 @@ def person_storage(configuration: Mapping[str, str], session_factory: Callable[[
     from botocore.config import Config
 
     bounded = Config(connect_timeout=5, read_timeout=60, retries={"max_attempts": 2, "mode": "standard"})
-    return task_role.TaskStorage(session.client("s3", config=bounded), {name: configuration[name] for name in names})
+    return task_role.TaskStorage(session.client("s3", config=bounded), {name: configuration[name] for name in names} | {"data_key_arn": data_key_arn})
 
 
 def run_from(
@@ -1947,9 +1949,13 @@ def main() -> None:
     run = run_from(args, os.environ)
     if run.person_lane and args.execute:
         from scripts.infrastructure.render_project_config import load_configuration
+        from scripts.process import run_command
 
         verify_input(REPO_ROOT / ".env", run)
-        run.task_storage = person_storage(load_configuration(REPO_ROOT / ".env")[0])
+        outputs = run_command("terraform", [f"-chdir={REPO_ROOT / 'infra'}", "output", "-json"], timeout=30)
+        if outputs.returncode:
+            raise StorageError("person-storage", "storage_outputs_unreadable")
+        run.task_storage = person_storage(load_configuration(REPO_ROOT / ".env")[0], data_key_of(json.loads(outputs.stdout)))
 
     def emit(item: dict) -> None:
         sys.stdout.write(json.dumps(item, sort_keys=True) + "\n")

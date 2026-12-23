@@ -12,9 +12,11 @@ import re
 import sys
 import tempfile
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from scripts import data_key
 from scripts.acquisition.archive_review import is_zip_container, storage_entries
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
@@ -29,6 +31,11 @@ from scripts.infrastructure.render_project_config import REPO_ROOT, load_configu
 from scripts.process import SubprocessError, TimeoutExpired
 
 FILE_BOUND = 512 * 1024**2
+# The bucket's default encryption stays SSE-S3 and every upload names the project's customer managed key (owner decision B, Dec 15 2026). Object versions that
+# were written before the key stay SSE-S3 and are verified as they are, never copied.
+SSE_KMS = "aws:kms"
+SSE_S3 = "AES256"
+KEY_ARN = re.compile(r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Project rule 25 (owner, Dec 4 2026): the one HHS unit's SODA3 export.csv (686 MiB measured on Dec 4 2026, still growing) may store up to 1 GiB, only at its
 # own dataset path and at its own transport-audit path, where an interrupted attempt keeps a partial body up to its 1 GiB download cap. Every other unit,
 # path and category keeps FILE_BOUND.
@@ -151,7 +158,9 @@ class AwsCli:
         if service == "s3api":
             command += ["--bucket", settings["data_bucket_name"], "--expected-bucket-owner", settings["expected_account_id"]]
         try:
-            result = self.runner(command + (arguments or []), capture_output=True, text=True, env=environment, timeout=timeout)
+            result = self.runner(
+                command + key_arguments(operation, arguments or [], settings), capture_output=True, text=True, env=environment, timeout=timeout
+            )
         except (OSError, TimeoutExpired):
             raise StorageError(operation, "request_unconfirmed") from None
         if result.returncode:
@@ -164,6 +173,30 @@ class AwsCli:
         if not isinstance(payload, dict):
             raise StorageError(operation, "invalid_response")
         return payload
+
+
+# The s3api operations that write an object version: each names the data key (owner decision B, Dec 15 2026), because the bucket default stays SSE-S3 and the
+# bucket policy denies a write that does not name the key.
+WRITE_OPERATIONS = frozenset({"put-object", "copy-object", "create-multipart-upload"})
+
+
+def key_arguments(operation: str, arguments: list[str], settings: Mapping[str, str]) -> list[str]:
+    """``arguments`` with the options that name the data key added to a write operation, as the AWS CLI takes them. A caller may pass those same options itself
+    (an adapter of a boto3 client); any other encryption is refused. A write whose client holds no data key (the setting, else ``DATA_KEY_ARN``) is refused
+    (``data_key_unset``). A read operation passes unchanged."""
+    if operation not in WRITE_OPERATIONS:
+        return arguments
+    try:
+        named = data_key.cli_arguments({data_key.VARIABLE: settings.get("data_key_arn") or os.environ.get(data_key.VARIABLE, "")})
+    except data_key.DataKeyError:
+        raise StorageError(operation, "data_key_unset") from None
+    options = ("--server-side-encryption", "--ssekms-key-id", "--bucket-key-enabled", "--no-bucket-key-enabled")
+    count = sum(argument in options for argument in arguments)
+    if count == 0:
+        return [*arguments, *named]
+    if count != 3 or not any(arguments[start : start + len(named)] == named for start in range(len(arguments))):
+        raise StorageError(operation, "encryption_named")
+    return arguments
 
 
 def preflight(client: AwsCli, outputs: dict) -> None:
@@ -181,6 +214,9 @@ def preflight(client: AwsCli, outputs: dict) -> None:
     expected = {name: f"s3://{settings['data_bucket_name']}/{{publisher}}/{{collection}}/{name}/" for name in CATEGORIES}
     if outputs.get("bucket_name", {}).get("value") != settings["data_bucket_name"] or outputs.get("collection_prefixes", {}).get("value") != expected:
         raise CaptureError("Terraform outputs and .env storage destination differ.")
+    key = data_key_of(outputs)
+    if not key.startswith(f"arn:aws:kms:{settings['aws_region']}:{account}:key/"):
+        raise CaptureError("The data key is not in the project account and region.")
     location = client.call("s3api", "get-bucket-location").get("LocationConstraint") or "us-east-1"
     if location != settings["aws_region"]:
         raise CaptureError("Bucket region differs from .env.")
@@ -190,15 +226,43 @@ def preflight(client: AwsCli, outputs: dict) -> None:
     if any(public.get(key) is not True for key in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")):
         raise CaptureError("All four public-access protections must be enabled.")
     rules = client.call("s3api", "get-bucket-encryption").get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
-    if len(rules) != 1 or rules[0].get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm") != "AES256":
-        raise CaptureError("The approved SSE-S3 encryption configuration is missing.")
+    default = rules[0].get("ApplyServerSideEncryptionByDefault", {}) if len(rules) == 1 else {}
+    if default.get("SSEAlgorithm") != SSE_S3 or default.get("KMSMasterKeyID") is not None:
+        raise CaptureError(
+            "The bucket default encryption must stay SSE-S3 (AES256): the server access logs need it, and every write names the data key instead."
+        )
+    settings["data_key_arn"] = key
     ownership = client.call("s3api", "get-bucket-ownership-controls").get("OwnershipControls", {}).get("Rules", [])
     if ownership != [{"ObjectOwnership": "BucketOwnerEnforced"}]:
         raise CaptureError("Bucket-owner-enforced ownership is required.")
 
 
-def verify_version(client: AwsCli, key: str, version: Any, digest: str, size: int) -> None:
-    """Verify one immutable S3 version against expected bytes, checksum and encryption."""
+def storage_outputs() -> dict:
+    """The outputs of the storage stack (``terraform output -json`` in ``infra``), the source of the bucket, its prefixes and the data key for ``preflight``."""
+    result = run_argv([executable("terraform"), f"-chdir={REPO_ROOT / 'infra'}", "output", "-json"], capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(result.stdout)
+
+
+def data_key_of(outputs: dict) -> str:
+    """The ARN of the data bucket key from the storage stack's outputs (data_key_arn), the only key a write to the bucket may name."""
+    envelope = outputs.get("data_key_arn")
+    value = envelope.get("value") if isinstance(envelope, dict) else None
+    if not isinstance(value, str) or not KEY_ARN.fullmatch(value):
+        raise CaptureError("Terraform outputs name no data key (data_key_arn); apply the storage stack's key first.")
+    return value
+
+
+def approved_encryption(client: Any, result: dict, *, written_now: bool) -> bool:
+    """A version written now uses the data key. A version written before the key may stay SSE-S3. Under KMS, the key is exactly the client's configured data
+    key; a client that does not know the key accepts no KMS version."""
+    if result.get("ServerSideEncryption") == SSE_KMS:
+        expected = client.configuration.get("data_key_arn")
+        return isinstance(expected, str) and KEY_ARN.fullmatch(expected) is not None and result.get("SSEKMSKeyId") == expected
+    return result.get("ServerSideEncryption") == SSE_S3 and not written_now
+
+
+def verify_version(client: AwsCli, key: str, version: Any, digest: str, size: int, *, written_now: bool = False) -> None:
+    """Verify one immutable S3 version against expected bytes, checksum and encryption. ``written_now`` is true for a version this call has just created."""
     if not isinstance(version, str) or not version or version == "null":
         raise CaptureError("S3 did not return a usable immutable version ID.")
     checksum = base64.b64encode(bytes.fromhex(digest)).decode()
@@ -207,7 +271,7 @@ def verify_version(client: AwsCli, key: str, version: Any, digest: str, size: in
         result = client.call("s3api", "get-object", ["--key", key, "--version-id", version, "--checksum-mode", "ENABLED", str(local)])
         if result.get("VersionId") != version or result.get("ContentLength") != size or fingerprint(local) != (digest, size):
             raise CaptureError("Downloaded S3 version differs from the local byte hash or length.")
-        if result.get("ChecksumSHA256") != checksum or result.get("ServerSideEncryption") != "AES256":
+        if result.get("ChecksumSHA256") != checksum or not approved_encryption(client, result, written_now=written_now):
             raise CaptureError("S3 checksum or encryption differs from the approved stored object.")
 
 
@@ -273,8 +337,6 @@ def store_file(client: AwsCli, path: Path, key: str, *, manifest: bool = False, 
                     "SHA256",
                     "--checksum-sha256",
                     checksum,
-                    "--server-side-encryption",
-                    "AES256",
                     "--metadata",
                     json.dumps({"sha256": digest}),
                 ],
@@ -286,7 +348,7 @@ def store_file(client: AwsCli, path: Path, key: str, *, manifest: bool = False, 
             # A racing writer may have completed the same content; never replace it.
             head = client.call("s3api", "head-object", ["--key", key, "--checksum-mode", "ENABLED"])
     version = head.get("VersionId")
-    verify_version(client, key, version, digest, size)
+    verify_version(client, key, version, digest, size, written_now=created)
     return {
         "bucket": client.configuration["data_bucket_name"],
         "key": key,
@@ -664,7 +726,6 @@ def main() -> None:
     arguments = parser.parse_args()
     try:
         settings, _ = load_configuration(REPO_ROOT / ".env")
-        result = run_argv([executable("terraform"), f"-chdir={REPO_ROOT / 'infra'}", "output", "-json"], capture_output=True, text=True, timeout=30, check=True)
         selections = read_json(arguments.references)["references"]
         if not isinstance(selections, list):
             raise CaptureError("Reference selections must be a list.")
@@ -672,7 +733,7 @@ def main() -> None:
             arguments.receipt,
             selections,
             AwsCli(settings),
-            json.loads(result.stdout),
+            storage_outputs(),
             load_registry(),
             receipt_validator(),
             audit_only=arguments.audit_only,

@@ -31,16 +31,19 @@ printf '%s\n' "$*" >> "$FAKE_AWS/calls.log"
 service="$1"
 operation="$2"
 shift 2
-bucket="" key="" body="" name="" value="" once=""
+bucket="" key="" body="" name="" value="" once="" encryption="" named_key="" bucket_key=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bucket) bucket="$2"; shift 2 ;;
     --key) key="$2"; shift 2 ;;
     --body) body="$2"; shift 2 ;;
     --if-none-match) once="$2"; shift 2 ;;
+    --server-side-encryption) encryption="$2"; shift 2 ;;
+    --ssekms-key-id) named_key="$2"; shift 2 ;;
+    --bucket-key-enabled) bucket_key=yes; shift ;;
     --name) name="$2"; shift 2 ;;
     --value) value="$2"; shift 2 ;;
-    --server-side-encryption | --type) shift 2 ;;
+    --type) shift 2 ;;
     --overwrite) shift ;;
     *) echo "unexpected argument $1" >&2; exit 2 ;;
   esac
@@ -52,6 +55,8 @@ fi
 case "$service $operation" in
   "s3api put-object")
     [[ "$once" == "*" ]] || { echo "An error occurred (AccessDenied) when calling the PutObject operation" >&2; exit 255; }
+    # The bucket policy: a put that does not name SSE-KMS with the data key is denied.
+    [[ "$encryption" == "aws:kms" && "$named_key" == "$DATA_KEY_ARN" && "$bucket_key" == "yes" ]] || { echo "An error occurred (AccessDenied) when calling the PutObject operation" >&2; exit 255; }
     if [[ -f "$FAKE_AWS/objects/$bucket/$key" ]]; then
       echo "An error occurred (PreconditionFailed) when calling the PutObject operation: At least one of the pre-conditions you specified did not hold" >&2
       exit 254
@@ -74,6 +79,7 @@ export PATH="$bin_directory:$PATH"
 export FAKE_AWS="$scratch/aws"
 mkdir -p "$FAKE_AWS"
 export DATA_BUCKET="synthetic-project-bucket"
+export DATA_KEY_ARN="arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 export CODE_RUN_PARAMETER="/synthetic_project/current_code_run"
 sha="0123456789abcdef0123456789abcdef01234567"
 other_sha="fedcba9876543210fedcba9876543210fedcba98"
@@ -166,6 +172,8 @@ check "a malformed commit is refused before any call" refused_with_no_call bash 
 check "a malformed stamp is refused before any call" refused_with_no_call bash "$script" "$archive" "$digest_file" "yesterday" "$sha" "$sha"
 check "a missing archive is refused before any call" refused_with_no_call bash "$script" "$scratch/missing.tar.gz" "$digest_file" "$stamp" "$sha" "$sha"
 check "a bucket that is not a bucket name is refused before any call" refused_with_no_call env DATA_BUCKET="Not A Bucket" bash "$script" "$archive" "$digest_file" "$stamp" "$sha" "$sha" "$sha"
+check "a missing data key is refused before any call" refused_with_no_call env DATA_KEY_ARN="" bash "$script" "$archive" "$digest_file" "$stamp" "$sha" "$sha" "$sha"
+check "an alias that is no key is refused before any call" refused_with_no_call env DATA_KEY_ARN="arn:aws:kms:us-west-2:111111111111:alias/example" bash "$script" "$archive" "$digest_file" "$stamp" "$sha" "$sha" "$sha"
 check "a parameter name with a pattern is refused before any call" refused_with_no_call env CODE_RUN_PARAMETER="/synthetic_project/*" bash "$script" "$archive" "$digest_file" "$stamp" "$sha" "$sha" "$sha"
 
 # Ordering: the parameter moves only to the commit that is the head of main when it is written. A rerun of an older push finds a newer head, stages its files

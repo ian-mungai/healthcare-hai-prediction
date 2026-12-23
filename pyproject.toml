@@ -276,6 +276,7 @@ model_api = [
   "mlflow-skinny==3.18.0; sys_platform == 'linux'",
   "feast[aws,duckdb,iceberg,redis]==0.67.0; sys_platform == 'linux'",
   "pyiceberg[pyarrow]==0.12.0; sys_platform == 'linux'",
+  "s3fs==2026.9.0; sys_platform == 'linux'",
   "redis==7.4.1; sys_platform == 'linux'",
   "hiredis==3.4.2; sys_platform == 'linux'",
   "boto3==1.43.117; sys_platform == 'linux'",

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from scripts import data_key
 from scripts.lakehouse.ecs_engine import validate_task_credentials
 
 if TYPE_CHECKING:
@@ -88,6 +89,10 @@ def spark_session(app_name: str, warehouse: Path | None = None, memory: str | No
             .config(f"{prefix}.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
             .config(f"{prefix}.client.region", os.environ["AWS_REGION"])
         )
+        # Every write to the data bucket names the data key (the bucket default stays SSE-S3 and the bucket policy denies a write that does not), and a session
+        # without the key refuses to start. A file catalog (the fixture runs) writes no object to S3 and names none.
+        for name, value in data_key.iceberg_spark_properties().items():
+            builder = builder.config(f"{prefix}.{name}", value)
     for name, value in settings.items():
         builder = builder.config(name, value)
     configured = builder.getOrCreate()

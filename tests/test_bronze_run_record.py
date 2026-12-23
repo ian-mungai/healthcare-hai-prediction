@@ -12,7 +12,7 @@ import pytest
 from orchestration import raw_lineage
 from orchestration.ecs_lineage import LineageRefused
 from scripts.lakehouse import bronze_mirror, bronze_run
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 RUN = "bronze_3f9a1c07"
 BUCKET = "example-bucket"
@@ -30,6 +30,11 @@ INVENTORY = {
         ["gamma_data", "raw/c/3.csv", "v3", "c" * 64, 30],
     ],
 }
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def job(target: str = "real") -> bronze_run.Job:

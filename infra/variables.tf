@@ -87,7 +87,7 @@ variable "terraform_state_admin_principals" {
 }
 
 variable "access_logging_enabled" {
-  description = "Deliver server access logs of the project bucket to a logging bucket of this stack, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permissions first (the s3 policy statements CreateApprovedBucketInApprovedRegion, ReadAndManageApprovedBucketConfiguration and ManageDataBucketVersioningLoggingAndListings). Set with scripts/infrastructure/terraform.sh --access-logging role/NAME, which renders this input and access_logging_reader_principals into the Git-ignored deployment.auto.tfvars.json."
+  description = "Deliver server access logs of the project bucket to data_bucket_logs/ of the project bucket itself, with a 30-day expiry. Off by default. Needs the project profile to hold the logging permission first (the s3 policy statement ManageDataBucketVersioningLoggingAndListings). Set with scripts/infrastructure/terraform.sh --access-logging role/NAME, which renders this input and access_logging_reader_principals into the Git-ignored deployment.auto.tfvars.json."
   type        = bool
   default     = false
   nullable    = false
@@ -128,5 +128,42 @@ variable "access_logging_reader_principals" {
   validation {
     condition     = alltrue([for name in var.access_logging_reader_principals : can(regex("^(user|role)/([A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]+$", name)) && !can(regex("[0-9]{12}", name))])
     error_message = "Use role/NAME or user/NAME, with an optional path before the final name, and no empty name, no wildcard, no full ARN and no 12-digit account ID."
+  }
+}
+
+variable "data_key_enabled" {
+  description = "Create the data key of kms.tf with its alias and write the server access logs into the project bucket itself. On by default. Off only for the plans before the key exists (terraform.sh --before-data-key, docs/terraform_state_migration.md): the stack then has the shape that is applied today, with the logs in the earlier logging bucket, so the state protection can be applied on its own."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "data_key_roles_named" {
+  description = "Name the project roles in the key policy (its reader and writer statements). On by default. Off only for the first key apply, which the administrator makes before any project role exists (terraform.sh --admin-profile with --data-key-cutover, docs/terraform_state_migration.md): KMS refuses a key policy that names a role that does not exist."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "key_admin_profile" {
+  description = "The administrator profile that signs the first key apply, and only it (terraform.sh --admin-profile with --data-key-cutover). Null, its default, for every other storage run, which the project profile signs."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.key_admin_profile == null || (try(length(var.key_admin_profile), 0) > 0 && var.key_admin_profile != var.aws_profile)
+    error_message = "The key administrator profile is a named profile other than the project profile."
+  }
+}
+
+variable "data_key_writes_required" {
+  description = "Deny every write to the project bucket that does not name the data key of kms.tf (SSE-KMS with that key) and every write that names another, except the delivery of the server access logs under data_bucket_logs/. On by default. Off only for the first storage apply of the data key cutover (docs/terraform_state_migration.md): the key exists and no write is denied yet, so the IAM stack can grant the key and each writer can be deployed with it before the denies apply."
+  type        = bool
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = !var.data_key_writes_required || var.data_key_enabled
+    error_message = "The write denies name the data key: turn data_key_writes_required off while data_key_enabled is off."
   }
 }

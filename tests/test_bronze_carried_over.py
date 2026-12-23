@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeou
 
 from orchestration import owner_notice
 from scripts.lakehouse import bronze_run
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 
 HEX = "3f9a1c07"
 RUN = f"bronze_{HEX}"
@@ -26,6 +26,11 @@ DENIED = ClientError({"Error": {"Code": "AccessDenied", "Message": "no write gra
 REFUSED, STALLED = EndpointConnectionError(endpoint_url="https://example.invalid"), ReadTimeoutError(endpoint_url="https://example.invalid")
 FAULTS = pytest.mark.parametrize("fault", [OSError("the topic does not answer"), REFUSED, STALLED], ids=["error", "refused connection", "stalled read"])
 TOPIC = "arn:aws:sns:us-west-2:" + "1" * 12 + ":alerts"
+
+
+@pytest.fixture(autouse=True)
+def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def run_record(

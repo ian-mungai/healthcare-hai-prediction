@@ -11,7 +11,9 @@ profile are involved. The steps and their arguments:
     restore [--dry-run]
 
 Every catalog request runs once within the step's absolute deadline. A lost reply fails visibly and is never repeated inside a run; a rerun converges,
-because an existing catalog with the expected location and credential mode is ``already present`` and one that differs is refused, never changed.
+because an existing catalog with the expected location and credential mode is ``already present`` and one that differs in either is refused, never changed.
+The ``catalog`` step needs ``DATA_KEY_ARN``: a new catalog names the data key in its ``table-default`` properties, which the Polaris server writes table
+metadata with, and an existing catalog without them is ``updated`` once, at the version that was read and with its other properties kept.
 
 The task refuses to start unless the caller identity is its own task role (``CATALOG_SETUP_ROLE_ARN``). The Polaris root credential is injected by
 the task's execution role as ``POLARIS_ROOT_SECRET``, held in memory only and never printed, logged or written; errors carry the action and the HTTP
@@ -66,7 +68,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration.ecs_adapter import FamilyNames
-from scripts import resource_peaks
+from scripts import data_key, resource_peaks
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import bronze_writer, catalog_restore, polaris_writer, principal_credentials
 from scripts.lakehouse.catalog_setup_state import (
@@ -357,14 +359,14 @@ def root_token(request: Request, secret: str) -> str:
     return str(body["access_token"])
 
 
-def catalog_body(bucket: str, region: str) -> dict[str, Any]:
-    """The AWS catalog: the same body the Mac setup creates (``catalog.ensure_catalog``) on the project bucket's ``lakehouse/`` prefix."""
+def catalog_body(bucket: str, region: str, key_properties: Mapping[str, str]) -> dict[str, Any]:
+    """The AWS catalog: the same body the Mac setup creates (``catalog.ensure_catalog``) on the project bucket's ``lakehouse/`` prefix, with the data key."""
     location = f"s3://{bucket}/lakehouse/"
     return {
         "name": CATALOG,
         "type": "INTERNAL",
         "readOnly": False,
-        "properties": {"default-base-location": location},
+        "properties": {"default-base-location": location, **key_properties},
         "storageConfigInfo": {"storageType": "S3", "allowedLocations": [location], "region": region, "stsUnavailable": True},
     }
 
@@ -383,34 +385,49 @@ def matches(body: Any, bucket: str) -> bool:
     )
 
 
-def verify_catalog(request: Request, access: str, bucket: str) -> str:
-    """Read the AWS catalog and change nothing: ``present``, ``absent``, or a refusal when its location or credential mode differs."""
+def read_catalog(request: Request, access: str, bucket: str) -> dict[str, Any] | None:
+    """The AWS catalog as Polaris answers it, None when it is absent, or a refusal when its location or credential mode differs. It changes nothing."""
     status, body = request("GET", CATALOG_PATH, access)
     if status == 404:
-        return "absent"
+        return None
     if status != 200:
         raise SetupError("catalog", f"reading catalog {CATALOG} failed (HTTP {status})")
     if not matches(body, bucket):
         raise SetupError("catalog_location", f"catalog {CATALOG} exists with a different location or credential mode; it is never changed here")
-    return "present"
+    document: dict[str, Any] = body
+    return document
 
 
-def ensure_catalog(request: Request, access: str, bucket: str, region: str) -> str:
-    """Create the AWS catalog once or verify it (P10); grant table management to its ``catalog_admin`` role as the Mac setup does.
+def verify_catalog(request: Request, access: str, bucket: str) -> str:
+    """Read the AWS catalog and change nothing: ``present``, ``absent``, or a refusal when its location or credential mode differs."""
+    return "absent" if read_catalog(request, access, bucket) is None else "present"
 
-    The create is sent at most once per run. A conflict (another run created it first) is verified by reading it back. A lost reply raises.
+
+def ensure_catalog(request: Request, access: str, bucket: str, region: str, key_properties: Mapping[str, str]) -> str:
+    """Create the AWS catalog once or verify it (P10) and bring its properties to the data key; grant table management to its ``catalog_admin`` role as the
+    Mac setup does.
+
+    The create and the properties update are each sent at most once per run. A create conflict (another run created it first) is verified by reading it
+    back. A lost reply raises.
     """
-    found = verify_catalog(request, access, bucket)
+    found = read_catalog(request, access, bucket)
     outcome = "already present"
-    if found == "absent":
-        status, _ = request("POST", "/api/management/v1/catalogs", access, body={"catalog": catalog_body(bucket, region)})
+    if found is None:
+        status, _ = request("POST", "/api/management/v1/catalogs", access, body={"catalog": catalog_body(bucket, region, key_properties)})
         if status == 409:
-            if verify_catalog(request, access, bucket) != "present":
+            found = read_catalog(request, access, bucket)
+            if found is None:
                 raise SetupError("catalog", f"catalog {CATALOG} reported a conflict but cannot be read back")
         elif status not in (200, 201):
             raise SetupError("catalog", f"creating catalog {CATALOG} failed (HTTP {status})")
         else:
             outcome = "created"
+    if found is not None:
+        try:
+            if polaris_writer.ensure_catalog_properties(request, access, CATALOG, found, key_properties):
+                outcome = "updated"
+        except polaris_writer.CatalogPropertiesError as error:
+            raise SetupError("catalog_properties", str(error)) from None
     grant = {"grant": {"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"}}
     status, _ = request("PUT", f"{CATALOG_PATH}/catalog-roles/catalog_admin/grants", access, body=grant)
     if status not in (200, 201):
@@ -446,12 +463,16 @@ class Services(Protocol):
 
 
 def step_catalog(services: Services, seconds: float, clock: Clock = time.monotonic) -> dict[str, Any]:
-    """Create or verify the AWS catalog."""
+    """Create or verify the AWS catalog, with the data key in its table defaults; a task without the key sends nothing."""
     deadline = clock() + seconds
+    try:
+        key_properties = polaris_writer.catalog_key_properties()
+    except data_key.DataKeyError as error:
+        raise SetupError("data_key", str(error)) from None
     secret = services.root_secret()
     request = CatalogRequest(services.polaris_port, deadline=deadline, clock=clock)
     access = root_token(request, secret)
-    outcome = ensure_catalog(request, access, services.bucket, services.region)
+    outcome = ensure_catalog(request, access, services.bucket, services.region, key_properties)
     return {"catalog": CATALOG, "outcome": outcome}
 
 

@@ -53,6 +53,7 @@ ADDRESS = "10.40.0.20"
 # The inputs that follow the effective selection: a silver-only selection has no metadata image, no host address and no alerts topic.
 SELECTION_OUTPUTS = ("host_private_ip", "alerts_topic_arn", "openmetadata_images")
 TOPIC = "arn:aws:sns:us-west-2:111111111111:example_project_alerts_dev"
+DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 DIGESTS = {
     "analytics": "a",
     "quality": "b",
@@ -110,6 +111,7 @@ def _stand_in(
     binding: tuple[str, int] = (json.dumps(BINDING), 0),
     address: tuple[str, int] = (json.dumps(ADDRESS), 0),
     topic: tuple[str, int] = (json.dumps(TOPIC), 0),
+    key: tuple[str, int] = (json.dumps(DATA_KEY), 0),
 ) -> None:
     """Write an inert terraform: it logs its arguments, prints plan.json for ``show`` and otherwise answers the stack output the renderer asks for."""
     tool.write_text(
@@ -117,6 +119,8 @@ def _stand_in(
         f"open({str(calls)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if 'show' in sys.argv[1:]:\n"
         "    sys.stdout.write((Path(__file__).parent / 'plan.json').read_text())\n    sys.exit(0)\n"
+        "if sys.argv[-1] == 'data_key_arn':\n"
+        f"    sys.stdout.write({key[0]!r})\n    sys.exit({key[1]})\n"
         f"if sys.argv[1] != {'-chdir=' + platform_directory!r}:\n"
         f"    sys.stdout.write({binding[0]!r})\n    sys.exit({binding[1]})\n"
         "if sys.argv[-1] == 'alerts_topic_arn':\n"
@@ -182,7 +186,7 @@ def _renderer_cases(folder: Path) -> dict[str, bool]:
 
     document = _preparation()
     result = invoke(document)
-    values = values | _derived()
+    values = values | _derived() | {"data_key_arn": DATA_KEY}
     expected = values | document["variables"]
     checks = {"reviewed_preparation_is_rendered": result.returncode == 0 and output.exists() and json.loads(output.read_text()) == expected}
     if not checks["reviewed_preparation_is_rendered"]:

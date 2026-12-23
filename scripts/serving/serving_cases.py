@@ -31,10 +31,12 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
+from scripts import data_key
 from scripts.features import feast_aws_cases, online_cases
 from scripts.features import online_protocol as online
 from scripts.features.feast_harness import Checker, settle_threads, stop_worker
 from scripts.infrastructure import push_images, secret_store
+from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY
 from scripts.serving import body, canary, deploy, deploy_job, iceberg_sink, keys, limiter, loader_cases, manifests, metrics, predictions, replay, service
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,8 @@ DHI_LOGIN = push_images.DhiLogin(docker_id="exampleowner", credential_id="dhi_to
 # The wall clock the serving worlds start at (epoch seconds) and the canary lifetime the deploys of these cases ask for.
 NOW = 1_800_000_000
 TTL_HOURS = 24
+# The manifest address of the serve job and the data key that its writes to that bucket name (synthetic).
+MANIFEST_STORE = {"MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments", data_key.VARIABLE: STAND_IN_DATA_KEY}
 CONTRACT = json.loads((ROOT / "data_contracts/serving/predictions.json").read_text())
 
 
@@ -818,7 +822,7 @@ def run_deploy_job(client: S3Client, registry: Registry, run: str, environment: 
 def case_deploy_job(c: Checker) -> None:
     """The serve job as the task runs it: the checked request arrives in the environment, records go to the one fixed prefix and a refusal writes nothing."""
     request = {"hai_type": HAI, "candidate_version": CANDIDATE, "percent": 10, "deploy_mode": "canary", "canary_ttl_hours": TTL_HOURS, "research_run": RESEARCH}
-    environment = {"SERVING_REQUEST": json.dumps(request), "MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments"}
+    environment = {"SERVING_REQUEST": json.dumps(request), **MANIFEST_STORE}
     client, registry = S3Client(), Registry()
     code, out, err = run_deploy_job(client, registry, RUN_1, environment)
     printed = json.loads(out) if out.strip() else {}
@@ -847,6 +851,13 @@ def case_deploy_job(c: Checker) -> None:
         fresh = S3Client()
         code, out, err = run_deploy_job(fresh, registry, RUN_2, changed)
         c.check(f"{label} exits 2 with the refusal message and writes nothing", code == 2 and "serve_deploy refused" in err and not fresh.objects and not out)
+    fresh = S3Client()
+    try:
+        run_deploy_job(fresh, registry, RUN_2, {name: value for name, value in environment.items() if name != data_key.VARIABLE})
+        refusal = ""
+    except data_key.DataKeyError as error:
+        refusal = str(error)
+    c.check("a task without the data key is refused by name and writes nothing", data_key.VARIABLE in refusal and not fresh.objects)
     code, _, err = run_deploy_job(client, registry, RUN_1, {**environment, "SERVING_REQUEST": json.dumps({**request, "percent": 30})})
     c.check("a retry under the same id with another request is refused", code == 2 and "serve_deploy refused" in err and client.objects == before)
     stable = {"hai_type": HAI, "candidate_version": None, "percent": 0, "deploy_mode": "stable", "canary_ttl_hours": None, "research_run": None}
@@ -1162,14 +1173,17 @@ def case_manual_run_cannot_renew(c: Checker) -> None:
     def submit(rig: Any, client: S3Client, registry: Registry, run_id: str, now: int) -> tuple[bool, int, dict[str, Any]]:
         """Submit the form of one run, then run the job it launched at ``now``: whether the form passed, the job's exit code and the active record."""
         rig.stage_runs(run_id)
-        with air.world(rig, "serving_deploy_dag", air.SERVE_CANARY | {"run_id": run_id}) as current:
+        with (
+            mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}),
+            air.world(rig, "serving_deploy_dag", air.SERVE_CANARY | {"run_id": run_id}) as current,
+        ):
             current.strict_enum = True
             before = rig.tasks_started()
             states = current.run_dag("serving_deploy_dag.py")
             launched = rig.tasks_started() > before
             code = 0
             if launched:
-                environment = rig.environment(before)["serve"] | {"MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments"}
+                environment = rig.environment(before)["serve"] | MANIFEST_STORE
                 with mock.patch.object(deploy_job.time, "time", return_value=float(now)):
                     code, _, _ = run_deploy_job(client, registry, run_id, environment)
         stored = client.objects.get(active_key)
@@ -1362,7 +1376,7 @@ def case_canary_retry_identity(c: Checker) -> None:
     client, registry = S3Client(), Registry()
 
     def job(run: str, body: dict[str, Any], now: int) -> tuple[int, dict[str, Any]]:
-        environment = {"SERVING_REQUEST": json.dumps(body), "MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments"}
+        environment = {"SERVING_REQUEST": json.dumps(body), **MANIFEST_STORE}
         with mock.patch.object(deploy_job.time, "time", return_value=float(now)):
             code, out, _ = run_deploy_job(client, registry, run, environment)
         return code, json.loads(out) if out.strip() else {}
@@ -1393,7 +1407,7 @@ def case_expiry_is_not_requestable(c: Checker) -> None:
     ok = {"hai_type": HAI, "deploy_mode": "canary"}
     for name in ("expires_at", "written_at", "canary_ttl_hours", "ttl", "expiry"):
         c.check(f"a closed request with {name} is refused", rejected(training_contract.serving_parameters_for, ok | {name: 99}))
-    environment = {"MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments"}
+    environment = MANIFEST_STORE
     request = {"hai_type": HAI, "candidate_version": CANDIDATE, "percent": 10, "deploy_mode": "canary", "canary_ttl_hours": TTL_HOURS, "research_run": RESEARCH}
     with mock.patch.object(deploy_job.time, "time", return_value=float(NOW)):
         client, registry = S3Client(), Registry()
@@ -2025,9 +2039,13 @@ def sink_rows(*names: str) -> list[dict[str, Any]]:
     return [{"request_id": name} for name in names]
 
 
+# The data key every write of the sink names (the bucket policy denies one that does not); the sink refuses to start without it.
+SINK_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+
+
 def case_sink_late_commit(c: Checker) -> None:
     """After an append timeout the one worker keeps its place, a late commit is remembered and not sent again, and the worker has an owned shutdown."""
-    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x"}
+    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
     writer = SlowWriter()
     sink = iceberg_sink.IcebergSink(environ, writer=writer)
     timed_out = False
@@ -2089,7 +2107,7 @@ def check_sink_header(c: Checker, deadline: float, stalled: bool) -> None:
     before = set(threading.enumerate())
     with feast_aws_cases.rest_catalog_server() as server:
         endpoint = f"http://127.0.0.1:{server.server_port}/api/catalog"
-        environ = {"POLARIS_URI": endpoint, "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x"}
+        environ = {"POLARIS_URI": endpoint, "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
         sink = iceberg_sink.IcebergSink(environ)
         if stalled:
             server.table_gate.clear()
@@ -2143,7 +2161,13 @@ def case_sink_names_its_region(c: Checker) -> None:
         return object()
 
     standin = SimpleNamespace(import_module=lambda _name: SimpleNamespace(load_catalog=load_catalog))
-    environ = {"POLARIS_URI": "http://10.0.0.5:8181/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "AWS_REGION": "us-west-2"}
+    environ = {
+        "POLARIS_URI": "http://10.0.0.5:8181/api/catalog",
+        "POLARIS_CLIENT_ID": "writer",
+        "POLARIS_CLIENT_SECRET": "x",
+        "AWS_REGION": "us-west-2",
+        "DATA_KEY_ARN": SINK_DATA_KEY,
+    }
     sink = iceberg_sink.IcebergSink(environ)
     with mock.patch.object(iceberg_sink.reads, "polaris_token", return_value=feast_aws_cases.ISSUED), mock.patch.object(iceberg_sink, "importlib", standin):
         sink._catalog(10.0)
@@ -2179,7 +2203,7 @@ def case_create_table_requests_no_vended_credentials(c: Checker) -> None:
     outcome: dict[str, str] = {}
     with feast_aws_cases.rest_catalog_server() as server:
         endpoint = f"http://127.0.0.1:{server.server_port}/api/catalog"
-        environ = {"POLARIS_URI": endpoint, "POLARIS_CLIENT_ID": "admin", "POLARIS_CLIENT_SECRET": "x"}
+        environ = {"POLARIS_URI": endpoint, "POLARIS_CLIENT_ID": "admin", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
 
         def create() -> None:
             try:

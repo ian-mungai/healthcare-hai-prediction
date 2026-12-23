@@ -7,10 +7,14 @@ A case that raises is recorded as failed with the type of its exception, and the
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import UTC, datetime
+from unittest import mock
 
+from scripts import data_key
 from scripts.infrastructure.host_session_cases import CASE_ERRORS, CASES, REPO_ROOT
+from scripts.infrastructure.host_session_stand_in import STAND_IN_DATA_KEY
 
 OUTPUT = REPO_ROOT / "data" / "e2e" / "host_session"
 
@@ -20,7 +24,8 @@ def run_cases() -> dict[str, dict[str, bool]]:
     results: dict[str, dict[str, bool]] = {}
     for name, function in CASES.items():
         try:
-            results[name] = function()
+            with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+                results[name] = function()
         except CASE_ERRORS as error:
             results[name] = {f"the case ended with {type(error).__name__}": False}
     return results

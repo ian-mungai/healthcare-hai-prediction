@@ -6,6 +6,7 @@ locals {
 
   prometheus_history_environment = [
     { name = "AWS_REGION", value = var.aws_region },
+    { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
     { name = "HISTORY_BUCKET_NAME", value = coalesce(var.prometheus_history_bucket_name, "unset") },
     { name = "HOME", value = "/tmp" },
     { name = "PYTHONDONTWRITEBYTECODE", value = "1" },

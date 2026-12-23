@@ -36,6 +36,10 @@ locals {
         # Workspaces on: with them off MLflow 3.18.0 lets every login create experiments and registered models whatever its grants, so no login could be read-only.
         # The default workspace is created by the server at start and holds the existing resources (checked on a server that ran without workspaces first).
         { name = "MLFLOW_ENABLE_WORKSPACES", value = "true" },
+        # The server uploads every artifact (--serve-artifacts) and names the data key on each upload: MLflow 3.18.0 passes this JSON object as the ExtraArgs of its S3
+        # upload_file calls (store/artifact/s3_artifact_repo.py). The bucket default stays SSE-S3, so an upload that names nothing is denied by the bucket policy. The
+        # placeholder - before the key exists is no key, so the upload fails closed.
+        { name = "MLFLOW_S3_UPLOAD_EXTRA_ARGS", value = jsonencode({ ServerSideEncryption = "aws:kms", SSEKMSKeyId = coalesce(var.data_key_arn, "-") }) },
       ]
       secrets = [
         { name = "PGPASSWORD", valueFrom = local.secret_arn["mlflow_db_password"] },

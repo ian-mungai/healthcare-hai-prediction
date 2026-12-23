@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from botocore.exceptions import ClientError
 
 BUCKET = "example-project-data-dev"
+# The task definition names the data key beside the bucket. This one is synthetic: no account and no key has these numbers.
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 MAGIC = b"PGDMP"
 
 PG_DUMP = """#!/usr/bin/env python3
@@ -179,7 +184,7 @@ class StandInS3:
             raise ConnectionError("stand-in connection lost")
         key, body = arguments["Key"], arguments["Body"]
         data = body.read() if hasattr(body, "read") else bytes(body)
-        self.puts.append({"key": key, "if_none_match": arguments.get("IfNoneMatch"), "bucket": arguments["Bucket"]})
+        self.puts.append({"key": key, "if_none_match": arguments.get("IfNoneMatch"), "bucket": arguments["Bucket"], "key_id": arguments.get("SSEKMSKeyId")})
         if arguments.get("IfNoneMatch") == "*" and key in self.objects:
             raise self.error("PreconditionFailed", "PutObject")
         self.objects[key] = data
@@ -207,6 +212,24 @@ class StandInS3:
             raise ConnectionError("stand-in connection lost")
         prefix = arguments["Prefix"]
         return {"Contents": [{"Key": key, "Size": len(data)} for key, data in sorted(self.objects.items()) if key.startswith(prefix)], "IsTruncated": False}
+
+
+def upload(
+    script: Any,
+    backups: Path,
+    client: StandInS3,
+    expected: tuple[str, ...],
+    clock: Callable[[], float] = lambda: 0.0,
+    *,
+    only: str | None = None,
+    key: str | None = STAND_IN_DATA_KEY,
+) -> int:
+    """One pass of the upload script over ``backups`` with the bucket and the data key of its task definition (``key`` None leaves the key out)."""
+    with mock.patch.dict(os.environ):
+        os.environ.pop("DATA_KEY_ARN", None)
+        if key is not None:
+            os.environ["DATA_KEY_ARN"] = key
+        return int(script.run(backups, BUCKET, client, expected, clock, only=only))
 
 
 def fake_dump(tables: int) -> bytes:

@@ -39,7 +39,18 @@ def platform_outputs(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
     monkeypatch.setattr(renderer, "terraform_document", lambda *arguments, **keywords: outputs)
 
 
+def storage_without_a_data_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The services renders here are of a storage stack with no data key yet, so no test reads the real storage output or state."""
+
+    def no_key(*_: object) -> str:
+        raise renderer.ConfigurationError("the storage stack has no data_key_arn output")
+
+    monkeypatch.setattr(renderer, "storage_data_key_arn", no_key)
+    monkeypatch.setattr(renderer, "storage_before_data_key", lambda *_: None)
+
+
 def render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stack: str, **extra: str) -> dict[str, Any]:
+    storage_without_a_data_key(monkeypatch)
     monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, "--env-file", str(env_file(tmp_path, **extra))])
     renderer.main()
@@ -93,6 +104,7 @@ def test_an_invalid_topic_output_is_refused_for_the_services_inputs(
     outputs["ecr_repository_urls"] = {"value": {"airflow": "x"}}
     outputs["alerts_topic_arn"] = {"value": value}
     monkeypatch.setattr(renderer, "terraform_document", lambda *arguments, **keywords: outputs)
+    storage_without_a_data_key(monkeypatch)
     monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "services", "--env-file", str(env_file(tmp_path))])
     with pytest.raises(SystemExit):
