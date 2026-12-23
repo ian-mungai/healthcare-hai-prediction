@@ -1338,11 +1338,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4367,
+      "line": 4445,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "a97111647ccb97e50e53077db0b36fadab0a7c68f4741889693527ca0098ce38",
+      "file_sha256": "2c799bff30f5fd8c66cd9666d9a4704472b64e571c95db5e7ca0fe5999a0b787",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:826add13fae03762b97420e12f7022eabfdd139f8e86346f5f93bc3f52be7f7b",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",
@@ -1352,7 +1352,7 @@
         "scripts/quality/ci_hooks.py": "sha256:bf6cba3ff1a1c04bfe5e6d7f1e6399435fcfeaac9c7feb76b4d3a0d3275a0f4b",
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34",
+        "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
         "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2",
         "scripts/quality/run_checks_e2e.py": "sha256:9626cea11911f8fe671369004a8fd3c72f438ddb0f06386d79a7a5f19755f8fe",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
@@ -1364,11 +1364,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4419,
+      "line": 4497,
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "a97111647ccb97e50e53077db0b36fadab0a7c68f4741889693527ca0098ce38",
+      "file_sha256": "2c799bff30f5fd8c66cd9666d9a4704472b64e571c95db5e7ca0fe5999a0b787",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:826add13fae03762b97420e12f7022eabfdd139f8e86346f5f93bc3f52be7f7b",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",
@@ -1378,7 +1378,7 @@
         "scripts/quality/ci_hooks.py": "sha256:bf6cba3ff1a1c04bfe5e6d7f1e6399435fcfeaac9c7feb76b4d3a0d3275a0f4b",
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
-        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34",
+        "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
         "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2",
         "scripts/quality/run_checks_e2e.py": "sha256:9626cea11911f8fe671369004a8fd3c72f438ddb0f06386d79a7a5f19755f8fe",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
@@ -1640,7 +1640,7 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
         "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
-        "scripts/quality/pre_push.py": "sha256:7b3658f98fae658c357195c55a1723b68063c3a49c6e6760fad1953be216fc34",
+        "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
         "scripts/quality/python_version.py": "sha256:d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"

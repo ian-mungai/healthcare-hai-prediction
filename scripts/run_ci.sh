@@ -14,7 +14,7 @@ set -euo pipefail
 # (the groups the staged paths touch, on demand) or "range" (the groups RANGE_START..RANGE_END touches, on demand). The privacy, secret,
 # credential, data-file, writing and Markdown lint gates run in every scope and in every part, also when no group is selected.
 # CI_LIST_ONLY=1 prints the plan and runs nothing. CI_ADMISSION_ONLY=1 runs the gates, checks that every worker has a limit, prints the workers and runs none. Each worker (a group, a gold unit, a feature shard, a hook partition, an acquisition shard, a policy shard or a combining step) runs in its own
-# session and has a deadline: the timeout of the hosted job that runs the same work (worker_limits in config/quality/ci_groups.json), or CI_WORKER_LIMIT_SECONDS for every
+# session and has a deadline: the timeout of the hosted job that runs the same work, or a longer one for a worker that also runs the work of other hosted jobs (worker_limits in config/quality/ci_groups.json), or CI_WORKER_LIMIT_SECONDS for every
 # worker. A worker is overdue only when the whole seconds since its start exceed its limit, so it is never stopped before its limit. At the deadline the dispatcher stops every member
 # of the worker's session (scripts/process.py stop_sessions: it freezes every member with SIGSTOP, then KILLs it and confirms none is left), which includes the groups that the worker's descendants
 # started through scripts/process.py, confirms that no member is left and fails the run with the worker's name. An exit, Ctrl-C or TERM of the dispatcher stops every live worker

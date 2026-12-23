@@ -2893,12 +2893,14 @@ def matrix_entries(definition: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def timeout_cases() -> list[dict[str, Any]]:
-    """Each job's timeout equals the one in config/quality/job_durations.json and is between 2 and 2.6 times the measured time (at least 5 minutes)."""
+    """Each job's timeout equals the one in config/quality/job_durations.json and is between 2 and 2.6 times the measured time (never under 5 minutes)."""
     entries = json.loads((ROOT / DURATIONS_FILE).read_text(encoding="utf-8"))["jobs"]
     recorded = {entry["job"]: (float(entry["measured_minutes"]), int(entry["timeout_minutes"])) for entry in entries}
     timeouts = workflow_timeouts()
     off = {name: (recorded[name], timeouts.get(name)) for name in recorded if timeouts.get(name) != recorded[name][1]}
-    ratio = {name: round(timeout / measured, 2) for name, (measured, timeout) in recorded.items() if not (2 * measured <= timeout <= max(2.6 * measured, 5))}
+    ratio = {
+        name: round(timeout / measured, 2) for name, (measured, timeout) in recorded.items() if not (max(2 * measured, 5) <= timeout <= max(2.6 * measured, 5))
+    }
     return [
         *worker_limit_cases(timeouts),
         {
@@ -3192,6 +3194,10 @@ HOSTED_JOBS_WITHOUT_A_WORKER = {
     "local CI makes no cloud call, so orchestration_checks runs the offline checks with --no-image",
 }
 
+# The hosted jobs that split work which one local worker runs whole, by job title (a shard title with "K of N"), each with that worker: a local run leaves
+# SECRET_METADATA unset, so terraform_replace_proofs runs every scenario and root case (parallel_plan_cases proves both settings of the switch).
+HOSTED_SPLITS = {"Secret Metadata E2E (Shard K of 4)": "terraform_replace_proofs", "Secret Metadata E2E": "terraform_replace_proofs"}
+
 
 def job_family(title: str) -> str:
     """The title of a hosted job with its shard index replaced, so the shards of one matrix share it: "Feature Sources (Shard K of 16)"."""
@@ -3214,10 +3220,10 @@ def configured_shard_counts(config: dict[str, Any]) -> dict[str, int | None]:
 
 
 def hosted_job_cases(config: dict[str, Any], timeouts: dict[str, int]) -> list[dict[str, Any]]:
-    """Every hosted job has a local worker (its kind's job, a sibling shard of it or a named exception), and the limit of a shard kind is the smallest
-    timeout of its shard family, whose size is the count that the dispatcher runs."""
+    """Every hosted job has a local worker (its kind's job, a sibling shard of it, a worker that runs its work whole or a named exception), and the limit
+    of a shard kind is the smallest timeout of its shard family, whose size is the count that the dispatcher runs."""
     limits = config.get("worker_limits", {})
-    covered = {job_family(entry["job"]) for entry in limits.values()}
+    covered = {job_family(entry["job"]) for entry in limits.values()} | {family for family, kind in HOSTED_SPLITS.items() if kind in limits}
     without = sorted(name for name in timeouts if job_family(name) not in covered and job_family(name) not in HOSTED_JOBS_WITHOUT_A_WORKER)
     stale = sorted(name for name in HOSTED_JOBS_WITHOUT_A_WORKER if name not in {job_family(job) for job in timeouts} or name in covered)
     counts = configured_shard_counts(config)
@@ -3241,13 +3247,84 @@ def hosted_job_cases(config: dict[str, Any], timeouts: dict[str, int]) -> list[d
     ]
 
 
+def split_work_faults(limits: dict[str, Any], timeouts: dict[str, int]) -> list[str]:
+    """What is wrong with the hosted jobs of ``HOSTED_SPLITS`` and with the limits of the workers that run their work.
+
+    A shard family has all its N jobs, no job of the map has a worker of its own, and the limit of each such worker lies between the timeout of its own hosted
+    job and the sum of that and the timeouts of the jobs in the map."""
+    faults: list[str] = []
+    own = {job_family(entry["job"]) for entry in limits.values()}
+    totals = {kind: timeouts.get(limits[kind]["job"], 0) for kind in HOSTED_SPLITS.values() if kind in limits}
+    for family, kind in HOSTED_SPLITS.items():
+        found, minutes = re.search(r"\bK of (\d+)\b", family), [timeout for name, timeout in timeouts.items() if job_family(name) == family]
+        if len(minutes) != (int(found[1]) if found else 1):
+            faults.append(f"{family}: {len(minutes)} hosted jobs")
+        if family in own:
+            faults.append(f"{family}: it has a worker of its own")
+        if kind in totals:
+            totals[kind] += sum(minutes)
+    for kind, total in totals.items():
+        low = timeouts.get(limits[kind]["job"], 0)
+        if not low <= limits[kind]["minutes"] <= total:
+            faults.append(f"{kind}: {limits[kind]['minutes']} minutes are not between {low} and {total}")
+    return faults
+
+
+def split_work_cases(config: dict[str, Any], timeouts: dict[str, int]) -> list[dict[str, Any]]:
+    """The hosted jobs that split the work of one local worker are right, and each planted fault is named."""
+    limits, kind = config.get("worker_limits", {}), "terraform_replace_proofs"
+    if kind not in limits:
+        return [
+            {
+                "case": "hosted_splits_of_a_local_worker_are_right",
+                "passed": False,
+                "faults": [f"worker_limits has no {kind}, which runs the work of these jobs"],
+            }
+        ]
+    shard, combine = "Secret Metadata E2E (Shard 2 of 4)", "Secret Metadata E2E"
+    split = [name for name in timeouts if job_family(name) in HOSTED_SPLITS]
+    low = timeouts[limits[kind]["job"]]
+    high = low + sum(timeouts[name] for name in split)
+
+    def limit(minutes: int) -> list[str]:
+        return split_work_faults({**limits, kind: {**limits[kind], "minutes": minutes}}, timeouts)
+
+    def missing(name: str) -> list[str]:
+        return split_work_faults(limits, {other: value for other, value in timeouts.items() if other != name})
+
+    rows = hosted_job_cases({**config, "worker_limits": {name: entry for name, entry in limits.items() if name != kind}}, timeouts)
+    uncovered = next(row["hosted_jobs_without_a_local_worker"] for row in rows if row["case"] == "every_hosted_job_has_a_local_worker")
+    plants = {
+        "a shard is missing": missing(shard),
+        "the combining job is missing": missing(combine),
+        "a job has a worker of its own": split_work_faults({**limits, "planted": {"job": shard, "minutes": 1}}, timeouts),
+        "the limit is under its own job": limit(low - 1),
+        "the limit is over all its jobs": limit(high + 1),
+        "the worker is gone": [name for name in split if name in uncovered] if set(split) <= set(uncovered) else [],
+    }
+    faults = split_work_faults(limits, timeouts) + [f"{minutes} minutes are refused" for minutes in (low, high) if limit(minutes)]
+    return [
+        {"case": "hosted_splits_of_a_local_worker_are_right", "passed": not faults and set(HOSTED_SPLITS.values()) == {kind}, "faults": faults},
+        {
+            "case": "planted_faults_of_hosted_splits_are_named",
+            "passed": all(plants.values()),
+            "missed": sorted(name for name, named in plants.items() if not named),
+        },
+    ]
+
+
 def worker_limit_cases(timeouts: dict[str, int]) -> list[dict[str, Any]]:
-    """Each worker kind of the dispatcher has a deadline in ``worker_limits`` that equals the timeout of the hosted job that runs the same work."""
+    """Each worker kind of the dispatcher has a deadline in ``worker_limits`` that equals the timeout of the hosted job that runs the same work; a worker of
+    ``HOSTED_SPLITS`` follows ``split_work_faults``."""
     config = json.loads((ROOT / "config/quality/ci_groups.json").read_text(encoding="utf-8"))
     limits = config.get("worker_limits", {})
     groups = [group for group in config["groups"] if group not in ("launcher", "lakehouse_gold", "lakehouse_features")]
     expected = {*groups, *WORKER_KINDS}
-    different = {kind: (entry["minutes"], timeouts.get(entry["job"])) for kind, entry in limits.items() if timeouts.get(entry["job"]) != entry["minutes"]}
+    different = {
+        kind: (entry["minutes"], timeouts.get(entry["job"]))
+        for kind, entry in limits.items()
+        if kind not in HOSTED_SPLITS.values() and timeouts.get(entry["job"]) != entry["minutes"]
+    }
     budget = config.get("core_budget")
     # Each kind declares its cores as a whole number above 0. Only the kind that runs alone (the timing assertions of writer_setup) may exceed the budget.
     bad_cores = sorted(
@@ -3270,6 +3347,7 @@ def worker_limit_cases(timeouts: dict[str, int]) -> list[dict[str, Any]]:
             "core_budget": budget,
         },
         *hosted_job_cases(config, timeouts),
+        *split_work_cases(config, timeouts),
         *job_title_cases(),
     ]
 
@@ -4523,7 +4601,36 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
             }
             results.append({"case": f"parallel_{label}_prevents_a_combined_pass", "passed": all(checks.values()), "checks": checks, "exit": code})
         (scratch / f"parallel_{label}.log").write_text(log)
-    return [*results, *dispatcher_output_cases(base, scratch), *stack_config_read_cases()]
+    return [*results, *secret_metadata_switch_cases(base, scratch), *dispatcher_output_cases(base, scratch), *stack_config_read_cases()]
+
+
+def secret_metadata_switch_cases(base: Path, scratch: Path) -> list[dict[str, Any]]:
+    """The replace proof group runs the secret metadata E2E unsplit unless SECRET_METADATA is sharded, which leaves it to the hosted shard jobs. Another value
+    fails before the first proof."""
+    proofs = ["jobs host-only proof", "jobs replace order proof", "services replace order proof"]
+    results = []
+    for label, value, code_wanted, wanted in (
+        ("unset", "", 0, [*proofs, "secret metadata E2E"]),
+        ("sharded", "sharded", 0, proofs),
+        ("unknown", "shard", 1, []),
+    ):
+        tree = scratch / f"secret_metadata_{label}"
+        shutil.copytree(base, tree)
+        environment = {"CI_SCOPE": "full", "CI_PART": "core_terraform_replace_proofs", "E2E_ARTIFACT_DIR": str(tree / "e2e"), "SECRET_METADATA": value}
+        code, log, _ = run_entry(tree, scratch, f"secret_metadata_{label}", environment)
+        ran = re.findall(r"^TIMED terraform_replace_proofs: (.+?) \S*python\S* ", log, re.MULTILINE)
+        named = "SECRET_METADATA must be" in log and f"not {value}" in log
+        results.append(
+            {
+                "case": f"secret_metadata_switch_{label}_runs_the_expected_commands",
+                "passed": code == code_wanted and ran == wanted and named == (label == "unknown"),
+                "exit": code,
+                "ran": ran,
+                "wanted": wanted,
+                "log": log[-400:],
+            }
+        )
+    return results
 
 
 def feature_listing(suite: str, *arguments: str) -> tuple[int, list[str], str]:
@@ -8141,6 +8248,7 @@ EXPECTED_CONTROLS = (
     "FEATURE_SHARD",
     "POLICY_SCRIPT_DEFECTS",
     "POLICY_ROLE_BOUNDARIES",
+    "SECRET_METADATA",
     "ACQUISITION_PART",
     "ACQUISITION_SHARD",
     "ACQUISITION_SHARD_DIR",

@@ -1,6 +1,8 @@
 """E2E proof of where a secret value lands when Terraform owns a Parameter Store parameter through an ``import`` block (provider hashicorp/aws 6.66.0).
 
     .venv/bin/python -m scripts.infrastructure.run_secret_metadata_e2e --out <new folder> [--only NAME,NAME ...] [--plugin-dir <providers folder>]
+    .venv/bin/python -m scripts.infrastructure.run_secret_metadata_e2e --out <run folder> --shard <K/N> [--plugin-dir <providers folder>]
+    .venv/bin/python -m scripts.infrastructure.run_secret_metadata_e2e --out <run folder> --combine <N>
 
 Real Terraform runs against the loopback stand-in of Parameter Store (``secret_store_stand_in``), which answers the calls the provider makes. The parameter is
 created first through the project's own setup path (``SecretStore.ensure``) with a synthetic sentinel value. Each scenario then imports it, plans, applies and
@@ -11,6 +13,11 @@ The scenarios cover the metadata-only design (``value`` ignored) and the ``value
 passed through the write-only argument), each with a saved plan or a direct apply, and a ``value_wo`` apply whose write fails after the import. Each
 scenario names the stages where the sentinel must not appear and the stages where it is known to appear. The run passes when every observation equals its
 expectation, so a change in the provider or in the design that moves a leak shows up as a failure.
+
+``--shard`` runs the scenarios and root cases of one shard, packed by their saved costs (suite ``secret_metadata`` of ``config/quality/shard_costs.json``,
+``scripts/quality/case_shards.py``), one after another. It writes ``shard_<K>/manifest.json`` in the run folder and the Terraform folders in ``work_<K>``.
+``--combine`` requires every name in exactly one passing shard. The root cases list the temporary folder of the machine, so two runs on one machine each need
+a ``TMPDIR`` of their own.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -27,7 +35,9 @@ from pathlib import Path
 from scripts.infrastructure import secret_metadata_root_cases, secret_store
 from scripts.infrastructure.secret_store_stand_in import ACCOUNT, StandIn
 from scripts.process import TimeoutExpired, run_command
+from scripts.quality import case_shards
 
+SUITE = "secret_metadata"
 SENTINEL = "SENTINEL-secret-value-4f9d2c71a8e3"
 NAME = secret_store.POSTGRES_PASSWORD
 STEP_SECONDS = 150
@@ -215,10 +225,93 @@ def run_scenario(scenario: Scenario, out: Path) -> dict[str, object]:
     }
 
 
+def scenario_result(scenario: Scenario, out: Path) -> dict[str, object]:
+    """The result of one scenario; a scenario that raises has a failed result with the exception type."""
+    try:
+        return run_scenario(scenario, out)
+    except (Exception, SystemExit) as error:
+        return {"scenario": scenario.name, "matches_expectation": False, "error": type(error).__name__}
+
+
+def result_lines(result: dict[str, object]) -> str:
+    return f"{'PASS' if result['matches_expectation'] else 'FAIL'} {result['scenario']}: {result.get('stages_holding_the_sentinel', result.get('error'))}\n"
+
+
+def check_lines(name: str, checks: dict[str, bool]) -> str:
+    return "".join(f"{'PASS' if ok else 'FAIL'} {name}: {check}\n" for check, ok in checks.items())
+
+
+def inventory() -> list[str]:
+    """The names that the shards share out: every scenario, then every root case."""
+    return [scenario.name for scenario in SCENARIOS] + list(secret_metadata_root_cases.CASES)
+
+
+def shows_a_pass(name: str, result: object) -> bool:
+    """The recorded result itself shows that the scenario matched its expectation or that every check of the root case, and at least one, passed."""
+    if not isinstance(result, dict) or not result:
+        return False
+    if name in {scenario.name for scenario in SCENARIOS}:
+        return result.get("scenario") == name and result.get("matches_expectation") is True
+    return all(ok is True for ok in result.values())
+
+
+def run_name(name: str, work: Path) -> tuple[dict[str, object], str]:
+    """Run one scenario or root case alone and return its result and its printed lines."""
+    for scenario in SCENARIOS:
+        if scenario.name == name:
+            result = scenario_result(scenario, work)
+            return result, result_lines(result)
+    checks = {check: bool(ok) for check, ok in secret_metadata_root_cases.run_all(work / "root", {name}).get(name, {}).items()}
+    return dict(checks), check_lines(name, checks) or f"FAIL {name}: the case made no check\n"
+
+
+def run_shard(out: Path, shard: str) -> int:
+    """Run the names of one-based ``shard`` K/N in order and write its manifest, which says fail until every name has its result."""
+    names = inventory()
+    selected = case_shards.select(names, shard, case_shards.saved_costs(SUITE))
+    index = case_shards.parse_shard(shard)[0]
+    folder, work = out / f"shard_{index}", out / f"work_{index}"
+    if folder.exists() or work.exists():
+        raise ValueError(f"{out} holds a run of shard {index}; give a new folder")
+    case_shards.write_started(folder, SUITE, shard)
+    work.mkdir()
+    rows = []
+    for name in selected:
+        started = time.monotonic()
+        result, printed = run_name(name, work)
+        rows.append({"case": name, "ok": shows_a_pass(name, result), "seconds": round(time.monotonic() - started, 1), "result": result})
+        sys.stdout.write(f"{printed}TIME {name}: {rows[-1]['seconds']} s\n")
+        sys.stdout.flush()
+    manifest = case_shards.write_manifest(folder, SUITE, shard, names, selected, rows, {"provider": PROVIDER_VERSION})
+    sys.stdout.write(f"secret metadata shard {shard}: {manifest['status']}, {len(rows)} of {len(names)} names\n")
+    return 0 if manifest["status"] == "pass" else 1
+
+
+def combine(out: Path, count: int) -> int:
+    """Require every shard of ``count`` and every name in exactly one of them, passed by its flag and by its recorded result, and write ``combined.json``."""
+    names = inventory()
+    case_shards.check_count(names, count)
+    case_shards.write_unfinished(out, {"suite": SUITE, "shards": count})
+    result = case_shards.collect(SUITE, names, count, out, case_shards.saved_costs(SUITE))
+    problems = result["problems"]
+    for row in result["cases"]:
+        if row.get("ok") is True and not shows_a_pass(str(row.get("case")), row.get("result")):
+            problems.append(f"{row.get('case')}: its recorded checks do not show that it passed")
+    result["status"] = "fail" if problems else "pass"
+    case_shards.write_combined(out, result)
+    for problem in problems:
+        sys.stderr.write(f"{problem}\n")
+    sys.stdout.write(f"secret metadata shards: {result['status']}, {len(result['cases'])} rows for {len(names)} names in {count} shards\n")
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the run record")
-    parser.add_argument("--only", action="append", help="comma-separated names of scenarios and root cases (repeatable); the default runs all of them")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only", action="append", help="comma-separated names of scenarios and root cases (repeatable); the default runs all of them")
+    selection.add_argument("--shard", help="one-based K/N: run only the names of this shard and write their manifest under --out")
+    selection.add_argument("--combine", type=int, metavar="N", help="run nothing: require the manifests of N shards under --out to hold every name once")
     parser.add_argument("--plugin-dir", type=Path, help="a folder with the pinned provider package (a filesystem mirror or a plugin cache) for every init")
     arguments = parser.parse_args(argv)
     if arguments.plugin_dir is not None:
@@ -228,7 +321,14 @@ def main(argv: list[str] | None = None) -> int:
         # The wrapper under test refuses every inherited Terraform option but this one, so a plugin cache of the caller becomes the provider folder of init.
         os.environ.update({"TF_CLI_ARGS_init": f"-plugin-dir={arguments.plugin_dir.resolve()}"})
         os.environ.pop("TF_PLUGIN_CACHE_DIR", None)
-    known = {scenario.name for scenario in SCENARIOS} | set(secret_metadata_root_cases.CASES)
+    if arguments.shard is not None or arguments.combine is not None:
+        os.environ.pop("AWS_PROFILE", None)
+        try:
+            return combine(arguments.out, arguments.combine) if arguments.shard is None else run_shard(arguments.out, arguments.shard)
+        except ValueError as error:
+            sys.stderr.write(f"{error}\n")
+            return 2
+    known = set(inventory())
     given = [{name for name in value.split(",") if name} for value in arguments.only or []]
     chosen = known if arguments.only is None else set().union(*given)
     if not all(given):
@@ -243,13 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.pop("AWS_PROFILE", None)
     arguments.out.mkdir(parents=True)
     started = datetime.now(UTC)
-    results = []
-    for scenario in SCENARIOS:
-        if scenario.name in chosen:
-            try:
-                results.append(run_scenario(scenario, arguments.out))
-            except (Exception, SystemExit) as error:
-                results.append({"scenario": scenario.name, "matches_expectation": False, "error": type(error).__name__})
+    results = [scenario_result(scenario, arguments.out) for scenario in SCENARIOS if scenario.name in chosen]
     root_results = secret_metadata_root_cases.run_all(arguments.out / "root", None if arguments.only is None else chosen)
     passed = all(result["matches_expectation"] for result in results) and all(all(checks.values()) for checks in root_results.values())
     record = {
@@ -262,12 +356,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     (arguments.out / "result.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     for result in results:
-        sys.stdout.write(
-            f"{'PASS' if result['matches_expectation'] else 'FAIL'} {result['scenario']}: {result.get('stages_holding_the_sentinel', result.get('error'))}\n"
-        )
+        sys.stdout.write(result_lines(result))
     for name, checks in root_results.items():
-        for check, ok in checks.items():
-            sys.stdout.write(f"{'PASS' if ok else 'FAIL'} {name}: {check}\n")
+        sys.stdout.write(check_lines(name, checks))
     return 0 if passed else 1
 
 

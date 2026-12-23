@@ -1,12 +1,12 @@
 {
-  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name (a job of a workflow file that ci.yml calls is named <calling job> / <called job>). A job whose basis says estimate has no hosted measurement yet: resize it from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 2 and 2.6 times measured_minutes (at least 5 minutes). The job CI Headroom Report (.github/scripts/ci_headroom.sh) reads this table: it fails a leg that used over 80% of its timeout. Update the entry with each CI change.",
+  "note": "The longest hosted wall time of each job of .github/workflows/ci.yml and its timeout, in minutes, by expanded job name (a job of a workflow file that ci.yml calls is named <calling job> / <called job>). A shard has the minutes of the longest shard of its suite, because the shards share one limit. A basis that says estimate gives the estimate that the limit was set from. Where it names what a later hosted run took, the limit is at least twice that too. Where it says no hosted run yet, resize the job from its first complete hosted run. scripts/quality/run_ci_groups_e2e.py (job_timeouts_match_the_measured_durations) requires each workflow job to have an entry, its timeout to equal timeout_minutes and timeout_minutes to lie between 2 and 2.6 times measured_minutes, and never under 5 minutes. The job CI Headroom Report (.github/scripts/ci_headroom.sh) reads this table: it fails a leg that used over 80% of its timeout. Update the entry with each CI change.",
   "schema_version": 1,
   "jobs": [
     {
       "job": "Repository Hooks (privacy)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "estimate from hosted run 45315201599 (Nov 24 2026): setup 1.2 min and the pushed-range step 9.1 min over 126 commits measured; the hooks never ran there, so 0.7 min is a planning allowance"
+      "measured_minutes": 11.4,
+      "timeout_minutes": 23,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026); 554 s of it the pushed-range step, which grows with the number of pushed commits"
     },
     {
       "job": "Repository Hooks (documentation)",
@@ -16,9 +16,9 @@
     },
     {
       "job": "Repository Hooks (code)",
-      "measured_minutes": 12,
-      "timeout_minutes": 30,
-      "basis": "estimate, Mac run Nov 14 2026: 265 s for the manual hooks other than orphan-files (SQLFluff 183 s, docker-calls 36 s) plus about 6 minutes of setup and the lint tool install; the group lost orphan-files to its own job"
+      "measured_minutes": 21.0,
+      "timeout_minutes": 42,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026)"
     },
     {
       "job": "Repository Hooks (orphans)",
@@ -34,45 +34,45 @@
     },
     {
       "job": "Repository Hooks (samples, shard 1 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 2 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 3 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 4 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 5 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 6 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples, shard 7 of 7)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate: the combined saved case seconds, 6,202.1 s in 1,472 cases (the 893 base cases of hosted runs 44930295246 and 45547677850, three local plants and the locally measured workflow ranges runner, 3,946.0 s; the 28 cases of hosted run 48651851039, 145.7 s; the 496 cases of the removed-names and task-ids hooks from local runs, 2,014.0 s; the 55 cases of the hardened images from a local run, 96.3 s), pack seven shards at about 886 s each; with about 100 s of setup that is 986 s, 16.4 minutes, rounded up to 17, and the timeout is twice that. Resize from the first complete hosted run of seven shards"
+      "measured_minutes": 23.8,
+      "timeout_minutes": 48,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
     },
     {
       "job": "Repository Hooks (samples)",
@@ -82,9 +82,9 @@
     },
     {
       "job": "Core Static Checks",
-      "measured_minutes": 7.5,
-      "timeout_minutes": 15,
-      "basis": "estimate, typecheck 203 s from the hosted run 41521618599 plus about 4 minutes of setup and gates"
+      "measured_minutes": 7.7,
+      "timeout_minutes": 16,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Core SQL and Terraform Checks",
@@ -94,33 +94,33 @@
     },
     {
       "job": "Core Terraform Services and Jobs Checks",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): services stack 352 s, jobs stack 435 s and their static checks 10 s (797 s) plus about 3 minutes of setup and gates"
+      "measured_minutes": 27.7,
+      "timeout_minutes": 56,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Core Terraform Replace Proof Checks",
-      "measured_minutes": 53,
-      "timeout_minutes": 116,
-      "basis": "estimate, no hosted run with the secret metadata E2E yet: the E2E took 1,136 s on the Mac (Dec 16 2026, load average 8 to 11), about 2,270 s hosted at 2.0 times the Mac time; hosted run 44930295246 (Nov 21 2026): jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s (682 s); about 3.5 minutes of setup and gates; 2.2 times the 53 minute estimate"
+      "measured_minutes": 19.9,
+      "timeout_minutes": 50,
+      "basis": "estimate from measured parts: the job took 73.5 minutes on hosted run 51424023238 (Dec 23 2026), 3,216 s of it the secret metadata E2E, which now runs in the Secret Metadata E2E shard jobs; the limit is 2.5 times the rest, because a local run of the group still holds the unsplit E2E (1,136 s on the Mac, Dec 16 2026, beside about 6 minutes of proofs)"
     },
     {
       "job": "Core Terraform State Migration Checks",
       "measured_minutes": 41,
       "timeout_minutes": 90,
-      "basis": "estimate, no hosted run in a job of its own yet: the state migration E2E took 1,096 s on the development Mac (Dec 23 2026, load average over 60), about 2,190 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; 2.2 times the 41 minute estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 20.9 minutes: the state migration E2E took 1,096 s on the development Mac (Dec 23 2026, load average over 60), about 2,190 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; 2.2 times the 41 minute estimate"
     },
     {
       "job": "Core Configuration Checks",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): 10 commands, 760 s (infrastructure E2E 406 s, activation inputs E2E 123 s, Airflow launch policy cases 80 s) plus about 4 minutes of setup and gates; the other commands are Core Configuration Policy Checks"
+      "measured_minutes": 20.2,
+      "timeout_minutes": 41,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Core Configuration Policy Checks",
       "measured_minutes": 36,
       "timeout_minutes": 80,
-      "basis": "estimate, no hosted run since the boundary lane: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (the Core Configuration Pytest Checks job) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: the registry tests took 646 s on the Mac and about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay in this job; 2.2 times the 36 minute estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 28.1 minutes: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (the Core Configuration Pytest Checks job) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: the registry tests took 646 s on the Mac and about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay in this job; 2.2 times the 36 minute estimate"
     },
     {
       "job": "Core Configuration Pytest Checks",
@@ -141,178 +141,208 @@
       "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that"
     },
     {
+      "job": "Secret Metadata E2E (Shard 1 of 4)",
+      "measured_minutes": 16.0,
+      "timeout_minutes": 41,
+      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+    },
+    {
+      "job": "Secret Metadata E2E (Shard 2 of 4)",
+      "measured_minutes": 16.0,
+      "timeout_minutes": 41,
+      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+    },
+    {
+      "job": "Secret Metadata E2E (Shard 3 of 4)",
+      "measured_minutes": 16.0,
+      "timeout_minutes": 41,
+      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+    },
+    {
+      "job": "Secret Metadata E2E (Shard 4 of 4)",
+      "measured_minutes": 16.0,
+      "timeout_minutes": 41,
+      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+    },
+    {
+      "job": "Secret Metadata E2E",
+      "measured_minutes": 1,
+      "timeout_minutes": 5,
+      "basis": "estimate, no hosted run yet: the same steps took 0.7 minutes (Repository Hooks (samples)) and 0.9 minutes (Policy Script Defects) on hosted run 51424023238 (Dec 23 2026)"
+    },
+    {
       "job": "Policy Script Defects (Shard 1 of 2)",
       "measured_minutes": 8.5,
       "timeout_minutes": 19,
-      "basis": "estimate, no hosted run yet: 55 planted script defects with the whole script test file as the baseline, run in 211 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.0 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 8.7 minutes: 55 planted script defects with the whole script test file as the baseline, run in 211 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.0 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.5 min measured-basis estimate"
     },
     {
       "job": "Policy Script Defects (Shard 2 of 2)",
       "measured_minutes": 8.6,
       "timeout_minutes": 19,
-      "basis": "estimate, no hosted run yet: 55 planted script defects with the whole script test file as the baseline, run in 212 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.1 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.6 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 7.5 minutes: 55 planted script defects with the whole script test file as the baseline, run in 212 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.1 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.6 min measured-basis estimate"
     },
     {
       "job": "Policy Script Defects",
-      "measured_minutes": 1.2,
-      "timeout_minutes": 3,
-      "basis": "estimate from measured parts, no hosted run yet: the same checkout and environment steps took 0.8 minutes on hosted run 43730985805 (Repository Hooks (samples), Nov 15 2026), the combine commands took 0.06 s (role boundary defects, 17 manifests), 0.05 s (script defects) and 0.1 s (the checks merge in its test) on the Mac (Dec 11 2026), 2.0 times that hosted, and 20 s is allowed for the artifact downloads and the upload (an allowance, not a measurement); the timeout is 2.5 times the 1.2 minute estimate"
+      "measured_minutes": 0.9,
+      "timeout_minutes": 5,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 1 of 8)",
       "measured_minutes": 18.5,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: 8 items of the role_boundary_checks suite, 928 s saved cost; sampled on the Mac Dec 11 2026: 771 CPU s in 176 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (928) on the two hosted cores at 2.0 times the Mac CPU time (15.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10.7 minutes: 8 items of the role_boundary_checks suite, 928 s saved cost; sampled on the Mac Dec 11 2026: 771 CPU s in 176 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (928) on the two hosted cores at 2.0 times the Mac CPU time (15.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 2 of 8)",
       "measured_minutes": 18.1,
       "timeout_minutes": 40,
-      "basis": "estimate, no hosted run yet: 8 items of the role_boundary_checks suite, 904 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (904) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 15.8 minutes: 8 items of the role_boundary_checks suite, 904 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (904) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 3 of 8)",
       "measured_minutes": 18.2,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: 9 items of the role_boundary_checks suite, 911 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (911) on the two hosted cores at 2.0 times the Mac CPU time (15.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.2 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 15.6 minutes: 9 items of the role_boundary_checks suite, 911 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (911) on the two hosted cores at 2.0 times the Mac CPU time (15.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.2 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 4 of 8)",
       "measured_minutes": 18.1,
       "timeout_minutes": 40,
-      "basis": "estimate, no hosted run yet: 10 items of the role_boundary_checks suite, 906 s saved cost; sampled on the Mac Dec 11 2026: 772 CPU s in 168 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (906) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 13 minutes: 10 items of the role_boundary_checks suite, 906 s saved cost; sampled on the Mac Dec 11 2026: 772 CPU s in 168 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (906) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 5 of 8)",
       "measured_minutes": 18.2,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: 10 items of the role_boundary_checks suite, 912 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (912) on the two hosted cores at 2.0 times the Mac CPU time (15.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.2 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 16 minutes: 10 items of the role_boundary_checks suite, 912 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (912) on the two hosted cores at 2.0 times the Mac CPU time (15.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.2 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 6 of 8)",
       "measured_minutes": 18.5,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: 8 items of the role_boundary_checks suite, 928 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (928) on the two hosted cores at 2.0 times the Mac CPU time (15.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10.1 minutes: 8 items of the role_boundary_checks suite, 928 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (928) on the two hosted cores at 2.0 times the Mac CPU time (15.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 7 of 8)",
       "measured_minutes": 18.4,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: 8 items of the role_boundary_checks suite, 926 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (926) on the two hosted cores at 2.0 times the Mac CPU time (15.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.3 minutes: 8 items of the role_boundary_checks suite, 926 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (926) on the two hosted cores at 2.0 times the Mac CPU time (15.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Checks (Shard 8 of 8)",
       "measured_minutes": 18.1,
       "timeout_minutes": 40,
-      "basis": "estimate, no hosted run yet: 9 items of the role_boundary_checks suite, 908 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (908) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.1 minutes: 9 items of the role_boundary_checks suite, 908 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (908) on the two hosted cores at 2.0 times the Mac CPU time (15.1 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.1 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 1 of 17)",
       "measured_minutes": 18.0,
       "timeout_minutes": 40,
-      "basis": "estimate, no hosted run yet: 1 item of the role_boundary_defects suite, 900 s saved cost; sampled on the Mac Dec 11 2026: 756 CPU s in 220 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (900) on the two hosted cores at 2.0 times the Mac CPU time (15.0 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.0 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 8.7 minutes: 1 item of the role_boundary_defects suite, 900 s saved cost; sampled on the Mac Dec 11 2026: 756 CPU s in 220 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (900) on the two hosted cores at 2.0 times the Mac CPU time (15.0 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.0 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 2 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 866 s saved cost; sampled on the Mac Dec 11 2026: 741 CPU s in 178 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10.6 minutes: 5 items of the role_boundary_defects suite, 866 s saved cost; sampled on the Mac Dec 11 2026: 741 CPU s in 178 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 3 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 4 items of the role_boundary_defects suite, 865 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (865) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 9.6 minutes: 4 items of the role_boundary_defects suite, 865 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (865) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 4 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 9.4 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 5 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 4 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 9.4 minutes: 4 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 6 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 13.7 minutes: 5 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 7 of 17)",
       "measured_minutes": 17.6,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 4 items of the role_boundary_defects suite, 875 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (875) on the two hosted cores at 2.0 times the Mac CPU time (14.6 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.6 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 4 items of the role_boundary_defects suite, 875 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (875) on the two hosted cores at 2.0 times the Mac CPU time (14.6 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.6 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 8 of 17)",
       "measured_minutes": 17.7,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 4 items of the role_boundary_defects suite, 880 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (880) on the two hosted cores at 2.0 times the Mac CPU time (14.7 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.7 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 15.6 minutes: 4 items of the role_boundary_defects suite, 880 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (880) on the two hosted cores at 2.0 times the Mac CPU time (14.7 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.7 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 9 of 17)",
       "measured_minutes": 19.2,
       "timeout_minutes": 43,
-      "basis": "estimate, no hosted run yet: 4 items of the role_boundary_defects suite, 889 s saved cost; sampled on the Mac Dec 11 2026: 971 CPU s in 101 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (971) on the two hosted cores at 2.0 times the Mac CPU time (16.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 19.2 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10 minutes: 4 items of the role_boundary_defects suite, 889 s saved cost; sampled on the Mac Dec 11 2026: 971 CPU s in 101 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (971) on the two hosted cores at 2.0 times the Mac CPU time (16.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 19.2 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 10 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 11 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10.4 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 12 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.8 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 13 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 9.6 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 14 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 9.9 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 15 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.1 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 16 of 17)",
       "measured_minutes": 17.5,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 17 of 17)",
       "measured_minutes": 17.4,
       "timeout_minutes": 39,
-      "basis": "estimate, no hosted run yet: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "basis": "estimate, made before hosted run 51424023238, which took 10.7 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
     },
     {
       "job": "Policy Role Boundaries",
-      "measured_minutes": 1.2,
-      "timeout_minutes": 3,
-      "basis": "estimate from measured parts, no hosted run yet: the same checkout and environment steps took 0.8 minutes on hosted run 43730985805 (Repository Hooks (samples), Nov 15 2026), the combine commands took 0.06 s (role boundary defects, 17 manifests), 0.05 s (script defects) and 0.1 s (the checks merge in its test) on the Mac (Dec 11 2026), 2.0 times that hosted, and 20 s is allowed for the artifact downloads and the upload (an allowance, not a measurement); the timeout is 2.5 times the 1.2 minute estimate"
+      "measured_minutes": 1.6,
+      "timeout_minutes": 5,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Core Registry Checks",
@@ -322,9 +352,9 @@
     },
     {
       "job": "Core Configuration Host Checks",
-      "measured_minutes": 16,
-      "timeout_minutes": 32,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): 10 commands, 757 s (IAM preflight E2E 698 s) plus about 3 minutes of setup and gates; the other commands are Core Configuration Owner and Catalog Checks"
+      "measured_minutes": 26.4,
+      "timeout_minutes": 53,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Core Configuration Owner and Catalog Checks",
@@ -336,25 +366,25 @@
       "job": "Core Configuration Disk Move Checks",
       "measured_minutes": 45,
       "timeout_minutes": 99,
-      "basis": "estimate: 2473 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+      "basis": "estimate: 2473 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; made before hosted run 51424023238, which took 14.7 minutes"
     },
     {
       "job": "Core Configuration Image Move Checks",
       "measured_minutes": 31,
       "timeout_minutes": 68,
-      "basis": "estimate: 1617 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+      "basis": "estimate: 1617 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; made before hosted run 51424023238, which took 20.4 minutes"
     },
     {
       "job": "Core Configuration Image Move Stop Checks",
       "measured_minutes": 44,
       "timeout_minutes": 97,
-      "basis": "estimate: 2384 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet"
+      "basis": "estimate: 2384 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; made before hosted run 51424023238, which took 29.7 minutes"
     },
     {
       "job": "Core CI Tooling Checks",
-      "measured_minutes": 12,
-      "timeout_minutes": 30,
-      "basis": "estimate, Mac run Nov 14 2026: CI groups selection E2E 344 s and process group stop E2E 150 s plus about 4 minutes; the container import hook, worker deadline and rebind E2Es are Core CI Tooling Runtime Checks"
+      "measured_minutes": 22.9,
+      "timeout_minutes": 46,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026)"
     },
     {
       "job": "Core CI Tooling Runtime Checks",
@@ -364,9 +394,9 @@
     },
     {
       "job": "Core Code Rules",
-      "measured_minutes": 5.5,
-      "timeout_minutes": 11,
-      "basis": "estimate, 106 s on the Mac (47 s of commands, 57 s of gates), about twice that hosted, plus about 1.5 minutes of setup"
+      "measured_minutes": 8.6,
+      "timeout_minutes": 18,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026)"
     },
     {
       "job": "Core Orchestration Engine Tests",
@@ -376,15 +406,15 @@
     },
     {
       "job": "Core Orchestration Offline Checks",
-      "measured_minutes": 18,
-      "timeout_minutes": 36,
-      "basis": "estimate, 483 s measured in the hosted run 41521618599 (the SDK runtime cases alone 197 s) plus about 350 s for the offline checks that run was cut short before, and about 4 minutes of setup and gates; local Mac run Nov 3 2026 stopped at 340 s in the layer driver E2E (see the pending process fix), so its later commands have no local time yet"
+      "measured_minutes": 21.1,
+      "timeout_minutes": 43,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026)"
     },
     {
       "job": "CI Checks",
       "measured_minutes": 1,
       "timeout_minutes": 5,
-      "basis": "estimate, one shell step that reads the results of every job it needs (no hosted run yet)"
+      "basis": "estimate, one shell step that reads the results of every job it needs (made before hosted run 51424023238, which took 0.3 minutes)"
     },
     {
       "job": "CI Gate Stage E2E",
@@ -394,9 +424,9 @@
     },
     {
       "job": "Lakehouse Bronze Checks",
-      "measured_minutes": 8.9,
-      "timeout_minutes": 20,
-      "basis": "hosted"
+      "measured_minutes": 17.4,
+      "timeout_minutes": 35,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Lakehouse Silver Checks",
@@ -418,111 +448,111 @@
     },
     {
       "job": "Feature Sources (Shard 1 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 2 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 3 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 4 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 5 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 6 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 7 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 8 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 9 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 10 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 11 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 12 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 13 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 14 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 15 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Sources (Shard 16 of 16)",
-      "measured_minutes": 11,
-      "timeout_minutes": 22,
-      "basis": "hosted run 44930295246 (Nov 21 2026): shards took 7.6 to 13.4 minutes, 230 to 265 s of which was setup and gates; repacked by the measured case seconds (6101 s in all, about 381 s of cases per shard) the estimate is 381 s plus 265 s"
+      "measured_minutes": 14.1,
+      "timeout_minutes": 29,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
     },
     {
       "job": "Feature Columns (Shard 1 of 2)",
-      "measured_minutes": 6,
-      "timeout_minutes": 12,
-      "basis": "estimate from hosted run 44930295246 (Nov 21 2026): four shards took 3.9 to 4.7 minutes, mostly setup (about 230 s) and gates; two shards run about 105 s of cases each (209 s in all) plus that setup"
+      "measured_minutes": 7.5,
+      "timeout_minutes": 15,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 7.5 minutes and this one 6.1"
     },
     {
       "job": "Feature Columns (Shard 2 of 2)",
-      "measured_minutes": 6,
-      "timeout_minutes": 12,
-      "basis": "estimate from hosted run 44930295246 (Nov 21 2026): four shards took 3.9 to 4.7 minutes, mostly setup (about 230 s) and gates; two shards run about 105 s of cases each (209 s in all) plus that setup"
+      "measured_minutes": 7.5,
+      "timeout_minutes": 15,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 7.5 minutes and this one 7.5"
     },
     {
       "job": "Feature Combined Evidence",
@@ -532,21 +562,21 @@
     },
     {
       "job": "Lakehouse Gold Model Metadata E2E",
-      "measured_minutes": 14,
-      "timeout_minutes": 30,
-      "basis": "estimate"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 43,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
     },
     {
       "job": "Launcher E2E (Shard 1 of 2)",
-      "measured_minutes": 16,
-      "timeout_minutes": 34,
-      "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
+      "measured_minutes": 20.2,
+      "timeout_minutes": 41,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 20.2 minutes and this one 20.2"
     },
     {
       "job": "Launcher E2E (Shard 2 of 2)",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "hosted run 43730985805 (Nov 15 2026): shard 1 15.5 minutes, shard 2 16.7 minutes, after the env-example gate dropped to seconds"
+      "measured_minutes": 20.2,
+      "timeout_minutes": 41,
+      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 20.2 minutes and this one 15.1"
     },
     {
       "job": "Orchestration Image Checks / Airflow Image",
@@ -556,39 +586,39 @@
     },
     {
       "job": "Acquisition Checks (Shard 1 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks (Shard 2 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks (Shard 3 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks (Shard 4 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks (Shard 5 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks (Shard 6 of 6)",
-      "measured_minutes": 26,
-      "timeout_minutes": 52,
-      "basis": "estimate from hosted run 48387217941 (Dec 9 2026): four shards held about 8,400 s of tests (shards 2 and 3 took 33.7 and 25.2 minutes, shards 1 and 4 passed 40); six shards by the measured weights of config/acquisition/shard_weights.json hold about 23.7 minutes of tests each, plus about 1.5 minutes of setup and sealing"
+      "measured_minutes": 30.6,
+      "timeout_minutes": 62,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
     },
     {
       "job": "Acquisition Checks",
@@ -600,7 +630,7 @@
       "job": "CI Headroom Report",
       "measured_minutes": 1,
       "timeout_minutes": 5,
-      "basis": "estimate: a sparse checkout, one jobs API call and one jq run, about 0.5 min; no hosted run of this job yet"
+      "basis": "estimate: a sparse checkout, one jobs API call and one jq run, about 0.5 min; made before hosted run 51424023238, which took 0.2 minutes"
     }
   ]
 }
