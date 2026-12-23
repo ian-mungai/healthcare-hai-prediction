@@ -1499,6 +1499,8 @@
     "infra/platform/outputs.tf",
     "infra/platform/registry.tf",
     "infra/platform/tests/ebs_kms.tftest.hcl",
+    "infra/platform/tests/ecr_kms.tftest.hcl",
+    "infra/platform/tests/ecr_kms_suppressions.tftest.hcl",
     "infra/platform/tests/monitoring_kms.tftest.hcl",
     "infra/platform/tests/platform.tftest.hcl",
     "infra/platform/tests/scratch.tftest.hcl",

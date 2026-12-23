@@ -7,8 +7,8 @@ The commands of the script ``code_checkout.sh`` run through the parser of their 
 (``scripts.infrastructure.owner_commands``), so a typo, a missing argument or a wrong option fails here and not on the owner's first run. The reviewed
 services file that the script describes passes the real renderer through the real wrapper. Each script is checked as delivered: bash and zsh parse it, no
 placeholder is left, every shell variable a command reads was set for good by an earlier command, and the steps the script must have are all there. The alert
-email steps and the data volume swap also run against stand-in tools (``alert_email_block_cases``, ``data_volume_swap_cases``). Nothing calls AWS or
-Docker.
+email steps, the data volume swap and the move of the ECR repositories also run against stand-in tools (``alert_email_block_cases``,
+``data_volume_swap_cases``, ``ecr_recreate_cases``). Nothing calls AWS or Docker.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure import alert_email_block_cases, data_volume_swap_cases, owner_commands, services_code_inputs, state_reader_cases
+from scripts.infrastructure import alert_email_block_cases, data_volume_swap_cases, ecr_recreate_cases, owner_commands, services_code_inputs, state_reader_cases
 from scripts.infrastructure.run_activation_inputs_e2e import ADMIN, ROOT, Workspace
 from scripts.process import run_command
 
@@ -54,7 +54,7 @@ STATE_PREFIX = "state_prefix_apply.sh"
 STATE_PROJECT = "state_migration.sh"
 STATE_FILES = (STATE_PREFIX, STATE_PROJECT)
 VOLUME_FILES = (data_volume_swap_cases.SWAP, data_volume_swap_cases.ROLLBACK)
-EXPECTED_SCRIPTS = frozenset({CODE, RESOLVE, STAGING, *ALERT_FILES, *STATE_FILES, *VOLUME_FILES})
+EXPECTED_SCRIPTS = frozenset({CODE, RESOLVE, STAGING, *ALERT_FILES, *STATE_FILES, *VOLUME_FILES, ecr_recreate_cases.SCRIPT, ecr_recreate_cases.ROLLBACK})
 CODE_STEPS = tuple(range(7))
 IAM_FLAGS = {"host_code_fetch_prepared": True}
 STACK_OPTIONS = ("--iam", "--platform", "--services", "--jobs", "--alerts")
@@ -951,6 +951,32 @@ def swap_call_checks(calls: list[str], folder: Path) -> dict[str, bool]:
     return checks
 
 
+def ecr_recreate_checks(folder: Path) -> dict[str, bool]:
+    """The move of the ECR repositories and its way back: each script as delivered, both run whole and from the state after every single change, and every AWS,
+    Terraform, wrapper and Python command that they ran given to its real parser."""
+    checks: dict[str, bool] = {}
+    (folder / "calls").mkdir(parents=True, exist_ok=True)
+    for name, steps, wrapped in ((ecr_recreate_cases.SCRIPT, 10, 8), (ecr_recreate_cases.ROLLBACK, 11, 6)):
+        text = script_text(name)
+        checks.update(pasteable_checks(name, text, folder))
+        checks[f"{name}: its steps are numbered from 0 in order"] = step_numbers(text) == list(range(steps))
+        bare = unprefixed_wrapper_calls(text)
+        checks[f"{name}: every wrapper call starts with bash ({bare})"] = text.count("bash scripts/infrastructure/terraform.sh") >= wrapped and not bare
+        checks[f"{name}: it holds no deletion of its own"] = not re.search(r"(?m)^\s*aws (ecr (delete|batch-delete)|ssm delete)-", text)
+    results, calls = ecr_recreate_cases.cases()
+    checks.update(results)
+    checks[f"the ECR scripts ran commands against the stand-ins ({len(calls)})"] = len(calls) >= 100
+    wrapper = option_parser(folder / "option_parser")
+    for line in calls:
+        tool, _, rest = line.partition(" ")
+        if tool == "docker":
+            continue
+        printed = {"wrapper": "bash scripts/infrastructure/terraform.sh", "python": ".venv/bin/python"}.get(tool, tool) + " " + rest
+        problems = owner_commands.check_line(printed, folder / "calls", wrapper)
+        checks[f"the real parser accepts the ECR command: {printed[:200]}" + (f" -> {problems[0][:150]}" if problems else "")] = not problems
+    return checks
+
+
 def run(output: Path) -> dict[str, dict[str, bool]]:
     code, resolve = script_text(CODE), script_text(RESOLVE)
     block_checks, block_calls = alert_email_block_cases.cases()
@@ -966,6 +992,7 @@ def run(output: Path) -> dict[str, dict[str, bool]]:
             "state_readers": state_reader_cases.run(),
             "volume_swap": volume_swap_checks(Path(folder) / "volume_swap") | data_volume_swap_cases.mutant_checks(),
             "volume_swap_generated": generated_swap_checks(Path(folder) / "volume_swap_generated"),
+            "ecr_recreate": ecr_recreate_checks(Path(folder) / "ecr_recreate") | ecr_recreate_cases.mutant_checks(),
         }
     output.mkdir(parents=True)
     (output / "report.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")

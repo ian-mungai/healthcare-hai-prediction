@@ -360,7 +360,38 @@ Every platform log group associates with the project KMS key in place without re
 
 ### Amazon ECR
 
-Select `registry` in the platform stack. Verify a push and a pull before moving the remaining repositories.
+An existing ECR repository cannot change its encryption in place, so each repository is deleted and created again on the key. The images go with it. The owner script [ecr_recreate.sh](../scripts/infrastructure/owner/ecr_recreate.sh) copies every image first and proves each copy. Run it from the project folder (the repository root) when stage `services-named` is recorded: `bash scripts/infrastructure/owner/ecr_recreate.sh`. Docker must run and use the containerd image store. The script asks for a confirmation before each deletion step and for each saved plan. It has not run against AWS yet.
+
+Every command uses the project profile. No pusher or puller needs a grant on the key. The commands for the images come from `push_images repush`, which prints one script per phase and refuses a repository that is not the one of its image in the platform inputs or in the saved plan.
+
+| Step | What the script does |
+| --- | --- |
+| 0 | Reads the settings, the key, the repository URLs, the launch hold, the apply lock, the repositories and the recorded images. It changes nothing before the last read and writes no file that a later run reads. It stops when a repository URL is not the one of its image, when the project profile signs in to another account than the one of the repositories, when a services apply holds the lock, when another change holds the launches or when ECR cannot be read |
+| 1 | Saves the repository URLs (the way back does this in its step 2), keeps the digests of the start for the way back and holds new launches with `services_apply hold` |
+| 2 | Stops the host with `host_session stop` |
+| 3 | Copies every image from ECR by its recorded digest into `plans/ecr_kms/copies`, one archive per digest. It checks every layer of each copy with `push_images copy-check`. A mirror that ECR lacks comes from its source repository by the recorded digest. A built image has no other copy, so the script stops before any deletion when one is not proven |
+| 4 | Moves `postgres` alone: deletes its repository, plans and applies it with `--data-key-service registry`, pushes the copy, proves that Docker holds the image under no local name any more and pulls it back from ECR |
+| 5 | Deletes the other repositories, each after a new check of its copy |
+| 6 | Creates them on the key and pushes every image that ECR does not hold |
+| 7 | Checks that every repository is on the key and that ECR holds every recorded digest |
+| 8 | Starts the host with `host_session start`. When you recorded a new digest on the way: `bash scripts/infrastructure/terraform.sh --jobs apply`, then `aws autoscaling set-desired-capacity` to `1`, then `bash scripts/infrastructure/terraform.sh --services apply` and `host_session refresh` |
+| 9 | Asks what you checked and clears the hold with `services_apply resolve` |
+
+- **When the script stops:** fix the cause and run it again. It skips a copy that is proven, a repository that is on the key and an image that ECR holds, so it deletes and pushes nothing twice.
+- **When an image gets another digest:** the script stops and prints the `push_images record` command that accepts it. Run that command, then the script. The new digest gets its own copy beside the first one. The three OpenMetadata images never take another digest than their pin.
+- **When an image has no repository URL:** the script stops before any change and prints the two commands that create its repository on the key. The check covers every image, also when no URL is known at all. Run the commands, then the script. The way back does the same.
+- **When a services apply keeps the lock:** make the services stable first. If the host is off, set the desired capacity to `1` and run `host_session refresh`. Then run `bash scripts/infrastructure/owner/code_checkout_resolve_apply_lock.sh`, which asks for what you checked and for the token.
+- **Verify:** confirm that every service pulled its image and is stable and that one bounded job task starts. Remove `plans/ecr_kms/copies` only after the live run passed.
+
+**Rollback to AES256.** Use it when a pull or a service start fails because of the key. It also gives up a move that stopped halfway. The owner script [ecr_recreate_rollback.sh](../scripts/infrastructure/owner/ecr_recreate_rollback.sh) goes back from every point where the move can stop: `bash scripts/infrastructure/owner/ecr_recreate_rollback.sh`. It has not run against AWS yet.
+
+- **Digests:** it returns to the digests recorded when the move began, whose copies were proven before the first deletion. When newer digests are recorded, it shows them, proves the first copies and asks for the word `restore` before it changes anything. In two cases it ends on the recorded digests instead:
+  - The image list changed after the move began, so a first digest is missing or no longer fits. The script changes nothing and prints the `mv` command that puts the first record aside. Run it, then the script.
+  - You accepted another digest on the way back with `push_images record`.
+- **Order:** it holds the launches, stops the host, deletes only the repositories on a key after a check of each copy, creates what is missing and pushes the copies. It adds `--drop-data-key-service registry` only when the Terraform state holds a repository on the key. Then it plans the jobs and the services and applies what names another digest, with the host started before the services.
+- **When it stops:** fix the cause and run it again. When ECR stores another digest on the way back, run the printed `push_images record` command first. The move refuses to run while the way back holds the launches and names the way back as the next command.
+- **When a services apply keeps the lock:** the script prints both exits and deletes nothing itself. Resolve the lock when the services are stable. When they cannot pull their images and no apply runs any more, delete the lock with the printed command and run the script again.
+- **Limit:** between the start of the host and the services apply, a service that names another digest fails to pull and tries again.
 
 ### Amazon EBS
 

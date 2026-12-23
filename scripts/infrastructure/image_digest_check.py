@@ -4,9 +4,11 @@ Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.image
 --only <image> [<image>...]``. ``push_images require`` proves that a digest is recorded. This command proves that the registry still has it: another push can
 make the ECR lifecycle policy expire an older image, and a record of an image that is gone must not go on to staging and a host start.
 
-Each image gets one ``aws ecr describe-images`` call by digest, under the project profile and region and a time limit (``--seconds``, 30 by default).
+Each image gets one ``aws ecr describe-images`` call by digest, in the account of its repository URL, under the project profile and region and a time limit
+(``--seconds``, 30 by default).
 Exit 0 means ECR holds every digest. Exit 1 means a digest is not recorded or ECR does not hold it: the plan of the images that are missing is printed, with the
-steps to publish and record them. Exit 2 means ECR could not be asked (a failed call, a refusal or the time limit): nothing is guessed and nothing is changed.
+steps to publish and record them. Exit 2 means ECR could not be asked about at least one image (a failed call, a refusal or the time limit), also when another
+one is missing: no plan is printed, nothing is guessed and nothing is changed.
 """
 
 from __future__ import annotations
@@ -24,9 +26,11 @@ DEFAULT_SECONDS = 30.0
 NOT_FOUND = ("ImageNotFoundException", "RepositoryNotFoundException")
 
 
-def ecr_status(repository: str, digest: str, profile: str, region: str, seconds: float) -> str:
+def ecr_status(url: str, digest: str, profile: str, region: str, seconds: float) -> str:
     """Whether ECR holds the digest: ``present``, ``missing`` (no image or no repository) or ``failed`` (the call failed or was refused) or ``timeout``."""
-    arguments = ["ecr", "describe-images", "--repository-name", repository, "--image-ids", f"imageDigest={digest}", "--profile", profile, "--region", region]
+    account, repository = url.partition(".")[0], url.partition("/")[2]
+    image = ["--registry-id", account, "--repository-name", repository, "--image-ids", f"imageDigest={digest}"]
+    arguments = ["ecr", "describe-images", *image, "--profile", profile, "--region", region]
     try:
         result = run_command("aws", [*arguments, "--output", "json"], timeout=seconds)
     except TimeoutExpired:
@@ -63,28 +67,12 @@ def main(argv: list[str] | None = None) -> int:
     except (push_images.ImagesError, OSError, ValueError) as error:
         sys.stderr.write(f"{error}\n")
         return 1
-    status = {
-        name: ecr_status(urls[name].partition("/")[2], recorded[name], args.profile, args.region, args.seconds) if name in recorded else "missing"
-        for name in args.only
-    }
+    status = {name: ecr_status(urls[name], recorded[name], args.profile, args.region, args.seconds) if name in recorded else "missing" for name in args.only}
     for name, answer in status.items():
         sys.stdout.write(f"{name}: {answer}\n")
     missing = [name for name, answer in status.items() if answer == "missing"]
     failed = [name for name, answer in status.items() if answer == "failed"]
     slow = [name for name, answer in status.items() if answer == "timeout"]
-    if missing:
-        try:
-            login = push_images.login_for(config, missing, args.root)
-            lines = push_images.plan(config, urls, args.profile, args.region, missing, login)
-        except push_images.ImagesError as error:
-            sys.stderr.write(f"{error}\n")
-            return 1
-        sys.stdout.write("\n".join(lines) + "\n")
-        sys.stderr.write(
-            f"ECR does not hold the recorded digest of {', '.join(missing)}: another push can make its lifecycle policy expire an older image. "
-            "Run the commands above, record the new digests, then run the script again.\n"
-        )
-        return 1
     if failed or slow:
         reasons = [f"a failed or refused call for {', '.join(failed)}"] * bool(failed)
         reasons += [f"ECR did not answer within {args.seconds:g} s for {', '.join(slow)}"] * bool(slow)
@@ -93,6 +81,17 @@ def main(argv: list[str] | None = None) -> int:
             "Check the profile and the network, then run the script again.\n"
         )
         return 2
+    if missing:
+        lost = f"ECR does not hold the recorded digest of {', '.join(missing)}: another push can make its lifecycle policy expire an older image. "
+        try:
+            login = push_images.login_for(config, missing, args.root)
+            lines = push_images.plan(config, urls, args.profile, args.region, missing, login)
+        except push_images.ImagesError as error:
+            sys.stderr.write(f"{lost}The commands that publish it again cannot be printed: {error}\n")
+            return 1
+        sys.stdout.write("\n".join(lines) + "\n")
+        sys.stderr.write(f"{lost}Run the commands above, record the new digests, then run the script again.\n")
+        return 1
     return 0
 
 

@@ -1,9 +1,14 @@
 """Plan the arm64 image build and ECR push for the AWS container host, and record the pushed digests; this script starts no program.
 
-The coordinating agent runs the printed Docker and AWS commands, because only the launcher may call Docker. Three commands, run from the repository root:
+The coordinating agent runs the printed Docker and AWS commands, because only the launcher may call Docker. The commands, run from the repository root:
 
     .venv/bin/python -m scripts.infrastructure.push_images check [--require-resolved]
     .venv/bin/python -m scripts.infrastructure.push_images plan --repository-urls urls.json --profile <PROFILE> --region <REGION> [--only NAME ...]
+    .venv/bin/python -m scripts.infrastructure.push_images repush (--platform-inputs inputs.json | --terraform-plan plan.json) \
+        --repository-urls urls.json --profile <PROFILE> --region <REGION> [--phase preserve|delete|push|pull] [--copy-dir DIR] \
+        [--expected-digests digests.json] [--kms-key-arn ARN] [--only NAME ...] [--dry-run]
+    .venv/bin/python -m scripts.infrastructure.push_images urls --saved urls.json --current output.json --platform-inputs inputs.json
+    .venv/bin/python -m scripts.infrastructure.push_images copy-check --copy-dir DIR --expected-digests digests.json [--only NAME ...]
     .venv/bin/python -m scripts.infrastructure.push_images record NAME=sha256:<DIGEST> [NAME=sha256:<DIGEST> ...]
 
 ``check`` validates ``infra/services/images.json`` offline: every mirror pinned by digest, every build context present, every base image of a
@@ -28,16 +33,27 @@ The plan prints the run after the platform check and before the tag: the image r
 ``exit`` or ``return``, never through the shell options of the caller. It removes only the container whose ID its own create wrote (``--cidfile``), never a
 container by name: when another container holds the name, the create is refused and the plan stops without removing anything. Docker 29 gave the
 folders that ``COPY --chmod=0444`` created the mode 0444, and the model API and page tasks exited 1 at start (Nov 15 2026).
+
+``repush`` prints the phases of a move of the repositories to another encryption, which ECR cannot change in place. ``preserve`` copies each image
+out of ECR by its recorded digest into an archive (an OCI layout). ``delete`` deletes a repository only after ``copy-check`` proved its archive and only
+while it is not in the target encryption (the key of ``--kms-key-arn``, or AES256 without it). ``push`` does nothing for an image whose recorded digest
+ECR holds under any tag, else it pushes the proven copy, else a mirror from its source by the recorded digest or a new build. When ECR then holds
+another digest, the script stops and names the ``record`` command that accepts it. ``pull`` removes the local names of an image and pulls it from ECR.
+``urls`` completes the current output with the saved URLs of listed images: an apply that stopped halfway drops the URL of each deleted repository. It refuses
+an image without a URL, with the commands that create its repository, and a URL that is not the one of its image.
+Every repository must be the one that the platform inputs or the saved plan give for its image, in one account and region.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shlex
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -67,6 +83,7 @@ PINNED = re.compile(r"@sha256:[0-9a-f]{64}$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 URL = re.compile(r"^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+$")
+KEY_ARN = re.compile(r"^arn:aws:kms:([a-z]{2}(?:-[a-z]+)+-[0-9]+):([0-9]{12}):key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 PROGRAM = re.compile(r"^[A-Za-z0-9_./-]+$")
 FILE_KEYS = ("modules", "files")
@@ -80,6 +97,14 @@ ENTRY_PROGRAM = (
 )
 # The words after the keyword of a FROM that the check reads: an optional platform, the base image and an optional stage name.
 FROM_WORDS = re.compile(r"(?:--platform=\S+ )?(\S+)(?: AS (\S+))?", re.IGNORECASE)
+# The platform inputs that name every repository, its account and its region, in the order of ``Identity``.
+IDENTITY_KEYS = ("project_name", "environment", "expected_account_id", "aws_region")
+PHASES = ("preserve", "delete", "push", "pull")
+ENCRYPTION_QUERY = "repositories[0].encryptionConfiguration | [encryptionType || '', kmsKey || ''] | join(' ', @)"
+CONTAINERD_STORE = "io.containerd.snapshotter"
+NO_URL = "no repository URL for {}: the platform state holds no repository for it. Create it on the project key, then run the same script again:"
+DOCUMENT_BYTES = 8 * 1024 * 1024
+READ_BYTES = 1024 * 1024
 
 
 class ImagesError(ValueError):
@@ -328,7 +353,7 @@ def check(config: dict[str, Any], root: Path = ROOT) -> list[str]:
 
 def repository_urls(path: Path) -> dict[str, str]:
     """The ECR repository URL of each image, from ``terraform output -json`` or a plain object."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = load_json_unique(path)
     if isinstance(data, dict) and isinstance(data.get("value"), dict):
         data = data["value"]
     if not isinstance(data, dict):
@@ -448,6 +473,497 @@ def login_for(config: dict[str, Any], only: list[str], root: Path) -> DhiLogin |
     return dhi_login(root) if any(image["kind"] == "build" for image in chosen) else None
 
 
+def load_json_unique(path: Path) -> Any:
+    """Read JSON from ``path``, refusing duplicate keys inside any object."""
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ImagesError(f"{path.name}: duplicate key {key}")
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def expected_digests(path: Path) -> dict[str, str]:
+    """Read expected image digests from ``images.auto.tfvars.json`` or a plain mapping."""
+    data = load_json_unique(path)
+    if isinstance(data, dict) and isinstance(data.get("image_digests"), dict):
+        data = data["image_digests"]
+    if not isinstance(data, dict):
+        raise ImagesError(f"{path.name} must hold an object of image name to sha256 digest")
+    digests: dict[str, str] = {}
+    for name, value in data.items():
+        if not isinstance(value, str) or not DIGEST.match(value):
+            raise ImagesError(f"{path.name}: digest of {name} must match sha256:<64 hex digits>")
+        digests[str(name)] = value
+    return digests
+
+
+class Identity(NamedTuple):
+    """The deployment that owns the repositories: every repository name and URL of an image follows from it."""
+
+    project: str
+    environment: str
+    account: str
+    region: str
+
+    def repository(self, name: str) -> str:
+        return f"{self.project}_{name}_{self.environment}"
+
+    def url(self, name: str) -> str:
+        return f"{self.account}.dkr.ecr.{self.region}.amazonaws.com/{self.repository(name)}"
+
+
+def identity_of(values: Any, source: str) -> Identity:
+    """The identity from the four platform inputs. A missing or empty one is refused by name."""
+    if not isinstance(values, dict):
+        raise ImagesError(f"{source} must hold an object of platform inputs")
+    missing = [key for key in IDENTITY_KEYS if not isinstance(values.get(key), str) or not values[key]]
+    if missing:
+        raise ImagesError(f"{source} does not name {', '.join(missing)}")
+    return Identity(*(values[key] for key in IDENTITY_KEYS))
+
+
+def read_plan(path: Path) -> tuple[Identity, dict[str, Any]]:
+    """The identity and the root ``aws_ecr_repository.image`` changes by image name, from the ``terraform show -json`` form of a saved platform plan."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not isinstance(document.get("resource_changes"), list) or not isinstance(document.get("variables"), dict):
+        raise ImagesError(f"{path.name} must be a Terraform plan JSON object with variables and resource_changes")
+    values = {name: item.get("value") for name, item in document["variables"].items() if isinstance(item, dict)}
+    changes = {
+        str(item.get("index")): item.get("change") or {}
+        for item in document["resource_changes"]
+        if (item.get("mode"), item.get("type"), item.get("name")) == ("managed", "aws_ecr_repository", "image")
+        and not item.get("module_address")
+        and not item.get("deposed")
+    }
+    return identity_of(values, path.name), changes
+
+
+def plan_problem(name: str, change: dict[str, Any] | None, identity: Identity, kms_key_arn: str | None) -> str | None:
+    """Why a plan does not give the image its repository, or None."""
+    if change is None:
+        return f'{name}: the Terraform plan holds no aws_ecr_repository.image["{name}"]'
+    if change.get("actions") == ["delete"] or not isinstance(change.get("after"), dict):
+        return f"{name}: the Terraform plan only deletes the repository"
+    after = change["after"]
+    if after.get("name") != identity.repository(name):
+        return f"{name}: the Terraform plan names the repository {after.get('name')}, expected {identity.repository(name)}"
+    blocks = after.get("encryption_configuration") or [{}]
+    if kms_key_arn is not None and blocks[0].get("kms_key") != kms_key_arn:
+        return f"{name}: the Terraform plan does not put the repository on {kms_key_arn}"
+    return None
+
+
+def create_lines(name: str) -> list[str]:
+    """The wrapper commands that create the repository of one image on the project key: the one plan with a target that the wrapper applies."""
+    wrapper, saved = "bash scripts/infrastructure/terraform.sh --platform --data-key-service registry", '"$PWD/plans/ecr_kms/missing.tfplan"'
+    targets = " ".join(f"-target='{kind}.image[\"{name}\"]'" for kind in ("aws_ecr_repository", "aws_ecr_lifecycle_policy"))
+    return [f"{wrapper} plan -no-color {targets} -out {saved}", f"{wrapper} apply {saved}"]
+
+
+def url_problems(urls: dict[str, str], names: list[str], identity: Identity) -> list[str]:
+    """Each URL that is not the one of its image. An image without a URL is refused with the commands that create its repository."""
+    missing = [name for name in names if name not in urls]
+    if missing:
+        raise ImagesError("\n".join([NO_URL.format(", ".join(missing)), *(line for name in missing for line in create_lines(name))]))
+    return [f"{name}: the repository URL is {urls[name]}, expected {identity.url(name)}" for name in names if urls[name] != identity.url(name)]
+
+
+def repush_targets(
+    config: dict[str, Any],
+    urls: dict[str, str],
+    region: str,
+    only: list[str],
+    expected: dict[str, str],
+    identity: Identity,
+    *,
+    kms_key_arn: str | None = None,
+    planned: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Validate and return the unique ordered targets for recreating and re-pushing ECR images.
+
+    Each image is bound to one repository: its URL must be the one that the identity gives, and a plan must hold that image under its own index.
+    """
+    images: dict[str, dict[str, Any]] = config["images"]
+    unknown = [name for name in only if name not in images]
+    if unknown:
+        raise ImagesError(f"unknown image: {', '.join(unknown)}")
+    duplicates = sorted({name for name in only if only.count(name) > 1})
+    if duplicates:
+        raise ImagesError(f"duplicate image in --only: {', '.join(duplicates)}")
+    blocked_only = [name for name in only if images[name]["kind"] == "blocked"]
+    if blocked_only:
+        raise ImagesError(f"blocked image cannot be re-pushed: {', '.join(blocked_only)}")
+
+    pushable = {name for name, image in images.items() if image["kind"] != "blocked"}
+    unplanned_urls = sorted(name for name in urls if name not in pushable)
+    if unplanned_urls:
+        raise ImagesError(f"unplanned repository: {', '.join(unplanned_urls)}")
+    chosen_names = list(only) if only else [name for name in images if name in pushable]
+    if not chosen_names:
+        raise ImagesError("no images selected to re-push")
+    problems = url_problems(urls, chosen_names, identity)
+    if region != identity.region:
+        raise ImagesError(f"--region {region} differs from the region {identity.region} of the platform inputs")
+    if kms_key_arn is not None:
+        key_match = KEY_ARN.match(kms_key_arn)
+        if key_match is None:
+            raise ImagesError("kms_key_arn must be a KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/UUID), not an alias")
+        if key_match.groups() != (identity.region, identity.account):
+            raise ImagesError(f"kms_key_arn {kms_key_arn} is not in the region {identity.region} and the account {identity.account} of the repositories")
+    if planned is not None:
+        problems += [problem for name in chosen_names if (problem := plan_problem(name, planned.get(name), identity, kms_key_arn))]
+        extra = sorted(set(planned) - set(chosen_names))
+        if extra and not only:
+            problems.append(f"unplanned Terraform repositories not matched by images: {', '.join(extra)}")
+    for name in chosen_names:
+        digest = expected.get(name, "")
+        pin = str(images[name].get("source", "")).rpartition("@")[2]
+        if not DIGEST.match(digest):
+            problems.append(f"{name}: missing or malformed expected digest")
+        elif name in OPENMETADATA and digest != pin:
+            problems.append(f"{name}: expected digest {digest} differs from pinned upstream digest {pin}")
+    if problems:
+        raise ImagesError("\n".join(problems))
+    return [
+        {"image": name, "repository": identity.repository(name), "url": urls[name], "expected_digest": expected[name], "kind": str(images[name]["kind"])}
+        for name in chosen_names
+    ]
+
+
+class CopyError(ValueError):
+    """An archive is not a whole copy of its image; the message names what is missing or differs."""
+
+
+def read_copy(archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], name: str) -> bytes:
+    """One JSON document of the archive."""
+    member = members.get(name)
+    stream = archive.extractfile(member) if member is not None else None
+    if member is None or stream is None:
+        raise CopyError(f"{name} is missing, so this is no OCI layout")
+    if member.size > DOCUMENT_BYTES:
+        raise CopyError(f"{name} is larger than {DOCUMENT_BYTES} bytes")
+    return stream.read()
+
+
+def check_blob(archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], descriptor: dict[str, Any], document: bool) -> None:
+    """Check the size and the SHA-256 of a blob and, for an index or a manifest, of every blob that it names."""
+    digest = str(descriptor["digest"])
+    if not DIGEST.match(digest):
+        raise CopyError(f"a descriptor names {digest}, which is no sha256 digest")
+    member = members.get(f"blobs/sha256/{digest.removeprefix('sha256:')}")
+    stream = archive.extractfile(member) if member is not None else None
+    if member is None or stream is None:
+        raise CopyError(f"the blob {digest} is missing")
+    if member.size != descriptor["size"]:
+        raise CopyError(f"the blob {digest} holds {member.size} bytes, expected {descriptor['size']}")
+    actual = hashlib.sha256()
+    while part := stream.read(READ_BYTES):
+        actual.update(part)
+    if f"sha256:{actual.hexdigest()}" != digest:
+        raise CopyError(f"the bytes of the blob {digest} have another SHA-256")
+    if not document:
+        return
+    content = json.loads(read_copy(archive, members, member.name))
+    children = content["manifests"] if "manifests" in content else [content["config"], *content["layers"]]
+    if not children:
+        raise CopyError(f"the index {digest} names no image")
+    for child in children:
+        check_blob(archive, members, child, "manifests" in content)
+
+
+def copy_problem(path: Path, expected: str) -> str | None:
+    """Why the archive is not a whole OCI layout of the expected digest, or None. The archive is only read: nothing is extracted and no program starts."""
+    if not path.is_file():
+        return f"{path} does not exist"
+    try:
+        with tarfile.open(path, "r:") as archive:
+            members = {member.name: member for member in archive if member.isfile()}
+            read_copy(archive, members, "oci-layout")
+            named = [item for item in json.loads(read_copy(archive, members, "index.json"))["manifests"] if item["digest"] == expected]
+            if not named:
+                return f"index.json of {path} does not name {expected}"
+            check_blob(archive, members, named[0], True)
+    except CopyError as error:
+        return f"{path}: {error}"
+    except (tarfile.TarError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return f"{path} is no readable OCI layout ({type(error).__name__})"
+    return None
+
+
+def short(digest: str) -> str:
+    return digest.removeprefix("sha256:")[:12]
+
+
+def archive_name(name: str, digest: str) -> str:
+    """The file name of the kept copy of one digest: a new digest gets its own archive beside the earlier one."""
+    return f"{name}.{short(digest)}.tar"
+
+
+def copy_check(config: dict[str, Any], folder: Path, expected: dict[str, str], only: list[str]) -> int:
+    """Exit zero when every named image has a whole copy of its expected digest; every other image is named with its first problem."""
+    names = only or [name for name, image in config["images"].items() if image["kind"] != "blocked"]
+    unknown = [name for name in names if name not in expected or name not in config["images"]]
+    if unknown:
+        raise ImagesError(f"no expected digest for {', '.join(unknown)}")
+    problems = [f"{name}: {problem}" for name in names if (problem := copy_problem(folder / archive_name(name, expected[name]), expected[name]))]
+    sys.stderr.write("".join(f"{problem}\n" for problem in problems))
+    if not problems:
+        sys.stdout.write(f"Whole copies of the expected digests: {', '.join(names)}.\n")
+    return 1 if problems else 0
+
+
+class Printer(NamedTuple):
+    """What every printed line of one ``repush`` needs: the AWS account, profile and region, the key, the copy folder and the file with the expected digests."""
+
+    account: str
+    profile: str
+    region: str
+    kms_key_arn: str | None
+    copies: Path | None
+    digests: Path
+
+    def aws(self) -> str:
+        return f"--profile {shlex.quote(self.profile)} --region {shlex.quote(self.region)}"
+
+    def registry(self) -> str:
+        return f"--registry-id {self.account} {self.aws()}"
+
+    def caller(self) -> list[str]:
+        """Stop unless the profile signs in to the account of the repositories."""
+        return [
+            f"ECR_CALLER=$(aws sts get-caller-identity --query Account --output text {self.aws()}) || exit 1",
+            f'[ "$ECR_CALLER" = {self.account} ] || {{ echo "The project profile signs in to the account $ECR_CALLER, '
+            f'but the repositories are in {self.account}. Nothing was changed." >&2; exit 1; }}',
+        ]
+
+    def archive(self, entry: dict[str, str]) -> str:
+        return shlex.quote(str(self.copies / archive_name(entry["image"], entry["expected_digest"]))) if self.copies is not None else ""
+
+    def check(self, name: str) -> str:
+        """The command that proves the copy of one image."""
+        folder, digests = shlex.quote(str(self.copies)), shlex.quote(str(self.digests))
+        return f".venv/bin/python -m scripts.infrastructure.push_images copy-check --copy-dir {folder} --expected-digests {digests} --only {name}"
+
+    def encryption(self, repository: str) -> str:
+        """Read the encryption of a repository into ``ECR_ENCRYPTION``."""
+        return f'ECR_ENCRYPTION=$(ecr_read describe-repositories --repository-names {repository} --query "{ENCRYPTION_QUERY}") || exit 1'
+
+    def digest(self, repository: str, image_id: str) -> str:
+        """Read the digest that ECR holds for a digest or a tag into ``ECR_DIGEST``."""
+        return f"ECR_DIGEST=$(ecr_read describe-images --repository-name {repository} --image-ids {image_id} --query 'imageDetails[0].imageDigest') || exit 1"
+
+    def reader(self) -> list[str]:
+        """The shell function that reads ECR. Only an answer that names an absent repository or image counts as absent: every other failure stops the script."""
+        return [
+            "ECR_ERROR=$(mktemp) || exit 1",
+            "trap 'rm -f \"$ECR_ERROR\"' EXIT",
+            "ecr_read() {   # prints the answer, or absent; a refused or failed call stops the script",
+            f'  if ECR_ANSWER=$(aws ecr "$@" {self.registry()} --output text 2>"$ECR_ERROR"); then printf \'%s\\n\' "$ECR_ANSWER"; return 0; fi',
+            "  if grep -qE '(Repository|Image)NotFoundException' \"$ECR_ERROR\"; then echo absent; return 0; fi",
+            '  cat "$ECR_ERROR" >&2',
+            "  return 1",
+            "}",
+        ]
+
+
+def copy_name(entry: dict[str, str]) -> str:
+    """The local name of the kept copy: it keeps the image out of an image prune and names it inside the archive."""
+    return f"hai_copy/{entry['image']}:{short(entry['expected_digest'])}"
+
+
+def source_by_digest(image: dict[str, Any], digest: str) -> str:
+    """The source repository of a mirror with the recorded digest. The pin of the list can be an upstream index, which has another digest."""
+    folder, separator, last = str(image["source"]).partition("@")[0].rpartition("/")
+    return f"{folder}{separator}{last.partition(':')[0]}@{digest}"
+
+
+def preserve_lines(entry: dict[str, str], image: dict[str, Any], printer: Printer) -> list[str]:
+    """Copy one image from ECR into its archive by the recorded digest and prove the copy. A proven copy is left alone."""
+    name, digest, copy, archive = entry["image"], entry["expected_digest"], copy_name(entry), printer.archive(entry)
+    if entry["kind"] == "mirror":
+        absent = f"COPY_SOURCE={source_by_digest(image, digest)}"
+    else:
+        absent = f'echo "{name}: ECR does not hold the recorded digest {digest} and a built image has no other source. Nothing was deleted." >&2; exit 1'
+    return [
+        f"if {printer.check(name)} 2>/dev/null; then :; else",
+        f"  {printer.digest(entry['repository'], f'imageDigest={digest}')}",
+        '  case "$ECR_DIGEST" in',
+        f"    {digest}) COPY_SOURCE={entry['url']}@{digest} ;;",
+        f"    absent) {absent} ;;",
+        f'    *) echo "{name}: ECR answered $ECR_DIGEST for {digest}" >&2; exit 1 ;;',
+        "  esac",
+        '  docker pull "$COPY_SOURCE" || exit 1',
+        f'  docker tag "$COPY_SOURCE" {copy} || exit 1',
+        f"  docker save -o {archive}.part {copy} || exit 1",
+        f"  mv {archive}.part {archive} || exit 1",
+        f"  {printer.check(name)} || exit 1",
+        "fi",
+    ]
+
+
+def delete_lines(entry: dict[str, str], printer: Printer) -> list[str]:
+    """Delete one repository after the check of its copy, only when it exists and is not in the target encryption: the key when one is given, else AES256."""
+    name, repository = entry["image"], entry["repository"]
+    default, keyed = "AES256|'AES256 '", "'KMS arn:aws:kms:'*"
+    target, others = (f"'KMS {printer.kms_key_arn}'", f"{default}|{keyed}") if printer.kms_key_arn is not None else (default, keyed)
+    return [
+        f"{printer.check(name)} || exit 1",
+        printer.encryption(repository),
+        'case "$ECR_ENCRYPTION" in',
+        f'  absent) echo "{name}: the repository {repository} is deleted already" ;;',
+        f'  {target}) echo "{name}: the repository {repository} has the target encryption already" ;;',
+        f"  {others}) aws ecr delete-repository --force --repository-name {repository} {printer.registry()} >/dev/null || exit 1",
+        f'    echo "{name}: the repository {repository} was deleted" ;;',
+        f'  *) echo "{name}: the repository {repository} has the unknown encryption $ECR_ENCRYPTION. It was not deleted" >&2; exit 1 ;;',
+        "esac",
+    ]
+
+
+def pull_lines(entry: dict[str, str], image: dict[str, Any]) -> list[str]:
+    """Remove the local names of one image, prove that Docker holds the image under no name any more and pull it from ECR by the recorded digest. Docker
+    deletes the content together with the last name. Only an answer that names no such image counts as gone."""
+    name, digest, reference = entry["image"], entry["expected_digest"], f"{entry['url']}@{entry['expected_digest']}"
+    names = [copy_name(entry), f"{entry['url']}:{image['tag']}-{short(digest)}", reference]
+    if entry["kind"] == "mirror":
+        names.append(source_by_digest(image, digest))
+    return [
+        f"for LOCAL_NAME in {' '.join(names)}; do",
+        '  if docker image inspect --format \'{{.Id}}\' "$LOCAL_NAME" >/dev/null 2>&1; then docker image rm "$LOCAL_NAME" >/dev/null || exit 1; fi',
+        "done",
+        f"if docker image inspect --format '{{{{.Id}}}}' {digest} >/dev/null 2>\"$ECR_ERROR\"; then",
+        f'  echo "{name}: another local name still holds {digest}, so a pull would prove nothing. Find it with: docker image ls --all --no-trunc" >&2; exit 1',
+        "fi",
+        'grep -qi \'no such image\' "$ECR_ERROR" || { cat "$ECR_ERROR" >&2; exit 1; }',
+        f'docker pull {reference} || {{ echo "{name}: ECR did not serve the recorded digest" >&2; exit 1; }}',
+    ]
+
+
+def source_lines(entry: dict[str, str], image: dict[str, Any]) -> list[str]:
+    """Get an image that has no copy: a mirror from its source by the recorded digest, a built image from its build. Sets ``IMAGE_LOCAL`` and ``IMAGE_TAG``."""
+    name = entry["image"]
+    if entry["kind"] == "mirror":
+        local = source_by_digest(image, entry["expected_digest"])
+        lines = [f"docker pull --platform {PLATFORM} {local} || exit 1"]
+        suffix = short(entry["expected_digest"])
+    else:
+        local = str(image["local_tag"])
+        contexts = " ".join(f"--build-context {key}={path}" for key, path in sorted(dict(image.get("build_contexts", {})).items()))
+        dockerfile = f"-f {str(Path(str(image['context'])) / str(image['dockerfile']))} " if "dockerfile" in image else ""
+        arguments = " ".join(f"--build-arg {key}={value}" for key, value in sorted(dict(image.get("build_args", {})).items()))
+        build = f"docker build --platform {PLATFORM} --tag {local} {dockerfile}{contexts} {arguments} {image['context']}"
+        lines = [".venv/bin/python -m scripts.quality.lock_env images || exit 1", f"{re.sub(' +', ' ', build)} || exit 1"]
+        suffix = f"$(docker image inspect --format '{{{{.Id}}}}' {local} | sed 's/^sha256://' | cut -c1-12)"
+    inspect = f"docker image inspect --format '{{{{.Os}}}}/{{{{.Architecture}}}}' {local}"
+    return [
+        *lines,
+        f'[ "$({inspect})" = {PLATFORM} ] || {{ echo "{name}: image platform is not {PLATFORM}" >&2; exit 1; }}',
+        *entry_function(name, local, image["entry_check"]),
+        f"entry_check_{name} || exit 1",
+        f"IMAGE_LOCAL={local}",
+        f"IMAGE_TAG={image['tag']}-{suffix}",
+    ]
+
+
+def push_lines(entry: dict[str, str], image: dict[str, Any], printer: Printer) -> list[str]:
+    """Push one image unless ECR holds its recorded digest under any tag: from its proven copy, else from its source. Another digest stops the script."""
+    name, repository, digest = entry["image"], entry["repository"], entry["expected_digest"]
+    lines: list[str] = []
+    if printer.kms_key_arn is not None:
+        lines += [
+            printer.encryption(repository),
+            f'[ "$ECR_ENCRYPTION" = "KMS {printer.kms_key_arn}" ] || '
+            f"{{ echo \"{name}: repository {repository} encryption '$ECR_ENCRYPTION' differs from KMS {printer.kms_key_arn}\" >&2; exit 1; }}",
+        ]
+    obtain = source_lines(entry, image)
+    if printer.copies is not None:
+        loaded = [f"docker load -i {printer.archive(entry)} || exit 1", f"IMAGE_LOCAL={copy_name(entry)}", f"IMAGE_TAG={image['tag']}-{short(digest)}"]
+        obtain = [f"if {printer.check(name)}; then", *loaded, "else", *obtain, "fi"]
+    accept = f". To accept it, run: .venv/bin/python -m scripts.infrastructure.push_images record {name}=$ECR_DIGEST"
+    refusal = f"{name}: ECR holds $ECR_DIGEST, not the recorded digest {digest}{'' if image.get('read_back') == 'equal' else accept}"
+    return [
+        *lines,
+        printer.digest(repository, f"imageDigest={digest}"),
+        f'if [ "$ECR_DIGEST" = {digest} ]; then echo "{name}: ECR holds the recorded digest"; else',
+        *obtain,
+        printer.digest(repository, 'imageTag="$IMAGE_TAG"'),
+        'if [ "$ECR_DIGEST" = absent ]; then   # the repository is immutable: a tag is pushed once',
+        f'docker tag "$IMAGE_LOCAL" {entry["url"]}:"$IMAGE_TAG" && docker push {entry["url"]}:"$IMAGE_TAG" || exit 1',
+        printer.digest(repository, 'imageTag="$IMAGE_TAG"'),
+        "fi",
+        f'[ "$ECR_DIGEST" != absent ] || {{ echo "{name}: ECR does not hold the pushed tag $IMAGE_TAG" >&2; exit 1; }}',
+        f'[ "$ECR_DIGEST" = {digest} ] || {{ echo "{refusal}" >&2; exit 1; }}',
+        "fi",
+    ]
+
+
+def preserve_start(entries: list[dict[str, str]], printer: Printer) -> list[str]:
+    """What a copy run needs first: the containerd image store, the folder and the sizes to compare with the free space."""
+    folder = shlex.quote(str(printer.copies))
+    sizes = [
+        f"ECR_SIZE=$(ecr_read describe-images --repository-name {entry['repository']} --query 'sum(imageDetails[].imageSizeInBytes)') || exit 1; "
+        f'echo "{entry["image"]}: ECR holds $ECR_SIZE bytes"'
+        for entry in entries
+    ]
+    return [
+        f"docker info --format '{{{{.DriverStatus}}}}' | grep -qF {CONTAINERD_STORE} || {{ echo "
+        '"Docker does not use the containerd image store, so docker save would not keep the exact digest. Nothing was copied." >&2; exit 1; }',
+        f"mkdir -p {folder} || exit 1",
+        *sizes,
+        f"df -h {folder}",
+    ]
+
+
+def repush_lines(config: dict[str, Any], entries: list[dict[str, str]], phase: str, printer: Printer) -> list[str]:
+    """The commands of one phase for the validated entries, for plain ``sh``: every line that fails ends the script."""
+    lines = [f"# {phase} {len(entries)} {PLATFORM} images. Run from the repository root with sh. A second run changes nothing that is done."]
+    lines += [*printer.caller(), *printer.reader()]
+    if phase == "preserve":
+        lines += preserve_start(entries, printer)
+    if phase != "delete":
+        for registry in sorted({urlsplit("//" + entry["url"]).netloc for entry in entries}):
+            lines.append(f"aws ecr get-login-password {printer.aws()} | docker login --username AWS --password-stdin {registry} || exit 1")
+    for entry in entries:
+        image = config["images"][entry["image"]]
+        lines.append("")
+        if phase == "preserve":
+            lines += preserve_lines(entry, image, printer)
+        elif phase == "delete":
+            lines += delete_lines(entry, printer)
+        elif phase == "pull":
+            lines += pull_lines(entry, image)
+        else:
+            lines += push_lines(entry, image, printer)
+    return lines
+
+
+def repush(config: dict[str, Any], args: argparse.Namespace, root: Path) -> int:
+    """Validate every repository against its identity, then print the inventory (``--dry-run``) or the script of one phase."""
+    problems = check(config, root)
+    if problems:
+        sys.stderr.write("\n".join(problems) + "\n")
+        return 1
+    planned = None
+    if args.terraform_plan is not None:
+        identity, planned = read_plan(args.terraform_plan)
+    else:
+        identity = identity_of(load_json_unique(args.platform_inputs), args.platform_inputs.name)
+    digests_path = args.expected_digests or root / DIGESTS_FILE
+    urls, digests = repository_urls(args.repository_urls), expected_digests(digests_path)
+    entries = repush_targets(config, urls, args.region, args.only, digests, identity, kms_key_arn=args.kms_key_arn, planned=planned)
+    if args.dry_run:
+        summary = {"dry_run": True, "region": args.region, "kms_key_arn": args.kms_key_arn, "count": len(entries), "entries": entries}
+        sys.stdout.write(json.dumps(summary, indent=2) + "\n")
+        return 0
+    printer = Printer(identity.account, args.profile, args.region, args.kms_key_arn, args.copy_dir, digests_path)
+    sys.stdout.write("\n".join(repush_lines(config, entries, args.phase, printer)) + "\n")
+    return 0
+
+
 def plan(config: dict[str, Any], urls: dict[str, str], profile: str, region: str, only: list[str], login: DhiLogin | None = None) -> list[str]:
     """The commands for the chosen images, in order, as text lines; blocked images appear as comments.
 
@@ -549,6 +1065,20 @@ def record(config: dict[str, Any], assignments: list[str], path: Path = DIGESTS,
     return dict(sorted(current.items()))
 
 
+def joined_urls(config: dict[str, Any], saved: Path, current: Path, identity: Identity) -> dict[str, str]:
+    """The current repository URLs, with the saved URL of each listed image that the current ones lack: an apply that stopped halfway drops it. Every image
+    needs a URL, each one must be the one that the identity gives, and a current URL of an image that is not in the list is refused."""
+    names = [name for name, image in config["images"].items() if image["kind"] != "blocked"]
+    kept = repository_urls(saved) if saved.exists() else {}
+    found = repository_urls(current)
+    urls = {name: url for name, url in kept.items() if name in names} | found
+    unlisted = [f"{name}: the repository URL {url} belongs to no image of the list" for name, url in found.items() if name not in names]
+    problems = unlisted + url_problems(urls, names, identity)
+    if problems:
+        raise ImagesError("\n".join(problems))
+    return urls
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one command and return the exit code."""
     cli = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0] if __doc__ else None)
@@ -568,7 +1098,30 @@ def main(argv: list[str] | None = None) -> int:
     requirer.add_argument("--only", nargs="+", required=True)
     recorder = commands.add_parser("record", help="merge pushed digests into the services variable file")
     recorder.add_argument("assignments", nargs="+")
+    joiner = commands.add_parser("urls", help="print the current repository URLs, completed with the saved ones")
+    joiner.add_argument("--saved", type=Path, required=True)
+    joiner.add_argument("--current", type=Path, required=True)
+    joiner.add_argument("--platform-inputs", type=Path, required=True, help="the rendered platform inputs: they name the repository of every image")
+    copier = commands.add_parser("copy-check", help="prove offline that each archive is a whole copy of the expected digest")
+    copier.add_argument("--copy-dir", type=Path, required=True)
+    copier.add_argument("--expected-digests", type=Path, required=True)
+    copier.add_argument("--only", nargs="+", default=[])
+    repusher = commands.add_parser("repush", help="print one phase of the move of the ECR repositories to another encryption, or its inventory")
+    repusher.add_argument("--repository-urls", type=Path, required=True)
+    repusher.add_argument("--expected-digests", type=Path, default=None)
+    repusher.add_argument("--kms-key-arn", default=None)
+    identity = repusher.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--terraform-plan", type=Path, help="the saved platform plan as JSON: it names every repository and its change")
+    identity.add_argument("--platform-inputs", type=Path, help="the rendered platform inputs: they name every repository")
+    repusher.add_argument("--phase", choices=PHASES, default="push")
+    repusher.add_argument("--copy-dir", type=Path, help="the folder of the image archives (needed to preserve and to delete)")
+    repusher.add_argument("--profile", required=True)
+    repusher.add_argument("--region", required=True)
+    repusher.add_argument("--only", nargs="+", default=[])
+    repusher.add_argument("--dry-run", action="store_true")
     args = cli.parse_args(argv)
+    if args.command == "repush" and args.phase in ("preserve", "delete") and args.copy_dir is None:
+        repusher.error(f"--phase {args.phase} needs --copy-dir")
     root: Path = args.root
     try:
         config = load_config(root / CONFIG_FILE)
@@ -586,8 +1139,16 @@ def main(argv: list[str] | None = None) -> int:
             login = login_for(config, args.only, root)
             sys.stdout.write("\n".join(plan(config, repository_urls(args.repository_urls), args.profile, args.region, args.only, login)) + "\n")
             return 0
+        if args.command == "urls":
+            owner = identity_of(load_json_unique(args.platform_inputs), args.platform_inputs.name)
+            sys.stdout.write(json.dumps(joined_urls(config, args.saved, args.current, owner), indent=2, sort_keys=True) + "\n")
+            return 0
         if args.command == "require":
             return require(config, args, root)
+        if args.command == "repush":
+            return repush(config, args, root)
+        if args.command == "copy-check":
+            return copy_check(config, args.copy_dir, expected_digests(args.expected_digests), args.only)
         digests = record(config, args.assignments, root / DIGESTS_FILE, root / METADATA_FILE)
         sys.stdout.write(f"Recorded {len(digests)} digests in {DIGESTS_FILE}.\n")
         return 0

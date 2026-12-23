@@ -46,6 +46,7 @@
     "CASE_DIR": {"category": "test", "reason": "Set and read only by the stand-in programs of scripts/quality/run_process_e2e.py and run_worker_deadline_e2e.py"},
     "CHECKPOINT_DISABLE": {"category": "tool", "reason": "Terraform's own variable; the worktree setup sets it for the terraform it runs, and its stand-in reads it."},
     "CHILD_MODE": {"category": "test", "reason": "Set and read only by the stand-in programs of scripts/quality/run_process_e2e.py and run_worker_deadline_e2e.py"},
+    "ECR_STAND_IN_WORLD": {"category": "test", "reason": "Set and read only by the ECR move stand-ins (scripts/infrastructure/ecr_recreate_stand_ins.py)"},
     "FAKE_BLOCK_MANIFEST": {"category": "test", "reason": "Set and read only by the Postgres stand-in programs of scripts/infrastructure/postgres_backup_fakes.py and its runner."},
     "FAKE_DUMP_SLEEP": {"category": "test", "reason": "Set and read only by the Postgres stand-in programs of scripts/infrastructure/postgres_backup_fakes.py and its runner."},
     "FAKE_FAIL_DUMP": {"category": "test", "reason": "Set and read only by the Postgres stand-in programs of scripts/infrastructure/postgres_backup_fakes.py and its runner."},

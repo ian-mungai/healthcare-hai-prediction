@@ -1,8 +1,8 @@
-# Images are code, not data. AES256 avoids a customer-managed key ($1 a month each) and the KMS grants the project user
-# would need for an AWS-managed key.
-#trivy:ignore:AWS-0033
+locals {
+  registry_keyed = contains(var.data_key_services, "registry")
+}
+
 resource "aws_ecr_repository" "image" {
-  #checkov:skip=CKV_AWS_136:AES256 encryption; a KMS key adds cost and grant permissions for images that hold no data.
   for_each = local.ecr_repositories
 
   name                 = format(local.name, each.key)
@@ -13,8 +13,12 @@ resource "aws_ecr_repository" "image" {
     scan_on_push = true
   }
 
-  encryption_configuration {
-    encryption_type = "AES256"
+  dynamic "encryption_configuration" {
+    for_each = local.registry_keyed ? [1] : []
+    content {
+      encryption_type = "KMS"
+      kms_key         = var.data_key_arn
+    }
   }
 
   # The group of every image is checked on every plan, so a typo in the group of an image that a switch would leave out cannot keep or drop its repository unseen.
@@ -23,6 +27,11 @@ resource "aws_ecr_repository" "image" {
     precondition {
       condition     = alltrue([for name, group in local.image_groups : contains(local.repository_groups, group)])
       error_message = "Every image of infra/services/images.json needs a repository_group of always, monitoring or serving. Fix: ${join(", ", [for name, group in local.image_groups : name if !contains(local.repository_groups, group)])}."
+    }
+
+    precondition {
+      condition     = !local.registry_keyed || var.data_key_arn != null
+      error_message = "Selecting registry in data_key_services requires data_key_arn."
     }
   }
 }
@@ -56,4 +65,9 @@ resource "aws_ecr_lifecycle_policy" "image" {
       }
     ]
   })
+
+  # Replacing a repository deletes its lifecycle policy in AWS, while repository = each.value.name stays the same string.
+  lifecycle {
+    replace_triggered_by = [aws_ecr_repository.image[each.key]]
+  }
 }

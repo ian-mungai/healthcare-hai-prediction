@@ -902,7 +902,7 @@ def digest_check() -> dict[str, bool]:
     PATH of the case holds only the stand-in and the system tools."""
     from scripts.infrastructure import image_digest_check
 
-    def attempt(mode: str, record: bool = True, seconds: str = "20") -> tuple[tuple[int, str, str], list[str]]:
+    def attempt(mode: str, record: bool = True, seconds: str = "20", beside: tuple[str, ...] = ()) -> tuple[tuple[int, str, str], list[str]]:
         with tempfile.TemporaryDirectory(prefix="digest_check_") as directory:
             work = Path(directory)
             (work / "root").mkdir()
@@ -921,7 +921,7 @@ def digest_check() -> dict[str, bool]:
             out, err = io.StringIO(), io.StringIO()
             started = time.monotonic()
             with mock.patch.dict("os.environ", environment), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = image_digest_check.main([*arguments, "--seconds", seconds])
+                code = image_digest_check.main([*arguments, *beside, "--seconds", seconds])
             took = time.monotonic() - started
             return (code, out.getvalue(), err.getvalue() + f"[{took:.1f} s]"), log.read_text(encoding="utf-8").splitlines()
 
@@ -933,7 +933,15 @@ def digest_check() -> dict[str, bool]:
     denied, _ = attempt("denied")
     failed, _ = attempt("failed")
     hung, _ = attempt("hang", seconds="1")
+    beside = {"a failed read": attempt("failed", beside=("analytics",))[0], "a slow read": attempt("hang", seconds="1", beside=("analytics",))[0]}
     return {
+        **{
+            f"{label} beside an image without a recorded digest stops with exit two and gives no advice to publish": seen[0] == 2
+            and "analytics: missing" in seen[1]
+            and "docker push" not in seen[1]
+            and "expire an older image" not in said(seen)
+            for label, seen in beside.items()
+        },
         "a digest that ECR holds passes with exit zero and prints no plan": present[0] == 0 and "docker push" not in said(present),
         "the check is one read-only describe-images call by digest with the profile and region named": len(present_calls) == 1
         and present_calls[0].startswith("aws ecr describe-images ")

@@ -48,6 +48,7 @@ DATA_VOLUME_MISSING = (
     "The platform state holds the host but no data volume, so this plan would create an empty data volume. During the move to the project key, give "
     "--data-volume-snapshot-id with the snapshot of the old volume. After a rollback step, import the old volume first. No Terraform action was run."
 )
+ECR_REPOSITORY_ADDRESS = re.compile(r'aws_ecr_repository\.image\["([^"]+)"\]')
 SNAPSHOT_ID = re.compile(r"snap-[0-9a-f]{8,17}")
 SERVICES_PLATFORM_KEYS = (
     "project_tag",
@@ -356,9 +357,31 @@ def services_image_values(directory: Path) -> dict[str, object]:
     return {"image_digests": images["image_digests"]}
 
 
+def creates_one_repository(plan: dict) -> bool:
+    """Whether a targeted plan holds exactly the ECR repository and the lifecycle policy of one image and creates at least one of them, with the repository on
+    the project key: the first repository of the move, which is proven before the others. An apply that stopped between the two leaves one as a no-op."""
+    changes = {str(item.get("address")): item.get("change") or {} for item in plan.get("resource_changes") or []}
+    names = [match[1] for address in changes if (match := ECR_REPOSITORY_ADDRESS.fullmatch(address))]
+    if len(names) != 1 or len(plan["resource_changes"]) != 2 or f'aws_ecr_lifecycle_policy.image["{names[0]}"]' not in changes:
+        return False
+    actions = [change.get("actions") for change in changes.values()]
+    variables = {name: item.get("value") for name, item in plan.get("variables", {}).items()}
+    repository, policy = (changes[f'{kind}.image["{names[0]}"]'].get("after") or {} for kind in ("aws_ecr_repository", "aws_ecr_lifecycle_policy"))
+    key = attribute_at(repository, PLATFORM_KEYED_BY["registry"][1])
+    return (
+        all(item in (["create"], ["no-op"]) for item in actions)
+        and ["create"] in actions
+        and "registry" in (variables.get("data_key_services") or [])
+        and bool(key)
+        and key == variables.get("data_key_arn")
+        and bool(repository.get("name"))
+        and policy.get("repository") == repository["name"]
+    )
+
+
 def verify_platform_plan(plan: dict, expected: Mapping[str, object], stack: str = "platform") -> None:
-    """Accept a complete plan whose rendered inputs match and whose other variables keep their committed defaults."""
-    if plan.get("errored") or not plan.get("complete"):
+    """Accept a complete plan, or one that creates one ECR repository, whose rendered inputs match and whose other variables keep their committed defaults."""
+    if plan.get("errored") or not (plan.get("complete") or (stack == "platform" and creates_one_repository(plan))):
         raise ConfigurationError("Only a complete, successful saved plan may be applied.")
     declared = plan.get("configuration", {}).get("root_module", {}).get("variables", {})
     actual = {name: item.get("value") for name, item in plan.get("variables", {}).items()}

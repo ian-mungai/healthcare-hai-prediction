@@ -149,7 +149,7 @@ variable "allow_destructive_teardown" {
 }
 
 variable "data_key_services" {
-  description = "Select services for the recorded project KMS key (volumes encrypts the host data and scratch volumes, logs the log groups of the platform stack and alerts the alert topic; registry waits for its card)."
+  description = "Services on the project KMS key: volumes (host data and scratch volumes), registry (image repositories), logs (platform log groups) and alerts (alert topic)."
   type        = set(string)
   default     = []
   nullable    = false

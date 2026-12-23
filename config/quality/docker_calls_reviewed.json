@@ -1414,7 +1414,7 @@
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
         "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
         "scripts/infrastructure/host_launch_settle.py": "sha256:3810c60e618ad8f1618a79c686158779296f0667ad6bf0e477c890dbf704a06a",
-        "scripts/infrastructure/render_platform_config.py": "sha256:939eadf652ca66f2d65ac526170c679119d4f63e7dab8449768607052dd8de32",
+        "scripts/infrastructure/render_platform_config.py": "sha256:24359f680dbc00d864ba27c631ac8dc921a068ce51d828200063afa72e749df4",
         "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
