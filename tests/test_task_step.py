@@ -1553,7 +1553,8 @@ def test_a_signal_at_any_point_of_the_stop_never_reaches_a_group_the_step_does_n
             moments.append(moment)
             if reuse and LEADER not in table.identity:
                 table.add(LEADER, parent=1)
-            os.kill(os.getpid(), signal.SIGTERM)
+            # To this thread, not to the process: a library's own thread can take a signal that this thread holds back and deliver it after the step.
+            signal.raise_signal(signal.SIGTERM)
 
         def watched(pid: int, options: int) -> tuple[int, int]:
             if moment == "before-stop-reap" and pid == -1 and LEADER in table.zombies and not moments:
