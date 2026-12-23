@@ -679,8 +679,9 @@ def group_training_run(run_id: str, parameters: Mapping[str, Any]) -> bool:
 def training_chain_problem(run_id: str, parameters: Mapping[str, Any]) -> str | None:
     """Why a training request's run ID is not the training run of the features run its parameters name, or None. The drift run of a model set's features run
     derives the training run: a manual start is the training run of the set's first drift run (so the run carries the set's hex, model and attempt), a drift
-    start the training run of the drift run it names, which must be a drift check of that set. A request for ``latest`` names no features run, and research
-    readiness refuses a launch that did not train its base's features run."""
+    start the training run of the drift run it names, which must be a drift check of that set. A request for ``latest`` names no features run and passes here:
+    under the run ID of ``trained_run_id`` research readiness refuses its launch, whose claim names no such features run, and under another run ID the
+    research action does not take its run."""
     features, model, trigger = parameters["features_run"], str(parameters["model"]), str(parameters["trigger"])
     if features == "latest":
         return None

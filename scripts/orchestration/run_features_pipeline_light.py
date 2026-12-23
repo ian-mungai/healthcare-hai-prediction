@@ -30,6 +30,7 @@ from typing import Any
 from orchestration import graph, launcher, online_store, pipeline_protocol, pipeline_render
 from orchestration.interface import SubmissionRequest
 from orchestration.pipeline_session import CLASS_ROLE, RoleSession
+from scripts import data_key
 from scripts.orchestration.ledger import schema_validator
 from scripts.process import run_command
 
@@ -56,7 +57,8 @@ FAKE_VALUES = {
     "POLARIS_FEATURES_WRITER_CLIENT_SECRET": "features-secret-fake",
 }
 SESSION_KEY = "FAKEKEYID"
-ENVIRONMENT = {"JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB", "SPARK_JOB_MEMORY": "1g"}
+DATA_KEY_ARN = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+ENVIRONMENT = {"JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB", "SPARK_JOB_MEMORY": "1g", data_key.VARIABLE: DATA_KEY_ARN}
 
 Checks = dict[str, bool]
 
@@ -190,7 +192,8 @@ SILVER_GOLD_JOBS: tuple[tuple[str, dict[str, Any]], ...] = (
 
 
 def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
-    """R1: every silver and gold job renders as the base revision's renderer renders it (same class and value names), but for gold's suites."""
+    """R1: every silver and gold job renders as the base revision's renderer renders it (same class and value names), but for gold's suites and
+    the data key of a real catalog job."""
     base = base_module("pipeline_render_base", "orchestration/pipeline_render.py", scratch)
     checks: Checks = {}
     for mode in ("publish_fixture", "real"):
@@ -206,6 +209,9 @@ def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
                     "arguments": [*old["arguments"], "--suites", suites],
                     "mounts": [*old["mounts"], (str(ROOT / "data_contracts/great_expectations"), suites, True)],
                 }
+            if mode == "real" and template != "pipeline_dbt" and new["network_class"] != "offline":
+                # A real job that opens the catalog also gets the caller's data key.
+                old = {**old, "environment": {**old["environment"], data_key.VARIABLE: DATA_KEY_ARN}}
             checks[f"same_spec_{label}"] = old == new
             checks[f"same_class_{label}"] = base.job_class(template, dict(params), mode) == pipeline_render.job_class(template, dict(params), mode)
             checks[f"same_values_{label}"] = base.needed_values(template, dict(params), mode) == pipeline_render.needed_values(template, dict(params), mode)
@@ -422,6 +428,8 @@ def case_fixture_isolation(fixture: Fixture, scratch: Path) -> Checks:
         and real.environment.get("POLARIS_CLIENT_ID") == FAKE_VALUES["POLARIS_READER_CLIENT_ID"]
         and real.environment.get("AWS_ACCESS_KEY_ID") == SESSION_KEY
     )
+    checks["real_feast_data_key"] = real.environment.get(data_key.VARIABLE) == DATA_KEY_ARN
+    checks["fixture_feast_no_data_key"] = data_key.VARIABLE not in fixture_feast
     checks["real_feast_no_java_options"] = "JAVA_TOOL_OPTIONS" not in real.environment
     checks["redis_host_fixed"] = fixture_feast.get("FEAST_REDIS_HOST") == "redis" and real.environment.get("FEAST_REDIS_HOST") == "redis"
     return checks

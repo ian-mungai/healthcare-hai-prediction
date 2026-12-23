@@ -1,7 +1,9 @@
 """The research action: the tests that need two models and the choice of one challenger per type, from the finished runs of one base publication.
 
-The action reads MLflow only. For each requested type it needs a finished run of m1, m2 and m4 with the same ``base_run`` and the requested population, and
-refuses by name when one is missing (``research_models_missing``) or changed (``research_holdouts_differ``, ``research_rows_differ``). It then
+The action reads MLflow only. For each requested type it needs the finished runs of m1, m2 and m4 that research readiness approved: the training run of each
+model on the ``base_run`` (``training_contract.trained_run_id``) with the requested population. A run of a model with another run ID never counts, however new
+it is. The action refuses by name when a run is missing (``research_models_missing``, which names the run it expected) or changed
+(``research_holdouts_differ``, ``research_rows_differ``). It then
 
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
 - runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,
@@ -18,7 +20,8 @@ or None when the registered model has no Production version, which makes the cha
 
 The record also holds ``seen_only_comparison`` (``research_tests.seen_only_comparison``). It reads the finished runs of m1 to m6 on the base run, for this
 comparison only (the promotion choice reads m1, m2 and m4), and scores each on the holdout rows where the m6 fixed-effects run predicted (the hospitals it
-saw in training), beside its all-row scores. Every model is scored on exactly those rows: one without a prediction for any of them is ``not_comparable``.
+saw in training), beside its all-row scores. The m6 run is the approved one too, and m3 and m5, which readiness does not wait for, count with their newest
+finished run. Every model is scored on exactly those rows: one without a prediction for any of them is ``not_comparable``.
 An m6 run without the ``holdout_scope`` tag of seen hospitals (a run from before the tag) is ``m6_scope_missing``, and nothing is scored; an m6 table that
 cannot be read is ``m6_unreadable``, named by its error type only. A model with no finished run, an unreadable table or other rows is named in it and never
 stops the research.
@@ -82,15 +85,22 @@ def frozen_runs(store: Any, experiment_id: str, run: str) -> dict[str, str] | No
     return None
 
 
+def approved_runs(base_run: str) -> dict[str, str]:
+    """Return the training run of each model that research readiness approves on the base run (``promotion_chain.trained_claims`` reads the same run IDs)."""
+    return {model: training_contract.trained_run_id(base_run, model) for model in training_contract.RESEARCH_MODELS}
+
+
 def chosen_parents(
     store: Any, experiment_id: str, parameters: Mapping[str, Any], models: tuple[str, ...], frozen: Mapping[str, str] | None = None
 ) -> dict[str, Any]:
-    """Return the finished parent run of each of ``models`` that has one on the base run; of two runs of one model the one that started later counts.
+    """Return the finished parent run of each of ``models`` that has one on the base run.
 
-    Later is by the start time the tracking server recorded: a run ID has no time.
+    A model that readiness waits for counts only with its approved run (``approved_runs``). Of two runs of another model (m3 or m5) the one that started
+    later counts, by the start time the tracking server recorded: a run ID has no time.
 
     A research run that already has a complete record keeps the runs that record names (``frozen``), so a retry after a later model run reproduces its record.
     """
+    approved = approved_runs(str(parameters["base_run"]))
     found = store.search_runs([experiment_id], f"tags.base_run = '{parameters['base_run']}' and tags.step_key = '{run_tracking.PARENT_STEP}'", max_results=1000)
     chosen: dict[str, Any] = {}
     for item in found:
@@ -98,7 +108,8 @@ def chosen_parents(
         model = tags.get("model")
         if model not in models or run_tracking.COMPLETE_TAG not in tags or tags.get("population") != parameters["population"]:
             continue
-        if frozen is not None and tags.get("run_id") != frozen.get(model):
+        run = tags.get("run_id")
+        if run != (approved.get(model, run) if frozen is None else frozen.get(model)):
             continue
         if model not in chosen or (item.info.start_time, tags["run_id"]) > (chosen[model].info.start_time, chosen[model].data.tags["run_id"]):
             chosen[model] = item
@@ -106,9 +117,10 @@ def chosen_parents(
 
 
 def parents_of(store: Any, experiment_id: str, hai_type: str, parameters: Mapping[str, Any], frozen: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return the finished parent run of each needed model on the base run, or refuse by name when one is missing."""
+    """Return the finished parent run of each needed model on the base run, or refuse by name, with the run it expected, when one is missing."""
     chosen = chosen_parents(store, experiment_id, parameters, NEEDED, frozen)
-    missing = [model for model in NEEDED if model not in chosen]
+    expected = approved_runs(str(parameters["base_run"])) if frozen is None else frozen
+    missing = [f"{model} (training run {expected.get(model)})" for model in NEEDED if model not in chosen]
     if missing:
         raise JobFailure(
             "research_models_missing",

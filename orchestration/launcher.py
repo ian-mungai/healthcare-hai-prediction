@@ -73,12 +73,16 @@ from orchestration import (
     training_contract,
     training_render,
 )
+from scripts import data_key
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import dbt_package_archive, gold_publish_record, memory_budget, pins, run_lock
 from scripts.lakehouse import provenance as build_provenance
 from scripts.process import ProcessGroupSurvived, TimeoutExpired, run_command
 
 PROTOCOL = 1
+# A submit that names the data key is sent with this version. A launcher that still runs older code would drop the field, and it refuses this version.
+DATA_KEY_PROTOCOL = 2
+ACCEPTED_PROTOCOLS = (PROTOCOL, DATA_KEY_PROTOCOL)
 REFUSED_EXIT, ERROR_EXIT, DEGRADED_EXIT = 3, 4, 5
 NETWORK_CLASSES_ENFORCED = network_policy.ENFORCED_CLASSES
 LABEL_REGISTRY = "hai.registry_id"
@@ -1699,6 +1703,18 @@ def container_path(text: str, prefix: str) -> str:
     return text
 
 
+DATA_KEY_FIELD = "data_key_arn"
+OLDER_LAUNCHER = (
+    f"the running launcher is older than this checkout and cannot hand over {data_key.VARIABLE}. "
+    "Stop it with `.venv/bin/python -m orchestration.launcher shutdown --owner` when no job runs, then repeat the command"
+)
+
+
+def caller_values(record: Mapping[str, Any]) -> dict[str, str]:
+    """The setting that a submit or its attempt record carries from the caller's environment, which this daemon does not see: the ARN of the data key."""
+    return {data_key.VARIABLE: str(record[DATA_KEY_FIELD])} if DATA_KEY_FIELD in record else {}
+
+
 @dataclass
 class RenderInput:
     """Everything a template render needs from the attempt and its owner."""
@@ -2440,6 +2456,14 @@ class Renderer:
             mounts.append(Mount(str(inp.run_folder), f"/workspace/data/analytics/dbt/runs/{run}", False))
         return mounts
 
+    @staticmethod
+    def data_key_environment(inp: RenderInput) -> dict[str, str]:
+        """The data key that the caller named, for a job that opens the catalog; without it the job would refuse its first catalog session."""
+        try:
+            return {data_key.VARIABLE: data_key.data_key(inp.values)}
+        except data_key.DataKeyError as error:
+            raise LauncherError(str(error), "spec") from None
+
     def render_spark(self, inp: RenderInput, name: str, registry_id: str, read_only_principal: bool) -> Rendered:
         """A Spark job container: image, entrypoint and mounts from the table; the principal by template."""
         job = str(inp.params.get("job", ""))
@@ -2467,6 +2491,7 @@ class Renderer:
             "JOB_THREADS": inp.values["JOB_THREADS"],
         }
         if spec["aws"]:
+            env.update(self.data_key_environment(inp))
             env.update(self.aws_environment(values))
             env["POLARIS_URI"] = "http://polaris:8181/api/catalog"
             prefix = "POLARIS_READER_CLIENT" if read_only_principal else "POLARIS_CLIENT"
@@ -2535,7 +2560,7 @@ class Renderer:
             session = self.session_of(role, inp.deadline_utc, name) if role else None
             values = self.compose_values(pipeline_render.needed_values(inp.template, dict(inp.params), inp.run_mode), inp.values)
             spec = pipeline_render.build(inp, self.checkout, values, session)
-        except (pipeline_protocol.PipelineError, ValueError, KeyError, OSError) as error:
+        except (pipeline_protocol.PipelineError, data_key.DataKeyError, ValueError, KeyError, OSError) as error:
             raise LauncherError(f"pipeline specification refused: {type(error).__name__}: {error}", "spec") from None
         mounts = [Mount(*parts) for parts in spec.mounts]
         online = spec.extra.get("online_store")
@@ -2794,6 +2819,7 @@ class Renderer:
         if spec.get("deployment"):
             mounts.append(Mount(str(self.checkout / "infra/deployment.auto.tfvars.json"), "/workspace/infra/deployment.auto.tfvars.json", True))
         env: dict[str, str] = {"SPARK_JOB_MEMORY": inp.values["SPARK_JOB_MEMORY"], "JOB_THREADS": inp.values["JOB_THREADS"]}
+        env.update(self.data_key_environment(inp))
         env.update(self.aws_environment(values))
         env["POLARIS_URI"] = "http://polaris:8181/api/catalog"
         env["POLARIS_CLIENT_ID"], env["POLARIS_CLIENT_SECRET"] = values[credentials[0]], values[credentials[1]]
@@ -3979,7 +4005,7 @@ class Launcher:
 
     def dispatch(self, conn: Conn, request: dict[str, Any], request_id: str, method: str) -> Any:
         """Authenticate, check the request record and run the method in one transaction with its effect (D1 section 3)."""
-        if request.get("v") != PROTOCOL:
+        if request.get("v") not in ACCEPTED_PROTOCOLS:
             raise LauncherError(f"protocol {request.get('v')!r} is not supported", "protocol")
         spec = METHODS.get(method)
         if spec is None:
@@ -4676,7 +4702,7 @@ class Launcher:
             attempt["n"],
             attempt["generation"],
             op_id,
-            attempt["plan_env"] or {},
+            {**(attempt["plan_env"] or {}), **caller_values(attempt)},
             attempt["deadline_utc"],
             attempt["args"],
             attempt["params"],
@@ -6616,7 +6642,7 @@ class Launcher:
         problem = self.session_problem(ctx.state, owner, template_name, attempt_params, seconds)
         if problem:
             raise LauncherError(problem, "args")
-        self.dry_render(ctx.state, owner, template_name, args, attempt_params, checkout)
+        handed = self.dry_render(ctx.state, owner, template_name, args, attempt_params, checkout, caller_values(params))
         self.take_guard(ctx.state, template, attempt_params)
         fenced = (template_name == "gold_publish" and attempt_params.get("job") == "gold_maintenance") or (
             template_name == "pipeline_publish" and attempt_params.get("step") == "maintenance"
@@ -6625,6 +6651,8 @@ class Launcher:
         attempt = self.new_attempt(ctx.state, owner, template_name, launch_id, args, attempt_params, request=ctx.key, checkout=str(checkout), seconds=seconds)
         if identity is not None:
             attempt["caller_identity"] = dict(identity)
+        if data_key.VARIABLE in handed:
+            attempt[DATA_KEY_FIELD] = handed[data_key.VARIABLE]
         capture = params.get("capture_dbt_artifacts", False)
         if capture:
             attempt["capture_dbt_artifacts"] = True
@@ -6652,15 +6680,25 @@ class Launcher:
 
     PLACEHOLDER_ENV = {"JOB_MEMORY_LIMIT": str(4 * 1024**3), "DUCKDB_MEMORY_LIMIT": "3GB", "SPARK_JOB_MEMORY": "3g", "JOB_THREADS": "1"}
 
-    def dry_render(self, state: Mapping[str, Any], owner: str, template_name: str, args: list[str], params: dict[str, Any], checkout: Path) -> None:
-        """Validate arguments, parameters and mounts by rendering with placeholder values; nothing is recorded."""
+    def dry_render(
+        self,
+        state: Mapping[str, Any],
+        owner: str,
+        template_name: str,
+        args: list[str],
+        params: dict[str, Any],
+        checkout: Path,
+        caller: Mapping[str, str],
+    ) -> dict[str, str]:
+        """Validate arguments, parameters and mounts by rendering with placeholder values; nothing is recorded. Returns the values of ``caller`` that the
+        job's container gets: the render has checked them, and any other value stays out of the attempt record."""
         renderer = self.renderer_of(template_name, checkout)
         kind, _, ident = owner.partition(":")
         run_folder = None
         if kind == "run":
             run_folder = self.cfg.runs_root / ident
         if template_name in ("real_dbt", "sealed_consumer"):
-            return
+            return {}
         provenance: dict[str, str] = {}
         if build_provenance.SEALED_RUN_PARAM in params:
             run_folder = self.cfg.runs_root / "dry"
@@ -6686,7 +6724,7 @@ class Launcher:
             1,
             1,
             "op-dry",
-            self.PLACEHOLDER_ENV,
+            {**self.PLACEHOLDER_ENV, **caller},
             int(time.time()) + 60,
             args,
             params,
@@ -6702,11 +6740,12 @@ class Launcher:
         )
         renderer.recording = set()
         try:
-            renderer.render(inp, self.registry_id)
+            environment = renderer.render(inp, self.registry_id).body.get("Env") or []
         finally:
             renderer.recording = None
             renderer.fetched.clear()
             renderer.interpolated.clear()
+        return {name: value for name, value in caller.items() if f"{name}={value}" in environment}
 
     def guard_folder(self, template: Template, params: Mapping[str, Any]) -> str | None:
         """The key of the shared package folder a template touches, if any."""
@@ -10237,7 +10276,8 @@ class LauncherClient:
                 raise TimeoutError(f"{method}: no complete reply within {timeout} s")
             return left
 
-        message = {"v": PROTOCOL, "id": request_id, "method": method, "params": params, "principal": principal}
+        named = DATA_KEY_FIELD in params
+        message = {"v": DATA_KEY_PROTOCOL if named else PROTOCOL, "id": request_id, "method": method, "params": params, "principal": principal}
         sock.settimeout(remaining())
         sock.sendall(json.dumps(message).encode() + b"\n")
         buffer = b""
@@ -10250,7 +10290,8 @@ class LauncherClient:
             buffer += chunk
         reply = json.loads(buffer.split(b"\n", 1)[0])
         if not reply.get("ok"):
-            raise ClientError(str(reply.get("error")), str(reply.get("code", "refused")))
+            error, code = str(reply.get("error")), str(reply.get("code", "refused"))
+            raise ClientError(f"{error}: {OLDER_LAUNCHER}" if named and code == "protocol" else error, code)
         return reply["result"]
 
     def wait_for(
@@ -10432,6 +10473,7 @@ class LauncherClient:
             "params": params,
             "checkout": str(checkout or self.config.root),
             **({"timeout_seconds": int(seconds)} if seconds else {}),
+            **({DATA_KEY_FIELD: os.environ[data_key.VARIABLE]} if data_key.VARIABLE in os.environ else {}),
         }
         request_id = self.next_id()
         with self.live_lock:

@@ -117,7 +117,7 @@
     "CODE_RUN_ID": {"category": "container", "reason": "Passed by the launch to the containers of an AWS task."},
     "CODE_SHA256": {"category": "container", "reason": "Passed by the launch to the containers of an AWS task."},
     "DATA_BUCKET_NAME": {"category": "container", "reason": "Set by the task definition of each AWS job."},
-    "DATA_KEY_ARN": {"category": "container", "reason": "The data key that every write to the project bucket names; set by the task definitions of infra/services and infra/jobs."},
+    "DATA_KEY_ARN": {"category": "container", "reason": "The data key that every write to the project bucket names; set by the task definitions of infra/services and infra/jobs, and by the launcher for a local catalog job from the environment of the caller."},
     "DUCKDB_MEMORY_LIMIT": {"category": "container", "reason": "Computed per launch from the memory free at launch, or derived inside an ECS task from its capacity."},
     "DVC_REMOTE_URL": {"category": "container", "set_in": "orchestration/training_render.py", "reason": "The DVC remote of a training job, set by the job template."},
     "ECS_CONTAINER_METADATA_URI_V4": {"category": "container", "set_by": "ecs", "reason": "Set by ECS in every task container; the task guard reads it."},

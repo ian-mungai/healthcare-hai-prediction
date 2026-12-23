@@ -6,6 +6,7 @@ import contextlib
 import json
 import shutil
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,8 +23,8 @@ from scripts.training.job_action_cases import (
     LABEL,
     FileTracking,
     Fixture,
+    Mapped,
     MlflowException,
-    Predictor,
     promoted,
     require,
     run_promotion,
@@ -35,8 +36,9 @@ from scripts.training.models.common import Deadline, DeadlineExceeded, seed_for
 from scripts.training.presigned_probe import ProbingClient
 
 RESEARCH_RUN = "research_1234abcd"
-RUNS = {"m1": "training_ols_1234abce", "m2": "training_elastic_net_1234abcf", "m4": "training_gradient_boosting_1234abc0"}
-OTHER_RUNS = {"m3": "training_mixed_effects_1234abc3", "m6": "training_fixed_effects_1234abc5"}
+RUNS = {model: training_contract.trained_run_id(BASE_RUN, model) for model in training_contract.PROMOTION_MODELS}
+OTHER_RUNS = {"m3": "training_mixed_effects_1234abc3", "m6": training_contract.trained_run_id(BASE_RUN, "m6")}
+LATER = "training_elastic_net_1234abc1"  # a training run of m2 on the base that readiness did not approve
 NAME = f"hai_model_{HAI_TYPE}"
 PARAMETERS = {"base_run": BASE_RUN, "population": "primary", "hai_types": [HAI_TYPE], "mlflow": "local"}
 
@@ -53,7 +55,7 @@ def finished_models(
     fixtures: dict[str, Fixture] = {}
     for position, model in enumerate(models):
         fixture = promoted(folder / model, run=runs[model], model=model, tracking=tracking, **options.get(model, {}))
-        fixture.candidate = Predictor(LABEL, offset=0.01 * position)
+        fixture.candidate = Mapped({row["spine_key"]: row[LABEL] + 0.01 * position for row in fixture.rows})
         code, _, error = run_promotion(fixture)
         require(code == 0, f"the promotion check of {model} failed: {error}")
         fixtures[model] = fixture
@@ -464,14 +466,45 @@ def research_cases(cases: Any, folder: Path) -> None:
         document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
         require(document["promotion"]["challenger"] is None and not tracking.models[NAME]["aliases"], f"challenger: {document['promotion']['challenger']}")
 
-    def later_run_of_a_model_counts() -> None:
-        tracking, fixtures = finished_models(folder / "later")
-        later = "training_elastic_net_1234abc1"
-        finished_models(folder / "later_m2", models=("m2",), tracking=tracking, runs={"m2": later})
-        code, _, error, output = research(folder / "later_research", fixtures["m2"])
-        require(code == 0, f"research failed: {error}")
+    def newer_run_of_another_id_does_not_count(types: tuple[str, ...]) -> None:
+        """Research takes the runs that readiness approved, whatever ran after them. The newer run of m2 covers the first type only."""
+        name = f"newer_{len(types)}"
+        options: dict[str, Any] = {model: {"hai_types": types} for model in RUNS}
+        tracking, fixtures = finished_models(folder / name, **options)
+        finished_models(folder / f"{name}_m2", models=("m2",), tracking=tracking, runs={"m2": LATER})
+        code, _, error, output = research(folder / f"{name}_research", fixtures["m2"], hai_types=list(types))
+        require(code == 0, f"research of {types} failed: {error}")
+        for hai_type in types:
+            document = json.loads((output / f"research_{hai_type}.json").read_text())
+            require(document["runs"] == RUNS, f"{hai_type} of {types}: research took {document['runs']}, not the approved runs {RUNS}")
+
+    def names_the_approved_run_that_is_missing() -> None:
+        tracking, fixtures = finished_models(folder / "unapproved", runs={**RUNS, "m2": LATER})
+        code, _, error, output = research(folder / "unapproved_research", fixtures["m2"])
+        require(code == job.EXIT_FAILED and failure_of(error) == "research_models_missing" and RUNS["m2"] in error, f"{code} {error}")
+        require(RUNS["m1"] not in error and RUNS["m4"] not in error, f"the refusal names a run that finished: {error}")
+        require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
+
+    def a_later_base_attempt_takes_its_own_runs() -> None:
+        base = f"{BASE_RUN}_2"
+        runs = {model: training_contract.trained_run_id(base, model) for model in RUNS}
+        tracking, _ = finished_models(folder / "base_first")
+        options: dict[str, Any] = {model: {"base_run": base} for model in RUNS}
+        _, fixtures = finished_models(folder / "base_second", tracking=tracking, runs=runs, **options)
+        code, _, error, output = research(folder / "base_second_research", fixtures["m2"], base_run=base)
+        require(code == 0, f"research of base attempt 2 failed: {error}")
         document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
-        require(document["runs"]["m2"] == later, f"runs: {document['runs']}")
+        require(document["runs"] == runs, f"base attempt 2 took {document['runs']}, not {runs}")
+
+    def only_the_models_outside_readiness_take_their_newest_run() -> None:
+        tracking, fixtures = six_models("newest")
+        newest = "training_mixed_effects_1234abc4"
+        for model, run in (("m3", newest), ("m6", "training_fixed_effects_1234abc6")):
+            promoted(folder / f"newest_later_{model}", run=run, model=model, tracking=tracking, adjust=fresh_hospitals)
+        code, _, error, output = research(folder / "newest_research", fixtures["m2"])
+        require(code == 0, f"research failed: {error}")
+        record = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["seen_only_comparison"]
+        require(record["comparison_runs"] == {**RUNS, **OTHER_RUNS, "m3": newest}, f"the comparison read {record['comparison_runs']}")
 
     def refuses_other_holdout_rows_at_the_same_count() -> None:
         tracking, fixtures = finished_models(folder / "identity", m4={"years": range(2018, 2023)})
@@ -491,36 +524,33 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(code == job.EXIT_FAILED and failure_of(error) == "research_holdouts_differ", f"m4 scored other outcomes on the same keys: {code} {error}")
         require(not tracking.models[NAME]["aliases"], "a challenger was chosen from runs with other holdout outcomes")
 
-    def later_model_run_cannot_change_a_recorded_research() -> None:
-        tracking, fixtures = finished_models(folder / "freeze")
-        first = research(folder / "freeze_first", fixtures["m2"])
+    def recorded_research_keeps_the_runs_its_record_names() -> None:
+        """A record written before research took the approved runs only can name another run of m2. A retry keeps it, though the approved run finished later."""
+        recorded = {**RUNS, "m2": LATER}
+        tracking, fixtures = finished_models(folder / "freeze", runs=recorded)
+        with mock.patch.object(training_contract, "trained_run_id", side_effect=lambda base, model: {**recorded, **OTHER_RUNS}[model]):
+            first = research(folder / "freeze_first", fixtures["m2"])
         require(first[0] == 0, f"research failed: {first[2]}")
         before = dict(tracking.models[NAME]["aliases"])
-        later = "training_elastic_net_1234abc1"
-        finished_models(folder / "freeze_later", models=("m2",), tracking=tracking, runs={"m2": later})
+        finished_models(folder / "freeze_later", models=("m2",), tracking=tracking)
         for parent in tracking.parents().values():
-            if parent["tags"].get("run_id") == later:
+            if parent["tags"].get("run_id") == RUNS["m2"]:
                 parent["metrics"]["comparison_rmse.m2_elastic_net"] = [0.0]
         second = research(folder / "freeze_second", fixtures["m2"])
         require(second[0] == 0, f"the retry of a recorded research failed: {second[2]}")
         document = json.loads((second[3] / f"research_{HAI_TYPE}.json").read_text())
-        require(document["runs"] == RUNS, f"the retry did not keep the runs of the record: {document['runs']}")
+        require(document["runs"] == recorded, f"the retry did not keep the runs of the record: {document['runs']}")
         require(tracking.models[NAME]["aliases"] == before, f"the retry moved the alias: {before} to {tracking.models[NAME]['aliases']}")
 
-    def later_run_of_m6_cannot_change_a_recorded_seen_only_comparison() -> None:
-        tracking, fixtures = finished_models(
-            folder / "seen_freeze", m1={"adjust": fresh_hospitals}, m2={"adjust": fresh_hospitals}, m4={"adjust": fresh_hospitals}
-        )
-        for model, run in OTHER_RUNS.items():
-            promoted(folder / f"seen_freeze_{model}", run=run, model=model, tracking=tracking, adjust=fresh_hospitals)
+    def later_run_of_m3_cannot_change_a_recorded_seen_only_comparison() -> None:
+        tracking, fixtures = six_models("seen_freeze")
         first = research(folder / "seen_freeze_first", fixtures["m2"])
         require(first[0] == 0, f"research failed: {first[2]}")
-        later = "training_fixed_effects_1234abc6"
-        promoted(folder / "seen_freeze_later", run=later, model="m6", tracking=tracking)
+        promoted(folder / "seen_freeze_later", run="training_mixed_effects_1234abc4", model="m3", tracking=tracking)
         second = research(folder / "seen_freeze_second", fixtures["m2"])
         require(second[0] == 0, f"the retry of a recorded research failed: {second[2]}")
         record = json.loads((second[3] / f"research_{HAI_TYPE}.json").read_text())["seen_only_comparison"]
-        require(record["comparison_runs"]["m6"] == OTHER_RUNS["m6"] and record["unseen_rows"] == 5, f"the retry did not keep the runs of the record: {record}")
+        require(record["comparison_runs"] == {**RUNS, **OTHER_RUNS}, f"the retry did not keep the runs of the record: {record['comparison_runs']}")
 
     def changed_record_is_refused_before_any_alias_write() -> None:
         tracking, fixtures = finished_models(folder / "changed")
@@ -589,7 +619,7 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_compares_two_models_and_chooses_one_challenger_per_type", compares_and_chooses)
     cases.check("research_reads_run_artifacts_through_the_tracking_server", reads_run_artifacts_through_the_tracking_server)
     cases.check("research_records_the_seen_only_comparison_of_the_six_models", records_the_seen_only_comparison_of_the_six_models)
-    cases.check("research_retry_keeps_the_seen_only_runs_of_its_record", later_run_of_m6_cannot_change_a_recorded_seen_only_comparison)
+    cases.check("research_retry_keeps_the_seen_only_runs_of_its_record", later_run_of_m3_cannot_change_a_recorded_seen_only_comparison)
     cases.check("research_refuses_a_legacy_m6_run_without_its_holdout_scope", refuses_a_legacy_m6_run_without_its_holdout_scope)
     cases.check("research_reports_a_model_without_a_seen_row_as_not_comparable", reports_a_model_without_a_seen_row_as_not_comparable)
     cases.check("research_names_a_table_the_tracking_server_cannot_send_without_its_detail", names_a_table_the_tracking_server_cannot_send_without_its_detail)
@@ -613,8 +643,12 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_refuses_a_run_without_its_completion_mark", refuses_an_unfinished_run)
     cases.check("research_refuses_holdouts_with_other_rows_at_the_same_count", refuses_other_holdout_rows_at_the_same_count)
     cases.check("research_refuses_holdouts_with_other_outcomes", refuses_other_holdout_outcomes)
-    cases.check("research_retry_keeps_the_runs_of_its_record_when_a_later_run_exists", later_model_run_cannot_change_a_recorded_research)
+    cases.check("research_retry_keeps_the_runs_of_its_record_when_a_later_run_exists", recorded_research_keeps_the_runs_its_record_names)
     cases.check("research_refuses_a_changed_record_before_any_alias_write", changed_record_is_refused_before_any_alias_write)
     cases.check("research_retry_adds_no_run_and_moves_no_alias", retry_changes_nothing)
     cases.check("research_sets_no_challenger_when_no_version_passed", sets_no_challenger_when_none_passes)
-    cases.check("research_takes_the_later_run_of_a_model", later_run_of_a_model_counts)
+    cases.check("research_ignores_a_newer_run_with_another_run_id", partial(newer_run_of_another_id_does_not_count, (HAI_TYPE,)))
+    cases.check("research_ignores_a_newer_run_that_covers_one_of_two_types", partial(newer_run_of_another_id_does_not_count, (HAI_TYPE, "HAI_2")))
+    cases.check("research_names_the_approved_run_that_is_missing", names_the_approved_run_that_is_missing)
+    cases.check("research_of_a_later_base_attempt_takes_its_own_runs", a_later_base_attempt_takes_its_own_runs)
+    cases.check("research_takes_the_newest_run_only_of_models_outside_readiness", only_the_models_outside_readiness_take_their_newest_run)

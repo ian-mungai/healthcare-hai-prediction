@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from orchestration import network_policy, online_store
 from orchestration.pipeline_protocol import PipelineError, accepted_completion, read_record
 from orchestration.pipeline_session import CLASS_ROLE, RoleSession
+from scripts import data_key
 from scripts.lakehouse.gold_publish_record import SHA256
 
 
@@ -347,7 +348,10 @@ def probe_spec(context: BuildContext) -> JobSpec:
 
 
 def apply_credentials(context: BuildContext, values: dict[str, str], spec: JobSpec, session: RoleSession | None) -> None:
-    """Give the job its role session as environment values and inject its catalog principal. No AWS file is mounted."""
+    """Give the job its role session as environment values and inject its catalog principal. No AWS file is mounted.
+
+    A job that opens the catalog or writes the Feast registry also gets the data key its caller named. The dbt build only reads and gets none.
+    """
     inp = context.inp
     params = context.params
     selected = context.selected
@@ -361,7 +365,9 @@ def apply_credentials(context: BuildContext, values: dict[str, str], spec: JobSp
     spec.environment.update(session.environment(values["AWS_REGION"]))
     if inp.template == "pipeline_dbt":
         spec.environment.update({"DBT_ENV_SECRET_POLARIS_CLIENT_ID": values[principal[0]], "DBT_ENV_SECRET_POLARIS_CLIENT_SECRET": values[principal[1]]})
-    elif inp.template == "pipeline_feast":
+        return
+    spec.environment[data_key.VARIABLE] = data_key.data_key(inp.values)
+    if inp.template == "pipeline_feast":
         spec.environment.update(
             {"POLARIS_URI": "http://polaris:8181/api/catalog", "POLARIS_CLIENT_ID": values[principal[0]], "POLARIS_CLIENT_SECRET": values[principal[1]]}
         )

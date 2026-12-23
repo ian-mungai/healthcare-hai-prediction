@@ -49,6 +49,7 @@ from typing import Any, cast
 from unittest import mock
 
 from orchestration import code_digest, launcher, mlflow_service, online_store, pipeline_session, training_contract
+from scripts import data_key
 from scripts.infrastructure import sts_stand_in
 from scripts.infrastructure.secret_store_stand_in import StandIn, stack_seeds
 from scripts.infrastructure.sts_stand_in import StandInSts
@@ -73,6 +74,8 @@ TIMINGS = {
     "health_wait": 10,
     "restart_wait": 30,
 }
+KEYLESS = "DATA_KEY_ARN is not set to the ARN of the data key"
+DATA_KEY_ARN = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 COMPOSE_ENV_NAMES = {
     "POSTGRES_PASSWORD": "pg-",
     "POLARIS_CLIENT_ID": "root",
@@ -430,6 +433,7 @@ class Env:
             "args": args if args is not None else ["build"],
             "params": params if params is not None else self.fixture_params(),
             "checkout": str(ROOT),
+            "data_key_arn": DATA_KEY_ARN,
             **extra,
         }
         return dict(self.client().call("submit", body, principal))
@@ -2794,6 +2798,14 @@ open(sys.argv[1], "w").write(json.dumps(result))
 
 
 PINS_RUN = "silver_0a1b2c3d"
+PIN_SUBMIT: dict[str, Any] = {
+    "template": "pin_read",
+    "launch_id": "pin",
+    "args": ["pin", "--run", PINS_RUN],
+    "params": {"job": "pins"},
+    "checkout": str(ROOT),
+    "data_key_arn": DATA_KEY_ARN,
+}
 
 
 def catalog_script(env: Env, bootstrap_code: int = 0, others_run_forever: bool = True) -> None:
@@ -3107,9 +3119,7 @@ def catalog_down_refusals(env: Env) -> dict[str, bool]:
     client.call("deregister_reader", {"registration_id": registration["registration_id"]}, principal)
     client.call("release_allocation", {}, principal)
     run = env.acquire_run(PINS_RUN, "transform")
-    attempt = client.call(
-        "submit", {"template": "pin_read", "launch_id": "pins", "args": ["pin", "--run", PINS_RUN], "params": {"job": "pins"}, "checkout": str(ROOT)}, run
-    )
+    attempt = client.call("submit", {**PIN_SUBMIT, "launch_id": "pins"}, run)
     env.wait_phase(attempt["attempt_id"], ("started",))
     with_attempt = expect_error(lambda: client.call("catalog_down"))
     client.call("cancel", {"attempt_id": attempt["attempt_id"]}, run)
@@ -3144,7 +3154,7 @@ def catalog_down_barrier(env: Env) -> dict[str, bool]:
                 expect_error(
                     lambda: client.call(
                         "submit",
-                        {"template": "pin_read", "launch_id": "p", "args": ["pin", "--run", PINS_RUN], "params": {"job": "pins"}, "checkout": str(ROOT)},
+                        {**PIN_SUBMIT, "launch_id": "p"},
                         run,
                     )
                 ),
@@ -6713,6 +6723,64 @@ def session_pipeline_state(kind: str = "real") -> dict[str, Any]:
     return {"registry_kind": kind, "network": {"phase": "ready", "names": {"lakehouse_read": "net-read", "lakehouse_write": "net-write"}}}
 
 
+@case("data_key_handed_over")
+def data_key_handed_over(env: Env) -> dict[str, bool]:
+    """A job that opens the catalog gets the data key its caller has. The launcher is a daemon that does not see the caller's environment, so the client
+    sends the key with the submit. Without the key, or with an alias, the launcher refuses the submit and records no attempt. The attempt record holds the key
+    only for a job that gets it. A launcher that still runs older code refuses a submit with the key."""
+    catalog_script(env, others_run_forever=False)
+    with mock.patch.dict(os.environ):
+        os.environ.pop(data_key.VARIABLE, None)
+        env.start()
+        catalog_up(env)
+        client = env.client()
+        run = real_run(env, "run_data_key", "acquisition", write_prefixes=["lakehouse/bronze/"])
+
+        def load(launch: str) -> Any:
+            return client.run_attempt(run, "spark_write", launch, ["--group", "hai"], {"job": "bronze"})
+
+        def of_template(template: str) -> list[dict[str, str]]:
+            bodies = [body for body in env.daemon.create_bodies.values() if body.get("Labels", {}).get("hai.template") == template]
+            return [dict(item.split("=", 1) for item in body["Env"]) for body in bodies]
+
+        def offline(launch: str) -> Any:
+            allocation = env.allocate()
+            done = client.run_attempt(env.alloc_principal(allocation), "spark_e2e", launch, [], {"job": "pins_e2e"})
+            client.release_allocation(allocation)
+            return done
+
+        keyless = expect_error(lambda: load("keyless"))
+        without = offline("without")
+        os.environ[data_key.VARIABLE] = "alias/data-key"
+        with_alias = offline("with_alias")
+        alias = expect_error(lambda: load("alias"))
+        refused_attempts = [attempt for attempt in env.state()["attempts"].values() if attempt["owner"] == "run:run_data_key"]
+        refused_bodies = of_template("spark_write")
+        os.environ[data_key.VARIABLE] = DATA_KEY_ARN
+        written, with_key = load("keyed"), offline("with_key")
+        attempts = [attempt for attempt in env.state()["attempts"].values() if attempt["owner"].startswith(("run:", "alloc:"))]
+        recorded = {attempt["launch_id"]: attempt.get("data_key_arn") for attempt in attempts}
+        env.stop_launcher()
+        with served_here(env), mock.patch.object(launcher, "ACCEPTED_PROTOCOLS", (launcher.PROTOCOL,)):
+            older = expect_error(lambda: load("older"))
+            answered = client.call("ping")["pid"] == os.getpid()
+        after = {attempt["launch_id"] for attempt in env.state()["attempts"].values()}
+        env.start()
+    return {
+        "a catalog job without the caller's key is refused by its name": refused(keyless, "spec", KEYLESS),
+        "a catalog job with an alias for the key is refused": refused(alias, "spec", KEYLESS),
+        "a refused job records no attempt and creates no container": not refused_attempts and not refused_bodies,
+        "a job with no catalog runs whatever the caller has and gets no key": [done.exit_code for done in (without, with_alias, with_key)] == [0, 0, 0]
+        and [data_key.VARIABLE in found for found in of_template("spark_e2e")] == [False] * 3,
+        "only the attempt of the job that gets the key records it": recorded == {"without": None, "with_alias": None, "with_key": None, "keyed": DATA_KEY_ARN},
+        "the job's container has the caller's key": written.exit_code == 0
+        and [found.get(data_key.VARIABLE) for found in of_template("spark_write")] == [DATA_KEY_ARN],
+        "a launcher with older code refuses the submit, records nothing, and the message says how to replace it": refused(older, "protocol", "shutdown --owner")
+        and "older" not in after,
+        "that launcher still answers a request without the key": answered,
+    }
+
+
 @case("role_sessions")
 def role_sessions(env: Env) -> dict[str, bool]:
     """A real-mode read or write job gets its class's role session as four environment values and no AWS file. Each render asks for a new session,
@@ -6735,7 +6803,7 @@ def role_sessions(env: Env) -> dict[str, bool]:
             1,
             1,
             "op-sessions",
-            launcher.Launcher.PLACEHOLDER_ENV,
+            {**launcher.Launcher.PLACEHOLDER_ENV, data_key.VARIABLE: DATA_KEY_ARN},
             int(time.time()) + seconds,
             [],
             params,
@@ -6792,6 +6860,10 @@ def role_sessions(env: Env) -> dict[str, bool]:
     write = facts(renderer.render(write_job, registry_id))
     out["a write job gets the writer session"] = (
         env.sts.issued[-1]["role"] == writer_name and write["env"]["AWS_ACCESS_KEY_ID"] == env.sts.issued[-1]["AccessKeyId"]
+    )
+    out["a read job and a write job get the caller's data key"] = [job["env"].get(data_key.VARIABLE) for job in (f, write)] == [DATA_KEY_ARN] * 2
+    out["a read job and a write job without the caller's data key are refused by its name"] = all(
+        KEYLESS in refusal(replace(job, values=launcher.Launcher.PLACEHOLDER_ENV)) for job in (read_job, write_job)
     )
     rendered = renderer.render(write_job, registry_id)
     planted = env.sts.issued[-1]
@@ -7260,7 +7332,11 @@ def render_templates(env: Env) -> dict[str, bool]:
     registry_id = json.loads((env.registry / "registry_id").read_text())["registry_id"]
     network = f"hai-{registry_id[:8]}-net"
     home = str(launcher.account_home())
-    values = {**launcher.Launcher.PLACEHOLDER_ENV, **{name: env.secret_values[name] for name in ("POLARIS_MEMORY_LIMIT", "POLARIS_DB_MEMORY_LIMIT")}}
+    values = {
+        **launcher.Launcher.PLACEHOLDER_ENV,
+        data_key.VARIABLE: DATA_KEY_ARN,
+        **{name: env.secret_values[name] for name in ("POLARIS_MEMORY_LIMIT", "POLARIS_DB_MEMORY_LIMIT")},
+    }
     case_folder, packages = env.case_folders("rc")
     run_folder = env.work / "runs" / PINS_RUN
     snapshot = env.work / "snapshot"
@@ -7440,12 +7516,14 @@ def render_templates(env: Env) -> dict[str, bool]:
             (str(run_folder), f"/workspace/data/analytics/dbt/runs/{PINS_RUN}", False),
         }
         and f["env"]["POLARIS_CLIENT_ID"] == secrets_file["POLARIS_READER_CLIENT_ID"]
+        and f["env"].get(data_key.VARIABLE) == DATA_KEY_ARN
         and f["network"] == network
         and f["entrypoint"] == wrapped(["python", "-m", "scripts.lakehouse.pins"])
     )
     f = render("spark_write", ["--group", "hai"], {"job": "bronze"}, run_folder=run_folder)
     out["spark_write"] = (
         f["env"]["POLARIS_CLIENT_ID"] == secrets_file["POLARIS_CLIENT_ID"]
+        and f["env"].get(data_key.VARIABLE) == DATA_KEY_ARN
         and (str(ROOT / "infra/deployment.auto.tfvars.json"), "/workspace/infra/deployment.auto.tfvars.json", True) in f["mounts"]
         and (str(ROOT / "data/e2e/bronze_load"), "/workspace/data/e2e/bronze_load", False) in f["mounts"]
         and (str(ROOT), "/workspace", False) not in f["mounts"]
@@ -7454,9 +7532,15 @@ def render_templates(env: Env) -> dict[str, bool]:
     f = render("spark_e2e", [], {"job": "pins_e2e"}, run_folder=run_folder)
     out["spark_e2e"] = (
         f["network"] == "none"
-        and not any(name.startswith(("AWS", "POLARIS")) for name in f["env"])
+        and not any(name.startswith(("AWS", "POLARIS", data_key.VARIABLE)) for name in f["env"])
         and not any(target == "/aws" for _, target, _ in f["mounts"])
     )
+    keyless = {name: value for name, value in values.items() if name != data_key.VARIABLE}
+    for template, job in (("pin_read", "pins"), ("spark_write", "bronze")):
+        arguments = ["pin", "--run", PINS_RUN] if job == "pins" else []
+        inp = launcher.RenderInput(template, "owner", "l1", 1, 1, "op-1", keyless, int(time.time()) + 600, arguments, {"job": job}, {}, run_folder=run_folder)
+        missing = expect_error_of(partial(renderer.render, inp, registry_id))
+        out[f"{template}: refused without the caller's data key"] = isinstance(missing, launcher.LauncherError) and KEYLESS in str(missing)
     f = render("catalog_service", [], {"service": "polaris-db"})
     out["polaris-db"] = (
         f["memory"] == 256 * 1024**2
@@ -7537,6 +7621,7 @@ def render_templates(env: Env) -> dict[str, bool]:
         f["network"] == network
         and f["env"]["POLARIS_CLIENT_ID"] == secrets_file["POLARIS_GOLD_WRITER_CLIENT_ID"]
         and f["env"]["POLARIS_CLIENT_SECRET"] == secrets_file["POLARIS_GOLD_WRITER_CLIENT_SECRET"]
+        and f["env"].get(data_key.VARIABLE) == DATA_KEY_ARN
         and f["cmd"] == ["commit", "--run", PINS_RUN, "--mode", "publish_fixture", "--sealed-sha256", sealed_sha, "--accepted-result-sha256", accepted]
         and f["entrypoint"] == wrapped(["python", "-m", "scripts.lakehouse.gold_publish"])
     )
@@ -7677,7 +7762,7 @@ def spark_mount_narrowed(env: Env) -> dict[str, bool]:
     """916: the Spark mounts cover every folder the jobs read and write, and the repository root and the secrets are not mounted."""
     config = env.config
     renderer = launcher.Renderer(config, launcher.ComposeModel(ROOT / "docker-compose.yaml"), ROOT, ROOT, b"k" * 32)
-    values = dict(launcher.Launcher.PLACEHOLDER_ENV)
+    values = {**launcher.Launcher.PLACEHOLDER_ENV, data_key.VARIABLE: DATA_KEY_ARN}
     run_folder = env.work / "runs" / PINS_RUN
     run_folder.mkdir(parents=True, exist_ok=True)
     pattern = re.compile(r"""Path\(\s*["']((?:config|infra|data|data_contracts|dbt|docs|services|features|scripts)/[^"']+)["']""")
@@ -7863,9 +7948,7 @@ def pins_record(env: Env) -> dict[str, bool]:
     client = env.client()
     catalog_up(env)
     run = env.acquire_run(PINS_RUN, "transform")
-    reply = client.call(
-        "submit", {"template": "pin_read", "launch_id": "pin", "args": ["pin", "--run", PINS_RUN], "params": {"job": "pins"}, "checkout": str(ROOT)}, run
-    )
+    reply = client.call("submit", PIN_SUBMIT, run)
     env.wait_ended(reply["attempt_id"], 30)
     recorded = client.call("status", {"what": "run", "id": PINS_RUN}, run)
     pins_file = env.temp / "runs" / PINS_RUN / "pins.json"
@@ -7874,13 +7957,7 @@ def pins_record(env: Env) -> dict[str, bool]:
     wrong_run = expect_error(
         lambda: client.call(
             "submit",
-            {
-                "template": "pin_read",
-                "launch_id": "p2",
-                "args": ["pin", "--run", "silver_ffffffff"],
-                "params": {"job": "pins"},
-                "checkout": str(ROOT),
-            },
+            {**PIN_SUBMIT, "launch_id": "p2", "args": ["pin", "--run", "silver_ffffffff"]},
             run,
         )
     )
@@ -7912,9 +7989,7 @@ def pins_replaced_before_record(env: Env) -> dict[str, bool]:
     client = env.client()
     catalog_up(env)
     run = env.acquire_run(PINS_RUN, "transform")
-    reply = client.call(
-        "submit", {"template": "pin_read", "launch_id": "pin", "args": ["pin", "--run", PINS_RUN], "params": {"job": "pins"}, "checkout": str(ROOT)}, run
-    )
+    reply = client.call("submit", PIN_SUBMIT, run)
     env.wait_ended(reply["attempt_id"], 30)
     recorded = client.call("status", {"what": "run", "id": PINS_RUN}, run)
     return {
@@ -8767,7 +8842,6 @@ def catalog_client(env: Env) -> dict[str, bool]:
     location = "s3://fake-bucket/lakehouse/"
     reader_seen: list[int] = []
     # An existing catalog from before the data key, and the updates it receives.
-    data_key_arn = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
     catalog_record: dict[str, Any] = {"properties": {"default-base-location": location, "owner-note": "kept"}, "entityVersion": 3}
     catalog_updates: list[Any] = []
     catalog_requests: list[str] = []
@@ -8864,7 +8938,7 @@ def catalog_client(env: Env) -> dict[str, bool]:
         os.environ.pop("DATA_KEY_ARN", None)
         keyless = refusal_text(lambda: catalog.ensure_catalog("t", catalog.deployment()))
         keyless_requests = list(catalog_requests)
-        os.environ["DATA_KEY_ARN"] = data_key_arn
+        os.environ["DATA_KEY_ARN"] = DATA_KEY_ARN
         for label, call in (
             ("up", lambda: catalog.up()),
             ("up_again", lambda: catalog.up()),
@@ -8911,7 +8985,7 @@ def catalog_client(env: Env) -> dict[str, bool]:
                     "default-base-location": location,
                     "owner-note": "kept",
                     "table-default.s3.sse.type": "kms",
-                    "table-default.s3.sse.key": data_key_arn,
+                    "table-default.s3.sse.key": DATA_KEY_ARN,
                 },
             }
         ],
@@ -11692,6 +11766,7 @@ ALL_CASES = (
     test_registry_allowed_roots,
     real_dbt_refused_until_provenance,
     render_templates,
+    data_key_handed_over,
     role_sessions,
     role_session_history,
     spark_mount_narrowed,

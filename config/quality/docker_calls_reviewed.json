@@ -343,10 +343,10 @@
       "occurrences": 1,
       "file_sha256": "273e11aee7e912d23e4206beb3ad57f155f64de922af71c9cad9cce64a7630d7",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
+        "orchestration/launcher.py": "sha256:9d52f2b8cba9e65bd9aaadfe81c8e9cdcb0a3b702ce4d3d7566d27e93c58bd38",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/catalog.py": "sha256:ff74c10d272ae7d9beb31d6d7a832adda0e4701c6cd82fef66d5d0fddc327401",
+        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
@@ -364,10 +364,10 @@
       "occurrences": 1,
       "file_sha256": "273e11aee7e912d23e4206beb3ad57f155f64de922af71c9cad9cce64a7630d7",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
+        "orchestration/launcher.py": "sha256:9d52f2b8cba9e65bd9aaadfe81c8e9cdcb0a3b702ce4d3d7566d27e93c58bd38",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/catalog.py": "sha256:ff74c10d272ae7d9beb31d6d7a832adda0e4701c6cd82fef66d5d0fddc327401",
+        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
@@ -385,10 +385,10 @@
       "occurrences": 1,
       "file_sha256": "273e11aee7e912d23e4206beb3ad57f155f64de922af71c9cad9cce64a7630d7",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
+        "orchestration/launcher.py": "sha256:9d52f2b8cba9e65bd9aaadfe81c8e9cdcb0a3b702ce4d3d7566d27e93c58bd38",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/catalog.py": "sha256:ff74c10d272ae7d9beb31d6d7a832adda0e4701c6cd82fef66d5d0fddc327401",
+        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
@@ -400,23 +400,24 @@
     },
     {
       "path": "scripts/lakehouse/run_launcher_e2e.py",
-      "line": 2740,
+      "line": 2744,
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "c7d15c136590b350f227fe7ca221728a4e7e2a4f760b9edbb38e7d5a6ec66650",
+      "file_sha256": "49483bda3432c15463d857255042bef288b74c6c703037860d94382d57423b78",
       "dependencies": {
         "orchestration/code_digest.py": "sha256:82ff99594992447fcf22996d8fbd5ae59fa709a0761bb08bff87dcd881f0c417",
-        "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
+        "orchestration/launcher.py": "sha256:9d52f2b8cba9e65bd9aaadfe81c8e9cdcb0a3b702ce4d3d7566d27e93c58bd38",
         "orchestration/mlflow_service.py": "sha256:c8deda541320708c44e84df9c2a2751d2d35aa8ddeb41b1fcbe663af9d277712",
         "orchestration/network_policy.py": "sha256:9c0812ce8df6116d1a8b1162ede82a8fb86dea495a346b19fab973a3dd24794a",
         "orchestration/online_store.py": "sha256:e846532a2d31d56d455d210679e9b49943246b09969e09adcc719c30e6f0bf45",
         "orchestration/pipeline_session.py": "sha256:2d3f02af924d814ab3a3987c8bb2be185f9feefd7e4ab5a7aadb8b5df6a11376",
-        "orchestration/training_contract.py": "sha256:0e7679e3db0035ed55b8c1ad1e7118dfc65b85d343423b198f2db28abde65b49",
+        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43",
+        "scripts/data_key.py": "sha256:3fe67bb639b176c227f4fea99a8547861e0ca6e4b2cbdb3c47b2c08c3c679658",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/infrastructure/secret_store_stand_in.py": "sha256:195f31f56a88321f98375e39fc6e16d81c572812e6802f5301f26a4ee7f67137",
         "scripts/infrastructure/sts_stand_in.py": "sha256:2892a7d92971696bcf4d2c05580d8dfb38de1f92eac66c94d2606561cfb08914",
-        "scripts/lakehouse/catalog.py": "sha256:ff74c10d272ae7d9beb31d6d7a832adda0e4701c6cd82fef66d5d0fddc327401",
+        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
         "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
         "scripts/lakehouse/fake_docker.py": "sha256:407ed4a3578abc30e504233a703473c3f77b7ddd8f84cddfbe84bb77052acb4e",
         "scripts/lakehouse/launcher_cleanup.py": "sha256:271cbf7f0a014802fb8d517775b145de61c0a19473c49e6cfde8be0add9bce68",
@@ -446,8 +447,8 @@
       "occurrences": 1,
       "file_sha256": "ac3d1e8fb11a07f2486e8883ddf64cf2e73c031b5a2dcaca0b4fa0f30d33ee97",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:6d8f572f57427862b0949a52ea9b6bff0a01ffb4aab065142cb78c3e72fc20ed",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:c7d15c136590b350f227fe7ca221728a4e7e2a4f760b9edbb38e7d5a6ec66650",
+        "orchestration/launcher.py": "sha256:9d52f2b8cba9e65bd9aaadfe81c8e9cdcb0a3b702ce4d3d7566d27e93c58bd38",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:49483bda3432c15463d857255042bef288b74c6c703037860d94382d57423b78",
         "scripts/lakehouse/run_lock.py": "sha256:3c2171aeaaec1881b51d482978be4996989bd19c57e0b192ecc903e4540253d6",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
@@ -1408,7 +1409,7 @@
       "file_sha256": "8864cec5fd86e7b13513e68aa2335f5dc163ff039120f4b3c04e366b61827472",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:a1a7f84ebdeadf6a36da3dd444f204ba57d4430b93646b343f4b9093dc4a1a8c",
-        "orchestration/training_contract.py": "sha256:0e7679e3db0035ed55b8c1ad1e7118dfc65b85d343423b198f2db28abde65b49",
+        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
         "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
@@ -1597,7 +1598,7 @@
       "dependencies": {
         "orchestration/ingestion_schedule.py": "sha256:ea49b11db6b764263a95afc3f587a07cb86c9ccf501b7f7a797b4b2f4c86aa5b",
         "orchestration/interface.py": "sha256:1b42a78e7c86b6357f59ba7ec6ef83e733a0e3c4c2c91e92dbf217fc1f966892",
-        "orchestration/training_contract.py": "sha256:0e7679e3db0035ed55b8c1ad1e7118dfc65b85d343423b198f2db28abde65b49"
+        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43"
       },
       "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process",
       "lines": [

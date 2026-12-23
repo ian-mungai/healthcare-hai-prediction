@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
+from scripts import data_key
 from scripts.lakehouse import run_launcher_e2e as base
-from scripts.lakehouse.run_launcher_e2e import Env, expect_error, hold_forever, refused
+from scripts.lakehouse.run_launcher_e2e import DATA_KEY_ARN, KEYLESS, Env, expect_error, hold_forever, refused
 from scripts.lakehouse.run_lock import Registry, transaction
 
 GOLD_RUN = "gold_0a1b2c3d"
@@ -99,9 +100,17 @@ def publish_run(env: Env, run_id: str, mode: str, prefixes: list[str], sealed: b
 
 
 def render_one(
-    env: Env, run_id: str, template: str, params: dict[str, Any], args: list[str], mode: str, with_completion: bool = True, accepted: str = ""
+    env: Env,
+    run_id: str,
+    template: str,
+    params: dict[str, Any],
+    args: list[str],
+    mode: str,
+    with_completion: bool = True,
+    accepted: str = "",
+    key: str = DATA_KEY_ARN,
 ) -> dict[str, Any]:
-    """Render a gold template for a run folder in a test registry; returns the facts the cases compare."""
+    """Render a gold template for a run folder in a test registry, for a caller with the data key ``key``; returns the facts the cases compare."""
     compose = launcher.ComposeModel(base.ROOT / "docker-compose.yaml")
     renderer = launcher.Renderer(env.config, compose, base.ROOT, base.ROOT, b"k" * 32)
     registry_id = json.loads((env.registry / "registry_id").read_text())["registry_id"]
@@ -114,7 +123,7 @@ def render_one(
         1,
         1,
         "op-1",
-        dict(launcher.Launcher.PLACEHOLDER_ENV),
+        {**launcher.Launcher.PLACEHOLDER_ENV, data_key.VARIABLE: key},
         int(time.time()) + 600,
         args,
         params,
@@ -178,6 +187,7 @@ def gold_publish_templates(env: Env) -> dict[str, bool]:
             checks[f"{job} ({mode}): the principal, the arguments, the mounts and the network"] = (
                 f["env"]["POLARIS_CLIENT_ID"] == principal_id
                 and f["env"]["POLARIS_CLIENT_SECRET"] == principal_secret
+                and f["env"].get(data_key.VARIABLE) == DATA_KEY_ARN
                 and not any(value in other_secrets for value in f["env"].values())
                 and not any(name.startswith(("POLARIS_GOLD_WRITER", "POLARIS_READER", "POLARIS_ROOT")) for name in f["env"])
                 and f["cmd"] == expected_cmd
@@ -186,6 +196,8 @@ def gold_publish_templates(env: Env) -> dict[str, bool]:
                 and f["mounts"] == common | extra
                 and (str(root), "/workspace", False) not in f["mounts"]
             )
+    keyless = [expect_error_of(partial(render_one, env, GOLD_RUN, "gold_publish", {"job": job}, [], "real", accepted=accepted, key="")) for job in JOBS]
+    checks["every job is refused by the key's name when the caller has no data key"] = all(KEYLESS in str(error) for error in keyless)
     checks["the writer's credential is never present in the reconcile job"] = secrets["POLARIS_GOLD_WRITER_CLIENT_SECRET"] not in json.dumps(
         render_one(env, GOLD_RUN, "gold_publish", {"job": "reconcile_candidates"}, [], "publish_fixture", accepted=accepted)["body"]
     )
