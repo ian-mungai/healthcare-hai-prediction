@@ -3783,7 +3783,7 @@ POLICY_LABELS = [f"policy {suite}: shard {index}/{count}" for suite, count in PO
 ]
 CHECKS_SUITE = "run_checks_e2e"
 # The saved costs are hosted seconds of runs 44930295246 and 48651851039 and local-run seconds of the removed-names, task ID, image and name-order cases
-# (6,240.1 s in all, about 891 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
+# (6,274.9 s in all, about 896 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
 CHECKS_SHARD_BUDGET_SECONDS = 1050
 
 # A pre-commit stand-in for the sharded samples group: it records each call with the shard environment that the hook entry reads, takes a second, and then
