@@ -105,8 +105,9 @@ def validated(reply: object, shape: str) -> dict[str, Any]:
 
 class CliS3Client:
     """The three S3 calls of ``S3LaunchStore`` (``get_object``, ``put_object``, ``list_objects_v2``) over the session's AWS CLI calls on its data bucket. An
-    S3 answer with an error code becomes a ``ClientError`` with that code; a call with no confirmed answer becomes a ``BotoCoreError``, as the store expects. A
-    listing page that does not say whether it is the last one, or a truncated one that names no next token, raises ``HostSessionError`` before the store reads
+    S3 answer with an error code becomes a ``ClientError`` with that code; a call with no confirmed answer becomes a ``BotoCoreError``, as the store expects.
+    A read whose file is missing or does not have the ``ContentLength`` of its reply has no confirmed answer either. A listing page that does not say whether
+    it is the last one, or a truncated one that names no next token, raises ``HostSessionError`` before the store reads
     it (``s3_listing.following``)."""
 
     def __init__(self, session: Session) -> None:
@@ -124,7 +125,14 @@ class CliS3Client:
         with tempfile.TemporaryDirectory(prefix="launch_record_") as folder:
             target = Path(folder) / "record"
             reply = self.call("get-object", ["--key", arguments["Key"], str(target)])
-            return {"Body": io.BytesIO(target.read_bytes()), "ETag": reply.get("ETag", "")}
+            length = reply.get("ContentLength")
+            try:
+                body = target.read_bytes()
+            except OSError:
+                raise EndpointConnectionError(endpoint_url="aws-cli") from None
+            if not is_int(length) or len(body) != length:
+                raise EndpointConnectionError(endpoint_url="aws-cli")
+            return {"Body": io.BytesIO(body), "ETag": reply.get("ETag", "")}
 
     def put_object(self, **arguments: Any) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="launch_record_") as folder:

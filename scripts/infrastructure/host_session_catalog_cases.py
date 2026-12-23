@@ -10,9 +10,10 @@ import functools
 import importlib
 import json
 from collections.abc import Callable
+from typing import Any
 
 from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, CATALOG_STEP_SECONDS, HostSessionError, Names, Session, TaskExitError, catalog_command, main
-from scripts.infrastructure.host_session_stand_in import CATALOG_SETUP_FAMILY, StandInHost
+from scripts.infrastructure.host_session_stand_in import CATALOG_SETUP_FAMILY, LOG_GROUP, StandInHost, answer_later_pages
 
 
 def build(faults: set[str] | None = None, with_task: bool = True) -> tuple[StandInHost, Session, list[str]]:
@@ -159,6 +160,29 @@ def a_missing_log_fails_at_its_own_deadline() -> dict[str, bool]:
     }
 
 
+def a_result_counts_only_from_a_log_read_to_its_end() -> dict[str, bool]:
+    host, session, _ = build()
+    session.start()
+    genuine = host.handlers[("logs", "get-log-events")]
+    answer_later_pages(host, LOG_GROUP, {})
+    message = raised(lambda: session.catalog_setup("check"))
+    host.handlers[("logs", "get-log-events")] = genuine
+
+    def after_an_empty_page(options: dict[str, list[str]]) -> dict[str, Any]:
+        token = options.pop("--next-token", None)
+        if token is None:
+            return {"events": [], "nextForwardToken": "f/first"}
+        return genuine(options if token == ["f/first"] else {**options, "--next-token": token})
+
+    host.handlers[("logs", "get-log-events")] = after_an_empty_page
+    late: list[list[str]] = []
+    failed = raised(lambda: late.append(session.catalog_setup("check")))
+    return {
+        "a malformed page after the result fails the step": message is not None and "catalog setup log" in message,
+        "a result after an empty first page is read": failed is None and len(late) == 1 and json.loads(late[0][0])["step"] == "check",
+    }
+
+
 def a_running_task_is_never_reused_for_another_launch() -> dict[str, bool]:
     """A task of the family that is already running is waited for and never taken as the requested launch, even when its first container argument
     equals: the step, the identity and the approval are the launch."""
@@ -185,5 +209,6 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "catalog_setup_needs_stable_services": services_that_are_not_stable_refuse_the_step,
     "catalog_setup_refusal_line": a_refusing_task_shows_its_own_line_without_an_arn,
     "catalog_setup_missing_log": a_missing_log_fails_at_its_own_deadline,
+    "catalog_setup_reads_the_whole_log": a_result_counts_only_from_a_log_read_to_its_end,
     "catalog_setup_running_task_not_reused": a_running_task_is_never_reused_for_another_launch,
 }

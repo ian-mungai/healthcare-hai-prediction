@@ -12,6 +12,7 @@ import copy
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from orchestration.ecs_adapter import FamilyNames
@@ -42,6 +43,7 @@ class LaunchHost(restore.RecordHost):
     start does), ``not_stopped_on_list`` (the AWS runner raises ``LaunchesNotStopped`` for a record listing) and ``interrupt_in_cleanup`` (a record listing
     receives SIGTERM once the capacity was raised: the cleanup after a failed start), ``interrupt_in_settle`` (a record listing receives SIGTERM),
     ``not_stopped_from_signal`` and ``not_stopped_from_termination`` (the AWS runner raises ``LaunchesNotStopped`` chained from a SIGINT or a SIGTERM),
+    ``no_record_file`` (the AWS CLI reports a read record and leaves no file),
     ``no_task_arns_key``, ``no_instances_key`` and ``empty_definition`` (a successful ECS reply that lacks the task list or the container instance list, or
     describes a task with an empty task definition and group)."""
 
@@ -115,6 +117,8 @@ class LaunchHost(restore.RecordHost):
             self.faults.discard("host_up_on_records")
             self.desired, self.instance_up_at = 1, self.now
         answer = super().s3_get_object(options)
+        if "no_record_file" in self.faults and key.startswith(PREFIX):
+            Path(options["--key"][1]).unlink()
         return {**answer, "ETag": f'"{hash(self.objects[key]) & 0xFFFF:x}"'}
 
     def s3_put_object(self, options: dict[str, list[str]]) -> dict[str, Any]:
@@ -378,6 +382,26 @@ def after_stop(faults: set[str] | None = None) -> tuple[LaunchHost, Session, lis
     lines.clear()
     host.log.clear()
     return host, session, lines
+
+
+def a_record_that_is_not_read_whole_holds_the_launch() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    changes: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+        "a record one byte short": lambda reply: {**reply, "ContentLength": reply["ContentLength"] + 1},
+        "a reply without the length": edit(("ContentLength",), drop=True),
+        "a length that is text": lambda reply: {**reply, "ContentLength": str(reply["ContentLength"])},
+    }
+    for label, change in (*changes.items(), ("no record file", None)):
+        host, session, lines = after_stop({"no_record_file"} if change is None else None)
+        host.mangle = {} if change is None else {("s3api", "get-object"): change}
+        rerun(session, "stop")
+        checks[f"{label}: nothing was written"] = host.store_writes() == 0 and host.end_of(RUN, "gold") is None
+        checks[f"{label}: the job family is reported as not read"] = bool(line_with(lines, "launch_settle_incomplete"))
+        host.mangle = {}
+        host.faults.discard("no_record_file")
+        rerun(session, "stop")
+        checks[f"{label}: the retry settles the launch"] = host.end_of(RUN, "gold") is not None
+    return checks
 
 
 def a_host_that_comes_up_before_the_end_write_stops_the_write() -> dict[str, bool]:
@@ -683,6 +707,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "host_on_settles_before_it_raises_the_capacity": host_on_settles_before_it_raises_the_capacity,
     "host_on_with_an_instance_settles_nothing": host_on_with_an_instance_settles_nothing,
     "host_session_without_the_settle_makes_no_record_call": a_session_without_the_settle_makes_no_record_call,
+    "host_stop_holds_a_launch_whose_record_is_not_read_whole": a_record_that_is_not_read_whole_holds_the_launch,
     "host_stop_stops_the_write_when_the_host_comes_up_first": a_host_that_comes_up_before_the_end_write_stops_the_write,
     "host_stop_holds_every_family_for_a_task_ecs_cannot_describe": a_listed_task_that_ecs_cannot_describe_holds_every_family,
     "host_on_goes_on_after_any_settle_failure": a_runner_failure_never_stops_the_start,

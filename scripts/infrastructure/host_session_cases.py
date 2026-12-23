@@ -12,6 +12,7 @@ import re
 import tempfile
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from scripts.infrastructure.host_session_stand_in import (
     RELOAD_FAMILY,
     SERVICES,
     StandInHost,
+    answer_later_pages,
 )
 from scripts.process import TimeoutExpired
 
@@ -1147,6 +1149,20 @@ def a_reload_result_is_one_complete_line_across_every_log_page() -> dict[str, bo
     }
 
 
+def a_reload_log_with_a_malformed_page_is_unknown() -> dict[str, bool]:
+    """A page that is not what CloudWatch sends never ends a log: a complete result before it is no confirmed reload."""
+    checks: dict[str, bool] = {}
+    for label, reply in (("an empty reply", {}), ("no token", {"events": []}), ("no event list", {"nextForwardToken": "f/1"})):
+        host, session, lines = build()
+        answer_later_pages(host, JOBS_LOG_GROUP, reply)
+        message = failure(partial(session.start, code=(CODE_RUN, CODE_SHA)))
+        checks[f"{label}: start does not fail"] = message is None
+        checks[f"{label}: every set is unknown and none is reloaded"] = len(step_lines(lines, "online_store_reload_outcome_unknown")) == len(
+            sets_online()
+        ) and not step_lines(lines, "online_store_reloaded")
+    return checks
+
+
 def an_unknown_reload_outcome_is_not_reported_as_a_confirmed_skip() -> dict[str, bool]:
     """The closing report keeps the sets whose outcome is unknown apart from the sets that a result confirmed as skipped: only a confirmed skip says that a
     set serves no online features."""
@@ -1518,6 +1534,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "a_reload_with_no_readable_result_is_reported_and_does_not_stop_start": a_reload_with_no_readable_result_is_reported_and_does_not_stop_start,
     "a_result_that_is_forged_repeated_or_incomplete_is_reported_unknown": a_result_that_is_forged_repeated_or_incomplete_is_reported_unknown,
     "a_reload_result_is_one_complete_line_across_every_log_page": a_reload_result_is_one_complete_line_across_every_log_page,
+    "a_reload_log_with_a_malformed_page_is_unknown": a_reload_log_with_a_malformed_page_is_unknown,
     "an_unknown_reload_outcome_is_not_reported_as_a_confirmed_skip": an_unknown_reload_outcome_is_not_reported_as_a_confirmed_skip,
     "start_without_code_reloads_the_recorded_run": start_without_code_reloads_the_recorded_run,
     "the_code_identity_is_read_from_a_later_log_page": the_code_identity_is_read_from_a_later_log_page,

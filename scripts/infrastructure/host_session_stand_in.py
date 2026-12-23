@@ -10,6 +10,7 @@ options, time limit and virtual time.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import signal
@@ -65,6 +66,19 @@ SHOWN_ZONE = timezone(timedelta(hours=-8))
 # What RunTask accepts for all container overrides of one call, formatting characters included.
 OVERRIDES_LIMIT = 8192
 FLAGS = {"--force-new-deployment", "--enable-ecs-managed-tags", "--no-honor-cooldown", "--no-paginate"}
+
+
+def answer_later_pages(host: StandInHost, group: str, reply: Any) -> None:
+    """Every page of the logs of ``group`` after the first one answers ``reply`` from now on. A client that starts again and again is refused."""
+    genuine = host.handlers[("logs", "get-log-events")]
+    requests = itertools.count(1)
+
+    def handler(options: dict[str, list[str]]) -> Any:
+        if next(requests) > PAGE_LIMIT:
+            raise StandInError("a client that reads the log pages for ever")
+        return reply if options["--log-group-name"] == [group] and "--next-token" in options else genuine(options)
+
+    host.handlers[("logs", "get-log-events")] = handler
 
 
 class StandInError(Exception):

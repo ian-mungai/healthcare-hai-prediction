@@ -13,15 +13,33 @@ import json
 import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from orchestration.ecs_adapter import FamilyNames
+from orchestration.ecs_launch import launch_record_prefix
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Session
 from scripts.infrastructure.host_session_cases import ARN_OR_ACCOUNT, REPO_ROOT, names
-from scripts.infrastructure.host_session_stand_in import ACCOUNT_MARK, FAMILIES, PROFILE, REGION, SERVICES, STOP_TASK_SECONDS, StandInHost
+from scripts.infrastructure.host_session_stand_in import (
+    ACCOUNT_MARK,
+    CLUSTER,
+    EPOCH,
+    FAMILIES,
+    JOBS_LOG_GROUP,
+    PAGE_SECONDS,
+    PROFILE,
+    REGION,
+    SERVICES,
+    STOP_TASK_SECONDS,
+    StandInError,
+    StandInHost,
+    answer_later_pages,
+)
 from scripts.process import CompletedProcess, TimeoutExpired
 
 __all__ = ["CASES", "CASE_ERRORS", "REPO_ROOT"]
@@ -29,9 +47,18 @@ __all__ = ["CASES", "CASE_ERRORS", "REPO_ROOT"]
 NAMES = FamilyNames.deployment("standin", "dev")
 WRITER = NAMES.of("write_bronze")
 RUNAWAY_SECONDS = 3600
-CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, KeyError, HostSessionError)
+CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, OSError, KeyError, HostSessionError)
 STOP_CALLS = {"stop-task"}
 LISTING = {"list-tasks", "describe-tasks"}
+LOG_CHECK_READS = {"get-object", "list-tasks", "describe-services", "describe-task-definition", "get-log-events"}
+WALL_SECONDS = 3600  # the wall time after the stand-in's epoch at which a command starts
+AFTER_SECONDS = 1800  # the ``--after`` time of the log checks
+AFTER = f"{EPOCH + timedelta(seconds=AFTER_SECONDS):%Y-%m-%dT%H:%M:%SZ}"
+FRESH_MS = int((EPOCH.timestamp() + AFTER_SECONDS) * 1000)  # an event that CloudWatch received at exactly the ``--after`` time
+RECORDS = launch_record_prefix()
+LOG_RUN, OTHER_LOG_RUN = "silver_abcdef01", "silver_abcdef02"
+LOG_JOB = "silver"
+LOG_SERVICE = "polaris"
 
 
 def tasks_module() -> Any:
@@ -60,32 +87,44 @@ def build(faults: set[str] | None = None) -> tuple[StandInHost, Any, list[str]]:
 
 
 def run_main(host: StandInHost, arguments: list[str], setup_seconds: float) -> int:
-    """The exit code of the real ``main`` with a configuration, an ``AwsCli`` and a Terraform lookup that the stand-in and a virtual clock replace.
+    """The exit code of ``run_main_shown``. Output of the command is discarded."""
+    return run_main_shown(host, arguments, setup_seconds)[0]
 
-    The lookup of the names takes ``setup_seconds`` of virtual time, like slow Terraform outputs. Output of the command is discarded.
+
+def run_main_shown(host: StandInHost, arguments: list[str], setup_seconds: float) -> tuple[int, str]:
+    """The exit code and the output of the real ``main`` with a configuration, an ``AwsCli`` and a Terraform lookup that the stand-in and a virtual clock
+    replace. The wall clock shows ``WALL_SECONDS`` after the stand-in's epoch when the command starts.
+
+    The lookup of the names takes ``setup_seconds`` of virtual time, like slow Terraform outputs. An exit of the argument parser is its exit code.
     """
     module = tasks_module()
-    clock = Clock(lambda: host.now, runaway_sleep(host))
+    clock = Clock(lambda: host.now, runaway_sleep(host), lambda: EPOCH.timestamp() + WALL_SECONDS + host.now)
+    shown = io.StringIO()
 
-    def slow_names(_settings: dict[str, str], *_limit: Any) -> Any:
+    def slow_names(settings: dict[str, str], *_limit: Any) -> Any:
         host.advance(setup_seconds)
-        return names()
+        return replace(names(), code_record_bucket=settings["data_bucket_name"])
 
     class TimedSession(Session):
         def __init__(self, cli: AwsCli, session_names: Any, session_clock: Clock | None = None) -> None:
             super().__init__(cli, session_names, session_clock, Path(tempfile.mkdtemp(prefix="aws_tasks_case_")) / "unused.launched")
 
     settings = {"project_name": "standin", "environment": "dev", "aws_profile": PROFILE, "aws_region": REGION}
+    settings |= {"data_bucket_name": "stand-in-bucket", "expected_account_id": "1" * 12}
     with (
         patch.object(module, "load_configuration", lambda _path: (settings, {})),
         patch.object(module, "AwsCli", lambda configuration: AwsCli(configuration, host.runner)),
         patch.object(module, "load_names", slow_names),
         patch.object(module, "Session", TimedSession),
         patch.object(module, "install_termination_handler", lambda: lambda: None),
-        redirect_stdout(io.StringIO()),
-        redirect_stderr(io.StringIO()),
+        redirect_stdout(shown),
+        redirect_stderr(shown),
     ):
-        return int(module.main(arguments, clock))
+        try:
+            code = int(module.main(arguments, clock))
+        except SystemExit as stop:
+            code = int(stop.code or 0)
+    return code, shown.getvalue()
 
 
 def run_main_with_lookups(host: StandInHost, arguments: list[str], durations: Sequence[float]) -> tuple[int, list[float]]:
@@ -660,6 +699,514 @@ def output_privacy() -> dict[str, bool]:
     }
 
 
+class LogHost(StandInHost):
+    """The stand-in with what a log check reads: launch records as S3 objects, the log options of registered task definitions, the PRIMARY deployment of a
+    service and log streams whose events carry ``ingestionTime``. ``streams`` maps (group, stream) to the pages of the stream.
+
+    ``faults`` may also hold ``deny_records`` (every record read answers AccessDenied), ``deny_log:<container>`` (every log read of that container answers
+    AccessDeniedException), ``endless_log`` (every page has a new token and takes ``PAGE_SECONDS``), ``late_end:<second>`` (the last page of a log arrives at
+    that second), ``short_record:<event>`` (the file of that record lacks its last byte), ``no_record_file:<event>`` (a reply of success and no file) and
+    ``no_primary`` (a service names no deployment). ``record_length`` replaces the ``ContentLength`` of a record reply; None drops it."""
+
+    record_length: Callable[[int], object] | None = staticmethod(lambda length: length)
+
+    def __init__(self, faults: set[str] | None = None) -> None:
+        super().__init__(faults)
+        self.objects: dict[str, str] = {}
+        self.definitions: dict[str, Any] = {}
+        self.streams: dict[tuple[str, str], list[list[dict[str, Any]]]] = {}
+        self.service_tasks_for = {SERVICES[LOG_SERVICE]}
+        self.handlers[("s3api", "get-object")] = self.s3_get_object
+
+    def launch(self, run: str, job: str = LOG_JOB, **started: Any) -> str:
+        """A launched task of the job with its claim and started record; ``started`` replaces fields of the started record. The answer is the task ID."""
+        arn = self.add_task(NAMES.of(job))
+        base = {"schema_version": 1, "run_id": run, "job": job, "attempt": 2, "at": EPOCH.isoformat()}
+        claim = {**base, "event": "claim", "bound": {}, "deadline_seconds": 3600, "acceptance": [], "need": {}}
+        record = {**base, "event": "started", "task_arn": arn, "job_started_at": EPOCH.isoformat(), **started}
+        self.objects[f"{RECORDS}/{run}/{job}/claim.json"] = json.dumps(claim)
+        self.objects[f"{RECORDS}/{run}/{job}/02/started.json"] = json.dumps(record)
+        return arn.rsplit("/", 1)[-1]
+
+    def define(self, name: str, prefixes: dict[str, str]) -> None:
+        """Register a task definition: the log stream prefix of each container."""
+        self.definitions[name] = [
+            {"name": container, "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": JOBS_LOG_GROUP, "awslogs-stream-prefix": prefix}}}
+            for container, prefix in prefixes.items()
+        ]
+
+    def write(self, stream: str, *pages: list[Any]) -> None:
+        """A log stream with one event for each ingestion time of each page; ``None`` is an event without the field."""
+        self.streams[(JOBS_LOG_GROUP, stream)] = [
+            [{"message": "a line", "timestamp": FRESH_MS, **({} if time is None else {"ingestionTime": time})} for time in page] for page in pages
+        ]
+
+    def s3_get_object(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        key, target = options["--key"]
+        if "deny_records" in self.faults:
+            raise StandInError("AccessDenied")
+        if key not in self.objects:
+            raise StandInError("NoSuchKey")
+        event = Path(key).stem
+        if f"no_record_file:{event}" not in self.faults:
+            Path(target).write_text(self.objects[key][: -1 if f"short_record:{event}" in self.faults else None], encoding="utf-8")
+        return {"ETag": "stand-in"} if self.record_length is None else {"ContentLength": self.record_length(len(self.objects[key])), "ETag": "stand-in"}
+
+    def change_record(self, record: str, fields: dict[str, Any]) -> None:
+        """Replace fields of the ``claim`` or ``started`` record of the run of the cases."""
+        key = f"{RECORDS}/{LOG_RUN}/{LOG_JOB}/{'claim' if record == 'claim' else '02/started'}.json"
+        self.objects[key] = json.dumps({**json.loads(self.objects[key]), **fields})
+
+    def ecs_describe_task_definition(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        name = options["--task-definition"][0]
+        if name not in self.definitions:
+            raise StandInError("ClientException")
+        return {"taskDefinition": {"taskDefinitionArn": f"{ACCOUNT_MARK}task-definition/{name}:1", "containerDefinitions": self.definitions[name]}}
+
+    def ecs_describe_services(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        reply = super().ecs_describe_services(options)
+        for item in reply["services"]:
+            item["deployments"] = [] if "no_primary" in self.faults else [{"status": "PRIMARY", "taskDefinition": service_definition(item["serviceName"])}]
+        return reply
+
+    def logs_get_log_events(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        stream = options["--log-stream-name"][0]
+        if f"deny_log:{stream.split('/')[1]}" in self.faults:
+            raise StandInError("AccessDeniedException")
+        pages = self.streams.get((options["--log-group-name"][0], stream))
+        if pages is None or "--start-from-head" not in options:
+            raise StandInError("ResourceNotFoundException")
+        index = int(options["--next-token"][0].split("/")[1]) if "--next-token" in options else 0
+        if "endless_log" in self.faults:
+            self.advance(PAGE_SECONDS)
+            if self.now > RUNAWAY_SECONDS:
+                raise AssertionError("a log read ran past an hour of virtual time")
+        elif index >= len(pages):
+            for fault in self.faults:
+                if fault.startswith("late_end:"):
+                    self.advance(int(fault.split(":")[1]) - self.now)
+            return {"events": [], "nextForwardToken": f"f/{index}"}
+        return {"events": pages[index] if index < len(pages) else [], "nextForwardToken": f"f/{index + 1}"}
+
+
+def service_definition(service: str) -> str:
+    """The task definition ARN of the PRIMARY deployment of a service."""
+    return f"{ACCOUNT_MARK}task-definition/{service}:3"
+
+
+def job_log_host(faults: set[str] | None = None, **started: Any) -> tuple[LogHost, str]:
+    """A host with one launched run of the job and its registered definition; the second value is the stream of the run's task, which does not exist yet."""
+    host = LogHost(faults)
+    task = host.launch(LOG_RUN, **started)
+    host.define(NAMES.of(LOG_JOB), {"dbt": LOG_JOB})
+    return host, f"{LOG_JOB}/dbt/{task}"
+
+
+def service_log_host(faults: set[str] | None = None, tasks: int = 1) -> tuple[LogHost, list[str]]:
+    """A host whose service has ``tasks`` running tasks, each with a fresh event; the second value is their ARNs."""
+    host, name = LogHost(faults), SERVICES[LOG_SERVICE]
+    host.define(service_definition(name), {"polaris": "polaris"})
+    arns = [host.add_task(name, group=f"service:{name}") for _ in range(tasks)]
+    for arn in arns:
+        host.write(f"polaris/polaris/{arn.rsplit('/', 1)[-1]}", [FRESH_MS])
+    return host, arns
+
+
+def log_check(host: LogHost, *target: str, after: str = AFTER) -> tuple[int, str]:
+    """The exit code and the output of ``log-check`` for the run and job of the cases, or for ``target``."""
+    return run_main_shown(host, ["log-check", "--after", after, *(target or ("--run-id", LOG_RUN, "--job", LOG_JOB))], setup_seconds=1)
+
+
+def answer(reply: dict[str, Any], _options: dict[str, list[str]]) -> dict[str, Any]:
+    """A stand-in handler that answers every call with ``reply``."""
+    return reply
+
+
+def refuse(code: str, _options: dict[str, list[str]]) -> dict[str, Any]:
+    """A stand-in handler that refuses every call with ``code``."""
+    raise StandInError(code)
+
+
+def streams_read(host: LogHost) -> list[str]:
+    """The streams of the logged log reads, in order."""
+    return [call["options"]["--log-stream-name"][0] for call in operations(host, {"get-log-events"})]
+
+
+def quiet_read_only(host: LogHost, text: str) -> bool:
+    """Only read calls were sent, no task changed, and the output holds no ARN, account ID or full task ID."""
+    reads = {call["operation"] for call in host.log} <= LOG_CHECK_READS and all(task["status"] == "RUNNING" for task in host.tasks.values())
+    return reads and not ARN_OR_ACCOUNT.search(text) and ACCOUNT_MARK not in text and "abababab" not in text
+
+
+def refused(result: tuple[int, str], host: LogHost, reason: str, reads: int = 0) -> bool:
+    """The check ended 1 with the reason, after exactly ``reads`` log reads, read only and with no ARN."""
+    code, text = result
+    return code == 1 and text.startswith("log-check failed: ") and reason in text and len(streams_read(host)) == reads and quiet_read_only(host, text)
+
+
+def log_check_other_run_is_no_proof() -> dict[str, bool]:
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS - 1])
+    other = f"{LOG_JOB}/dbt/{host.launch(OTHER_LOG_RUN)}"
+    host.write(other, [FRESH_MS])
+    named = log_check(host)
+    checks = {
+        "the named run without a fresh event fails": refused(named, host, "no log event of silver", reads=2),
+        "only the stream of the named run's task is read": set(streams_read(host)) == {stream},
+        "no task list is read": not operations(host, {"list-tasks"}),
+    }
+    host.log.clear()
+    code, _ = log_check(host, "--run-id", OTHER_LOG_RUN, "--job", LOG_JOB)
+    return {**checks, "the other run passes on its own stream": code == 0 and set(streams_read(host)) == {other}}
+
+
+def log_check_needs_the_started_task() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    arn = f"{ACCOUNT_MARK}task/{CLUSTER}/{'ab' * 16}"
+    for label, value in (
+        ("empty", ""),
+        ("cut", arn.rsplit("/", 1)[0] + "/"),
+        ("two", f"{arn} {arn}"),
+        ("container instance", arn.replace("task/", "container-instance/")),
+    ):
+        host, stream = job_log_host(task_arn=value)
+        host.write(stream, [FRESH_MS])
+        checks[f"a started record with a task ARN that is {label} fails"] = refused(log_check(host), host, "names no valid task")
+    for label, event, reason in (("claim", "claim.json", "no launch of silver is recorded"), ("started record", "02/started.json", "has no started record")):
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        del host.objects[f"{RECORDS}/{LOG_RUN}/{LOG_JOB}/{event}"]
+        checks[f"a run with no {label} fails"] = refused(log_check(host), host, reason)
+    host, _ = job_log_host()
+    host.objects[f"{RECORDS}/{LOG_RUN}/{LOG_JOB}/02/started.json"] = "{}"
+    checks["a malformed started record fails"] = refused(log_check(host), host, "launch records cannot be read")
+    host, _ = job_log_host({"deny_records"})
+    checks["a refused record read fails"] = refused(log_check(host), host, "launch records cannot be read")
+    return checks
+
+
+def log_check_records_are_the_run_s_own() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    end = {"event": "end", "outcome": "succeeded", "exit_code": 0, "reason": "done"}
+    changes: dict[str, tuple[str, dict[str, Any]]] = {
+        "a claim of another run": ("claim", {"run_id": OTHER_LOG_RUN}),
+        "a claim of another job": ("claim", {"job": "gold"}),
+        "a record of another event in place of the claim": ("claim", {"event": "intent"}),
+        "a started record of another run": ("started", {"run_id": OTHER_LOG_RUN}),
+        "a started record of another job": ("started", {"job": "gold"}),
+        "a started record of another attempt": ("started", {"attempt": 1}),
+        "a record of another event in place of the started record": ("started", end),
+    }
+    for label, (event, fields) in changes.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS - 1])
+        other = host.add_task(NAMES.of(LOG_JOB))
+        host.write(f"{LOG_JOB}/dbt/{other.rsplit('/', 1)[-1]}", [FRESH_MS])
+        host.change_record("started", {"task_arn": other})
+        control = log_check(host)[0] == 0
+        host.log.clear()
+        host.change_record(event, fields)
+        result = log_check(host)
+        checks[f"{label} fails and shows none of its values"] = (
+            control
+            and refused(result, host, f"the {event} record of silver for run {LOG_RUN} belongs to another launch")
+            and not any(value in result[1] for value in (OTHER_LOG_RUN, "gold", "intent", suffix(other)))
+        )
+    return checks
+
+
+def damaged_record(fault: str) -> dict[str, bool]:
+    """Whether the check fails with its reason when the read of the claim, or of the started record, has ``fault``."""
+    checks: dict[str, bool] = {}
+    for event in ("claim", "started"):
+        host, stream = job_log_host({f"{fault}:{event}"})
+        host.write(stream, [FRESH_MS])
+        host.objects = {key: f"{text}\n" for key, text in host.objects.items()}
+        checks[f"the {event} record: the check fails"] = refused(log_check(host), host, "launch records cannot be read (launch record store: ")
+    return checks
+
+
+def log_check_records_are_read_whole() -> dict[str, bool]:
+    checks = {f"one byte short and still JSON, {label}": ok for label, ok in damaged_record("short_record").items()}
+    lengths: dict[str, Callable[[int], object] | None] = {"no length": None, "a length that is text": str, "a length that is a decimal number": float}
+    for label, length in lengths.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        host.record_length = length
+        checks[f"a record reply with {label} fails"] = refused(log_check(host), host, "launch records cannot be read (launch record store: ")
+    return checks
+
+
+def log_check_needs_the_record_file() -> dict[str, bool]:
+    return {f"a reply of success and no file, {label}": ok for label, ok in damaged_record("no_record_file").items()}
+
+
+def malformed_page(replies: dict[str, dict[str, Any]]) -> dict[str, bool]:
+    """Whether the check fails when a page with a fresh event is followed by each reply, and passes when the same page is followed by a repeated token."""
+    checks: dict[str, bool] = {}
+    for label, reply in replies.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        answer_later_pages(host, JOBS_LOG_GROUP, reply)
+        checks[f"{label} after a fresh page fails"] = refused(log_check(host), host, "log page", reads=2)
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS])
+    answer_later_pages(host, JOBS_LOG_GROUP, {"events": [], "nextForwardToken": "f/1"})
+    return {**checks, "control: a repeated token ends the log": log_check(host)[0] == 0}
+
+
+def log_check_needs_the_token_of_every_page() -> dict[str, bool]:
+    return malformed_page(
+        {
+            "an empty reply": {},
+            "no token": {"events": []},
+            "a null token": {"events": [], "nextForwardToken": None},
+            "an empty token": {"events": [], "nextForwardToken": ""},
+            "a token that is a number": {"events": [], "nextForwardToken": 1},
+        }
+    )
+
+
+def log_check_needs_the_events_of_every_page() -> dict[str, bool]:
+    lists: dict[str, Any] = {
+        "a null event list": None,
+        "an event list that is text": "",
+        "an event list that is an object": {},
+        "a null event": [None],
+        "an event that is text": ["a line"],
+        "a list as an event beside a good one": [{"ingestionTime": FRESH_MS}, []],
+    }
+    replies = {label: {"events": events, "nextForwardToken": "f/1"} for label, events in lists.items()}
+    return malformed_page({"no event list": {"nextForwardToken": "f/1"}, **replies})
+
+
+def log_check_reads_every_page() -> dict[str, bool]:
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS - 1], [], [FRESH_MS])
+    code, text = log_check(host)
+    return {
+        "the one fresh event after an empty page passes": code == 0,
+        "the count is the fresh event alone": "1 log event" in text,
+        "every page was read": len(streams_read(host)) == 4,
+    }
+
+
+def log_check_without_fresh_event_fails() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    host, _ = job_log_host()
+    checks["no stream"] = refused(log_check(host), host, "no log stream", reads=1)
+    pages: dict[str, list[Any]] = {
+        "an empty stream": [],
+        "only events before the time": [FRESH_MS - 1, FRESH_MS - 60_000],
+        "an event without an ingestion time": [None],
+        "an ingestion time that is text": [str(FRESH_MS)],
+        "an ingestion time that is a decimal number": [FRESH_MS + 0.5],
+        "an ingestion time that is a boolean": [True],
+    }
+    for label, page in pages.items():
+        host, stream = job_log_host()
+        host.write(stream, page)
+        checks[label] = refused(log_check(host), host, f"no log event of silver {stream[-8:]} was received at or after {AFTER}", reads=2)
+    return checks
+
+
+def log_check_refused_read_fails() -> dict[str, bool]:
+    host, stream = job_log_host({"deny_log:dbt"})
+    host.write(stream, [FRESH_MS])
+    alone = refused(log_check(host), host, "AccessDeniedException", reads=1)
+    host, stream = job_log_host({"deny_log:guard"})
+    host.define(NAMES.of(LOG_JOB), {"dbt": LOG_JOB, "guard": LOG_JOB})
+    host.write(stream, [FRESH_MS])
+    return {
+        "a refused read fails": alone,
+        "a refused read of one stream fails beside a fresh event in another": refused(log_check(host), host, "AccessDeniedException", reads=3),
+    }
+
+
+def log_check_service_needs_one_task() -> dict[str, bool]:
+    target = ("--service", LOG_SERVICE)
+    host, arns = service_log_host()
+    host.add_task(NAMES.of(LOG_JOB))
+    code, text = log_check(host, *target)
+    listing = operations(host, {"list-tasks"})[0]["options"]
+    described = [call["options"] for call in operations(host, {"describe-services"})]
+    checks = {
+        "the listing names the project cluster": listing["--cluster"] == [CLUSTER],
+        "the service description names the project cluster and the service": [(item["--cluster"], item["--services"]) for item in described]
+        == [([CLUSTER], [SERVICES[LOG_SERVICE]])],
+        "a service with one running task passes": code == 0 and suffix(arns[0]) in text and LOG_SERVICE in text and quiet_read_only(host, text),
+        "the listing names the service and running tasks": listing["--service-name"] == [SERVICES[LOG_SERVICE]] and listing["--desired-status"] == ["RUNNING"],
+        "the listing turns off the CLI's own joining": "--no-paginate" in listing,
+    }
+    for count in (0, 2):
+        host, _ = service_log_host(tasks=count)
+        checks[f"{count} running tasks fail"] = refused(log_check(host, *target), host, f"{count} running tasks")
+    host, _ = service_log_host({"page_size:1"}, tasks=2)
+    checks["a first page of two fails"] = refused(log_check(host, *target), host, "not read to its end")
+    replies: dict[str, tuple[dict[str, Any], str]] = {
+        "a reply without taskArns": ({}, "lacks taskArns"),
+        "one task and a page token": ({"taskArns": arns, "nextToken": "more"}, "not read to its end"),
+        "a malformed task ARN": ({"taskArns": [f"{arns[0]} "]}, "invalid taskArns"),
+    }
+    for label, (reply, reason) in replies.items():
+        host, _ = service_log_host()
+        host.handlers[("ecs", "list-tasks")] = partial(answer, reply)
+        checks[f"{label} fails"] = refused(log_check(host, *target), host, reason)
+    host, _ = service_log_host({"no_primary"})
+    checks["a service with no PRIMARY definition fails"] = refused(log_check(host, *target), host, "names no task definition")
+    host, _ = service_log_host()
+    pasted = log_check(host, "--service", arns[0])
+    checks["an unknown service fails before any call and is not repeated"] = refused(pasted, host, "no such service") and not host.log
+    return checks
+
+
+def log_check_streams_come_from_the_definition() -> dict[str, bool]:
+    host, job = LogHost(), "silver_checks"
+    task = host.launch(LOG_RUN, job)
+    host.define(NAMES.of(job), {"fetch": "silver", "dbt": "silver"})
+    host.write(f"silver/dbt/{task}", [FRESH_MS, FRESH_MS + 1])
+    code, text = log_check(host, "--run-id", LOG_RUN, "--job", job)
+    checks = {
+        "a job that logs under its base job's prefix passes": code == 0 and "2 log event" in text,
+        "each container's stream is the definition's": list(dict.fromkeys(streams_read(host))) == [f"silver/fetch/{task}", f"silver/dbt/{task}"],
+        "the definition is the job's host family": operations(host, {"describe-task-definition"})[0]["options"]["--task-definition"] == [NAMES.of(job)],
+    }
+    logging = {"logDriver": "awslogs", "options": {"awslogs-group": JOBS_LOG_GROUP, "awslogs-stream-prefix": LOG_JOB}}
+    definitions: dict[str, Any] = {
+        "no container": [],
+        "no container list": None,
+        "no container that logs to CloudWatch": [{"name": "dbt", "logConfiguration": {"logDriver": "json-file"}}],
+        "a container with no stream prefix": [{"name": "dbt", "logConfiguration": {**logging, "options": {"awslogs-group": JOBS_LOG_GROUP}}}],
+        "a container with no log group": [{"name": "dbt", "logConfiguration": {**logging, "options": {"awslogs-stream-prefix": LOG_JOB}}}],
+        "a container with no name beside a good one": [{"name": "dbt", "logConfiguration": logging}, {"logConfiguration": logging}],
+    }
+    for label, containers in definitions.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        host.definitions[NAMES.of(LOG_JOB)] = containers
+        checks[f"a definition with {label} fails"] = refused(log_check(host), host, "the task definition names no")
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS])
+    host.definitions[NAMES.of(LOG_JOB)].insert(0, {"name": "local"})
+    return {**checks, "a container with no log options is passed over": log_check(host)[0] == 0}
+
+
+def log_check_refuses_bad_options() -> dict[str, bool]:
+    run, job = ("--run-id", LOG_RUN), ("--job", LOG_JOB)
+    late = f"{EPOCH + timedelta(seconds=WALL_SECONDS + 1):%Y-%m-%dT%H:%M:%SZ}"
+    form, pair = "a UTC time has the form", "--run-id and --job go together"
+    bad: dict[str, tuple[str, tuple[str, ...], str]] = {
+        "an empty time": ("", (*run, *job), form),
+        "a date alone": (AFTER[:10], (*run, *job), form),
+        "a time with no zone": (AFTER[:-1], (*run, *job), form),
+        "a time with another offset": (AFTER[:-1] + "-08:00", (*run, *job), form),
+        "a time with short fields": ("2026-11-17T8:1:2Z", (*run, *job), form),
+        "a time in the future": (late, (*run, *job), "--after is in the future"),
+        "a run without a job": (AFTER, run, pair),
+        "a job without a run": (AFTER, job, "one of the arguments --service --run-id is required"),
+        "a service and a run": (AFTER, ("--service", LOG_SERVICE, *run, *job), "not allowed with argument --service"),
+        "a service and a job": (AFTER, ("--service", LOG_SERVICE, *job), pair),
+        "a run ID of no known form": (AFTER, ("--run-id", "../silver_abcdef01", *job), "no run ID"),
+        "a job of no known form": (AFTER, (*run, "--job", "silver/../gold"), "no job name"),
+        "a job with an account-like number": (AFTER, (*run, "--job", f"x_{'1' * 12}"), "no job name"),
+    }
+    checks: dict[str, bool] = {}
+    for label, (after, target, reason) in bad.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        code, text = log_check(host, *target, after=after)
+        checks[f"{label} is refused before any call"] = code == 2 and reason in text and not host.log and host.now == 0
+    pairs = {"--after": AFTER, "--service": LOG_SERVICE, "--run-id": LOG_RUN, "--job": LOG_JOB}
+    for option, value in pairs.items():
+        target = ("--service", LOG_SERVICE) if option == "--service" else (*run, *job)
+        for form, extra in (("", (option, value)), (" in its joined form", (f"{option}={value}",))):
+            host, stream = job_log_host()
+            host.write(stream, [FRESH_MS])
+            code, text = log_check(host, *target, *extra)
+            checks[f"a repeated {option}{form} is refused before any call"] = (
+                code == 2 and f"argument {option}: given more than once" in text and not host.log and host.now == 0
+            )
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS + WALL_SECONDS * 1000])
+    now = f"{EPOCH + timedelta(seconds=WALL_SECONDS):%Y-%m-%dT%H:%M:%SZ}"
+    return {**checks, "the time of the command's start is accepted": log_check(host, after=now)[0] == 0}
+
+
+def extra_words_are_refused_and_not_shown() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    target = ("log-check", "--after", AFTER, "--run-id", LOG_RUN, "--job", LOG_JOB)
+    arn = f"{ACCOUNT_MARK}task/{CLUSTER}/{'ab' * 16}"
+    for command in (("list",), ("stop",), target):
+        for label, words in (
+            ("an extra word", (*command, arn)),
+            ("an unknown option", (*command, f"--unknown={arn}")),
+            ("an extra word before the command", (arn, *command)),
+            ("an option in the place of the command", ("--", f"--unknown={arn}", *command)),
+            ("a value given to the help option", (command[0], f"--help={arn}", *command[1:])),
+            ("an option with no name", (command[0], f"--={arn}", *command[1:])),
+        ):
+            host, stream = job_log_host()
+            host.write(stream, [FRESH_MS])
+            code, text = run_main_shown(host, list(words), setup_seconds=1)
+            checks[f"{command[0]}: {label} is refused before any call"] = code == 2 and not host.log and host.now == 0
+            checks[f"{command[0]}: {label} is not shown"] = "error: " in text and not ARN_OR_ACCOUNT.search(text) and "abab" not in text and arn not in text
+    return checks
+
+
+def error_line_shows_no_account_number() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    commands = {"list": "list-tasks", "stop": "list-tasks", "log-check": "get-log-events"}
+    for command, operation in commands.items():
+        host, stream = job_log_host()
+        host.write(stream, [FRESH_MS])
+        service = "logs" if operation == "get-log-events" else "ecs"
+        host.handlers[(service, operation)] = partial(refuse, f"Denied{'1' * 12}")
+        code, text = log_check(host) if command == "log-check" else run_main_shown(host, [command], setup_seconds=1)
+        checks[f"{command}: a provider code with an account number fails without the number"] = (
+            code == 1 and text.startswith(f"{command} failed: ") and f"{operation} failed" in text and "1" * 12 not in text
+        )
+        checks[f"{command}: the number is replaced and the rest of the code stays"] = "Deniedunnamed" in text
+    return checks
+
+
+def log_check_output_and_calls() -> dict[str, bool]:
+    host, stream = job_log_host()
+    host.write(stream, [FRESH_MS, FRESH_MS + 1, FRESH_MS - 1])
+    code, text = log_check(host)
+    calls = [call["operation"] for call in host.log]
+    again = log_check(host)
+    return {
+        "a pass exits 0": code == 0,
+        "the one line names the job, the ID suffix, the count and the time": text
+        == f"log_check: silver {stream[-8:]}: 2 log event(s) received at or after {AFTER}\n",
+        "only read calls, no ARN, no account ID and no full task ID": quiet_read_only(host, text),
+        "the check read a definition and a stream": {"get-object", "describe-task-definition", "get-log-events"} == set(calls),
+        "a second run gives the same answer": again == (code, text) and quiet_read_only(host, again[1]),
+    }
+
+
+def log_check_shares_the_deadline() -> dict[str, bool]:
+    host, stream = job_log_host({"endless_log"})
+    host.write(stream, [FRESH_MS])
+    code, text = log_check(host)
+    late, late_stream = job_log_host()
+    late.write(late_stream, [FRESH_MS])
+    late_code, _ = run_main_shown(late, ["log-check", "--after", AFTER, "--run-id", LOG_RUN, "--job", LOG_JOB], setup_seconds=120)
+    ends: dict[int, tuple[int, str]] = {}
+    for second in (120, 121):
+        slow, slow_stream = job_log_host({f"late_end:{second}"})
+        slow.write(slow_stream, [FRESH_MS])
+        ends[second] = log_check(slow)
+    return {
+        "a last page at second 120 is in time": ends[120][0] == 0,
+        "a last page at second 121 fails and names the deadline": ends[121][0] == 1 and "deadline" in ends[121][1] and "log_check: " not in ends[121][1],
+        "a log that never ends fails, also after a fresh event": code == 1 and "deadline" in text and quiet_read_only(host, text),
+        "it ends within the 120 s bound": host.now <= 120 + PAGE_SECONDS,
+        "no call is given more than the time left": all(call["timeout"] <= 120 - call["at"] for call in host.log),
+        "a setup that used the time fails and sends no call": late_code == 1 and not late.log,
+    }
+
+
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "listing_follows_pages": listing_follows_pages,
     "listing_skips_other_tasks": listing_skips_other_tasks,
@@ -697,4 +1244,21 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "stale_confirmation_on_empty_cluster": stale_confirmation_on_empty_cluster,
     "stale_confirmation_beside_job_tasks": stale_confirmation_beside_job_tasks,
     "output_privacy": output_privacy,
+    "log_check_other_run_is_no_proof": log_check_other_run_is_no_proof,
+    "log_check_needs_the_started_task": log_check_needs_the_started_task,
+    "log_check_records_are_the_run_s_own": log_check_records_are_the_run_s_own,
+    "log_check_records_are_read_whole": log_check_records_are_read_whole,
+    "log_check_needs_the_record_file": log_check_needs_the_record_file,
+    "log_check_needs_the_token_of_every_page": log_check_needs_the_token_of_every_page,
+    "log_check_needs_the_events_of_every_page": log_check_needs_the_events_of_every_page,
+    "log_check_reads_every_page": log_check_reads_every_page,
+    "log_check_without_fresh_event_fails": log_check_without_fresh_event_fails,
+    "log_check_refused_read_fails": log_check_refused_read_fails,
+    "log_check_service_needs_one_task": log_check_service_needs_one_task,
+    "log_check_streams_come_from_the_definition": log_check_streams_come_from_the_definition,
+    "log_check_refuses_bad_options": log_check_refuses_bad_options,
+    "extra_words_are_refused_and_not_shown": extra_words_are_refused_and_not_shown,
+    "error_line_shows_no_account_number": error_line_shows_no_account_number,
+    "log_check_output_and_calls": log_check_output_and_calls,
+    "log_check_shares_the_deadline": log_check_shares_the_deadline,
 }

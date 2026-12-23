@@ -8,14 +8,25 @@ A start on a fresh data volume finds no code record on the host, so it reads the
 from __future__ import annotations
 
 import importlib
+import itertools
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.s3_store import AwsCli
-from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, HostSessionError, Session
-from scripts.infrastructure.host_session_stand_in import CATALOG_SETUP_FAMILY, PROFILE, REGION, SERVICES, StandInError, StandInHost
+from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, SETUP_LOG_SECONDS, HostSessionError, Session
+from scripts.infrastructure.host_session_stand_in import (
+    CATALOG_SETUP_FAMILY,
+    PAGE_LIMIT,
+    PAGE_SECONDS,
+    PROFILE,
+    REGION,
+    SERVICES,
+    StandInError,
+    StandInHost,
+    answer_later_pages,
+)
 from scripts.infrastructure.render_project_config import REPO_ROOT
 
 TASK_DEFINITION_NEW = "arn:aws:ecs:stand-in:111111111111:task-definition/stand-in-postgres:9"
@@ -148,6 +159,8 @@ class RecordHost(StandInHost):
             name = stream.split("/")[0]
             if name not in reasons or not stream.endswith("/postgrestask0001"):
                 raise StandInError("ResourceNotFoundException")
+            if "--next-token" in options:
+                return {"events": [], "nextForwardToken": "f/0"}
             if self.restored and (self.setup_exits or {}).get(name) == 0:
                 return {"events": [{"message": "postgres_databases: restored database polaris in place"}], "nextForwardToken": "f/0"}
             return {"events": [{"message": "unrelated line"}, {"message": reasons[name]}], "nextForwardToken": "f/0"}
@@ -546,6 +559,52 @@ def an_unreadable_setup_log_runs_the_recovery() -> dict[str, bool]:
     return {"the recovery ran once": len(host.catalog_launches) == 1, "start finished": bool(host.reloads) and host.desired == 1}
 
 
+def a_setup_log_that_is_not_read_to_its_end_runs_the_recovery() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for label, reply in (("an empty reply", {}), ("a null event", {"events": [None], "nextForwardToken": "f/0"})):
+        host, session, _ = build(setup_exits=SETUP_OK, restored=False)
+        answer_later_pages(host, POSTGRES_LOG_GROUP, reply)
+        session.start()
+        checks[f"{label} on the second page: the recovery ran once"] = len(host.catalog_launches) == 1
+    host, session, _ = build(setup_exits=SETUP_OK, restored=False)
+    answer_later_pages(host, POSTGRES_LOG_GROUP, {"events": [{"message": "restored database polaris in place"}], "nextForwardToken": "f/0"})
+    session.start()
+    return {**checks, "a restore line on the second page: the recovery ran once": len(host.catalog_launches) == 1}
+
+
+def a_setup_log_that_never_ends_is_left_at_its_deadline() -> dict[str, bool]:
+    host, session, _ = build(setup_exits=SETUP_OK, restored=False)
+    genuine = host.handlers[("logs", "get-log-events")]
+    pages = itertools.count(1)
+
+    def endless(options: dict[str, list[str]]) -> dict[str, Any]:
+        if options["--log-group-name"] != [POSTGRES_LOG_GROUP]:
+            return dict(genuine(options))
+        host.advance(PAGE_SECONDS)
+        page = next(pages)
+        if page > PAGE_LIMIT:
+            raise StandInError("a client that reads the log pages for ever")
+        return {"events": [], "nextForwardToken": f"f/{page}"}
+
+    host.handlers[("logs", "get-log-events")] = endless
+    session.start()
+    return {
+        "the recovery ran once": len(host.catalog_launches) == 1,
+        "the reading ended at its deadline": 2 <= next(pages) <= SETUP_LOG_SECONDS // PAGE_SECONDS + 2,
+    }
+
+
+def a_setup_reason_comes_from_a_log_read_to_its_end() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    late = {"events": [{"message": "postgres_databases: restore refused: the late reason"}], "nextForwardToken": "f/0"}
+    for label, reply, reason in (("a malformed second page", {}, "its log could not be read"), ("a reason on the second page", late, "the late reason")):
+        host, session, _ = build(setup_exits={"postgres_databases": 1})
+        answer_later_pages(host, POSTGRES_LOG_GROUP, reply)
+        message = failure(session.start) or ""
+        checks[f"{label}: start fails and names it"] = "postgres setup failed" in message and reason in message and host.desired == 0
+    return checks
+
+
 def an_unknown_log_group_runs_the_recovery() -> dict[str, bool]:
     host, session, _ = build(setup_exits=SETUP_OK, restored=False, log_group="")
     session.start()
@@ -652,6 +711,9 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_a_stack_without_setup_containers_is_not_checked": a_stack_without_setup_containers_is_not_checked,
     "restore_a_stack_without_the_mlflow_user_task_runs_nothing_for_it": a_stack_without_the_mlflow_user_task_runs_nothing_for_it,
     "restore_an_unknown_log_group_runs_the_recovery": an_unknown_log_group_runs_the_recovery,
+    "restore_setup_log_not_read_to_its_end_runs_the_recovery": a_setup_log_that_is_not_read_to_its_end_runs_the_recovery,
+    "restore_setup_log_that_never_ends_is_left_at_its_deadline": a_setup_log_that_never_ends_is_left_at_its_deadline,
+    "restore_setup_reason_comes_from_the_whole_log": a_setup_reason_comes_from_a_log_read_to_its_end,
     "restore_an_unreadable_pending_marker_runs_the_recovery": an_unreadable_pending_marker_runs_the_recovery,
     "restore_an_unreadable_setup_log_runs_the_recovery": an_unreadable_setup_log_runs_the_recovery,
     "restore_an_unreadable_stored_record_is_named_when_the_volume_is_fresh": an_unreadable_stored_record_is_named_when_the_volume_is_fresh,

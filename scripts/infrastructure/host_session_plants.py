@@ -335,16 +335,16 @@ PLANTS: dict[str, tuple[str, str]] = {
         "return results[0] if complete_result(results[0]) else None",
     ),
     "reads only the first page of a log": (
-        "if not isinstance(following, str) or not following or following == token:",
-        "if True:",
+        "            if following == token:\n",
+        "            if True:\n",
     ),
     "ends a log at an empty page": (
-        "if not isinstance(following, str) or not following or following == token:",
-        'if not isinstance(following, str) or not following or following == token or not page.get("events"):',
+        "            if following == token:\n",
+        "            if following == token or not found:\n",
     ),
     "takes the pages read before the deadline as the whole log": (
-        "                raise\n            events += page",
-        "                return events\n            events += page",
+        "                raise\n            found, following = page",
+        "                return events\n            found, following = page",
     ),
     "takes a result line without the fields of its outcome": (
         "return results[0] if len(results) == 1 and complete_result(results[0]) else None",
@@ -397,8 +397,8 @@ PLANTS: dict[str, tuple[str, str]] = {
     "ignores the local record": ("        local = self.pending_file.exists()", "        local = False"),
     "never clears the pending records": ("        self.clear_pending()\n", ""),
     "skips the recovery when the restore log cannot be read": (
-        "        except HostSessionError:\n            return None\n        return any(SETUP_RESTORED_WORDS",
-        "        except HostSessionError:\n            return False\n        return any(SETUP_RESTORED_WORDS",
+        "return None if events is None else any(SETUP_RESTORED_WORDS",
+        "return False if events is None else any(SETUP_RESTORED_WORDS",
     ),
     "skips the recovery when the marker cannot be read": ('return "absent" if "NoSuchKey" in str(error) else "unreadable"', 'return "absent"'),
     "parses the displayed cut of a catalog setup result": (
@@ -421,6 +421,23 @@ PLANTS: dict[str, tuple[str, str]] = {
     "takes any result line as the restore reply": (
         '        raise HostSessionError("catalog restore failed: the task\'s result line is not the restore reply")\n    return counts',
         "        return {}\n    return counts",
+    ),
+    "takes a log page without a token for the end of the log": (
+        "            if not isinstance(following, str) or not following:\n                raise HostSessionError(",
+        "            if not isinstance(following, str) or not following:\n                return events + found\n                raise HostSessionError(",
+    ),
+    "takes a log page without a list for an empty page": (
+        'found, following = page.get("events"), page.get("nextForwardToken")',
+        'found, following = page.get("events") or [], page.get("nextForwardToken")',
+    ),
+    "reads one page of a setup container's log": (
+        "(self.log_events(self.names.postgres_log_group, stream),)",
+        '(self.call("logs", "get-log-events", ["--log-group-name", self.names.postgres_log_group, "--log-stream-name", stream])["events"],)',
+    ),
+    "gives the log of a setup container no deadline": ("SETUP_LOG_SECONDS = 180", "SETUP_LOG_SECONDS = 180_000"),
+    "reads one page of the catalog setup log": (
+        "self.log_events(self.names.log_group, stream) or []]",
+        'self.call("logs", "get-log-events", ["--log-group-name", self.names.log_group, "--log-stream-name", stream, "--start-from-head"]).get("events", [])]',
     ),
 }
 

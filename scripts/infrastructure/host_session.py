@@ -133,6 +133,7 @@ CODE_ENVIRONMENT = ("CODE_RUN_ID", "CODE_SHA256", "CODE_MODE")
 CODE_IDENTIFY_SCRIPT = REPO_ROOT / "infra" / "services" / "scripts" / "code_identify.py"
 CODE_IDENTITY = re.compile(rf"code_identify: identity run ({CODE_RUN}) code ([a-f0-9]{{64}})")
 CODE_IDENTITY_SECONDS = 180
+SETUP_LOG_SECONDS = 180  # how long the reading of a postgres setup container's log may take
 CODE_LOG_CONTAINER = "code_fetch"  # the container name is also the awslogs stream prefix of the code task
 POSTGRES_COMPONENT = "postgres"  # the log group component of the postgres task (infra/services/main.tf container_component)
 LOG_COMPONENT = "airflow"  # the log group component of the code one-shot (infra/services/main.tf container_component)
@@ -1291,7 +1292,8 @@ class Session:
     def log_events(self, group: str, stream: str) -> list[dict[str, Any]] | None:
         """Every event of one log stream, read from its start to its end: CloudWatch answers in pages, some of them empty, and ``nextForwardToken`` repeats
         when no page follows. None while the stream does not exist. The reading is bounded by the deadline of the running wait, and a log that passes it
-        raises, so no caller gets the first pages of a log as the whole log."""
+        raises, so no caller gets the first pages of a log as the whole log. A page without a list of event objects or without a token raises too: only a
+        repeated token ends a log."""
         events: list[dict[str, Any]] = []
         token = ""
         while True:
@@ -1302,9 +1304,13 @@ class Session:
                 if "ResourceNotFound" in str(error):
                     return None
                 raise
-            events += page.get("events", [])
-            following = page.get("nextForwardToken")
-            if not isinstance(following, str) or not following or following == token:
+            found, following = page.get("events"), page.get("nextForwardToken")
+            if not isinstance(found, list) or not all(isinstance(event, dict) for event in found):
+                raise HostSessionError("a log page holds no list of events, so the log was not read to its end")
+            if not isinstance(following, str) or not following:
+                raise HostSessionError("a log page holds no token, so the log was not read to its end")
+            events += found
+            if following == token:
                 return events
             token = following
 
@@ -1376,16 +1382,25 @@ class Session:
         self.write_code_record(identity)
         return identity
 
+    def setup_events(self, task: str, container: str) -> list[dict[str, Any]] | None:
+        """Every event of the log of a setup container that has ended, or None when the log cannot be read to its end within ``SETUP_LOG_SECONDS``."""
+        stream = f"{container}/{container}/{task.rsplit('/', 1)[-1]}"
+        try:
+            found: tuple[list[dict[str, Any]] | None] = self.wait(
+                "postgres setup log", lambda: (self.log_events(self.names.postgres_log_group, stream),), SETUP_LOG_SECONDS, TASK_POLL_SECONDS
+            )
+        except HostSessionError:
+            return None
+        return found[0]
+
     def setup_reason(self, task: str, container: str) -> str:
         """The refusal line of a setup container from its log, cut to a short text; the exit code alone when the log cannot be read."""
         if not self.names.postgres_log_group:
             return "the log group of the postgres task is not known"
-        stream = f"{container}/{container}/{task.rsplit('/', 1)[-1]}"
-        try:
-            events = self.call("logs", "get-log-events", ["--log-group-name", self.names.postgres_log_group, "--log-stream-name", stream, "--start-from-head"])
-        except HostSessionError:
+        events = self.setup_events(task, container)
+        if events is None:
             return "its log could not be read"
-        lines = [str(event.get("message", "")).strip() for event in events.get("events", [])]
+        lines = [str(event.get("message", "")).strip() for event in events]
         found = [line for line in lines if any(word in line for word in SETUP_REASON_WORDS)]
         return (found[-1] if found else "its log names no reason")[:SETUP_REASON_LIMIT]
 
@@ -1442,12 +1457,8 @@ class Session:
             return False
         if not self.names.postgres_log_group:
             return None
-        stream = f"postgres_databases/postgres_databases/{self.setup_task.rsplit('/', 1)[-1]}"
-        try:
-            events = self.call("logs", "get-log-events", ["--log-group-name", self.names.postgres_log_group, "--log-stream-name", stream, "--start-from-head"])
-        except HostSessionError:
-            return None
-        return any(SETUP_RESTORED_WORDS in str(event.get("message", "")) for event in events.get("events", []))
+        events = self.setup_events(self.setup_task, "postgres_databases")
+        return None if events is None else any(SETUP_RESTORED_WORDS in str(event.get("message", "")) for event in events)
 
     def pending_marker(self) -> str:
         """The pending catalog recovery marker kept outside the data volume (an object in the data bucket): ``present``, ``absent``, ``unreadable`` or ``off``
@@ -1884,13 +1895,7 @@ class Session:
         has none yet. A line shows no ARN and is kept whole up to ``CATALOG_RESULT_LIMIT`` characters, so the caller parses the complete result; only the
         display (``shown``) cuts it at ``CATALOG_LINE_LIMIT``."""
         stream = f"{CATALOG_SETUP}/{CATALOG_SETUP}/{task.rsplit('/', 1)[-1]}"
-        try:
-            events = self.call("logs", "get-log-events", ["--log-group-name", self.names.log_group, "--log-stream-name", stream, "--start-from-head"])
-        except HostSessionError as error:
-            if "ResourceNotFound" in str(error):
-                return None
-            raise
-        lines = [str(event.get("message", "")).strip() for event in events.get("events", [])]
+        lines = [str(event.get("message", "")).strip() for event in self.log_events(self.names.log_group, stream) or []]
         found = [ARN_TEXT.sub("<arn>", line)[:CATALOG_RESULT_LIMIT] for line in lines if CATALOG_LINE.fullmatch(line)]
         return found or None
 
