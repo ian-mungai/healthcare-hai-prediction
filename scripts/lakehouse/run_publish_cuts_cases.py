@@ -851,7 +851,7 @@ def column_added_after_the_snapshot(work: Path) -> Check:
 
 def reconcile_refuses_an_older_schema(work: Path) -> Check:
     """A candidate snapshot that was written before a column of the export: candidates refuses a branch that another writer moved there after the scan, and
-    reconcile refuses a record that names one, each by table, instead of an unresolved column. A cache hit runs no schema read."""
+    reconcile refuses a record that names one, each by table, instead of an unresolved column. A cache hit runs no scan and reads two schemas for each table."""
     checks: Check = {}
     unchanged = {name: export_rows(name) for name in PLAN.tables}
     later = rig(work / "moved_older", main=unchanged)
@@ -900,7 +900,10 @@ def reconcile_refuses_an_older_schema(work: Path) -> Check:
 
         cached.spark.field_reads = calls
         scans = cached.scans_during(cached.reconcile)
-    checks["reconcile of cached fingerprints runs no scan and no schema read"] = scans == [] and calls == []
+    wanted = [read for entry in cached.record()["tables"].values() for read in (None, entry["candidate_snapshot_id"])]
+    checks["reconcile of cached fingerprints runs no scan and reads the live and the candidate's schema of each table once"] = (
+        scans == [] and bool(wanted) and sorted(map(str, calls)) == sorted(map(str, wanted))
+    )
     return checks
 
 

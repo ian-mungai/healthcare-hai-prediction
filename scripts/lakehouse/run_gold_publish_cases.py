@@ -11,6 +11,8 @@ either way.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -83,6 +85,8 @@ PARENT_Q = "SELECT parent_id FROM {table}.snapshots WHERE snapshot_id = {snapsho
 COMMIT_MARKER = "RESPONSEBODY-5c2e8d"
 BASE_INSERT = "INSERT INTO {table} SELECT * FROM base_rows"
 ADVANCE_Q = "UPDATE {table} SET v = v + 1000"
+RENAME_Q = "ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
+EXPIRE_Q = "CALL {catalog}.system.expire_snapshots(table => '{namespace}.{name}', snapshot_ids => ARRAY({snapshot}))"
 LAST_SNAPSHOT_Q = "SELECT snapshot_id FROM {table}.snapshots ORDER BY committed_at DESC LIMIT 1"
 RELEASE_LISTS_Q = "SELECT release_sk, publication_dates, download_run_ids FROM {table} VERSION AS OF {snapshot}"
 
@@ -96,12 +100,12 @@ def run_id(index: int) -> str:
     return f"gold_{index + 1:08x}"
 
 
-VARIANTS = {9: "add", 10: "drop", 11: "retype", 12: "add_null"}
+VARIANTS = {9: "add", 10: "drop", 11: "retype", 12: "add_null", 13: "add_text"}
 
 
 def reshaped(table: str, variant: str) -> tuple[list[str], list[tuple[Any, ...]], str]:
-    """The rows of data version 2 with another column list: ``add`` appends one column to fct_visit and dim_site, ``drop`` removes fct_visit.note and
-    ``retype`` turns fct_visit.flag into a string."""
+    """The rows of data version 2 with another column list: ``add`` appends one column to fct_visit and dim_site, ``drop`` removes fct_visit.note,
+    ``retype`` turns fct_visit.flag into a string and ``add_text`` appends the column that ``add`` gives fct_visit as a string."""
     if variant == "add_null":
         names, rows, ddl = rows_for(table, 1)
         if table == "fct_visit":
@@ -110,6 +114,8 @@ def reshaped(table: str, variant: str) -> tuple[list[str], list[tuple[Any, ...]]
     names, rows, ddl = rows_for(table, 2)
     if table == "fct_visit" and variant == "add":
         return [*names, "visit_ordinal"], [(*row, int(row[0][1:])) for row in rows], ddl + ", visit_ordinal bigint"
+    if table == "fct_visit" and variant == "add_text":
+        return [*names, "visit_ordinal"], [(*row, row[0][1:]) for row in rows], ddl + ", visit_ordinal string"
     if table == "dim_site" and variant == "add":
         return [*names, "site_tier"], [(*row, f"tier-{row[0]}") for row in rows], ddl + ", site_tier string"
     if table == "fct_visit" and variant == "drop":
@@ -122,8 +128,8 @@ def reshaped(table: str, variant: str) -> tuple[list[str], list[tuple[Any, ...]]
 def rows_for(table: str, version: int) -> tuple[list[str], list[tuple[Any, ...]], str]:
     """Rows of a test table in a data version: version 2 changes, adds and removes rows against version 1, and so on.
 
-    Versions 9 to 11 hold the rows of version 2 with a changed column list and version 12 the rows of version 1 with one more column that is null in every
-    row (``VARIANTS``)."""
+    Versions 9 to 11 and 13 hold the rows of version 2 with a changed column list and version 12 the rows of version 1 with one more column that is null in
+    every row (``VARIANTS``)."""
     if version in VARIANTS:
         return reshaped(table, VARIANTS[version])
     rows: list[tuple[Any, ...]]
@@ -2343,6 +2349,412 @@ def added_column_all_null(h: Harness) -> Check:
     return checks
 
 
+def column_state(ctx: Context) -> dict[str, tuple[int, dict[int, tuple[str, str]]]]:
+    """The current schema ID and the Iceberg fields of every table of the plan that exists."""
+    return {
+        name: (int(publish.iceberg_table(ctx, name).schema().schemaId()), publish.table_fields(ctx, name))
+        for name in ctx.plan.tables
+        if publish.table_exists(ctx, name)
+    }
+
+
+def live_names(ctx: Context, name: str) -> list[str]:
+    return [field for field, _ in publish.table_fields(ctx, name).values()]
+
+
+def committed_names(ctx: Context, name: str) -> list[str]:
+    """The column names in the schema of the snapshot that the newest ``publish_runs`` row names."""
+    head = publish.published_head(ctx) or {}
+    return [field for field, _ in publish.table_fields(ctx, name, int(head["snapshot_set"][name])).values()]
+
+
+def snapshot_counts(ctx: Context) -> dict[str, int]:
+    return {n: int(q(ctx.spark, SNAP_COUNT_Q, table=ctx.fq(n)).collect()[0][0]) for n in ctx.plan.tables}
+
+
+def stops_at(ctx: Context, point: str, names: Sequence[str] = ("candidates",)) -> bool:
+    """Run the steps with an interruption at the point; True when it fired."""
+    try:
+        run_steps(replace(ctx, faults=Faults(frozenset({point}))), names)
+    except InjectedFault:
+        return True
+    return False
+
+
+def commits(ctx: Context, names: Sequence[str] = STEP_ORDER) -> bool:
+    """Run the steps; True when the newest row is this run's and its snapshots hold exactly the export."""
+    run_steps(ctx, names)
+    head = publish.published_head(ctx) or {}
+    manifest = publish.verified_export(ctx)[0]["tables"]
+    return head.get("run_id") == ctx.run_id and expected_content(ctx) == {
+        name: content_at(ctx, name, int(head["snapshot_set"][name]), item["columns"]) for name, item in manifest.items()
+    }
+
+
+def refused_unchanged(ctx: Context, checks: Check, label: str, parts: Sequence[str], absent: Sequence[str] = ()) -> None:
+    """The candidates step is refused with every part in its message and none of ``absent``, and changes no column, branch or main."""
+    before, heads = column_state(ctx), mains(ctx)
+    message = refusal_of(partial(step, ctx, "candidates"))
+    checks[f"{label}: refused by name"] = all(part in message for part in parts) and not any(part in message for part in absent)
+    checks[f"{label}: no column, branch or main changes"] = (
+        column_state(ctx) == before and mains(ctx) == heads and all(ctx.branch not in publish.table_refs(ctx, n) for n in before)
+    )
+
+
+def leftover_column_dropped(h: Harness) -> Check:
+    """A column that a stopped publish added, before or after the write to its branch, is dropped by the next export without it, and a later export publishes
+    it again."""
+    committed_baseline(h)
+    checks = h.begin()
+    for point, table, column in (
+        ("candidates:after_branch:fct_visit", "fct_visit", "visit_ordinal"),
+        ("candidates:after_merge:dim_site", "dim_site", "site_tier"),
+    ):
+        h.restore("r1")
+        label = f"[{point}]"
+        stopped = h.context(20, 9, work="leftover_stopped")
+        first, heads = column_state(stopped), mains(stopped)
+        checks[f"{label} the stopped publish leaves its column in the live schema"] = stops_at(stopped, point) and column in live_names(stopped, table)
+        without = h.context(21, 2, work="leftover_without")
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            step(without, "candidates")
+        checks[f"{label} every table is back at its earlier schema ID and fields"] = column_state(without) == first
+        checks[f"{label} main of every table is unchanged after the candidates"] = mains(without) == heads
+        checks[f"{label} the log names the table and the dropped column"] = any(
+            table in line and column in line and "dropped" in line for line in log.getvalue().splitlines()
+        )
+        checks[f"{label} the export without the column commits"] = commits(without, STEP_ORDER[1:])
+        checks[f"{label} the committed snapshot holds no field of the column"] = column not in committed_names(without, table)
+        if table == "dim_site":
+            branch_head = publish.table_refs(stopped, table)[stopped.branch]
+            columns = publish.verified_export(stopped)[0]["tables"][table]["columns"]
+            checks[f"{label} the stopped run's branch snapshot still reads with the column"] = (
+                content_at(stopped, table, branch_head, columns) == expected_content(stopped)[table]
+            )
+            message = refusal_of(partial(step, stopped, "candidates"))
+            checks[f"{label} the stopped run's own rerun is refused: its branch holds the column as another field"] = (
+                table in message and column in message and "replaced by another field" in message
+            )
+        checks[f"{label} a later export with the column publishes it"] = commits(h.context(22, 9, work="leftover_again"))
+        checks[f"{label} the later committed snapshot holds the column"] = column in committed_names(stopped, table)
+    return checks
+
+
+def leftover_after_refusal(h: Harness) -> Check:
+    """A publish that added a column is refused at reconcile because another writer moved main of another table; the next export without the column commits."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    refused = h.context(12, 12, work="refused")
+    step(refused, "candidates")
+    q(spark, INSERT_SITE_Q, table=refused.fq("dim_site"))
+    checks["reconcile refuses because main moved"] = "main moved" in refusal_of(partial(step, refused, "reconcile"))
+    checks["the refused publish leaves its column in the live schema"] = "visit_ordinal" in live_names(refused, "fct_visit")
+    without = h.context(21, 2, work="after_refused")
+    checks["the next export without the column commits"] = commits(without)
+    checks["the live and the committed schema hold no field of the column"] = not {"visit_ordinal"} & {
+        *live_names(without, "fct_visit"),
+        *committed_names(without, "fct_visit"),
+    }
+    return checks
+
+
+def leftover_column_rerun(h: Harness) -> Check:
+    """A rerun of the run that added a column finds it: it drops nothing, adds nothing and writes no second snapshot, wherever the first attempt stopped."""
+    committed_baseline(h)
+    checks = h.begin()
+    for point in ("candidates:after_branch:fct_visit", "candidates:after_merge:dim_site", "candidates:after_record:fct_visit"):
+        h.restore("r1")
+        label = f"[{point}]"
+        ctx = h.context(20, 9, work="rerun_same")
+        first_counts = snapshot_counts(ctx)
+        fired = stops_at(ctx, point)
+        table = point.rsplit(":", 1)[-1]
+        left = column_state(ctx)[table]
+        rerun = replace(ctx, faults=Faults())
+        step(rerun, "candidates")
+        checks[f"{label} the rerun keeps the column's field and drops nothing"] = (
+            fired and column_state(rerun)[table] == left and not any("after_drop" in hit for hit in rerun.faults.hits)
+        )
+        state, counts = column_state(rerun), snapshot_counts(rerun)
+        checks[f"{label} the run wrote one snapshot per changed table"] = counts == {name: count + 1 for name, count in first_counts.items()}
+        step(rerun, "candidates")
+        checks[f"{label} a second rerun changes no column and no snapshot"] = column_state(rerun) == state and snapshot_counts(rerun) == counts
+        checks[f"{label} the run commits its export"] = commits(rerun, STEP_ORDER[1:])
+    return checks
+
+
+def leftover_beside_committed(h: Harness) -> Check:
+    """An export that lacks a leftover column and a committed one is refused by the committed name only, before any table changes."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    fired = stops_at(h.context(20, 9, work="beside_stopped"), "candidates:after_branch:fct_visit")
+    ctx = h.context(23, 10, work="beside")
+    checks["both tables hold a leftover column"] = fired and "visit_ordinal" in live_names(ctx, "fct_visit") and "site_tier" in live_names(ctx, "dim_site")
+    refused_unchanged(ctx, checks, "a committed and a leftover column", ("fct_visit", "removes column note"), ("visit_ordinal", "site_tier"))
+    return checks
+
+
+def leftover_column_retyped(h: Harness) -> Check:
+    """A leftover column that the next export holds with another type is dropped and added with that type; a stop between the two ends in the same state."""
+    committed_baseline(h)
+    checks = h.begin()
+    states = []
+    for stop in (False, True):
+        h.restore("r1")
+        fired = stops_at(h.context(20, 9, work="retype_stopped"), "candidates:after_branch:fct_visit")
+        ctx = h.context(24, 13, work="retype")
+        if stop:
+            checks["the stop after the drop leaves the table without the column"] = (
+                fired and stops_at(ctx, "candidates:after_drop:fct_visit") and "visit_ordinal" not in live_names(ctx, "fct_visit")
+            )
+        ctx = replace(ctx, faults=Faults())
+        step(ctx, "candidates")
+        states.append(column_state(ctx))
+        checks[f"stop {stop}: the drop runs only where the column is still there"] = ("candidates:after_drop:fct_visit" in ctx.faults.hits) is not stop
+        checks[f"stop {stop}: the live column has the export's type"] = ("visit_ordinal", "string") in publish.table_fields(ctx, "fct_visit").values()
+        checks[f"stop {stop}: the export commits"] = commits(ctx, STEP_ORDER[1:])
+    checks["the rerun after the stop ends in the state of an uninterrupted run"] = states[0] == states[1]
+    return checks
+
+
+def dropped_column_commit(h: Harness) -> Check:
+    """A run that finished its checks holds a column that a later run then dropped: its commit is refused as a whole before any main moves, so a later export
+    without the column removes no committed one. A run whose columns are all live commits, and its retry counts as done."""
+    committed_baseline(h)
+    checks = h.begin()
+    for dropped in (("dim_site",), ("fct_visit",), ("dim_site", "fct_visit")):
+        h.restore("r1")
+        label = f"[dropped from {' and '.join(dropped)}]"
+        older = h.context(20, 9, work="older_run")
+        run_steps(older, STEP_ORDER[:3])
+        columns = {"dim_site": "site_tier", "fct_visit": "visit_ordinal"}
+        for table in dropped:
+            drop_leftover(h.context(21, 2, work="later_run"), table)
+        heads, state, counts, row = mains(older), column_state(older), snapshot_counts(older), publish.published_head(older)
+        message = refusal_of(partial(step, older, "commit"))
+        checks[f"{label} the commit is refused by table and column and asks for a new run ID"] = (
+            dropped[0] in message and columns[dropped[0]] in message and "new run ID" in message
+        )
+        checks[f"{label} no main, column, snapshot or run row changes"] = (heads, state, counts, row) == (
+            mains(older),
+            column_state(older),
+            snapshot_counts(older),
+            publish.published_head(older),
+        )
+        checks[f"{label} a new run with the columns commits"] = commits(h.context(22, 9, work="older_again"))
+    h.restore("r1")
+    older = h.context(20, 9, work="older_whole")
+    run_steps(older, STEP_ORDER[:3])
+    step(h.context(21, 2, work="later_whole"), "candidates")
+    checks["after a later run's own candidates step the commit is refused"] = "new run ID" in refusal_of(partial(step, older, "commit"))
+    checks["a new run without the columns commits, and no committed set ever held them"] = commits(h.context(21, 2, work="later_again")) and all(
+        column not in committed_names(older, table) for table, column in (("dim_site", "site_tier"), ("fct_visit", "visit_ordinal"))
+    )
+    h.restore("r1")
+    done = h.context(20, 9, work="finished")
+    checks["a run whose columns are all live commits"] = commits(done)
+    heads, state = mains(done), column_state(done)
+    checks["its retry counts as done and changes no main and no column"] = step(done, "commit").get("already_committed") is True and (heads, state) == (
+        mains(done),
+        column_state(done),
+    )
+    h.fresh()
+    first = h.context(20, 9, work="first_whole")
+    checks["a first publish of new tables commits"] = commits(first)
+    same = h.context(22, 9, work="unchanged_schema")
+    checks["a commit that stopped with an unchanged schema goes on when it is retried"] = stops_at(same, "commit:after_ff:bridge_pair", STEP_ORDER) and commits(
+        same, ("commit",)
+    )
+    return checks
+
+
+def dropped_column_reconcile(h: Harness) -> Check:
+    """A later run dropped a column of this run's candidate before the reconcile: the step is refused by table and column, whether it scans the snapshot or
+    takes the fingerprint that a rerun after a stop recorded, and it stores no record."""
+    committed_baseline(h)
+    checks = h.begin()
+    for recorded in (False, True):
+        for table, column in (("dim_site", "site_tier"), ("fct_visit", "visit_ordinal")):
+            h.restore("r1")
+            label = f"[{table}, fingerprint {'recorded' if recorded else 'scanned'}]"
+            older = h.context(20, 9, work="reconcile_older")
+            if recorded:
+                stops_at(older, f"candidates:after_merge:{table}")
+            step(older, "candidates")
+            entry = json.loads(older.path("candidates.json").read_text())["tables"][table]
+            checks[f"{label} the record is of the wanted kind"] = (entry.get("fingerprinted_snapshot_id") == entry["candidate_snapshot_id"]) is recorded
+            drop_leftover(h.context(21, 2, work="reconcile_later"), table)
+            state, heads = column_state(older), mains(older)
+            message = refusal_of(partial(step, older, "reconcile"))
+            checks[f"{label} the refusal names the table and the column and asks for a new run ID"] = all(
+                part in message for part in (table, column, "new run ID")
+            )
+            checks[f"{label} nothing is stored and no column or main changes"] = (
+                not older.path("reconcile.json").exists() and column_state(older) == state and mains(older) == heads
+            )
+    return checks
+
+
+def dropped_column_partial_commit(h: Harness) -> Check:
+    """A commit that stopped after it moved some mains cannot go on once a later run dropped a column of a table that still has to move. A new run that keeps
+    every column on main commits, and readers see the last whole set until then."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    older = h.context(20, 9, work="partial_older")
+    before = mains(older)
+    fired = stops_at(older, "commit:after_ff:dim_site", STEP_ORDER)
+    moved, row = mains(older), publish.published_head(older)
+    checks["the stopped commit moved dim_site and not fct_visit"] = (
+        fired and moved["dim_site"] != before["dim_site"] and moved["fct_visit"] == before["fct_visit"]
+    )
+    drop_leftover(h.context(21, 2, work="partial_later"), "fct_visit")
+    message = refusal_of(partial(step, older, "commit"))
+    checks["the retry is refused by table and column"] = all(part in message for part in ("fct_visit", "visit_ordinal", "new run ID"))
+    checks["the retry moves no main and the newest row stays"] = mains(older) == moved and publish.published_head(older) == row
+    lacking = refusal_of(partial(step, h.context(23, 2, work="partial_lacking"), "candidates"))
+    checks["a new run without the column on main is refused"] = "dim_site" in lacking and "removes column site_tier" in lacking
+    checks["a new run that keeps the columns commits"] = commits(h.context(22, 9, work="partial_again"))
+    return checks
+
+
+def leftover_error_text(h: Harness) -> Check:
+    """A drop, an add or a read of the newest row that fails with a message from Spark or the catalog: the refusal names the table and the exception's class
+    only, the exception stays chained, and no line says that a column was dropped."""
+    committed_baseline(h)
+    checks = h.begin()
+    broken = {
+        "DROP_COLUMNS": ("dim_site", (21, 2), f"`{COMMIT_MARKER}`"),
+        "ADD_COLUMNS": ("fct_visit", (24, 13), f"`other` `{COMMIT_MARKER}`"),
+        "SELECT_HEAD": ("publish_runs", (21, 2), f"`{COMMIT_MARKER}`"),
+    }
+    for constant, (table, export, extra) in broken.items():
+        h.restore("r1")
+        fired = stops_at(h.context(20, 9, work="error_stopped"), "candidates:after_branch:fct_visit")
+        ctx = h.context(*export, work="error_text")
+        real, failure, log = getattr(publish, constant), None, io.StringIO()
+        setattr(publish, constant, real.replace("{columns}", f"{{columns}}, {extra}"))
+        try:
+            with contextlib.redirect_stderr(log):
+                step(ctx, "candidates")
+        except Exception as error:
+            failure = error
+        finally:
+            setattr(publish, constant, real)
+        text, cause = str(failure), failure.__cause__ if failure is not None else None
+        checks[f"[{constant}] the step ends with a publish refusal"] = fired and isinstance(failure, PublishError)
+        checks[f"[{constant}] the chained exception carries the marker"] = cause is not None and COMMIT_MARKER in str(cause)
+        checks[f"[{constant}] the refusal names the table and the exception's class and not the marker"] = (
+            table in text and "Exception" in text and COMMIT_MARKER not in text
+        )
+        if constant != "ADD_COLUMNS":
+            checks[f"[{constant}] no line says that a column was dropped"] = "dropped" not in log.getvalue()
+    return checks
+
+
+def drop_leftover(ctx: Context, name: str) -> None:
+    """Run the candidates step's column change of one table for the context's export."""
+    manifest, _, export_dir = publish.verified_export(ctx)
+    publish.evolve_columns(ctx, name, publish.parquet_view(ctx, export_dir, name, manifest["tables"][name]))
+
+
+def leftover_first_publish(h: Harness) -> Check:
+    """A first publish that stopped leaves tables without main; the next export goes on with fewer columns, and also when it holds none of a table's columns."""
+    checks = h.begin()
+    h.fresh()
+    fired = stops_at(h.context(20, 9, work="first_stopped"), "candidates:after_merge:fct_visit")
+    ctx = h.context(23, 10, work="first_fewer")
+    checks["the stopped first publish leaves no main and no row"] = fired and set(mains(ctx).values()) == {None} and publish.published_head(ctx) is None
+    checks["the next export with fewer columns commits"] = commits(ctx)
+    checks["the live schemas hold exactly the export's columns"] = {name: live_names(ctx, name) for name in ctx.plan.tables} == {
+        name: [column for column, _ in item["columns"]] for name, item in publish.verified_export(ctx)[0]["tables"].items()
+    }
+    h.fresh()
+    ctx = h.context(21, 2, work="first_replaced")
+    publish.ensure_namespace(ctx)
+    ctx.sql(publish.CREATE_TABLE, table=ctx.fq("dim_site"), columns="`old_name` string")
+    checks["an export that holds none of the columns of a table without main commits"] = commits(ctx)
+    checks["that table holds exactly the export's columns"] = live_names(ctx, "dim_site") == ["site_sk", "site_name"]
+    return checks
+
+
+def column_on_main_only(h: Harness) -> Check:
+    """A column that a stopped commit put on main, before its ``publish_runs`` row, is a committed column: an export without it is refused."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    stopped = h.context(20, 9, work="main_only_stopped")
+    fired = stops_at(stopped, "commit:after_ff:dim_site", STEP_ORDER)
+    checks["main holds the column and the newest row does not"] = (
+        fired
+        and "site_tier" in [name for name, _ in publish.table_fields(stopped, "dim_site", mains(stopped)["dim_site"]).values()]
+        and "site_tier" not in committed_names(stopped, "dim_site")
+    )
+    refused_unchanged(h.context(21, 2, work="main_only"), checks, "a column on main only", ("dim_site", "removes column site_tier"))
+    return checks
+
+
+def column_in_newest_row(h: Harness) -> Check:
+    """A column of the newest row's snapshot is committed although main was rolled back; when the table no longer holds that snapshot, nothing is dropped."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    published = h.context(20, 9, work="row_only_published")
+    first = {name: int(head) for name, head in mains(published).items() if head is not None}
+    checks["the set with the column commits"] = commits(published)
+    named = int((publish.published_head(published) or {})["snapshot_set"]["dim_site"])
+    q(spark, ROLLBACK_Q, namespace=published.namespace, name="dim_site", snapshot=first["dim_site"])
+    ctx = h.context(21, 2, work="row_only")
+    checks["main is back at the set without the column"] = mains(ctx)["dim_site"] == first["dim_site"]
+    refused_unchanged(ctx, checks, "a column in the newest row only", ("dim_site", "removes column site_tier"))
+    q(spark, EXPIRE_Q, namespace=ctx.namespace, name="dim_site", snapshot=named)
+    held = {int(row[0]) for row in q(spark, SNAP_IDS_Q, table=ctx.fq("dim_site")).collect()}
+    checks["the table no longer holds the snapshot that the row names"] = named not in held
+    refused_unchanged(ctx, checks, "the row's snapshot is gone", ("dim_site", f"publish_runs names snapshot {named}", "no column is dropped"))
+    return checks
+
+
+def renamed_committed_column(h: Harness) -> Check:
+    """A committed column that the live schema holds under another name keeps its field ID, so an export without that name is refused."""
+    committed_baseline(h)
+    checks = h.begin()
+    spark = h.restore("r1")
+    ctx = h.context(21, 2, work="renamed")
+    q(spark, RENAME_Q, table=ctx.fq("fct_visit"), old="note", new="remark")
+    checks["the live schema holds the committed field under the new name"] = "remark" in live_names(ctx, "fct_visit")
+    refused_unchanged(ctx, checks, "a renamed committed column", ("fct_visit", "removes column remark"))
+    return checks
+
+
+def leftover_dry_run(h: Harness) -> Check:
+    """The dry-run plan over leftover columns reads no error, changes nothing and names the columns that the publish would drop."""
+    committed_baseline(h)
+    checks = h.begin()
+    h.restore("r1")
+    fired = stops_at(h.context(20, 9, work="dry_stopped"), "candidates:after_branch:fct_visit")
+    ctx = h.context(21, 2, work="dry_without")
+    before = column_state(ctx)
+    planned = plan_state(ctx)["tables"]
+    checks["the plan reads no error and names the leftover column of each table"] = fired and {
+        name: item.get("stale_columns", item.get("error")) for name, item in planned.items()
+    } == {"fct_visit": ["visit_ordinal"], "dim_site": ["site_tier"], "bridge_pair": []}
+    retyped = plan_state(h.context(24, 13, work="dry_retyped"))["tables"]["fct_visit"]
+    checks["a retyped leftover column is named as dropped and as new, and the table as changed"] = (
+        retyped.get("stale_columns"),
+        retyped.get("new_columns"),
+        retyped.get("same"),
+    ) == (["visit_ordinal"], ["visit_ordinal"], False)
+    kept = plan_state(h.context(22, 9, work="dry_with"))["tables"]
+    checks["an export with the columns plans no drop and no add"] = all(item.get("stale_columns") == [] == item.get("new_columns") for item in kept.values())
+    checks["the plans changed no column and no branch"] = column_state(ctx) == before and all(
+        ctx.branch not in publish.table_refs(ctx, name) for name in ctx.plan.tables
+    )
+    return checks
+
+
 def base_pin_and_extract(h: Harness) -> Check:
     """A model set pins the domain matrices of the newest committed base run in the features namespace and exports exactly those snapshots."""
     from scripts.features import features_input, features_publish
@@ -2453,6 +2865,20 @@ CASES: dict[str, Case] = {
     "contract_plan": contract_plan,
     "schema_evolution": schema_evolution,
     "added_column_all_null": added_column_all_null,
+    "leftover_column_dropped": leftover_column_dropped,
+    "leftover_after_refusal": leftover_after_refusal,
+    "leftover_column_rerun": leftover_column_rerun,
+    "leftover_beside_committed": leftover_beside_committed,
+    "leftover_column_retyped": leftover_column_retyped,
+    "dropped_column_commit": dropped_column_commit,
+    "dropped_column_reconcile": dropped_column_reconcile,
+    "dropped_column_partial_commit": dropped_column_partial_commit,
+    "leftover_error_text": leftover_error_text,
+    "leftover_first_publish": leftover_first_publish,
+    "column_on_main_only": column_on_main_only,
+    "column_in_newest_row": column_in_newest_row,
+    "renamed_committed_column": renamed_committed_column,
+    "leftover_dry_run": leftover_dry_run,
     "base_pin_and_extract": base_pin_and_extract,
     "fingerprint_null_position": fingerprint_null_position,
     "readback": readback,

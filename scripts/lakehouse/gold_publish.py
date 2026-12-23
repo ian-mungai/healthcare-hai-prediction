@@ -80,6 +80,7 @@ REFS = "SELECT name, type, snapshot_id FROM {table}.refs"
 SNAPSHOTS = "SELECT snapshot_id, parent_id, operation, committed_at FROM {table}.snapshots"
 METADATA_LOG = "SELECT file FROM {table}.metadata_log_entries ORDER BY timestamp DESC LIMIT 1"
 ADD_COLUMNS = "ALTER TABLE {table} ADD COLUMNS ({columns})"
+DROP_COLUMNS = "ALTER TABLE {table} DROP COLUMNS ({columns})"
 CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
@@ -101,6 +102,10 @@ MERGE_RUN = "MERGE INTO {table} AS t USING {view} AS s ON t.run_id = s.run_id WH
 SELECT_RUN = "SELECT {columns} FROM {table} WHERE run_id = '{run_id}'"
 SELECT_HEAD = "SELECT {columns} FROM {table} ORDER BY committed_at DESC, run_id DESC LIMIT 1"
 SELECT_ALL_RUNS = "SELECT {columns} FROM {table} ORDER BY committed_at ASC, run_id ASC"
+
+
+class SnapshotMissing(PublishError):
+    """The table holds no snapshot of the ID that a schema read named."""
 
 
 class InjectedFault(Exception):
@@ -451,15 +456,19 @@ def iceberg_table(ctx: Context, name: str) -> Any:
 
 def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
     """The Iceberg fields (ID, name and type) of the table's current schema, or of the schema that ``snapshot`` was written with. A snapshot read by ID uses
-    its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot."""
-    table = iceberg_table(ctx, name)
+    its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot. The read is ``table_metadata``'s, so
+    a failed one is refused with the table and the exception's class only."""
+    _, metadata = table_metadata(ctx, name)
     if snapshot is None:
-        schema = table.schema()
+        schema = metadata.schema()
     else:
-        schema_id = table.snapshot(snapshot).schemaId()
+        held = metadata.snapshot(snapshot)
+        if held is None:
+            raise SnapshotMissing(f"{name}: the table no longer holds snapshot {snapshot}")
+        schema_id = held.schemaId()
         if schema_id is None:
             raise PublishError(f"{name}: snapshot {snapshot} records no schema ID")
-        schema = table.schemas().get(schema_id)
+        schema = metadata.schemasById().get(schema_id)
     return {int(field.fieldId()): (str(field.name()), canonical_type(field.type())) for field in schema.columns()}
 
 
@@ -500,6 +509,20 @@ def require_current_schema(ctx: Context, name: str, snapshot: int, columns: Sequ
         raise PublishError(
             f"{name}: candidate snapshot {snapshot} was written before column {listed}, and no snapshot of the branch holds it: "
             "a MERGE wrote none because the export's rows equal the branch's; add the column with a change of rows or publish it later"
+        )
+
+
+def require_live_columns(ctx: Context, name: str, snapshot: int) -> None:
+    """Refuse a candidate snapshot with a column that the live schema no longer holds under the same field ID: a later run's candidates step dropped it
+    (``evolve_columns``). Main would then hold a column that the live schema lacks, and a later publish could remove it without a refusal. The new run has
+    to keep every column that a committed snapshot holds, also one that a stopped commit of the refused run already put on main."""
+    live = table_fields(ctx, name)
+    gone = sorted(column for field_id, (column, _) in table_fields(ctx, name, snapshot).items() if field_id not in live)
+    if gone:
+        listed = ", ".join(f"`{column}`" for column in gone)
+        raise PublishError(
+            f"{name}: candidate snapshot {snapshot} holds column {listed} that the table no longer has, because a later run dropped it; "
+            "this step moves no main; publish again under a new run ID"
         )
 
 
@@ -577,29 +600,79 @@ def same_columns(columns: Sequence[Sequence[str]], key: Sequence[str]) -> str:
     return " AND ".join(f"t.{quote(str(c[0]))} <=> s.{quote(str(c[0]))}" for c in columns if c[0] not in key)
 
 
-def column_changes(ctx: Context, name: str, view: str) -> tuple[list[str], dict[str, str]]:
-    """The names of the export's new columns and their types, for an existing table.
+class ColumnChanges(NamedTuple):
+    """How an export changes an existing table's columns: the names to add, the export's types by name and the names to drop before the add."""
 
-    A column that the table has and the export lacks, or that has another type in the export, is refused by name: removing or retyping a committed column
-    needs its own reviewed change."""
+    added: list[str]
+    wanted: dict[str, str]
+    dropped: list[str]
+
+
+def uncommitted_columns(ctx: Context, name: str) -> set[str]:
+    """The live columns that no committed snapshot holds: an earlier publish added them and was then refused or stopped. It only reads.
+
+    A column is committed when its Iceberg field ID is in the schema of main's head snapshot or of the snapshot that the newest ``publish_runs`` row names
+    for the table. The IDs decide, because a name can belong to a renamed or replaced field. A row that names a snapshot the table no longer holds is
+    refused, because its columns cannot be told."""
+    live = table_fields(ctx, name)
+    committed: set[int] = set()
+    head = main_head(ctx, name)
+    if head is not None:
+        committed |= set(table_fields(ctx, name, head))
+    published = ((published_head(ctx) or {}).get("snapshot_set") or {}).get(name)
+    if published is not None:
+        try:
+            committed |= set(table_fields(ctx, name, int(published)))
+        except SnapshotMissing as error:
+            raise PublishError(f"{name}: publish_runs names snapshot {published} that the table no longer holds; no column is dropped") from error
+    return {column for field_id, (column, _) in live.items() if field_id not in committed}
+
+
+def column_changes(ctx: Context, name: str, view: str) -> ColumnChanges:
+    """The columns that the export adds to an existing table and the leftover ones that it drops. It only reads.
+
+    A column that the table has and the export lacks, or that has another type in the export, is refused by name when a committed snapshot holds it:
+    removing or retyping a committed column needs its own reviewed change. A column that no committed snapshot holds (``uncommitted_columns``) is dropped,
+    and one of another type is in ``added`` as well."""
     wanted = {field.name: field.dataType.simpleString() for field in ctx.spark.table(view).schema.fields}
     current = {field.name: field.dataType.simpleString() for field in ctx.spark.table(ctx.fq(name)).schema.fields}
     removed = sorted(set(current) - set(wanted))
     retyped = sorted(column for column in set(current) & set(wanted) if current[column] != wanted[column])
-    if removed or retyped:
-        details = [f"removes column {column}" for column in removed] + [
-            f"changes the type of column {column} from {current[column]} to {wanted[column]}" for column in retyped
-        ]
+    leftover = uncommitted_columns(ctx, name) if removed or retyped else set()
+    details = [f"removes column {column}" for column in removed if column not in leftover] + [
+        f"changes the type of column {column} from {current[column]} to {wanted[column]}" for column in retyped if column not in leftover
+    ]
+    if details:
         note = ctx.plan.column_change_notes.get(name, "")
         raise PublishError(f"{name}: the export {'; '.join(details)}; a committed column is never removed or retyped by a publish{note}")
-    return [column for column in wanted if column not in current], wanted
+    return ColumnChanges([column for column in wanted if column not in current or column in retyped], wanted, [*removed, *retyped])
+
+
+def alter_columns(ctx: Context, name: str, action: str, statement: str, columns: Sequence[str]) -> None:
+    """Change the columns of a table. A failed change is refused with the table, the action and the exception's class only, like ``table_metadata``."""
+    try:
+        ctx.sql(statement, table=ctx.fq(name), columns=", ".join(columns))
+    except Exception as error:
+        raise PublishError(f"{name}: {action} failed ({error_kind(error)})") from error
 
 
 def evolve_columns(ctx: Context, name: str, view: str) -> list[str]:
-    """Add the export's new columns to the existing table before the branch is compared with the export, and return their names. A rerun finds none."""
-    added, wanted = column_changes(ctx, name, view)
+    """Drop the leftover columns that the export lacks or retypes and add the export's new columns, before the branch is compared with the export. Returns
+    the added names.
+
+    A rerun finds nothing to change. Iceberg has one current schema for all branches, so an added column is live before its snapshot is committed and stays
+    when the publish is refused or stops. A dropped column that is added again gets a new field ID, so an older run whose branch already holds the column
+    is refused on a rerun (``schema_gap``) and publishes under a new run ID. The commit of an older run whose candidate holds a dropped column is refused for
+    every table of the publish before any main moves (``require_live_columns``), so no commit moves main to a column that the live schema lacks. That check
+    reads top-level columns by field ID. A run that is already committed does not reach it."""
+    added, wanted, dropped = column_changes(ctx, name, view)
+    if dropped:
+        listed = ", ".join(dropped)
+        alter_columns(ctx, name, f"dropping column {listed}", DROP_COLUMNS, [quote(column) for column in dropped])
+        sys.stderr.write(f"gold publish: {name}: dropped column {listed} that an earlier publish added and no committed snapshot holds\n")
+        ctx.faults.hit(f"candidates:after_drop:{name}")
     if added:
-        ctx.sql(ADD_COLUMNS, table=ctx.fq(name), columns=", ".join(f"{quote(column)} {wanted[column]}" for column in added))
+        alter_columns(ctx, name, f"adding column {', '.join(added)}", ADD_COLUMNS, [f"{quote(column)} {wanted[column]}" for column in added])
     return added
 
 
@@ -620,6 +693,9 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
     when that snapshot is still the candidate (no MERGE wrote and the branch did not move), its ID and fingerprint, so the reconcile step scans only the
     snapshots that a MERGE wrote or another writer left. A record
     of another fingerprint version keeps its base snapshots and none of its table entries.
+
+    The columns of every existing table are checked before the first write: a removed or retyped committed column is refused, and a column that an earlier
+    refused or stopped publish left is dropped (``evolve_columns``).
     """
     manifest, manifest_sha, export_dir = verified_export(ctx)
     ensure_namespace(ctx)
@@ -720,6 +796,8 @@ def candidate_fingerprints(name: str, candidate: Mapping[str, Any]) -> tuple[int
 def reconcile_candidates(ctx: Context) -> dict[str, Any]:
     """Compare rows and content fingerprints of exactly the candidate snapshot IDs with the export, and check that ``main`` is unchanged.
 
+    A candidate with a column that a later run dropped is refused before its fingerprint is read or taken from the record (``require_live_columns``).
+
     The export's fingerprint comes from the candidates record: the export files are bound by the manifest's hashes (``verified_export``) and the record by
     the digest in the step chain. A snapshot that the candidates step fingerprinted by ID is not scanned again; every other candidate snapshot (a MERGE
     wrote it, or the record names another one) is scanned once.
@@ -737,6 +815,7 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
         columns = item["columns"]
         wanted_rows, wanted = candidate_fingerprints(name, candidate)
         snapshot = int(candidate["candidate_snapshot_id"])
+        require_live_columns(ctx, name, snapshot)
         if candidate.get("fingerprinted_snapshot_id") == snapshot:
             rows, found = candidate_fingerprints(
                 name, {"export_rows": candidate.get("snapshot_rows"), "export_fingerprint": candidate.get("snapshot_fingerprint")}
@@ -1108,6 +1187,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     sealed digest, export manifest digest, backup name and digest and snapshot set against the run's records, then restores a missing ``commit.json``.
     A run that is not yet committed stops before any table moves when its candidates or reconcile record has another fingerprint version than this code.
     Each table moves through ``commit_main``: main lands only on the reconciled candidate and only while it is still at the recorded base that the checks saw.
+    A candidate with a column that a later run dropped stops the commit before any table moves (``require_live_columns``).
     A table that still has to move needs its run branch at the candidate and its recorded base among the candidate's ancestors, checked before any table
     moves. A table whose main already holds its candidate (an earlier attempt's swap applied though the attempt failed) is accepted whatever its branch now
     holds. The run's branch of a table is removed only while it is at the candidate (``remove_run_branch``); a branch that another writer moved, or
@@ -1160,6 +1240,7 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
         base = candidates["tables"][name]["base_snapshot_id"]
         if heads[name] not in (base, candidate):
             raise PublishError(f"{name}: main moved since the run started; nothing is committed")
+        require_live_columns(ctx, name, candidate)
         if heads[name] == candidate:
             continue  # main already holds the verified candidate (an earlier attempt's swap applied); the branch no longer matters
         branch_head = table_refs(ctx, name).get(ctx.branch)
@@ -1408,10 +1489,14 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
 
 
 def published_head(ctx: Context) -> dict[str, Any] | None:
-    """The newest ``publish_runs`` row: a reader reads this first and then reads only the snapshot IDs it names."""
+    """The newest ``publish_runs`` row: a reader reads this first and then reads only the snapshot IDs it names. A failed read is refused with the table and
+    the exception's class only, like ``table_metadata``."""
     if not table_exists(ctx, ctx.plan.runs_table):
         return None
-    rows = ctx.sql(SELECT_HEAD, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()
+    try:
+        rows = ctx.sql(SELECT_HEAD, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()
+    except Exception as error:
+        raise PublishError(f"{ctx.plan.runs_table}: reading the newest publish run failed ({error_kind(error)})") from error
     return run_row(rows[0]) if rows else None
 
 

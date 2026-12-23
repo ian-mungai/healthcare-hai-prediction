@@ -4,9 +4,10 @@
         --accepted-result-sha256 <digest> --publish-dir <folder> --output <file> [--local-warehouse <folder>]
 
 It runs in the Spark image beside the publish modules and checks the export the way ``candidates`` does. It then only reads: the namespace, each table's row
-count, a content fingerprint of the table and of the export, and the counts of keys that the merge would add and delete. It creates no namespace, table
-or branch and writes no catalog metadata. Its only file is ``--output``, in the task's own run folder. A table it cannot read is recorded with an ``error`` and
-the plan lists it as unknown.
+count, a content fingerprint of the table and of the export, the counts of keys that the merge would add and delete, the columns that the publish would add
+(``new_columns``) and those that it would drop because no committed snapshot holds them (``stale_columns``). It creates no namespace, table or branch and
+writes no catalog metadata. Its only file is ``--output``, in the task's own run folder. A table it cannot read is recorded with an ``error`` and the plan
+lists it as unknown.
 """
 
 from __future__ import annotations
@@ -37,13 +38,14 @@ def table_state(ctx: Context, name: str, item: dict[str, Any], view: str) -> dic
         return {"exists": False}
     table = ctx.fq(name)
     on = " AND ".join(f"t.{gold_publish.quote(column)} <=> s.{gold_publish.quote(column)}" for column in item["merge_key"])
-    new_columns, _ = gold_publish.column_changes(ctx, name, view)
-    same = not new_columns and gold_publish.fingerprint(ctx, item["columns"], table) == gold_publish.fingerprint(ctx, item["columns"], view)
+    changes = gold_publish.column_changes(ctx, name, view)
+    same = not changes.added and gold_publish.fingerprint(ctx, item["columns"], table) == gold_publish.fingerprint(ctx, item["columns"], view)
     return {
         "exists": True,
         "rows_now": number(ctx, COUNT.format(source=table)),
         "same": same,
-        "new_columns": new_columns,
+        "new_columns": changes.added,
+        "stale_columns": changes.dropped,
         "added": number(ctx, ADDED.format(view=view, table=table, on=on)),
         "removed": number(ctx, REMOVED.format(view=view, table=table, on=on)),
     }

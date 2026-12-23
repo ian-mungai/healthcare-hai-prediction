@@ -1942,7 +1942,8 @@ def feature_set_cases(report: Report) -> None:
 
 
 class ColumnSpark:
-    """The one Spark call ``gold_publish.column_changes`` makes: ``spark.table(name).schema.fields``, answered from a table of name to column types."""
+    """The Spark call ``gold_publish.column_changes`` makes: ``spark.table(name).schema.fields``, answered from a table of name to column types. The read of
+    the committed snapshots' fields (``uncommitted_columns``) needs Iceberg, so ``column_change_cases`` answers it."""
 
     def __init__(self, tables: dict[str, dict[str, str]]) -> None:
         self.tables = tables
@@ -1963,17 +1964,22 @@ class Field:
 def column_change_cases(report: Report, schema: dict[str, Any]) -> None:
     """F17: the features publish refuses a removed or retyped committed column of a model set table by table and column, and says the change waits for the
     new-table path (owner decision "Removed or retyped predictors in a published set", Nov 10 2026). Another table keeps the plain refusal, and an added
-    column still evolves the table. The publish engine's own column check runs against a stand-in of its one Spark call."""
+    column still evolves the table. A column that no committed snapshot holds is dropped, not refused. The publish engine's own column check runs against a
+    stand-in of its Spark call and of ``uncommitted_columns``."""
     table = schema["model_sets"]["m1"]["table"]
     plain = sorted(name for name in features_publish.publish_plan("publish_fixture").tables if not name.startswith("feature_matrix_m"))[0]
     committed = {"spine_key": "string", "beds": "double", "rate": "double"}
 
-    def refusal(name: str, export: dict[str, str], feature_set: str) -> str:
+    def changes(name: str, export: dict[str, str], feature_set: str, uncommitted: frozenset[str] = frozenset()) -> Any:
         spark = ColumnSpark({f"ns.{name}": committed, "export": export})
         plan = features_publish.publish_plan("publish_fixture", feature_set=feature_set)
         ctx = type("Ctx", (), {"spark": spark, "plan": plan, "fq": staticmethod(lambda item: f"ns.{item}")})()
+        with mock.patch.object(gold_publish, "uncommitted_columns", return_value=set(uncommitted)):
+            return gold_publish.column_changes(ctx, name, "export")
+
+    def refusal(name: str, export: dict[str, str], feature_set: str, uncommitted: frozenset[str] = frozenset()) -> str:
         try:
-            gold_publish.column_changes(ctx, name, "export")
+            changes(name, export, feature_set, uncommitted)
         except PublishError as error:
             return str(error)
         return ""
@@ -1982,11 +1988,9 @@ def column_change_cases(report: Report, schema: dict[str, Any]) -> None:
     retyped = refusal(table, {"spine_key": "string", "beds": "bigint", "rate": "double"}, "m1")
     single = refusal(table, {"spine_key": "string", "rate": "double"}, "")
     other = refusal(plain, {"spine_key": "string", "rate": "double"}, "")
-    spark = ColumnSpark({f"ns.{table}": committed, "export": {**committed, "added": "double"}})
-    ctx = type(
-        "Ctx", (), {"spark": spark, "plan": features_publish.publish_plan("publish_fixture", feature_set="m1"), "fq": staticmethod(lambda item: f"ns.{item}")}
-    )()
-    added = gold_publish.column_changes(ctx, table, "export")[0]
+    added = changes(table, {**committed, "added": "double"}, "m1").added
+    leftover = changes(table, {"spine_key": "string", "rate": "double"}, "m1", frozenset({"beds"}))
+    mixed = refusal(table, {"spine_key": "string"}, "m1", frozenset({"beds"}))
     table_view = {
         "a removed predictor names the table and the column": table in removed and "removes column beds" in removed,
         "a removed predictor says the change waits for the new-table path": "new-table path" in removed,
@@ -1994,6 +1998,8 @@ def column_change_cases(report: Report, schema: dict[str, Any]) -> None:
         "the single path names the same limit for a model set table": "new-table path" in single,
         "a table that is not a model set table keeps the plain refusal": "removes column beds" in other and "new-table path" not in other,
         "an added predictor still evolves the table": added == ["added"],
+        "a predictor that no committed snapshot holds is dropped, not refused": leftover.dropped == ["beds"] and leftover.added == [],
+        "a committed predictor beside it is refused by its own name only": "removes column rate" in mixed and "beds" not in mixed,
     }
     report.case(
         "F17",
