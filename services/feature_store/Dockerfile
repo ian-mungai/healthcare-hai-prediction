@@ -36,7 +36,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 10004
 WORKDIR /workspace
 
-# The deadline entrypoint every finite job runs under (D1 section 5 item 1); the label lets the launcher refuse an image without it.
+# The deadline entrypoint every finite job runs under; the label lets the launcher refuse an image without it.
 COPY --from=deadline --chmod=0755 /deadline_run /opt/hai/deadline_run
 # The helper every task starts the step program through (infra/jobs host.tf task_step_entry): it makes the step the child subreaper of its program.
 COPY --from=deadline --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec

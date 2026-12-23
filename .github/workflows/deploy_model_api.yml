@@ -1,6 +1,6 @@
 name: Deploy model API
 
-# Releases a serving image (owner decision D18: a model release needs no owner step). The job registers the next task definition revision of the
+# Releases a serving image (a model release needs no owner step). The job registers the next task definition revision of the
 # model API or the dashboard itself, from the running revision with the new image digest, rolls the service to it and waits until the service is stable.
 # .github/scripts/serving_release.sh renders the revision and refuses it, before and after the registration, if it names any role, secret or image
 # repository the serving tasks may not use. Off until the owner sets the repository variable OIDC_DELIVERY_ENABLED to true (project guide: OIDC

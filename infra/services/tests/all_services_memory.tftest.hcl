@@ -2,8 +2,8 @@ mock_provider "aws" {
   override_during = plan
 }
 
-# The memory rule with every service on (owner decision B, Nov 17 2026): the host job cap plus the service reservations plus the 2048 MiB system reserve must fit the
-# 32768 MiB host. Every service task reserves at least its measured peak / 0.80, rounded up to 64 MiB (owner B, Nov 30 2026; peaks of the Nov 28 host run), except the
+# The memory rule with every service on: the host job cap plus the service reservations plus the 2048 MiB system reserve must fit the
+# 32768 MiB host. Every service task reserves at least its measured peak / 0.80, rounded up to 64 MiB (peaks of the Nov 28 host run), except the
 # model API, the Evidently UI, Streamlit, the Airflow API server and the Postgres backup, which keep their sizes until a peak under real load exists. The default services
 # reserve 8576 MiB and the optional ones add 528 MiB (the Evidently UI 272, the Prometheus history shipper 64, the Postgres backup 128 and the restore fetch 64): 9104 MiB
 # with all of them on, so the cap is at most 21616 MiB. These cases read the plan only: no image runs and nothing reaches AWS. The cap value itself is set where the

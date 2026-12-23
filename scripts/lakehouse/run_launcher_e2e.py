@@ -1,4 +1,4 @@
-"""End-to-end runs of the single launcher against a fake Docker Engine, in test registries (D1 section 15, failure modes 910 to 919).
+"""End-to-end runs of the single launcher against a fake Docker Engine, in test registries.
 
 Run ``.venv/bin/python -m scripts.lakehouse.run_launcher_e2e [--case NAME ...]``. Each case starts its own launcher process on its own test
 registry and its own fake daemon (scripts/lakehouse/fake_docker.py), drives it through the real client over the real socket, and asserts the
@@ -11128,7 +11128,7 @@ def dbt_archive_fetch_races(env: Env) -> dict[str, bool]:
     short_root = env.work / "race_staging_short"
     shutil.copytree(checkout, short_root)
     staging_short = fetch(short_root, link=swap_staging(to_short_file))
-    # A refused publication leaves the final name alone (owner, A106 option A): the retry refuses the leftover until it is removed.
+    # A refused publication leaves the final name alone: the retry refuses the leftover until it is removed.
     leftover = fetch(short_root)
     (short_root / relative).unlink()
     retried = fetch(short_root)

@@ -130,7 +130,7 @@ class Backend:
 @dataclass
 class SealedBackend(Backend):
     """Offline queries on the sealed copy of a run. Each query runs in a container whose entrypoint checks the copy that container attached before it runs
-    ``duckdb``; the rows come back only for an accepted check, and a rejected one raises (D1 section 10 item 6). No path of the copy is ever handed out."""
+    ``duckdb``; the rows come back only for an accepted check, and a rejected one raises. No path of the copy is ever handed out."""
 
     run_id: str = ""
     completion: dict[str, Any] = field(default_factory=dict)

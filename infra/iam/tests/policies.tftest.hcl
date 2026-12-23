@@ -1450,7 +1450,7 @@ run "reject_project_profile_for_iam" {
   expect_failures = [var.admin_profile]
 }
 
-# The project profile is the project's administrator (owner A, Dec 9 2026): without an administrator profile the stack runs as the project profile, and an
+# The project profile is the project's administrator: without an administrator profile the stack runs as the project profile, and an
 # administrator profile that is blank or the project profile itself is refused.
 run "iam_runs_as_the_project_profile_without_an_administrator" {
   command = plan

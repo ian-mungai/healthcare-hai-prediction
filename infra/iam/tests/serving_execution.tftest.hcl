@@ -85,7 +85,7 @@ variables {
   }
 }
 
-# D18 model releases: GitHub registers serving task definition revisions, and the revisions name this role as their execution role. It is
+# Model releases: GitHub registers serving task definition revisions, and the revisions name this role as their execution role. It is
 # trusted by ECS tasks only and reads none of the control-plane secrets, so a crafted task definition cannot pull them.
 run "the_serving_execution_role_is_off_until_the_model_api_is_prepared" {
   command = plan

@@ -1,4 +1,4 @@
-"""Run the serving release check on the task definitions that the services stack really plans (owner decision D18).
+"""Run the serving release check on the task definitions that the services stack really plans.
 
 A hand-written fixture can agree with the check while the stack disagrees with both. So this plans the services stack with the real AWS provider and no AWS
 call (fake keys, every check skipped), takes the planned model API and dashboard task definitions as the stack renders them, and feeds them to

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Model releases (owner decision D18): GitHub registers new serving task definition revisions itself. Two modes, both reading a task definition from the file named last or from standard input:
+# Model releases: GitHub registers new serving task definition revisions itself. Two modes, both reading a task definition from the file named last or from standard input:
 #   render <service> <digest> [file]   Reads the running revision, as "aws ecs describe-task-definition --query taskDefinition" prints it, and prints the registration input
 #                               for the next one: the read-only fields dropped, the image of the container named for the service set to the project repository at
 #                               <digest>, the execution role set to the dedicated serving execution role and the Project tag that the deploy role's registration requires.

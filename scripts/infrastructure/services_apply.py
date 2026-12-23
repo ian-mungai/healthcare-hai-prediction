@@ -1,6 +1,6 @@
 """Hold host launches around every services apply: ``lock``, ``hold``, ``settle``, ``resolve`` and ``status``.
 
-Launch hold during services applies (owner A, Nov 10 2026). A services apply can change the host job cap and the service reservations while a host job
+Launch hold during services applies. A services apply can change the host job cap and the service reservations while a host job
 is between its launch preflight and its RunTask call. So every services apply sets a launch hold before it changes anything, and clears it only after
 the ECS services reach steady state. ``bash scripts/infrastructure/terraform.sh --services apply <PLAN>`` runs ``hold`` before ``terraform apply`` and
 ``settle`` after a successful apply. A failed apply, or services that do not reach steady state, leave the hold set; the owner checks what happened

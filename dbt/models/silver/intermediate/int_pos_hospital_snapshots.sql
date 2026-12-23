@@ -1,7 +1,7 @@
 -- One row per hospital (CCN) and Provider of Services snapshot: the snapshot period from the catalog, padded codes,
 -- 5-character county FIPS, typed counts, switches and dates, and the flags the model population uses (failure modes 280
 -- to 292). Every hospital row stays, terminated or outside the 50 states and DC; later models filter.
--- County fill (decision 1, silver section 7, owner decision A of Oct 11 2026; failure modes 796 and 797): a valid published
+-- County fill (decision 1, silver section 7; failure modes 796 and 797): a valid published
 -- county wins (county_source pos). A missing county, or one whose state part is not a US state, DC or territory or not the
 -- snapshot's state, takes the county of the snapshot's ZIP when the HUD quarter in force on the period end (the quarter
 -- whose start and end contain it) lists the ZIP with a residential ratio above 0 under the snapshot's state, in exactly one

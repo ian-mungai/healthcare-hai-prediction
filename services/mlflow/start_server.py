@@ -9,7 +9,7 @@ that only this user can read. The file is written to the temporary file system o
 environment. MLflow reads ``admin_password`` only when it creates the administrator, so a changed parameter does not change an existing user.
 
 The basic-auth app also needs a static Flask secret key for the CSRF protection of the web UI forms. There is one server, so each start makes its own random
-key and passes it only in the server process environment (owner decision A, Nov 5 2026). A restart makes the signed Flask cookies and the open CSRF forms of the
+key and passes it only in the server process environment. A restart makes the signed Flask cookies and the open CSRF forms of the
 web UI invalid. HTTP Basic credentials are not signed with the key, so they keep working and API calls with basic auth are unaffected. A key set from outside is
 replaced.
 

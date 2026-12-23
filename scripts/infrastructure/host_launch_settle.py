@@ -1,4 +1,4 @@
-"""The host session's settle of launches (owner decision A, Nov 24 2026; ``orchestration/ecs_launch.py`` rule 11).
+"""The host session's settle of launches (``orchestration/ecs_launch.py`` rule 11).
 
 When the host is shown stopped, every claimed launch of the job families with no end record is ended as ``cancelled``: the family gate alone keeps such a
 launch unresolved for good when ECS no longer describes its saved task. ``HostLaunchSettle.run`` reads the proof (host group at desired capacity 0 with no

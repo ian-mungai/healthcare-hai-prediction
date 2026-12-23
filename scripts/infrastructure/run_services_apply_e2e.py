@@ -1,6 +1,6 @@
 """Check the launch hold steps of ``scripts.infrastructure.services_apply`` offline.
 
-Launch hold during services applies (owner A, Nov 10 2026): every services apply sets a launch hold before it changes anything, the hold is cleared only
+Launch hold during services applies: every services apply sets a launch hold before it changes anything, the hold is cleared only
 after the ECS services reach steady state, and it stays set after a failed apply until the owner resolves it. The cases drive ``services_apply.Steps``
 with a stand-in parameter store, a stand-in steady-state check and a virtual clock, in process. No AWS call, no Terraform run and no process start is
 made. The order around the real ``terraform.sh --services apply`` (hold, apply, settle; a failed apply keeps the hold; an unset hold stops the apply)
@@ -324,7 +324,7 @@ def run_real_output(arguments: list[str], aws: AwsStandIn) -> tuple[int, str, st
 
 
 def lock_is_created_once_with_a_unique_token() -> None:
-    """Apply lock (owner A, Nov 10 2026): ``lock`` creates the lock parameter without overwrite, its value a unique token (host, process ID, UTC
+    """Apply lock: ``lock`` creates the lock parameter without overwrite, its value a unique token (host, process ID, UTC
     time, random part), and prints only the token."""
     aws = AwsStandIn()
     code, out, err = run_real_output(["lock", "--reason", "terraform.sh --services apply reviewed.tfplan"], aws)

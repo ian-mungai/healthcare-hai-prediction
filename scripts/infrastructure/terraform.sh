@@ -302,7 +302,7 @@ if [[ "$stack" == jobs ]]; then
   fi
 fi
 if [[ "$stack" == iam ]]; then
-  # The project profile is the project's administrator (owner A, Dec 9 2026): without --admin-profile the iam stack plans and applies as the project profile,
+  # The project profile is the project's administrator: without --admin-profile the iam stack plans and applies as the project profile,
   # inside the permissions boundary that its delegated IAM policy requires. --admin-profile names an administrator for the bootstrap only, and the project
   # profile cannot be named as one.
   directory="$directory/iam"
@@ -450,7 +450,7 @@ if [[ "$stack" == iam && "$action" == plan && -n "$admin_profile" ]]; then
   exec terraform -chdir="$directory" plan -input=false "-var=admin_profile=$admin_profile" "$@"
 fi
 if [[ "$stack" == services && "$action" == apply ]]; then
-  # Launch hold during services applies (owner A, Nov 10 2026): take the apply lock (one services apply at a time, across machines), set the
+  # Launch hold during services applies: take the apply lock (one services apply at a time, across machines), set the
   # hold before the apply changes anything, and clear the hold and release the lock only after the ECS services reach steady state. A failed
   # apply or settle leaves both until the owner resolves them with the lock's token.
   reason="terraform.sh --services apply ${plan_path##*/}"

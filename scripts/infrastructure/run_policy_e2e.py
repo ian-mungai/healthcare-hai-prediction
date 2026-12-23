@@ -355,7 +355,7 @@ def load_delivery(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
 
     The statements follow ``github_statements`` in infra/iam/github_oidc.tf. The deploy role's service and task role names are the test inputs
     ``policy_cases.DEPLOY_SERVICE`` and ``policy_cases.DEPLOY_STREAMLIT``. No delivery role applies Terraform or holds an attached policy. The plan role
-    also saves plans under ``terraform_plans/`` (D18).
+    also saves plans under ``terraform_plans/``.
     """
     state_read = [
         {"Sid": "ReadStateObjects", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": list(policy_cases.STATE_KEYS)},
@@ -458,7 +458,7 @@ def evaluate_cases(documents: dict[str, dict[str, Any]], cases: list[policy_case
     return failures
 
 
-# Owner decision D18: GitHub plans and the owner applies, so no role applies. Project rule 45 added the CI image role. A role that applies, or a policy
+# GitHub plans and the owner applies, so no role applies. Project rule 45 added the CI image role. A role that applies, or a policy
 # attached beside the inline policy, would hold permissions the coverage cases never see, and the boundary could cap them without anyone noticing.
 DELIVERY_ROLES = frozenset({"image_push", "deploy", "terraform_plan", "code_staging", "ci_image"})
 
@@ -1543,7 +1543,7 @@ def ssm_decision_differences(documents: dict[str, dict[str, Any]], cases: list[p
 
 def is_widening(case: Case, before: bool, after: bool, defined: set[str]) -> bool:
     """Accept the undefined-name widening of Dec 18 and the six adoption names of Dec 19 only."""
-    # Owner decision B, Dec 19 2026. No role gains access. Removing tags is still denied on all six.
+    # No role gains access. Removing tags is still denied on all six.
     if case.request.resource in {policy_cases.parameter(name) for name in policy_cases.ADOPTED_PARAMETERS}:
         return (
             case.principal == "user"

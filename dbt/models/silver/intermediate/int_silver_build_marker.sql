@@ -4,7 +4,7 @@
 -- every table gold reads is wave 2 build-marker work (amendment A28). The validation table is left out: no model may
 -- name it [599]; the contract suite fails a build where it is missing.
 -- On a real build the launcher passes the run, the dbt tree hash, the bronze pins and the Git revision in the environment; a missing or
--- `unrecorded` value stops compilation (macros/build_provenance.sql, D1 section 10 item 8).
+-- `unrecorded` value stops compilation (macros/build_provenance.sql).
 -- depends_on: {{ ref('int_county_adjacency_edges') }}
 -- depends_on: {{ ref('int_change_of_ownership_holds') }}
 {{ config(materialized='table') }}

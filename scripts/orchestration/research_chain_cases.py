@@ -528,7 +528,7 @@ def the_chain_is_the_same_for_a_retry() -> None:
 
 def a_first_champion_skips_the_canary_and_is_promoted_and_rolled_out() -> None:
     """With no Production model in the research record, the chain launches no canary deploy and no canary check, reads no canary result, promotes the
-    challenger, launches no release (a first deploy has no hold: owner decision B, Nov 15 2026), rolls out stable-only and announces it."""
+    challenger, launches no release (a first deploy has no hold), rolls out stable-only and announces it."""
     recorder = Recorder({"HAI_1": CHALLENGER, "HAI_2": None}, production=None)
     require(recorder.run() == [], "a clean first-champion chain reported a failure")
     expected = [("promote", "HAI_1"), ("serve_stable", "HAI_1"), ("owner_notice", "HAI_1")]
@@ -1332,7 +1332,7 @@ def research_dag_runs_the_chain_for_the_challenger() -> None:
 
 def research_dag_promotes_a_first_champion_without_a_canary() -> None:
     """No Production model: the DAG launches research, the promotion, the stable-only rollout and the notice, with no canary deploy or check and no release.
-    It never reads a hold key (owner decision B, Nov 15 2026): a first deploy has no hold."""
+    It never reads a hold key: a first deploy has no hold."""
     rig = Rig()
     for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)

@@ -606,7 +606,7 @@ def stop_sessions(
     try:
         freeze_members(targets, owner, claims)
         # Frozen members get KILL, never TERM and CONT: a resumed member's TERM handler could fork into a new session and exit before the next listing,
-        # and that child would be invisible (review round 2, finding 1; owner B). A member that shows up after the freeze gets KILL too.
+        # and that child would be invisible (review round 2, finding 1). A member that shows up after the freeze gets KILL too.
         signalled: set[int] = set()
         end = time.monotonic() + CONFIRM_SECONDS
         while True:

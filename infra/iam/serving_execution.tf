@@ -1,4 +1,4 @@
-# The dedicated execution role of the serving task definitions (owner decision D18: GitHub registers the serving revisions). ECS pulls the image, writes
+# The dedicated execution role of the serving task definitions (GitHub registers the serving revisions). ECS pulls the image, writes
 # the log and injects the parameters with this role, not with the shared task execution role, which reads the PostgreSQL and Polaris root secrets. So a
 # revision that GitHub registers can name this role and reach none of the control-plane secrets. Only ECS tasks of this account can assume it. It exists
 # while the model API is prepared, like the serving task roles that the deploy role may pass beside it.

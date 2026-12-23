@@ -1,4 +1,4 @@
-"""A guard against Docker calls outside the launcher: it refuses every process start it cannot prove is free of Docker (D1 section 2 item 4).
+"""A guard against Docker calls outside the launcher: it refuses every process start it cannot prove is free of Docker.
 
 Run from the repository root:
 
@@ -34,7 +34,7 @@ Process starts the check cannot prove and the coordinating agent has read are li
 modules that file imports, its finding class and its exact number of findings. Three files are exempt, each for a stated reason
 (``EXEMPT``), from every rule but the one on ctypes: no file may import it. Known limits: a ``PATH`` the repository changes, a program symlink
 the repository creates, a script the repository writes at run time and then runs, and shell commands assembled from variables are not followed. The
-check covers the repository's own code, which is the trust boundary (D1 section 12). Failure mode 918 is in plans/wp/l1a_failure_modes.md.
+check covers the repository's own code, which is the trust boundary. Failure mode 918 is in plans/wp/l1a_failure_modes.md.
 """
 
 from __future__ import annotations

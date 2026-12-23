@@ -222,7 +222,7 @@ locals {
   # The job memory is the one cap value the owner sets (host_job_cap_mib). It is rendered into the Airflow containers, whose own reservations are part of
   # reserved_memory_mib, so it cannot be computed from the room without a cycle; the output host_job_memory_mib checks that it fits the room instead.
   host_job_memory_mib = var.host_job_cap_mib
-  # The capacity binding (owner A, Nov 10 2026): the job memory (the cap) and the inputs it must fit. The jobs stack labels the init container of every host
+  # The capacity binding: the job memory (the cap) and the inputs it must fit. The jobs stack labels the init container of every host
   # revision with it, and the launch preflight runs a host job only from a revision bound to the usable-memory inputs in HAI_LAUNCH_HOST_CAPACITY.
   host_capacity_binding = format(
     "job_memory_mib=%d usable_memory_mib=%d system_reserve_mib=%d service_reservations_mib=%d",

@@ -48,7 +48,7 @@ def stored_millis(text: str) -> tuple[int, int] | None:
     ``.000000``. That format takes the digits after the point as one whole number of milliseconds, whatever their count: ``.123`` is 123 ms (meant),
     ``.123456`` is 123456 ms (2 min 3.456 s later than meant) and ``.1`` is 1 ms (not the 100 ms meant). Only a ``Z`` zone is read, so a numeric offset is
     refused. ``meant`` is the instant the text says, cut to whole milliseconds.
-    The stand-in accepts only the form production sends (owner A, Nov 17 2026): a year from 2000 to 2099, valid calendar fields, three fraction digits
+    The stand-in accepts only the form production sends: a year from 2000 to 2099, valid calendar fields, three fraction digits
     or none, and Z. In that form Java's reading equals the instant the text says. Every other form returns None (refused), so no corner of Java's
     lenient parser (other fraction lengths, rolled-over fields, the 1582 calendar cutover) can pass a case."""
     found = JAVA_TIME.fullmatch(text)

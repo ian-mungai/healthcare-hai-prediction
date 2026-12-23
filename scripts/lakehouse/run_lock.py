@@ -15,7 +15,7 @@ is the registry's only writer and is started on demand. ``acquire`` stores the r
 the registry keeps only its SHA-256, and every later command reads the token from the store. A malformed registry stops every command and
 is never reset. Nothing releases a lock automatically: a failed or stale run stays ``failed_retained`` until the owner releases it, after
 its labelled containers are gone. A registry written before the launcher (schema 1) is migrated by the launcher on its first start, after
-its checks (D1 section 2 item 7); this module reads schema 1 and keeps its state functions for the launcher. The launcher's state
+its checks; this module reads schema 1 and keeps its state functions for the launcher. The launcher's state
 functions here (``new_run``, ``pin_in``, ``register_in``) hold every lock predicate.
 Exit codes: 0 done, 2 usage, 3 refused, 4 registry error. Failure modes 757, 768, 776, 777 and 880 to 885 are in
 plans/wave0_20261010/failure_modes.md; the design is in plans/airflow_20261010/plan.md sections 4, 9.1 and 9.4 and in D1.
@@ -45,7 +45,7 @@ from scripts.process import run_command
 DOMAINS = ("acquisition", "transform", "training", "serving")
 MODES = ("fixture", "publish_fixture", "real")
 REGISTRATION_KINDS = ("catalog_user",)
-# Schema 1 is the registry the command-line tools wrote before the launcher; schema 2 is the launcher's (D1 section 2 item 7). A schema 1 registry
+# Schema 1 is the registry the command-line tools wrote before the launcher; schema 2 is the launcher's. A schema 1 registry
 # is migrated only by the launcher, after its migration gate; the tools of this module refuse a schema 2 registry and ask for the launcher.
 LEGACY_SCHEMA = 1
 LAUNCHER_SCHEMA = 2
@@ -411,7 +411,7 @@ def release(registry: Registry, run_id: str, record: str | None, owner: bool) ->
     """Release a finalizing run when every predicate holds, or a failed one by the owner [776] [885].
 
     This is the schema 1 path. It cannot read Docker; the launcher's migration gate refuses to migrate while any container carries the
-    run label, so a run released here with a container left is found there (D1 section 2 item 7).
+    run label, so a run released here with a container left is found there.
     """
     with transaction(registry) as state:
         legacy_only(state)
@@ -564,7 +564,7 @@ def registry_schema(registry: Registry) -> int:
 
 
 def launcher_dispatch(args: argparse.Namespace, registry: Registry) -> Any:
-    """The same commands on a launcher registry: each is a request to the launcher, with the run's token from the token store [D1 section 3]."""
+    """The same commands on a launcher registry: each is a request to the launcher, with the run's token from the token store."""
     from orchestration import launcher
 
     client = launcher.LauncherClient(launcher.resolve_config(args.test_registry))

@@ -50,7 +50,7 @@ resource "aws_s3_bucket_versioning" "data" {
   }
 }
 
-# The default encryption stays SSE-S3 (owner decision B, Dec 15 2026): AWS delivers server access logs only to a target bucket whose default encryption is SSE-S3,
+# The default encryption stays SSE-S3: AWS delivers server access logs only to a target bucket whose default encryption is SSE-S3,
 # and the logs go under data_bucket_logs/ of this bucket. Every writer names the data key of kms.tf on each write instead, and the bucket policy below denies a
 # write that does not. Object versions written before the key stay SSE-S3 and stay readable: they are not copied.
 #trivy:ignore:AWS-0132
@@ -122,7 +122,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     }
   }
 
-  # Saved Terraform plans live under terraform_plans/<stack>/<commit>/ (owner decision D18) and hold values, so they expire quickly: current objects 7 days after they are
+  # Saved Terraform plans live under terraform_plans/<stack>/<commit>/ and hold values, so they expire quickly: current objects 7 days after they are
   # written and replaced versions 1 day after. S3 lets a rule carry either days or the delete-marker cleanup, so the markers of expired plans stay, as for Athena results. The
   # rule follows the flag of the plans prefix, and no other rule covers this prefix.
   dynamic "rule" {
@@ -170,7 +170,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     }
   }
 
-  # Test captures live under ingestion_test/<test_id>/ (owner decision D4, Nov 12 2026), and no role holds a delete action, so the bucket removes them: current objects
+  # Test captures live under ingestion_test/<test_id>/, and no role holds a delete action, so the bucket removes them: current objects
   # expire 7 days after they are written and replaced versions 1 day after. S3 lets a rule carry either days or the delete-marker cleanup, so a second rule clears the
   # markers of expired test objects. The prefix is exact (the tftest checks it), so no other key matches it: raw/ and lakehouse/ current versions never expire.
   rule {
@@ -203,7 +203,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     }
   }
 
-  # The Postgres backup service writes each dump and each completion marker once under pg_backups/ (restore after a teardown, owner A, Nov 17 2026). No role holds a delete
+  # The Postgres backup service writes each dump and each completion marker once under pg_backups/ (restore after a teardown). No role holds a delete
   # action, so the bucket removes them: current objects expire 30 days after they are written and replaced versions 1 day after. S3 lets a rule carry either days or the
   # delete-marker cleanup, so the markers of expired dumps stay, as for Athena results. The prefix is exact: no other key matches it.
   rule {
@@ -362,7 +362,7 @@ locals {
   state_user_stacks   = ["storage", "iam", "platform", "services", "jobs", "alerts"]
   state_user_keys     = [for stack in local.state_user_stacks : "${aws_s3_bucket.data.arn}/${local.state_prefix}/${stack}/terraform.tfstate"]
   state_user_lock_key = [for key in local.state_user_keys : "${key}.tflock"]
-  # Saved Terraform plans (owner decision D18): the plan job writes each plan and its digest here, and the owner's apply path (the project user) reads them. A
+  # Saved Terraform plans: the plan job writes each plan and its digest here, and the owner's apply path (the project user) reads them. A
   # plan holds values, so nobody else touches the prefix, and the plan role can only put objects: it reads, lists and deletes nothing there.
   plans_prefix  = "terraform_plans"
   plans_objects = ["${aws_s3_bucket.data.arn}/${local.plans_prefix}/*"]
@@ -481,7 +481,7 @@ resource "aws_s3_bucket_policy" "tls" {
 }
 
 locals {
-  # Every write names the data key (owner decision B, Dec 15 2026). The bucket default is SSE-S3, so a write that names nothing would be stored SSE-S3: both denies
+  # Every write names the data key. The bucket default is SSE-S3, so a write that names nothing would be stored SSE-S3: both denies
   # refuse it, and so a write that names another encryption, no key (S3 would use the AWS managed aws/s3 key) or another key. They cover a put, the start of a
   # multipart upload and a copy (the three requests that carry the encryption headers; the parts of an upload take the encryption of its start). The log prefix is
   # the one exception: the log delivery service writes it with the default (SSE-S3), and DenyLogPrefixWritesExceptLogDelivery lets nobody else write there.

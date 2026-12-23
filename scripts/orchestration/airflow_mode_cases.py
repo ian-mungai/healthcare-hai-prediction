@@ -29,7 +29,7 @@ the Airflow image after a provider or Airflow upgrade. The failure modes, each w
 9. The metadata job sends overrides only for the one container of its host definition (``metadata_uses_the_host_containers``). The rig's fake ECS holds
    the containers that Terraform plans for the nine host definitions (``infra/jobs/tests/host_definitions.json``, which a Terraform test keeps equal to the
    plan) and the case ``host_definitions_hold_the_init_step_and_the_layer_guards`` checks them against what the job table and the owner decisions expect.
-10. Host launch capacity binding (owner A, Nov 10 2026): a host job runs only the revision whose binding the preflight checked against the current host
+10. Host launch capacity binding: a host job runs only the revision whose binding the preflight checked against the current host
    capacity. A latest active revision without a binding (registered before ``host_usable_memory_mib`` set the job memory) is refused
    (``unbound_revision_is_refused``), so is one bound to another capacity or sized to other memory (``revision_bound_to_another_capacity_is_refused``).
    The capacity is a required launch setting, since the services stack always renders it, and an empty or malformed one refuses every host job
@@ -38,18 +38,18 @@ the Airflow image after a provider or Airflow upgrade. The failure modes, each w
    revision writes no training code-run binding
    (``unbound_revision_is_refused``). A bound revision runs by its exact ARN,
    so a revision registered after the check never runs in its place (``bound_revision_runs_by_its_exact_arn``).
-11. Host job cap setting (Nov 11 2026, replacing the SSM parameter of owner A, Nov 10 2026): the services stack renders the cap into every Airflow
+11. Host job cap setting (no SSM parameter): the services stack renders the cap into every Airflow
    container as ``HAI_LAUNCH_HOST_JOB_CAP_MIB`` from its one variable ``host_job_cap_mib``, and the preflight refuses a revision whose label gives a job
    more memory, or any launch while the cap is missing or malformed (``revision_above_the_host_job_cap_is_refused``). A revision at or below the cap
    runs (``revision_within_the_host_job_cap_runs``). The production wiring of ``airflow_steps.services()`` reads the cap from the environment alone, with
    no SSM call, and fails visibly on a missing or invalid value; a process with a lower cap refuses the revision and one with a higher cap runs it
    (``production_cap_comes_from_the_environment``). A constant reader in its place fails those checks (``a_constant_cap_reader_is_caught``), and the
    services stack renders the setting from its variable with no cap parameter left (``cap_setting_is_rendered_by_the_services_stack``).
-12. Launch hold during services applies (owner A, Nov 10 2026): the preflight refuses every host launch while the hold is set or its parameter is
+12. Launch hold during services applies: the preflight refuses every host launch while the hold is set or its parameter is
    missing (``launch_during_the_hold_is_refused``); the fit probe rereads the hold before every RunTask, so a hold set after the preflight sends no
    RunTask (``a_hold_set_after_the_preflight_withholds_runtask``, ``a_hold_set_after_the_probe_withholds_runtask``), the fit probe never offers more
    memory than the cap (``the_fit_probe_never_offers_more_than_the_cap``) and a cleared hold lets a launch run (``a_cleared_hold_lets_the_launch_run``).
-13. The six trainings run in two slots (owner B, Nov 30 2026; m3 first even when its run arrives later, ``m3_runs_first_when_its_run_arrives_later``,
+13. The six trainings run in two slots (m3 first even when its run arrives later, ``m3_runs_first_when_its_run_arrives_later``,
     ``the_wait_for_m3_follows_its_route`` and ``the_wait_for_m3_frees_its_slot_and_ends``; a launch left unresolved keeps its slot,
     ``an_unresolved_queue_training_keeps_the_queue_slot``): each training launches through its slot's launch task in its model's own family
     (``trainings_launch_in_their_own_families``), a failed launch fails the run (``a_failed_training_launch_fails_the_run``), only the launch tasks take the
@@ -1201,7 +1201,7 @@ def failed_job_fails_every_step() -> None:
 
 
 def unbound_revision_is_refused() -> None:
-    """Owner decision A (Nov 10 2026, host launch capacity binding): the latest active revision of a family carries no capacity binding when it was
+    """Host launch capacity binding: the latest active revision of a family carries no capacity binding when it was
     registered before ``host_usable_memory_mib`` set the job memory (sized from the nominal host memory). The step is refused by name, nothing is
     recorded and no task starts. An empty label is refused the same way."""
     for label in (None, ""):
@@ -1576,7 +1576,7 @@ def the_production_launcher_rechecks_at_send() -> None:
 
 
 def launch_during_the_hold_is_refused() -> None:
-    """Launch hold during services applies (owner A, Nov 10 2026): while the hold is set, or while the hold parameter is missing (fail closed), the
+    """Launch hold during services applies: while the hold is set, or while the hold parameter is missing (fail closed), the
     preflight refuses every host launch by name before any record or ECS call: zero tasks."""
     structured = json.dumps({"state": "held", "by": "services_apply", "at": "2026-11-10T20:00:00Z", "reason": "clear"})
     pending = json.dumps({"state": "held for a host job cap change", "by": "services_apply", "at": "2026-11-10T20:00:00Z", "reason": "jobs apply pending"})
@@ -1636,7 +1636,7 @@ def a_slow_authorization_withholds_runtask() -> None:
 
 
 def a_present_or_unreadable_apply_lock_refuses_launch() -> None:
-    """Apply lock in the launch authorization (round 4, owner A): a services apply that crashed between taking the lock and setting the hold
+    """Apply lock in the launch authorization: a services apply that crashed between taking the lock and setting the hold
     (the hold still reads clear), or between settle's clear and the lock delete, leaves the lock present; an unreadable lock is not known to be
     absent. Each refuses every host launch at the preflight, by name, with zero tasks."""
     for label, lock in (
@@ -2390,7 +2390,7 @@ def model_dags_share_the_host_pool() -> None:
             )
 
 
-# The model sets' reservations (owner B, Nov 30 2026: at least the measured peak / 0.80, rounded up to 64 MiB; peaks of the Nov 13 and Nov 28 runs, scratch
+# The model sets' reservations (at least the measured peak / 0.80, rounded up to 64 MiB; peaks of the Nov 13 and Nov 28 runs, scratch
 # peaked at 413 MiB). m2 and m4 peaked at 8976 MiB in the feast phase. The others keep 4096 MiB: the margin alone gives less than the 3328 MiB that the
 # engine floor of a features phase beside its guard needs (``every_reservation_leaves_its_engines_room``).
 SET_SIZES = {
@@ -2413,7 +2413,7 @@ TRAINING_SIZES = {
     "m6": {"cpu_units": 1024, "memory_mib": 6528, "scratch_gib": 50},
 }
 TRAINING_FAMILIES = {model: "train" if model == "m3" else f"train_{model}" for model in TRAINING_SIZES}
-# The smaller jobs keep their own sizes (owner A, Nov 3 2026), so they share the host with the model sets: the Nov 28 peaks / 0.80 for drift, serve and
+# The smaller jobs keep their own sizes, so they share the host with the model sets: the Nov 28 peaks / 0.80 for drift, serve and
 # metadata; promote keeps 4096 MiB (its phases derive their limits, and the engine floor needs 3072 MiB); the publisher, the bronze stage job and the
 # source_objects job have no measured host peak, so they keep their sizes.
 OWN_SIZES = {
@@ -2460,7 +2460,7 @@ def margin_reservation(peak_mib: int) -> int:
 
 
 def every_reservation_keeps_the_80_percent_margin() -> None:
-    """Owner B, Nov 30 2026: every family with a measured host peak reserves at least its peak / 0.80, rounded up to 64 MiB, and the table states that rule."""
+    """Every family with a measured host peak reserves at least its peak / 0.80, rounded up to 64 MiB, and the table states that rule."""
     _, host = importlib.import_module("orchestration.ecs_preflight").load_tables(ROOT)
     for family, peak in MEASURED_PEAKS_MIB.items():
         need = host["jobs"][family]["memory_mib"]
@@ -3817,7 +3817,7 @@ def host_table_agrees_with_the_reservations() -> None:
 
 
 # The host scratch volume: scratch_volume_gb of infra/platform (60 GiB, PR 83, owner decision of Oct 30 to Nov 3 2026). The filesystem keeps about 5 GiB, so
-# a job may ask for at most 55 GiB of free space, or its launch can never fit and ends failed_closed after the fit window (owner A, Nov 7 2026).
+# a job may ask for at most 55 GiB of free space, or its launch can never fit and ends failed_closed after the fit window.
 HOST_SCRATCH_GIB = 60
 SCRATCH_RESERVE_GIB = 5
 
@@ -3853,7 +3853,7 @@ def services_come_from_named_environment() -> None:
 
 
 def scratch_usage_counts_only_what_it_can_read() -> None:
-    """Owner decision A (Nov 7 2026, H2): admission credits the bytes in the launching family's own scratch folder, measured through Airflow's read-only
+    """Admission credits the bytes in the launching family's own scratch folder, measured through Airflow's read-only
     mount. A folder the reader cannot open counts as zero (never more than it can see), a link is not followed, and a family without a folder holds 0."""
     steps = importlib.import_module("orchestration.airflow_steps")
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as outside:

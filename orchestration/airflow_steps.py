@@ -110,7 +110,7 @@ class LaunchServices:
 
 def host_fit_probe(inner: EcsFitProbe, hold: Callable[[], str | None], cap: Callable[[], str | None]) -> HeldCapProbe:
     """The fit probe of every host launch: it rereads the launch hold and the host job cap at each fit check and, as the launcher's ``send_check``,
-    again immediately before each RunTask (owner A, Nov 10 2026: launch hold during services applies), so a hold set or a cap lowered after the
+    again immediately before each RunTask (launch hold during services applies), so a hold set or a cap lowered after the
     preflight or after the fit check withholds the call."""
     return HeldCapProbe(inner, hold, cap)
 

@@ -40,8 +40,8 @@ services:
       retries: 15
 
   polaris-bootstrap:
-    # The pinned apache/polaris-admin-tool image plus the in-image deadline entrypoint, a static binary because the image has no Python
-    # (D1 section 5 item 1); services/lakehouse/polaris_admin/Dockerfile builds it.
+    # The pinned apache/polaris-admin-tool image plus the in-image deadline entrypoint, a static binary because the image has no Python.
+    # services/lakehouse/polaris_admin/Dockerfile builds it.
     image: hai-polaris-admin:1.8.0
     build:
       context: ./services/lakehouse/polaris_admin
@@ -108,7 +108,7 @@ services:
       JOB_THREADS: ${JOB_THREADS:-}
     volumes:
       - *aws-profile
-      # Narrowed from the repository root (D1 section 7 item 3): code and configuration read-only, then only the folders the jobs write.
+      # Narrowed from the repository root: code and configuration read-only, then only the folders the jobs write.
       # The launcher mounts per job the subset it needs (orchestration/launcher.py SPARK_JOBS); nothing here reaches data/lakehouse/secrets.
       - ./scripts:/workspace/scripts:ro
       - ./config:/workspace/config:ro

@@ -51,7 +51,7 @@ locals {
   # cap the services can have), and a job task takes the slots of its share of the host (orchestration/dag_runtime.py), so a job that reserves the whole job
   # room runs alone and jobs that reserve less share the host while they fit. The six model sets run in two waves (owner, Nov 13 and Nov 17 2026): a model
   # set also takes its slots as its priority weight, so the scheduler starts the large sets first. The training launch tasks take their slots the same way and
-  # each runs one at a time, so m3 (Mixed effects) trains alone and m4 (Gradient boosting) beside one other training (owner B, Nov 30 2026). The migrate container creates the pool (airflow pools set is an upsert)
+  # each runs one at a time, so m3 (Mixed effects) trains alone and m4 (Gradient boosting) beside one other training. The migrate container creates the pool (airflow pools set is an upsert)
   # and every Airflow container names it, its slots and the CPU of one slot (HAI_LAUNCH_POOL, HAI_LAUNCH_POOL_SLOTS, HAI_LAUNCH_POOL_SLOT_CPU_UNITS).
   airflow_launch_pool         = "host_jobs"
   airflow_pool_slot_cpu_units = 64
@@ -87,9 +87,9 @@ locals {
     # The host job cap in MiB (Nov 11 2026), read by the preflight at every host launch: the one variable host_job_cap_mib. It comes from the variable alone,
     # because the room it must fit counts the reservations of these Airflow containers, so it cannot be computed here without a cycle.
     HAI_LAUNCH_HOST_JOB_CAP_MIB = tostring(local.host_job_memory_mib)
-    # The usable-memory inputs a host revision must be bound to (owner A, Nov 10 2026). Variables only, for the same reason.
+    # The usable-memory inputs a host revision must be bound to. Variables only, for the same reason.
     HAI_LAUNCH_HOST_HOLD_PARAMETER = var.host_launch_hold_parameter_name
-    # A present or unreadable services apply lock refuses every host launch (round 4, owner A, Nov 10 2026).
+    # A present or unreadable services apply lock refuses every host launch.
     HAI_LAUNCH_APPLY_LOCK_PARAMETER = var.services_apply_lock_parameter_name
     HAI_LAUNCH_HOST_CAPACITY        = format("usable_memory_mib=%d system_reserve_mib=%d", var.host_usable_memory_mib, var.host_system_reserve_mib)
     # The parameter that names the code run CI staged last. A scheduled publisher run takes its code from it and is bound to that code run once. The launch

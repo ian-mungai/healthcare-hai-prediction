@@ -1,4 +1,4 @@
-"""The exact structure that the source check accepts for the secret metadata module and its root (owner A, Dec 15 2026).
+"""The exact structure that the source check accepts for the secret metadata module and its root.
 
 The module is the one place that declares a Parameter Store parameter, so the check does not look for forbidden words in it: it compares the tokens of each
 reviewed file (comments and white space ignored) with the reviewed text below. In the module folder and the root folder (``infra/secrets``) the set of files is

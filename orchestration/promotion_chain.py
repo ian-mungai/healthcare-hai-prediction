@@ -28,14 +28,14 @@ its steps, each launched once under a run of its own (``training_contract.chain_
    promotion stands but the release or the rollout failed, and ``held`` after a hold, a failed canary deploy or check, or a canary result that does not name
    this candidate.
 
-First champion (owner decision A, Nov 15 2026): when the research record names no Production version (``promotion.production_version`` is None), the type
+First champion: when the research record names no Production version (``promotion.production_version`` is None), the type
 has nothing to run a canary beside. Steps 1 and 2 are skipped, so the chain promotes a challenger whose verdict is ``pass`` or ``pass_baseline`` (research
 chooses only such a challenger) and goes on with the release check, the rollout and the notice. This is a one-time exception to the canary rule for the first
 champion only. A record without the key, or one that names a version, keeps the canary.
 
-The first champion also skips the release (owner decision B, Nov 15 2026): a first deploy has no hold record, because ``feature_sets.online_action``
+The first champion also skips the release: a first deploy has no hold record, because ``feature_sets.online_action``
 returns ``load`` without a Production model, so there is nothing to release and the chain launches no release for a first champion. With a Production
-version the release is launched (owner decision A, Nov 15 2026: a ``release`` phase of the features family, not a read of the hold in Airflow). A record
+version the release is launched (a ``release`` phase of the features family, not a read of the hold in Airflow). A record
 without the key keeps the release.
 
 The features run of the challenger is the one its training run read, which the research record names (``features_runs``). It is not derived from the base

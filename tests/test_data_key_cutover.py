@@ -2453,7 +2453,7 @@ def test_the_stage_roles_named_needs_exactly_the_role_sets_of_the_iam_state(chec
     check(code == 0 and held(checkout)["stage"] == "roles-named", f"{name}: the exact role sets then record roles-named: exit {code}: {output}")
 
 
-# --- design 3 step 3.1 (owner B, Dec 17 2026): the key policy update has its own targeted entry point, built like review-key and apply-key. The project
+# --- design 3 step 3.1: the key policy update has its own targeted entry point, built like review-key and apply-key. The project
 # profile's targeted plan of the key policy is reviewed (its key policy printed, its SHA-256 recorded) and only those bytes are applied; the storage apply
 # refuses a plan that changes the key policy, so the key-policy guard and the access-logging guard each admit only their own change ---
 

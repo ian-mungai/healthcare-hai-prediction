@@ -1,6 +1,6 @@
 """Run every DAG that launches a host job in the pinned Airflow image and record the result.
 
-One command does all of it in one process (owner decision A, Nov 11 2026): it starts the pinned image through the launcher, the image runs every scenario of
+One command does all of it in one process: it starts the pinned image through the launcher, the image runs every scenario of
 ``scripts/orchestration/real_image_dags.py`` and returns its results, and this process judges those results and writes the record. No report made by another
 process is read, so a result can never be older than the source it certifies. The scenarios run Airflow's own test runner (``DAG.test``, the task SDK runner)
 with the real Amazon provider operator and the production launch services against the offline rig's fake ECS, SSM and S3 behind a loopback bridge. The

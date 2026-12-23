@@ -273,7 +273,7 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
     for action in ("sns:Subscribe", "sns:SetTopicAttributes", "sns:DeleteTopic"):
         check(action, ALERTS_TOPIC, False)
     check("ssm:GetParameters", KEY_PARAMETER, True)
-    # The key version is created once by this role (owner A, Dec 15 2026): a create is allowed, any overwrite is denied, and nothing else reaches the key.
+    # The key version is created once by this role: a create is allowed, any overwrite is denied, and nothing else reaches the key.
     check("ssm:PutParameter", KEY_PARAMETER, False)  # the create must say Overwrite=false; the bronze job always does
     check("ssm:PutParameter", KEY_PARAMETER, True, overwrite="false")
     for value in ("true", "True", "TRUE", "maybe"):

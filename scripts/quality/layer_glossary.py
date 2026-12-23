@@ -89,7 +89,7 @@ PLAIN_WORD = re.compile(r"[a-z]+")
 REQUIRED_PREFIXES = ("bridge_", "dim_", "fct_", "int_", "stg_")
 # The short forms that may stay under ``open``, to be explained from the publishers' own dictionaries: the ones the owner accepted for round 11 (Dec 16 2026),
 # ``rndrng`` and ``zctas``, which the repository uses without an expansion (lead, Dec 16 2026), the short forms of the bronze consumer columns that no
-# tracked file explains, found when the check began to read that contract (owner decision A, Dec 16 2026), and the short forms whose meaning no publisher page
+# tracked file explains, found when the check began to read that contract, and the short forms whose meaning no publisher page
 # states in its own words, found when a meaning had to be the publisher's (lead, Dec 17 2026), the two notations of Connecticut county codes included, which
 # were a pattern until its quote had to state the rule. A new short form is explained when it arrives, so this list only gets shorter.
 APPROVED_OPEN = frozenset(
@@ -326,7 +326,7 @@ def staging_columns(root: Path) -> dict[str, list[str]]:
     bronze column through the staging model of its table (``stg_<bronze table>``, which reads one copy of each stored file with
     ``canonical_rows`` or ``canonical_projection`` and adds ``LABEL_HOLD_COLUMNS``), so the column is a column of that staging table.
 
-    Accepted limit (owner A, Dec 18 2026): a bronze column that no silver model reads passes through ``canonical_rows`` undeclared, and a table the
+    Accepted limit: a bronze column that no silver model reads passes through ``canonical_rows`` undeclared, and a table the
     contract declares as ``any`` names no column; neither needs a staging description, so their staging dictionary rows can hold a null description.
     The bronze dictionary keeps the publisher's definition where the publisher gave one."""
     published_silver = set(read_json(root, SILVER_CONTRACT)["publish"]["tables"])

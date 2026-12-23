@@ -1,4 +1,4 @@
-"""The single launcher: the only process that changes container, network or volume state (D1 sections 2 to 9 and 11).
+"""The single launcher: the only process that changes container, network or volume state.
 
 Run from the repository root:
 
@@ -10,12 +10,12 @@ One launcher serves one registry (``data/orchestration/registry/`` in the main c
 exclusive ``flock`` on ``launcher.lock`` for its whole life. Clients make no Docker call: they speak JSON lines over the
 registry's Unix socket, authenticated by the peer's user ID, process ID and start time plus a run token where a method
 needs one. The launcher keeps every container, network and volume it creates as a recorded operation with an ID; a
-result is applied only while the attempt is still in the phase the operation expected (D1 section 4). Compose is read as
+result is applied only while the attempt is still in the phase the operation expected. Compose is read as
 a specification only: the launcher builds each container's create specification from the parsed ``docker-compose.yaml``,
 the template table and validated values, and records the SHA-256 of that effective specification.
 
 ``provenance_vars(run)`` and ``seal(run)`` are the frozen interfaces that scripts/lakehouse/provenance.py fills: a ``real_dbt``
-launch needs recorded pins and a complete snapshot, and a gold-eligible build is sealed (D1 section 10).
+launch needs recorded pins and a complete snapshot, and a gold-eligible build is sealed.
 Failure modes 910 to 919 are in plans/wave2_20261011/d1_design.md section 15 and plans/wp/l1a_failure_modes.md.
 """
 
@@ -130,7 +130,7 @@ DOCKER_QUIT_COMMAND = ("docker", "desktop", "stop")
 # Folders searched after the PATH for the docker program: a Git hook often runs with a short PATH.
 DOCKER_PROGRAM_FOLDERS: tuple[str, ...] = ("/usr/local/bin", "/Applications/Docker.app/Contents/Resources/bin")
 DEADLINE_LIMIT = 3600.0
-# D1 section 5 item 1: the admitted host-to-VM skew, the start margin, the TERM-to-KILL grace and the headroom after it.
+# The admitted host-to-VM skew, the start margin, the TERM-to-KILL grace and the headroom after it.
 SKEW_SECONDS = 2
 START_MARGIN_SECONDS = 1
 DIAGNOSTIC_OWNER = "launcher:diagnostic"
@@ -328,7 +328,7 @@ def sha256_text(text: str) -> str:
 
 
 def account_home() -> Path:
-    """The account's home folder from the user database; the environment is ignored (D1 section 11 item 1)."""
+    """The account's home folder from the user database; the environment is ignored."""
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
@@ -354,14 +354,14 @@ def docker_socket_path() -> str:
 
 
 def real_token_root(registry_id: str) -> Path:
-    """The real token root for a registry (D1 section 11 item 1)."""
+    """The real token root for a registry."""
     return account_home().joinpath(*run_lock.TOKEN_FOLDER) / registry_id
 
 
 def token_anchor(root: Path) -> Path:
     """The last system folder above a token root: ``Application Support`` for the real root, else the root's parent.
 
-    Every folder below the anchor down to the root is the dedicated chain (D1 section 11 item 1).
+    Every folder below the anchor down to the root is the dedicated chain.
     """
     support = account_home() / "Library" / "Application Support"
     return support if root.is_relative_to(support) else root.parent
@@ -399,7 +399,7 @@ def private_chain(path: Path, create: bool = True, anchor: Path | None = None) -
 
 
 def write_token_file(root: Path, run_id: str, token: str, anchor: Path | None = None) -> Path:
-    """Write a run's token file: new file, ``0600``, fsynced, renamed over any file of an unpublished run, folder fsynced (D1 section 11 item 2)."""
+    """Write a run's token file: new file, ``0600``, fsynced, renamed over any file of an unpublished run, folder fsynced."""
     private_chain(root, anchor=anchor)
     target = root / f"{run_id}.token"
     temporary = root / f".{run_id}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
@@ -441,7 +441,7 @@ def read_token_file(root: Path, run_id: str, anchor: Path | None = None) -> str:
 
 
 def launcher_key(root: Path, anchor: Path | None = None) -> bytes:
-    """The key for secret commitments: a ``0600`` file in the token store's dedicated folder, created once (D1 section 8 item 1)."""
+    """The key for secret commitments: a ``0600`` file in the token store's dedicated folder, created once."""
     private_chain(root, anchor=anchor)
     path = root / "launcher_hmac_key"
     if not path.exists() and not path.is_symlink():
@@ -592,7 +592,7 @@ class EventStream:
 
 
 class DockerApi:
-    """The Docker Engine API on its Unix socket. Only the launcher constructs this class (D1 section 2 item 4)."""
+    """The Docker Engine API on its Unix socket. Only the launcher constructs this class."""
 
     def __init__(self, socket_path: str, timeout: float = 120.0, version: str = "v1.43") -> None:
         self.socket_path = socket_path
@@ -656,7 +656,7 @@ class DockerApi:
             raise
 
     def create(self, name: str, body: dict[str, Any], timeout: float | None = None) -> str:
-        """Create a container and return its ID; ``timeout`` bounds the call (D1 section 4 item 8)."""
+        """Create a container and return its ID; ``timeout`` bounds the call."""
         return str(self.call("POST", f"/containers/create?name={_quote(name)}", body, ok=(201,), timeout=timeout)["Id"])
 
     def start(self, container_id: str) -> None:
@@ -839,7 +839,7 @@ def _quote(text: str, safe: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Compose as a specification only (D1 section 8 item 1)
+# Compose as a specification only
 # ---------------------------------------------------------------------------------------------------------------------
 
 INTERPOLATION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}")
@@ -894,7 +894,7 @@ class Mount:
 
 
 def interpolate(text: str, values: Mapping[str, str]) -> str:
-    """Resolve ``${NAME}``, ``${NAME:-default}`` and ``${NAME:?message}`` against ``values`` only (D1 section 8 item 1)."""
+    """Resolve ``${NAME}``, ``${NAME:-default}`` and ``${NAME:?message}`` against ``values`` only."""
 
     def replace(match: re.Match[str]) -> str:
         name, operator, argument = match.group(1), match.group(2), match.group(3) or ""
@@ -1154,7 +1154,7 @@ def hardening(host: Mapping[str, Any], spec: Mapping[str, Any] | None = None) ->
 def projection(
     body: Mapping[str, Any], key: bytes, secret_env: frozenset[str], secret_cmd: Sequence[int], defaults: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
-    """The canonical, secret-free effective specification of a create body and the image's defaults (D1 section 8 item 1)."""
+    """The canonical, secret-free effective specification of a create body and the image's defaults."""
     defaults = defaults or image_defaults(None)
     host = body.get("HostConfig") or {}
     effective = effective_config(body, defaults)
@@ -1238,7 +1238,7 @@ def inspected_projection(info: Mapping[str, Any], spec: Mapping[str, Any], key: 
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Templates (D1 section 7)
+# Templates
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -1462,14 +1462,14 @@ DBT_OPTIONS_FLAGS = ("--full-refresh", "--fail-fast", "-x")
 DBT_LS_OPTIONS = {"--output": "one", "--output-keys": "many", "--resource-type": "one", "--quiet": "flag"}
 INDIRECT_CHOICES = ("eager", "cautious", "buildable", "empty")
 ARG_VALUE = re.compile(r"[A-Za-z0-9_.,:=/+@*\[\]-]{1,300}")
-# Macros a ``run-operation`` may call; initially none (D1 section 7 item 1).
+# Macros a ``run-operation`` may call; initially none.
 RUN_OPERATION_ALLOWLIST: dict[str, dict[str, type]] = {}
 DBT_VARS_ALLOWED: dict[str, type] = {}
 DUCKDB_QUERY_FLAGS = ("-csv", "-json", "-markdown", "-noheader", "-header", "-readonly")
 
 
 def validate_dbt_args(template: str, args: Sequence[str]) -> list[str]:
-    """Check ``args`` against the closed dbt argument schema and return them normalized (D1 section 7 item 1)."""
+    """Check ``args`` against the closed dbt argument schema and return them normalized."""
     if not args or args[0] not in DBT_COMMANDS:
         raise LauncherError(f"the first dbt argument must be one of {', '.join(DBT_COMMANDS)}", "args")
     command = args[0]
@@ -1741,7 +1741,7 @@ class RenderInput:
 
 
 class Renderer:
-    """Builds create specifications from the Compose model, the template table and validated values (D1 section 8 item 1)."""
+    """Builds create specifications from the Compose model, the template table and validated values."""
 
     def __init__(self, config: Config, compose: ComposeModel, checkout: Path, main: Path, key: bytes) -> None:
         self.config = config
@@ -1907,7 +1907,7 @@ class Renderer:
         return list(dict.fromkeys(resolve_checked(path, "checkout") for path in found))
 
     def check_mounts(self, mounts: Sequence[Mount]) -> None:
-        """Refuse a source that equals, is inside or contains the token root or any checkout's secrets folder (D1 section 7 item 3).
+        """Refuse a source that equals, is inside or contains the token root or any checkout's secrets folder.
 
         The resolved source decides, also for an exact credential path: a link that leads into a protected folder is refused. The source as
         given is scanned for a secrets folder as well, so a requested alias keeps the name it was requested under.
@@ -2121,7 +2121,7 @@ class Renderer:
 
     def render_duckdb_helper(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
         """Read-only ``duckdb`` queries on named files, no network. With ``sealed_run`` the database is the run's sealed copy and the container's
-        entrypoint checks it before ``duckdb`` runs (D1 section 10 item 6)."""
+        entrypoint checks it before ``duckdb`` runs."""
         self.only_params(inp, ("mounts", "database", "init", "sql", "flags", build_provenance.SEALED_RUN_PARAM))
         sealed = build_provenance.SEALED_RUN_PARAM in inp.params
         if sealed and inp.params.get("database"):
@@ -2159,7 +2159,7 @@ class Renderer:
 
     def sealed_reader(self, inp: RenderInput, entrypoint: Sequence[str], command: Sequence[str]) -> tuple[list[str], list[str], list[Mount]]:
         """Put a reader behind the consumer entrypoint: the same container hashes the sealed copy it attached, prints the check as the first line of
-        standard error and runs the reader only if the digest and the marker are the recorded ones (D1 section 10 item 6).
+        standard error and runs the reader only if the digest and the marker are the recorded ones.
 
         Returns the entrypoint, the command and the mounts (the sealed copy and the entrypoint's code, both read-only). The launcher takes the digest and the
         expected marker from its own record of the sealed run; the caller names only the run.
@@ -2246,7 +2246,7 @@ class Renderer:
         more_mounts: Sequence[Mount] = (),
     ) -> Rendered:
         """The Great Expectations validation of a build file, no network. With ``sealed_run`` the build file is the run's sealed copy and the container's
-        entrypoint checks it before the validation runs (D1 section 10 item 6)."""
+        entrypoint checks it before the validation runs."""
         self.only_params(inp, ("database", "suites_host", "suites_hosts", "baselines_host", "out_host", "build_root", build_provenance.SEALED_RUN_PARAM))
         sealed = build_provenance.SEALED_RUN_PARAM in inp.params
         if sealed and ("database" in inp.params or "build_root" in inp.params):
@@ -2367,7 +2367,7 @@ class Renderer:
         )
 
     def render_real_dbt(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """``dbt`` on the run's snapshot against the catalog; provenance variables from the frozen interface (D1 section 10)."""
+        """``dbt`` on the run's snapshot against the catalog; provenance variables from the frozen interface."""
         self.only_params(inp, ())
         if inp.snapshot is None or inp.run_folder is None:
             raise LauncherError("real_dbt needs the run's snapshot and run folder", "spec")
@@ -2399,7 +2399,7 @@ class Renderer:
         )
 
     def render_sealed_consumer(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """A consumer of the sealed build: the sealed copy read-only, no network; its entrypoint hashes the mounted file first (D1 section 10 item 6)."""
+        """A consumer of the sealed build: the sealed copy read-only, no network; its entrypoint hashes the mounted file first."""
         self.only_params(inp, ())
         if list(inp.args) != ["verify"]:
             raise LauncherError("sealed_consumer takes the single argument verify", "args")
@@ -2430,7 +2430,7 @@ class Renderer:
         )
 
     def spark_mounts(self, job: str, inp: RenderInput) -> list[Mount]:
-        """The narrowed Spark mounts: code and configuration read-only, only the folders the job writes writable (D1 section 7 item 3)."""
+        """The narrowed Spark mounts: code and configuration read-only, only the folders the job writes writable."""
         spec = SPARK_JOBS[job]
         # The orchestration package is mounted read-only for every Spark job: the features input code that the publish cases run imports its pipeline
         # protocol, and the container-mounts check refuses a conditional Python source mount.
@@ -2731,7 +2731,7 @@ class Renderer:
         return rendered
 
     def render_gold_export(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """The consumer of the sealed copy (D1 section 10 item 6): it hashes the mounted file in the container and exports only on the expected digest.
+        """The consumer of the sealed copy: it hashes the mounted file in the container and exports only on the expected digest.
 
         A run owner's inputs come from the run's ``completion`` record. An allocation (the offline checks) names the file, folder, run and digest.
         """
@@ -2847,7 +2847,7 @@ class Renderer:
         raise LauncherError("the drift job runs only as the AWS drift task; this route has no container for it", "aws_only")
 
     def render_probe(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """The fixed probe container: analytics image, a command that prints the DuckDB version and ends, no mounts, no network (D1 section 2 item 6)."""
+        """The fixed probe container: analytics image, a command that prints the DuckDB version and ends, no mounts, no network."""
         body: dict[str, Any] = {
             "Image": self.image("analytics"),
             "Entrypoint": ["duckdb", "--version"],
@@ -2859,7 +2859,7 @@ class Renderer:
         return Rendered(name, body, frozenset(), frozenset(), False)
 
     def render_service(self, inp: RenderInput, service: str, registry_id: str) -> Rendered:
-        """One catalog service container from the Compose model (D1 section 8 item 1)."""
+        """One catalog service container from the Compose model."""
         values = self.compose_values(self.service_names(service), inp.values)
         secrets_in_use: dict[str, str] = {name: values[name] for name in ("POSTGRES_PASSWORD", "POLARIS_CLIENT_SECRET") if name in values}
         raw = self.compose.service(service)
@@ -3087,12 +3087,12 @@ def run_file_sha256(folder: Path, name: str, limit: int = 1 << 20) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Provenance interfaces, frozen for the provenance package (D1 sections 10 and 14)
+# Provenance interfaces, frozen for the provenance package
 # ---------------------------------------------------------------------------------------------------------------------
 
 
 def provenance_vars(run: Mapping[str, Any]) -> dict[str, str]:
-    """The provenance variables a ``real_dbt`` launch of ``run`` carries (D1 section 10); a missing or unrecorded value refuses."""
+    """The provenance variables a ``real_dbt`` launch of ``run`` carries; a missing or unrecorded value refuses."""
     from scripts.lakehouse import provenance
 
     try:
@@ -3102,7 +3102,7 @@ def provenance_vars(run: Mapping[str, Any]) -> dict[str, str]:
 
 
 def seal(run: Mapping[str, Any]) -> dict[str, Any]:
-    """Make the sealed copy of a gold-eligible build of ``run`` and return its completion record (D1 section 10 item 5)."""
+    """Make the sealed copy of a gold-eligible build of ``run`` and return its completion record."""
     from scripts.lakehouse import provenance
 
     try:
@@ -3139,7 +3139,7 @@ class Peer:
 
 
 def peer_of(sock: socket.socket) -> Peer:
-    """Read the peer's user ID and process ID from the socket (D1 section 2 item 3)."""
+    """Read the peer's user ID and process ID from the socket."""
     if sys.platform == "darwin":
         credential = sock.getsockopt(SOL_LOCAL, LOCAL_PEERCRED, 76)
         uid = struct.unpack_from("=II", credential)[1]
@@ -3219,7 +3219,7 @@ class Conn:
 
 @dataclass
 class Session:
-    """An interactive session bound to one attempt's container (D1 section 9)."""
+    """An interactive session bound to one attempt's container."""
 
     conn: Conn
     attempt: str
@@ -3261,7 +3261,7 @@ class Ctx:
 
 @dataclass(frozen=True)
 class MethodSpec:
-    """How a method is authorized and whether it changes state (D1 section 3 item 1)."""
+    """How a method is authorized and whether it changes state."""
 
     kinds: tuple[str, ...]
     mutating: bool = True
@@ -3689,7 +3689,7 @@ class Launcher:
         self.selector.register(self.wake_read, selectors.EVENT_READ, "wake")
 
     def migration_gate(self) -> None:
-        """Migrate a registry without the launcher schema, or refuse to serve (D1 section 2 item 7)."""
+        """Migrate a registry without the launcher schema, or refuse to serve."""
         state_exists = self.registry.state_file.exists()
         schema = 0
         if state_exists:
@@ -3726,7 +3726,7 @@ class Launcher:
 
         Its allocation goes back to ``held``; a retry of the same payload runs it again and a changed payload is refused.
 
-        ``docker_restart`` is not dropped: its recorded phase is resumed and its final result is stored when it ends (D1 section 8 item 4).
+        ``docker_restart`` is not dropped: its recorded phase is resumed and its final result is stored when it ends.
         """
         with self.tx() as state:
             for record in state["requests"].values():
@@ -3758,7 +3758,7 @@ class Launcher:
         return blockers
 
     def write_diagnostic_owner(self) -> None:
-        """The built-in owner of probe attempts, written with the launcher schema (D1 section 2 item 6)."""
+        """The built-in owner of probe attempts, written with the launcher schema."""
         with self.tx() as state:
             state["launcher"].setdefault("diagnostic", {"owner": DIAGNOSTIC_OWNER, "templates": ["probe"]})
             state["launcher"]["status"] = "starting"
@@ -3790,7 +3790,7 @@ class Launcher:
         return 0
 
     def drain_seals(self) -> None:
-        """Wait until every seal worker has returned and publish each result through ``on_seal`` (D1 section 10 item 5, review delta 2 finding 9).
+        """Wait until every seal worker has returned and publish each result through ``on_seal``.
 
         A seal worker copies into the run's folder and cannot be cancelled (the frozen ``seal`` interface). A launcher that gave up the registry lock first
         would let a replacement find no worker in its own ``inflight`` set, discard the seal record, finish a recovery and accept a release while the old
@@ -3900,7 +3900,7 @@ class Launcher:
         self.selector.register(sock, selectors.EVENT_READ, conn)
 
     def close_conn(self, conn: Conn) -> None:
-        """Close a client connection; an interactive session on it becomes detached (D1 section 9 item 3)."""
+        """Close a client connection; an interactive session on it becomes detached."""
         if conn.closed and conn.sock.fileno() == -1:
             return
         conn.closed = True
@@ -4004,7 +4004,7 @@ class Launcher:
             return bool(state["launcher"].get("restart"))
 
     def dispatch(self, conn: Conn, request: dict[str, Any], request_id: str, method: str) -> Any:
-        """Authenticate, check the request record and run the method in one transaction with its effect (D1 section 3)."""
+        """Authenticate, check the request record and run the method in one transaction with its effect."""
         if request.get("v") not in ACCEPTED_PROTOCOLS:
             raise LauncherError(f"protocol {request.get('v')!r} is not supported", "protocol")
         spec = METHODS.get(method)
@@ -4065,7 +4065,7 @@ class Launcher:
             return result
 
     def authenticate(self, conn: Conn, principal: dict[str, Any], request_id: str, method: str, state: dict[str, Any]) -> str:
-        """Check the principal and return the request-record key prefix for it (D1 section 3 item 1)."""
+        """Check the principal and return the request-record key prefix for it."""
         kind = principal.get("kind")
         if kind == "any":
             return f"any:{os.getuid()}|{method}|{request_id}"
@@ -4084,7 +4084,7 @@ class Launcher:
             return f"alloc:{allocation['id']}|{method}|{request_id}"
         raise LauncherError("unknown principal", "principal")
 
-    # -- Docker connection, event stream, probe and scan (D1 section 2 item 6) --------------------------------------
+    # -- Docker connection, event stream, probe and scan --------------------------------------
 
     def connect_docker(self) -> None:
         """First connection: subscribe, probe, scan. A failure leaves the launcher degraded and retrying."""
@@ -4092,7 +4092,7 @@ class Launcher:
         self.try_reconnect()
 
     def mark_degraded(self, reason: str) -> None:
-        """Refuse new work until the stream is back; phases are kept with ``docker_state: unknown`` (D1 section 5 item 3)."""
+        """Refuse new work until the stream is back; phases are kept with ``docker_state: unknown``."""
         if self.status != "degraded" or self.degraded_reason != reason:
             self.status = "degraded"
             self.degraded_reason = reason
@@ -4195,9 +4195,9 @@ class Launcher:
         self.spawn(f"scan:{sequence}", "scan", listing)
 
     def process_scan(self, listing: dict[str, Any]) -> None:
-        """Reconcile a listing: bind or dispose of every container, mark vanished ones, settle unresolved creates (D1 section 4 items 7 and 8)."""
+        """Reconcile a listing: bind or dispose of every container, mark vanished ones, settle unresolved creates."""
         if listing["epoch"] != self.epoch or self.stream is None or not self.stream_acked:
-            return  # a scan of a stream that was lost, or replaced, cannot restore serving (D1 section 2 item 6)
+            return  # a scan of a stream that was lost, or replaced, cannot restore serving
         present: set[str] = set()
         for container in listing["containers"]:
             container_id = container["Id"]
@@ -4324,7 +4324,7 @@ class Launcher:
         self.maintenance(now)
 
     def probe_failed(self) -> None:
-        """The probe event did not arrive within the limit: report degraded, refuse new work, no scan (D1 section 2 item 6)."""
+        """The probe event did not arrive within the limit: report degraded, refuse new work, no scan."""
         if self.probe is None:
             return
         attempt_id = self.probe["attempt"]
@@ -4336,7 +4336,7 @@ class Launcher:
         self.probe = None
         self.mark_degraded("the subscription was not acknowledged by the probe within the limit")
 
-    # -- attempts, operations and launch (D1 section 4) --------------------------------------------------------------
+    # -- attempts, operations and launch --------------------------------------------------------------
 
     def new_attempt(
         self,
@@ -4351,7 +4351,7 @@ class Launcher:
         checkout: str,
         seconds: int,
     ) -> dict[str, Any]:
-        """Record a queued attempt; the deadline is fixed here, at submit (D1 section 5 item 1)."""
+        """Record a queued attempt; the deadline is fixed here, at submit."""
         n = 1 + sum(1 for a in state["attempts"].values() if a["owner"] == owner and a["launch_id"] == launch_id)
         attempt_id = new_id("at")
         generation = self.owner_generation(state, owner)
@@ -4398,7 +4398,7 @@ class Launcher:
 
     @staticmethod
     def template_problem(state: Mapping[str, Any], owner: str, template_name: str, params: Mapping[str, Any]) -> str | None:
-        """What the template's owner predicates (D1 section 7) refuse for this owner, or None.
+        """What the template's owner predicates refuse for this owner, or None.
 
         A run owner needs the domain and mode the template names (and, for a catalog writer job, the acquisition lock with a declared
         write prefix); a reader template needs a reader registration of its allocation.
@@ -4477,7 +4477,7 @@ class Launcher:
         return None
 
     def admissible(self, state: Mapping[str, Any], attempt: Mapping[str, Any]) -> bool:
-        """The owner is held, the generation is current and nothing blocks a positive operation (D1 section 4 item 1a)."""
+        """The owner is held, the generation is current and nothing blocks a positive operation."""
         owner = attempt["owner"]
         kind, _, ident = owner.partition(":")
         if owner == DIAGNOSTIC_OWNER:
@@ -4585,7 +4585,7 @@ class Launcher:
         return self.registry.path.resolve() / "services" / str(attempt["id"])
 
     def labels_for(self, attempt: Mapping[str, Any], op_id: str, extra: Mapping[str, str] | None) -> dict[str, str]:
-        """The full label set of an attempt's container (D1 section 4 item 3)."""
+        """The full label set of an attempt's container."""
         kind, _, ident = str(attempt["owner"]).partition(":")
         labels = {
             LABEL_REGISTRY: self.registry_id,
@@ -4757,7 +4757,7 @@ class Launcher:
     def start_create(
         self, state: dict[str, Any], attempt: dict[str, Any], actions: list[Callable[[], None]], extra_labels: Mapping[str, str] | None = None
     ) -> bool:
-        """Record a ``create`` operation with the effective specification's digest, then dispatch it (D1 section 4 item 2).
+        """Record a ``create`` operation with the effective specification's digest, then dispatch it.
 
         The effective specification includes the image's identity and inherited defaults, so they are read first (a worker); the attempt
         stays ``queued`` until they are known. Returns False while it waits.
@@ -4933,7 +4933,7 @@ class Launcher:
             op.update({"state": "settled", "result": result, "settled_at": utc_now(), **extra})
 
     def advance_all(self) -> None:
-        """One pass over every open attempt and every owner: the state machine of D1 sections 4 to 6."""
+        """One pass over every open attempt and every owner."""
         self.advance_desktop()
         if self.status == "starting" and not self.docker_ok:
             self.expire_mlflow_startup()
@@ -5140,11 +5140,11 @@ class Launcher:
         self.dirty.add(attempt_id)
 
     def growth_reserve_map(self, state: Mapping[str, Any]) -> dict[str, int]:
-        """Registered services' limits keyed by container name: what their unused limits hold back from every plan (D1 section 6)."""
+        """Registered services' limits keyed by container name: what their unused limits hold back from every plan."""
         return {f"hai-{self.registry_id[:8]}-svc-{service}": int(limit) for service, limit in state["services"].items()}
 
     def prepare_attempt(self, attempt_id: str, a: dict[str, Any], need_plan: bool, growth: dict[str, int]) -> dict[str, Any]:
-        """Worker: the memory plan for an attempt allocation, and the check that the image carries the deadline entrypoint (D1 section 5 item 1).
+        """Worker: the memory plan for an attempt allocation, and the check that the image carries the deadline entrypoint.
 
         The plan holds back the registered services' unused limits, as the plan of a shared allocation does.
         """
@@ -5209,14 +5209,14 @@ class Launcher:
         )
 
     def heavy_holder(self, state: Mapping[str, Any], exclude: str | None = None) -> str | None:
-        """The ID of an allocation that holds the machine, if any (one heavy allocation at a time, D1 section 6)."""
+        """The ID of an allocation that holds the machine, if any (one heavy allocation at a time)."""
         for allocation_id, allocation in state["allocations"].items():
             if allocation_id != exclude and allocation["state"] in ("planning", "held", "releasing"):
                 return str(allocation_id)
         return None
 
     def advance_creating(self, state: dict[str, Any], a: dict[str, Any]) -> None:
-        """An attempt in ``creating`` waits for its result or its container; nothing here dispatches (D1 section 4 item 8)."""
+        """An attempt in ``creating`` waits for its result or its container; nothing here dispatches."""
         op_id = a.get("current_op")
         op = state["operations"].get(op_id) if op_id else None
         if op is None or op["state"] != "open":
@@ -5242,7 +5242,7 @@ class Launcher:
         actions.append(lambda: self.spawn(f"op:{op_id}", "start", self.docker_start, container_id, joins))
 
     def start_revoked(self, state: Mapping[str, Any], a: dict[str, Any], dispatch: bool = True) -> bool:
-        """True when a positive start step is no longer allowed (D1 sections 4 and 5).
+        """True when a positive start step is no longer allowed.
 
         The causes are a cancel or timeout intent, a fenced or inadmissible owner and, for a dispatch, the host start cutoff.
 
@@ -5314,7 +5314,7 @@ class Launcher:
         return self.docker.inspect(container_id)
 
     def begin_exit(self, a: dict[str, Any]) -> None:
-        """Move an attempt to ``exiting``: the cleanup of D1 section 4 item 6 runs from the recorded step."""
+        """Move an attempt to ``exiting``: the cleanup runs from the recorded step."""
         a["phase"] = "exiting"
         a["cleanup"] = a.get("cleanup") or {"step": "collect"}
 
@@ -5430,7 +5430,7 @@ class Launcher:
                 self.finish_attempt(state, a, "create_failed", failure_text(value))
 
     def on_start(self, key: str, outcome: str, value: Any) -> None:
-        """A start reply: the attempt is ``started`` only if it still expects it, otherwise the start is undone (D1 section 4 item 2)."""
+        """A start reply: the attempt is ``started`` only if it still expects it, otherwise the start is undone."""
         op_id = key.split(":", 1)[1]
         if outcome == "docker" and value.status == 0:
             return
@@ -5497,7 +5497,7 @@ class Launcher:
         self.dirty.add(attempt_id)
 
     def on_remove(self, key: str, outcome: str, value: Any) -> None:
-        """Removal reply: confirm by name next; a failed removal keeps ``exiting`` and is retried (D1 section 4 item 6)."""
+        """Removal reply: confirm by name next; a failed removal keeps ``exiting`` and is retried."""
         op_id = key.split(":", 1)[1]
         if outcome == "docker" and value.status == 0:
             return
@@ -5544,7 +5544,7 @@ class Launcher:
         self.dirty.add(attempt_id)
 
     def begin_seal(self, state: dict[str, Any], a: dict[str, Any]) -> None:
-        """A full build ended with exit code 0: the run is ``sealing`` until ``seal`` has decided (D1 section 10 item 5).
+        """A full build ended with exit code 0: the run is ``sealing`` until ``seal`` has decided.
 
         The run records which attempt wrote the build, in which generation and with which arguments; ``seal`` certifies that attempt only. The seal is an
         operation recorded with the run (``seal``: ID, attempt, generation, binding): it is open work of the run until its worker has returned, and its
@@ -5567,7 +5567,7 @@ class Launcher:
 
     @staticmethod
     def seal_stale(run: Mapping[str, Any], record: Any) -> str | None:
-        """None while the run still is what its seal record says; else why the seal no longer applies (D1 section 10 items 4 and 5, review delta 1 finding 8).
+        """None while the run still is what its seal record says; else why the seal no longer applies.
 
         The run must still be sealing, held or finalizing, in the generation the seal began in, with the same build attempt and binding.
         """
@@ -5639,7 +5639,7 @@ class Launcher:
                 actions.append(partial(self.spawn, key, "seal", self.seal_worker, dict(run)))
 
     def safe_read(self, run_id: str, name: str, limit: int = 1 << 20) -> bytes:
-        """Read a run file component by component from the runs root with ``O_NOFOLLOW`` along ``runs/<run_id>/<name>`` (D1 section 10 item 2)."""
+        """Read a run file component by component from the runs root with ``O_NOFOLLOW`` along ``runs/<run_id>/<name>``."""
         if not RUN_ID.fullmatch(run_id) or "/" in name or name in ("", ".", ".."):
             raise LauncherError("not a plain run file", "refused")
         flags = os.O_RDONLY | os.O_NOFOLLOW
@@ -5660,7 +5660,7 @@ class Launcher:
             os.close(file_descriptor)
 
     def record_pins(self, state: dict[str, Any], a: dict[str, Any]) -> None:
-        """Read ``pins.json`` safely, check its schema and table set and record its digest only if it equals the writer's (D1 section 10 item 3)."""
+        """Read ``pins.json`` safely, check its schema and table set and record its digest only if it equals the writer's."""
         run_id = a["owner"].partition(":")[2]
         run = state["runs"][run_id]
         problem = ""
@@ -5693,7 +5693,7 @@ class Launcher:
             return False
 
     def on_inspect(self, key: str, outcome: str, value: Any) -> None:
-        """An inspected container: adopt it against an open create operation or dispose of it (D1 section 4 items 3 and 7)."""
+        """An inspected container: adopt it against an open create operation or dispose of it."""
         container_id = key.split(":", 1)[1]
         if outcome != "ok":
             return
@@ -5748,7 +5748,7 @@ class Launcher:
         return {LABEL_PROBE: a["probe"]["nonce"]} if a.get("probe") else {}
 
     def adopt(self, state: dict[str, Any], a: dict[str, Any], op: dict[str, Any], container_id: str, info: Mapping[str, Any]) -> None:
-        """Adopt a container: bind its immutable ID through one conditional transition (D1 section 4 item 3)."""
+        """Adopt a container: bind its immutable ID through one conditional transition."""
         spec = op["projection"]
         found = inspected_projection(info, spec, self.key, frozenset(op["secret_env"]), op["secret_cmd"])
         a["container_id"] = container_id
@@ -5773,7 +5773,7 @@ class Launcher:
         a["phase"] = "created"
 
     def dispose_orphan(self, state: dict[str, Any], container_id: str, name: str, labels: Mapping[str, str], actions: list[Callable[[], None]]) -> None:
-        """A container that matches no open operation or open attempt is stopped and removed, and the action recorded (D1 section 4 item 7)."""
+        """A container that matches no open operation or open attempt is stopped and removed, and the action recorded."""
         op_id = new_id("op")
         state["operations"][op_id] = {
             "op_id": op_id,
@@ -5817,7 +5817,7 @@ class Launcher:
                     op["last_error"] = failure_text(value)
 
     def settle_unresolved_creates(self, scan_seq: int) -> None:
-        """An unresolved create settles only when the bounded timeout has passed and a fresh scan shows no container by name (D1 section 4 item 8)."""
+        """An unresolved create settles only when the bounded timeout has passed and a fresh scan shows no container by name."""
         started = self.scan_wall.get(scan_seq, 0.0)
         with self.tx() as state:
             for op in state["operations"].values():
@@ -6005,7 +6005,7 @@ class Launcher:
         finally:
             os.close(registry_fd)
 
-    # -- methods: status, runs, allocations, submit, cancel (D1 sections 3, 5 and 6) ----------------------------------
+    # -- methods: status, runs, allocations, submit, cancel ----------------------------------
 
     def m_ping(self, ctx: Ctx) -> dict[str, Any]:
         """Liveness and protocol version."""
@@ -6108,7 +6108,7 @@ class Launcher:
         return stack
 
     def require_owner(self, state: Mapping[str, Any], conn: Conn, principal: Mapping[str, Any], owner: str) -> None:
-        """The principal must be the owner of ``owner``: the run's token, or the allocation's holder or a descendant (D1 section 3)."""
+        """The principal must be the owner of ``owner``: the run's token, or the allocation's holder or a descendant."""
         kind, _, ident = owner.partition(":")
         if kind == "run" and principal.get("kind") == "run" and principal.get("run_id") == ident:
             return
@@ -6237,7 +6237,7 @@ class Launcher:
     # runs -------------------------------------------------------------------------------------------------------
 
     def m_acquire(self, ctx: Ctx) -> dict[str, Any]:
-        """Create a run and return its token once; the token file is written and fsynced before the run is published (D1 section 11)."""
+        """Create a run and return its token once; the token file is written and fsynced before the run is published."""
         params = ctx.params
         domain, run_id, mode = str(params.get("domain")), str(params.get("run_id")), str(params.get("mode"))
         if domain not in run_lock.DOMAINS or mode not in run_lock.MODES or not RUN_ID.fullmatch(run_id):
@@ -6310,7 +6310,7 @@ class Launcher:
         return {"state": new}
 
     def open_work(self, state: Mapping[str, Any], owner_prefix: str) -> list[str]:
-        """What is still open for an owner: attempts, operations and registrations (D1 section 5 item 5)."""
+        """What is still open for an owner: attempts, operations and registrations."""
         found = [f"attempt {a['id']} ({a['phase']})" for a in state["attempts"].values() if is_open(a) and (a["owner"] == owner_prefix)]
         attempts = {a["id"] for a in state["attempts"].values() if a["owner"] == owner_prefix}
         found += [f"operation {o['op_id']} ({o['kind']})" for o in state["operations"].values() if o["state"] == "open" and o["attempt"] in attempts]
@@ -6350,7 +6350,7 @@ class Launcher:
         return PENDING
 
     def on_runlist(self, key: str, outcome: str, value: Any) -> None:
-        """The all-state listing by run label: empty means the run is released in the same step (D1 section 5 item 5)."""
+        """The all-state listing by run label: empty means the run is released in the same step."""
         request_key, run_id, expected = self.release_requests.pop(key, ("", "", ""))
         if not request_key:
             return
@@ -6372,7 +6372,7 @@ class Launcher:
         self.complete_request(request_key, {"state": "released"})
 
     def m_recover(self, ctx: Ctx) -> dict[str, Any]:
-        """Owner recovery: one transaction increments the generation and sets ``recovering``; cleanup then fences every container (D1 section 5 item 4)."""
+        """Owner recovery: one transaction increments the generation and sets ``recovering``; cleanup then fences every container."""
         entry = self.run_entry(ctx)
         run_id = entry["run_id"]
         if entry["state"] in ("failed_retained", "released", "recovering"):
@@ -6406,7 +6406,7 @@ class Launcher:
     # allocations ------------------------------------------------------------------------------------------------
 
     def m_allocate(self, ctx: Ctx) -> dict[str, Any]:
-        """Take the machine for a shared allocation: one heavy allocation at a time, with the plan computed from live readings (D1 section 6)."""
+        """Take the machine for a shared allocation: one heavy allocation at a time, with the plan computed from live readings."""
         if self.foreign:
             raise LauncherError(f"foreign legacy containers carry {LABEL_RUN} ({', '.join(self.foreign[:3])}); the owner reconciles them first", "refused")
         holder = self.heavy_holder(ctx.state)
@@ -6481,7 +6481,7 @@ class Launcher:
         return PENDING
 
     def on_alloclist(self, key: str, outcome: str, value: Any) -> None:
-        """The all-state listing by allocation label arrived (D1 section 6 item 3)."""
+        """The all-state listing by allocation label arrived."""
         request_key, allocation_id, _ = self.release_requests.pop(key, ("", "", ""))
         if not request_key:
             return
@@ -6499,7 +6499,7 @@ class Launcher:
         self.complete_request(request_key, {"state": "released"})
 
     def advance_allocations(self, state: dict[str, Any], actions: list[Callable[[], None]]) -> None:
-        """Holder death: the allocation's open attempts are cancelled by policy and cleaned up; the allocation is then released (D1 section 6 item 4)."""
+        """Holder death: the allocation's open attempts are cancelled by policy and cleaned up; the allocation is then released."""
         for allocation_id, allocation in state["allocations"].items():
             if allocation["kind"] != "shared" or allocation["state"] not in ("held", "planning"):
                 continue
@@ -6559,7 +6559,7 @@ class Launcher:
         return f"alloc:{ctx.principal['alloc_id']}"
 
     def m_submit(self, ctx: Ctx) -> dict[str, Any]:
-        """Record a queued attempt in one conditional transition (D1 section 4 item 1a)."""
+        """Record a queued attempt in one conditional transition."""
         params = ctx.params
         identity = params.get("caller_identity")
         if "caller_identity" in params and list(caller_identity_validator(self.cfg.root).iter_errors(identity)):
@@ -6755,7 +6755,7 @@ class Launcher:
         return str(Path(str(path)).resolve()) if path else None
 
     def take_guard(self, state: dict[str, Any], template: Template, params: Mapping[str, Any]) -> None:
-        """Refuse a writer while a reader holds the package folder and a reader while a writer holds it (D1 section 10 item 1)."""
+        """Refuse a writer while a reader holds the package folder and a reader while a writer holds it."""
         folder = self.guard_folder(template, params)
         if folder is None:
             return
@@ -6820,7 +6820,7 @@ class Launcher:
             guard["readers"][attempt["id"]] = {"at": utc_now()}
 
     def m_cancel(self, ctx: Ctx) -> dict[str, Any]:
-        """Persist a cancel intent; the attempt ends through cleanup (D1 section 4 item 5)."""
+        """Persist a cancel intent; the attempt ends through cleanup."""
         attempt = ctx.state["attempts"].get(str(ctx.params.get("attempt_id")))
         if attempt is None:
             raise LauncherError("no such attempt", "refused")
@@ -6865,7 +6865,7 @@ class Launcher:
     # readers and the legacy snapshot-set readers -------------------------------------------------------------
 
     def m_register_reader(self, ctx: Ctx) -> dict[str, Any]:
-        """Register a reader of the catalog under an allocation; refused while the teardown barrier is held (D1 section 8 item 3)."""
+        """Register a reader of the catalog under an allocation; refused while the teardown barrier is held."""
         if ctx.state["launcher"].get("barrier"):
             raise LauncherError("a catalog teardown barrier is held", "refused")
         if (ctx.state["launcher"].get("catalog") or {}).get("phase") != "up":
@@ -6878,7 +6878,7 @@ class Launcher:
         return {"registration_id": registration_id}
 
     def m_deregister_reader(self, ctx: Ctx) -> dict[str, Any]:
-        """Remove a registration; only the holder of its allocation may (D1 section 3 item 1)."""
+        """Remove a registration; only the holder of its allocation may."""
         registration = ctx.state["registrations"].get(str(ctx.params.get("registration_id")))
         if registration is None:
             return {"ok": True}
@@ -6937,7 +6937,7 @@ class Launcher:
         return {"ok": True}
 
     def m_accept_consumer(self, ctx: Ctx) -> dict[str, Any]:
-        """Accept the consumer result of the run's finished export by the one rule of the publish steps and record the exact result (D1 section 10 item 6).
+        """Accept the consumer result of the run's finished export by the one rule of the publish steps and record the exact result.
 
         The launcher reads the result file itself; the client names only the attempt. The record holds the digest of the bytes it read, and every publish
         step is admitted and rendered against that digest only. A result that the rule rejects records nothing, and a result file that changes later no
@@ -7028,7 +7028,7 @@ class Launcher:
         self.running = False
         return {"ok": True}
 
-    # -- the catalog services and the Docker restart (D1 section 8) -----------------------------------------------
+    # -- the catalog services and the Docker restart -----------------------------------------------
 
     SERVICE_MEMORY = {"POLARIS_DB_MEMORY_LIMIT": ("polaris-db", 0.10, 256 * 1024**2), "POLARIS_MEMORY_LIMIT": ("polaris", 0.25, 1024**3)}
     SERVICE_ORDER = ("polaris-db", "polaris-bootstrap", "polaris")
@@ -7519,7 +7519,7 @@ class Launcher:
         return {"unchanged": True}
 
     def m_catalog_up(self, ctx: Ctx) -> dict[str, Any]:
-        """Start the missing service attempts in dependency order; a barrier or a teardown refuses it (D1 section 8 item 2)."""
+        """Start the missing service attempts in dependency order; a barrier or a teardown refuses it."""
         catalog = self.catalog_record(ctx.state)
         if ctx.state["launcher"].get("barrier"):
             raise LauncherError("a catalog teardown barrier is held", "refused")
@@ -7607,7 +7607,7 @@ class Launcher:
             self.fail_catalog(catalog, refusal)
 
     def advance_catalog(self, state: dict[str, Any], actions: list[Callable[[], None]]) -> None:
-        """Startup and teardown of the catalog services as a recorded state machine (D1 section 8 items 1 to 3)."""
+        """Startup and teardown of the catalog services as a recorded state machine."""
         catalog = state["launcher"].get("catalog")
         if not catalog or not self.docker_ok or self.status != "serving":
             return
@@ -7687,7 +7687,7 @@ class Launcher:
         return op_id
 
     def settle_network_ops(self, networks: Sequence[Mapping[str, Any]]) -> None:
-        """Settle open network operations from a scan: a create whose network exists, a removal whose network is gone (D1 section 4 item 2)."""
+        """Settle open network operations from a scan: a create whose network exists, a removal whose network is gone."""
         name = self.renderer_network_name()
         found = [str(n["Id"]) for n in networks if n.get("Name") == name]
         with self.tx() as state:
@@ -7862,7 +7862,7 @@ class Launcher:
                 state["services"].pop(service, None)
 
     def m_catalog_down(self, ctx: Ctx) -> dict[str, Any]:
-        """Record a teardown barrier before any side effect (D1 section 8 item 3)."""
+        """Record a teardown barrier before any side effect."""
         return self.begin_catalog_down(ctx.state)
 
     def begin_catalog_down(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -8575,7 +8575,7 @@ class Launcher:
             self.complete_request(request_key, {}, LauncherError(f"pull failed: {failure_text(value)}", "failed"))
 
     def m_docker_restart(self, ctx: Ctx) -> Any:
-        """Restart Docker Desktop to free the VM's memory, only when nothing of this registry and nothing foreign runs (D1 section 8 item 4)."""
+        """Restart Docker Desktop to free the VM's memory, only when nothing of this registry and nothing foreign runs."""
         if ctx.state["launcher"].get("restart") or ctx.state["launcher"].get("release"):
             raise LauncherError("a Docker restart or release is already running", "refused")
         caller = str(ctx.params.get("alloc_id") or "")
@@ -9032,7 +9032,7 @@ class Launcher:
         self.complete_request(request, {"outcome": "quit", "catalog": "down", "seconds": round(time.time() - began, 1)})
         self.running = False
 
-    # -- snapshot copies (D1 section 10 item 1) ---------------------------------------------------------------------
+    # -- snapshot copies ---------------------------------------------------------------------
 
     def m_training_prepare(self, ctx: Ctx) -> dict[str, Any]:
         """Bind complete training parameters to the acquired transform run before accepting code or data."""
@@ -9518,7 +9518,7 @@ class Launcher:
                 os.close(descriptor)
 
     def on_copy(self, key: str, outcome: str, value: Any) -> None:
-        """The copy thread returned: publish on success; on an error or a cancel the folder is removed and the copy abandoned (D1 section 10 item 1)."""
+        """The copy thread returned: publish on success; on an error or a cancel the folder is removed and the copy abandoned."""
         thread = self.copy_threads.pop(key, None)
         if thread is not None:
             thread.join()
@@ -9598,12 +9598,12 @@ class Launcher:
                     if str(folder) not in named and folder.name != str(run.get("snapshot")):
                         self.remove_tree(folder)
 
-    # -- sessions and logs (D1 section 9) ---------------------------------------------------------------------------
+    # -- sessions and logs ---------------------------------------------------------------------------
 
     DETACH_KEYS = "ctrl-p,ctrl-q"
 
     def m_session(self, ctx: Ctx) -> Any:
-        """Open an interactive session on one attempt's container; the launcher itself attaches (D1 section 9 item 1)."""
+        """Open an interactive session on one attempt's container; the launcher itself attaches."""
         attempt = ctx.state["attempts"].get(str(ctx.params.get("attempt_id")))
         if attempt is None:
             raise LauncherError("no such attempt", "refused")
@@ -9687,7 +9687,7 @@ class Launcher:
             session.conn.send({"out": base64.b64encode(payload).decode(), "stream": stream})
 
     def session_client_data(self, conn: Conn, data: bytes) -> None:
-        """Input and signals from the client: Ctrl-C is a session message that becomes input or a cancel by policy (D1 section 9 item 2)."""
+        """Input and signals from the client: Ctrl-C is a session message that becomes input or a cancel by policy."""
         session = conn.session
         if session is None:
             return
@@ -9739,7 +9739,7 @@ class Launcher:
         self.update_conn(session.conn)
 
     def session_timers(self, now: float) -> None:
-        """A detached or lost session keeps the container for the idle limit, then cancels the attempt (D1 section 9 item 3)."""
+        """A detached or lost session keeps the container for the idle limit, then cancels the attempt."""
         with self.tx(write=False) as state:
             candidates = [
                 a["id"]
@@ -9948,7 +9948,7 @@ class StartTimeout(TimeoutError):
 
 
 class LauncherClient:
-    """A client of the launcher's socket. It makes no Docker call (D1 section 2 item 4)."""
+    """A client of the launcher's socket. It makes no Docker call."""
 
     def __init__(self, config: Config, start: bool = True) -> None:
         self.config = config
@@ -10811,7 +10811,7 @@ def dbt_command(client: LauncherClient, arguments: list[str]) -> int:
 
 
 def interactive_command(client: LauncherClient, kind: str, arguments: list[str]) -> int:
-    """`query` and `ui`: an allocation, a catalog reader registration and one session-bound attempt (D1 section 9)."""
+    """`query` and `ui`: an allocation, a catalog reader registration and one session-bound attempt."""
     template = "query_reader" if kind == "query" else "ui_reader"
     client.call("catalog_up")
     record = client.wait_for("catalog", "", "phase", ("up", "down"), {"kind": "any"}, 900)

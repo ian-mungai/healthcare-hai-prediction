@@ -91,7 +91,7 @@ def test_a_table_edited_without_its_golden_files_is_found(tmp_path: Path, capsys
 
 
 def test_the_account_root_only_administers_the_key() -> None:
-    # Owner decision C: the account root is named in one statement of the key policy table, alone, and that statement only administers the key. The
+    # The account root is named in one statement of the key policy table, alone, and that statement only administers the key. The
     # protections of the key and the bucket (prevent_destroy, the SSE-S3 default and the denies of writes that name no key) are runs of
     # infra/tests/storage.tftest.hcl.
     table = json.loads((ROOT / "infra" / "kms_key_policy.json").read_text(encoding="utf-8"))

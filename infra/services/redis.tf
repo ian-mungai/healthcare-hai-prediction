@@ -10,7 +10,7 @@ locals {
     )
   EOT
 
-  # While the model API is on, the Redis task also creates the read-only user of the model API from its own password (D18). Redis ACLs cannot bind a database,
+  # While the model API is on, the Redis task also creates the read-only user of the model API from its own password. Redis ACLs cannot bind a database,
   # so the user may run only the read commands the serving client sends and select databases 1 (the Feast hashes of the single path), 2 (the markers) and 3 to 5 (the Feast hashes of the online model sets m1, m2 and m4). A connection starts in database 0,
   # which stays empty and which the user cannot write. The password is quoted like the default one. The octal escape 076 is the greater-than sign that starts an
   # ACL password rule, written so that no line holding the secret contains a redirection character.

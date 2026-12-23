@@ -1135,7 +1135,7 @@ run "logging_reader_with_a_path_and_a_final_name_is_accepted" {
 }
 
 
-# D18 saved plans: CI saves each Terraform plan and its digest under terraform_plans/. A plan holds values, so only the plan role writes there, only the project
+# Saved plans: CI saves each Terraform plan and its digest under terraform_plans/. A plan holds values, so only the plan role writes there, only the project
 # user (the owner's apply path) and the named administrator read, and no other principal touches the prefix.
 run "saved_plans_are_off_without_the_state_flag" {
   command = plan
@@ -1283,7 +1283,7 @@ run "the_plan_role_can_only_save_plans" {
   }
 }
 
-# Saved plans (D18, owner answer on retention): a saved plan holds values, so current objects expire after 7 days and replaced versions after 1 day. The rule
+# Saved plans: a saved plan holds values, so current objects expire after 7 days and replaced versions after 1 day. The rule
 # follows the flag of the plans prefix, and every other rule stays as it was.
 run "saved_plans_expire_after_seven_days_and_replaced_versions_after_one" {
   command = plan
@@ -1493,7 +1493,7 @@ run "delivery_switch_inputs_of_another_checkout_switch_no_role_of_the_key_policy
   }
 }
 
-# Every write names the data key (owner decision B, Dec 15 2026): the bucket default stays SSE-S3 for the log delivery, so a put that names nothing, names another
+# Every write names the data key: the bucket default stays SSE-S3 for the log delivery, so a put that names nothing, names another
 # encryption or names another key is denied for every principal. The log prefix is the only exception, and its own deny lets only the log delivery write there.
 run "writes_that_do_not_name_the_data_key_are_denied" {
   command = plan

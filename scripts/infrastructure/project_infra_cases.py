@@ -1,4 +1,4 @@
-"""The request cases of the project profile as the project's administrator for the non-IAM resources of ``infra/iam`` (owner A, Dec 15 2026).
+"""The request cases of the project profile as the project's administrator for the non-IAM resources of ``infra/iam``.
 
 The IAM root holds a network, a launch template, an Auto Scaling group, a budget, an Athena workgroup, Glue databases, an SNS topic and Session Manager
 documents besides the roles. Every step below is one request that Terraform's AWS provider sends for one resource, on the path of an existing state that it

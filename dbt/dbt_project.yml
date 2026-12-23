@@ -19,7 +19,7 @@ flags:
   send_anonymous_usage_stats: false
   use_colors: false
 
-# The hooks around the build marker act only on a real build (macros/build_marker_hooks.sql, D1 section 10 items 4 and 5).
+# The hooks around the build marker act only on a real build (macros/build_marker_hooks.sql).
 on-run-start:
   - "{{ hai_drop_build_marker() }}"
 on-run-end:

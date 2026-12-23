@@ -31,7 +31,7 @@ from scripts.infrastructure.render_project_config import REPO_ROOT, load_configu
 from scripts.process import SubprocessError, TimeoutExpired
 
 FILE_BOUND = 512 * 1024**2
-# The bucket's default encryption stays SSE-S3 and every upload names the project's customer managed key (owner decision B, Dec 15 2026). Object versions that
+# The bucket's default encryption stays SSE-S3 and every upload names the project's customer managed key. Object versions that
 # were written before the key stay SSE-S3 and are verified as they are, never copied.
 SSE_KMS = "aws:kms"
 SSE_S3 = "AES256"
@@ -175,7 +175,7 @@ class AwsCli:
         return payload
 
 
-# The s3api operations that write an object version: each names the data key (owner decision B, Dec 15 2026), because the bucket default stays SSE-S3 and the
+# The s3api operations that write an object version: each names the data key, because the bucket default stays SSE-S3 and the
 # bucket policy denies a write that does not name the key.
 WRITE_OPERATIONS = frozenset({"put-object", "copy-object", "create-multipart-upload"})
 

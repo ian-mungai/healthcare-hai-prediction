@@ -1,4 +1,4 @@
-"""Prove that the first owner apply that gives the serving services their own execution role leaves them on an accepted revision (owner decision D18).
+"""Prove that the first owner apply that gives the serving services their own execution role leaves them on an accepted revision.
 
 The two serving services ignore ``task_definition``, so an owner apply cannot roll back a release by GitHub. A service that exists before this change runs a
 revision that names the shared task execution role and, for the model API, the shared Redis password. GitHub renders its next revision from the running one, and

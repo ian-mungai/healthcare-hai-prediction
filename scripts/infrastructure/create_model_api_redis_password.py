@@ -1,4 +1,4 @@
-"""Create the password of the model API's read-only Redis user in Parameter Store (owner decision D18).
+"""Create the password of the model API's read-only Redis user in Parameter Store.
 
 The value is generated in memory, written once as a SecureString and never printed, logged or kept in a file. A rerun reads the parameter and changes
 nothing: the create never overwrites. Terraform holds only the name. The Redis task creates the user from this password and the model API presents it.

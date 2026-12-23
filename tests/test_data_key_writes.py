@@ -1,4 +1,4 @@
-"""Every writer of the project bucket names the data key (owner decision B, Dec 15 2026).
+"""Every writer of the project bucket names the data key.
 
 The bucket default stays SSE-S3, so a write that names nothing is stored SSE-S3 and the bucket policy denies it. Each way a writer sends the key has one
 helper in ``scripts/data_key.py``; these cases hold the helper to the property names of the installed library, each writer to the helper (a fake client

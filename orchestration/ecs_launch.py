@@ -49,7 +49,7 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
    Slot gate (owner, Nov 30 2026): the families of one training slot (``JobSpec.slot_peers``) run one at a time, and an Airflow slot is freed when its task
    ends even while the launch it made stays unresolved. So the family gate covers the peers too: their tasks and unfinished launches refuse the new run, or are
    settled by the same rules, before it claims a launch.
-   Host stop (owner decision A, Nov 24 2026): a stopped host is the one proof that ends such a launch without a task. When the host session (``stop``,
+   Host stop: a stopped host is the one proof that ends such a launch without a task. When the host session (``stop``,
    ``stop_after_failure`` and the ``start`` that follows) has read that the host group has desired capacity 0 and no instance, that ECS then lists no ACTIVE
    container instance, and that ECS lists no task of the job's host definition that is not STOPPED, it records ``cancelled`` for every claimed launch with
    no end record whose claim is older than the send window plus ``SETTLE_MARGIN_SECONDS`` (``HostStopSettler``, write-once end record, the proof passed
@@ -58,7 +58,7 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
    minutes late, in the seconds between the final reread and the end write, could leave a cancelled end record for a running task. The operating rule is one
    host session at a time. The settler writes the durable ``cancel`` request after the reread and before the end, so a sender that gets a late RunTask reply
    sees it at its next check and stops its own task.
-12. Checked revision (owner A, Nov 10 2026): a request names the ARN of the revision of the job's host definition that the preflight checked against the
+12. Checked revision: a request names the ARN of the revision of the job's host definition that the preflight checked against the
    current host capacity (``JobSpec.task_definition``). A request without one is refused before any record, and RunTask names that revision, never the
    family, so ECS cannot substitute a later latest revision.
 
@@ -704,7 +704,7 @@ class Launcher:
         send_check: Callable[[Resources], None] | None = None,
     ) -> None:
         """``cleanup`` runs once after a successful job. It raises ``CleanupFailed`` when it cannot finish. ``scratch_usage`` gives the bytes each family's
-        scratch folder holds (owner decision A, Nov 7 2026): the launching family's own bytes count as free, because the gate has shown the family idle and
+        scratch folder holds: the launching family's own bytes count as free, because the gate has shown the family idle and
         the task's first container empties that folder; another family's bytes never count, and the fit report names the families that hold any."""
         self.adapter = adapter
         self.store = store
@@ -1595,7 +1595,7 @@ class SettleResult:
 
 
 class HostStopSettler:
-    """Ends claimed launches that have no end record, as ``cancelled``, on the proof that the host is stopped (owner decision A, Nov 24 2026, rule 11).
+    """Ends claimed launches that have no end record, as ``cancelled``, on the proof that the host is stopped (rule 11).
 
     The gate (``Launcher.auto_settle``) cannot end a launch whose task ECS no longer describes, or whose RunTask call may have been sent and found no
     task: only positive evidence about the task ends it, and no timer or empty listing is that. A stopped host is the evidence. The host session reads that

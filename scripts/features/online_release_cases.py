@@ -535,8 +535,8 @@ def case_e34_reload_skips_a_set_without_load_evidence(c: Checker) -> None:
 
 
 def case_e34_reload_skips_a_held_newer_run_on_a_changed_schema(c: Checker) -> None:
-    """A newer run that is held and not released, over an older run that was loaded on the schema the set had before, is skipped and named (owner decision B,
-    Nov 17 2026): nothing is loaded, because the older run's rows are on another schema than the set has now. Without a held newer run the same schema change
+    """A newer run that is held and not released, over an older run that was loaded on the schema the set had before, is skipped and named:
+    nothing is loaded, because the older run's rows are on another schema than the set has now. Without a held newer run the same schema change
     is still a refusal, and so is every other fault in the older run's record."""
     online_reload: Any = importlib.import_module("scripts.features.online_reload")
     schema, sha = reads.read_schema()

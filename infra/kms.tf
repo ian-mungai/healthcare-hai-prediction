@@ -1,9 +1,9 @@
-# The customer managed key of the data bucket (owner decision, Dec 9 2026; one bucket, owner decision B, Dec 15 2026). Every write to the bucket names it
+# The customer managed key of the data bucket (owner decision, Dec 9 2026; one bucket). Every write to the bucket names it
 # (SSE-KMS with this key, S3 Bucket Keys requested), and the bucket policy of main.tf denies a write that does not; the bucket default stays SSE-S3, because
 # server access logs are delivered only to a bucket with that default. Object versions that already exist stay SSE-S3 and stay readable (they are not copied, so no
 # version ID changes). The key policy names services and the exact ARNs of the roles that the IAM stack finds from the statements of each role policy
 # (infra/iam/data_key.tf), and gives each role the least it needs. A role's permissions boundary still limits what this policy allows it. The account root is named
-# only to administer the key (owner decision C), never to use it, so an IAM policy alone cannot use the key. The project user (state and saved plans) and the
+# only to administer the key, never to use it, so an IAM policy alone cannot use the key. The project user (state and saved plans) and the
 # administrator (the IAM state) are named, because they read and write objects of the bucket too.
 # Key-first bootstrap (design 3, owner, Dec 17 2026): the administrator creates the key and its alias before any project role exists, with
 # data_key_roles_named off, so the first key policy names only the account root, the project user and the administrator. Once the IAM stack created the

@@ -1,4 +1,4 @@
-# The stack runs as the project profile, the project's administrator inside the permissions boundary (owner A, Dec 9 2026), unless a bootstrap apply names an
+# The stack runs as the project profile, the project's administrator inside the permissions boundary, unless a bootstrap apply names an
 # administrator profile. The delegated policy of infra/iam/policies/healthcare_hai_prediction_iam_policy.json lets the project profile create and change
 # project roles only with a project boundary.
 locals {

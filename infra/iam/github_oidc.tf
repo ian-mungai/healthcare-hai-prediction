@@ -8,7 +8,7 @@
 #   deploy           environment model-api-deploy     registers the next serving task definition revision and updates the named serving services
 #   terraform_plan   environment terraform-plan   read-only, plans without a lock
 #   code_staging     environment code-staging              creates the code files of a run once and puts the parameter that names the current code run
-# No role applies Terraform (owner decision D18): GitHub plans with the read-only plan role and the owner applies the saved plan. Each role
+# No role applies Terraform: GitHub plans with the read-only plan role and the owner applies the saved plan. Each role
 # holds one inline policy and no attached policy, so the coverage checks (scripts/infrastructure/run_policy_e2e.py) see all it can do.
 # Every role trusts environment subjects only, never a branch or a pull request subject. The environments carry the owner's approval and the main-only branch rule
 # on the GitHub side, except ci-image-checks: CI runs on every pushed branch without an approval, so its role is limited by the workflow file instead and holds one read.
@@ -20,7 +20,7 @@ locals {
   github_subject_base = var.github_oidc_subject_prefix
   # Every delivery role carries a permissions boundary that the administrator creates at bootstrap from infra/iam/boundary/. The boundary policies must
   # exist before the owner applies this file with the flag on. The delivery boundary holds exactly the grants of the image push and plan roles. The deploy
-  # role has a boundary of its own (owner decision D18): registering the serving families and passing the serving roles do not fit beside the push and plan
+  # role has a boundary of its own: registering the serving families and passing the serving roles do not fit beside the push and plan
   # grants in the 6,144 characters IAM allows for one managed policy, and the project role boundary has no room for them either.
   github_boundaries = {
     delivery = { file = "healthcare_hai_prediction_delivery_boundary_policy.json", name = "delivery_boundary" }
@@ -92,14 +92,14 @@ locals {
   github_state_prefix = "terraform_state"
   github_state_keys   = [for stack in local.github_state_stacks : "${local.github_state_prefix}/${stack}/terraform.tfstate"]
   github_state_bucket = "arn:aws:s3:::${var.data_bucket_name}"
-  # D18 model releases: the families the deploy role registers, and the roles it passes. The names follow the services stack (<project>_<service>_<environment>)
+  # Model releases: the families the deploy role registers, and the roles it passes. The names follow the services stack (<project>_<service>_<environment>)
   # and this stack (the serving task roles in model_api.tf and the serving execution role in serving_execution.tf).
   github_serving_services = [for service in ["model_api", "streamlit"] : "${var.project_name}_${service}_${var.environment}"]
   github_serving_families = [for service in local.github_serving_services : "arn:aws:ecs:${var.aws_region}:${var.expected_account_id}:task-definition/${service}:*"]
   # The services the deploy role may update: the two serving services unless the switch is off, then the extra names, each once.
   github_deploy_services = distinct(concat(var.github_oidc_deploy_serving_enabled ? local.github_serving_services : [], var.github_oidc_deploy_services))
   github_serving_roles   = [for name in ["model_api_task", "streamlit_task", "serving_execution"] : "arn:aws:iam::${var.expected_account_id}:role/${format(local.platform_name, name)}"]
-  # D18 saved plans: CI saves each plan and its digest here. The plan role may put objects under this prefix and do nothing else with it.
+  # Saved plans: CI saves each plan and its digest here. The plan role may put objects under this prefix and do nothing else with it.
   github_plans_objects = "${local.github_state_bucket}/terraform_plans/*"
 
   # job_workflow_refs limits a role to jobs of the named reusable workflow files; an empty list adds no condition. GitHub documents the token's job_workflow_ref claim as the
@@ -170,8 +170,8 @@ locals {
   # only the project's own repositories, buckets, cluster and the like, and a statement that the project policies limit by tag keeps
   # its tag condition. Only the region condition is added. State is read by key below. A refresh of the storage stack reads bucket
   # configuration and heads the bucket (s3:ListBucket), and the stack has no object resource, so no object read needs an exception.
-  # ssm:DescribeParameters and ssm:ListTagsForResource are not in the delivery boundary, so the plan role does not mirror them (owner A, Nov 10 2026:
-  # delivery plan role; the project user's ssm policy listed them for the host job cap parameter until Nov 11 2026).
+  # ssm:DescribeParameters and ssm:ListTagsForResource are not in the delivery boundary, so the plan role does not mirror them (the
+  # project user's ssm policy listed them for the host job cap parameter until Nov 11 2026).
   # sns:GetSubscriptionAttributes returns the alert address of a subscription. The project user may read the subscriptions of the project alert topics, and
   # the plan role never does (owner, Nov 11 2026: the alert subscription stays away from CI). kms:ListAliases stays away too: the data key's alias is read by the
   # owner's apply path, and a CI plan of the storage stack needs a delivery boundary that names the key first (see the key grants of the plan role in data_key.tf).
@@ -286,7 +286,7 @@ locals {
       }
     ]
 
-    # The deploy role releases a serving image (owner decision D18: a model release needs no owner step). The workflow registers the next task
+    # The deploy role releases a serving image (a model release needs no owner step). The workflow registers the next task
     # definition revision of the model API or the dashboard from the running one, and rolls the service to it. The shared task execution role reads the
     # PostgreSQL and Polaris root secrets for the tasks that name them, so a role that registers any definition and passes any role could pull them into a
     # crafted task. This role registers only the two serving families, with the Project tag, and passes only the two serving task roles and the dedicated
@@ -359,7 +359,7 @@ locals {
 
     # Any job that reaches the terraform-plan environment can use the plan role, and the data bucket holds Confidential tables. The explicit Deny
     # covers every object read except the three exact state keys the plan reads, and holds even if an allow above is widened later.
-    # The role saves each plan with its digest under terraform_plans/ (owner decision D18) and writes nothing else: the second Deny keeps every
+    # The role saves each plan with its digest under terraform_plans/ and writes nothing else: the second Deny keeps every
     # write and delete under that prefix. It reads, lists and deletes no saved plan, so one job cannot read another job's plan.
     terraform_plan = concat(
       [

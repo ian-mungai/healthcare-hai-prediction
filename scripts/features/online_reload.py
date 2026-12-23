@@ -1,4 +1,4 @@
-"""Reload the online store of a model set from its stored offline features, called by ``host_session start`` after every start (owner decision A, Nov 16 2026).
+"""Reload the online store of a model set from its stored offline features, called by ``host_session start`` after every start.
 
     python -m scripts.features.online_reload --model <SET> --run <LAUNCH_RUN_ID> [--mode real|publish_fixture]
 
@@ -9,7 +9,7 @@ newest committed run that has load evidence, with the load that a release or a F
 - it was held and its ``online_release.json`` is the release of that hold (``feast_sets.bound_release``).
 
 A newer run that is held and not released is skipped and named, because its load was never online; the older run with evidence is what the store served. When
-that older run's load is on another schema than the set has now, the reload does not load it either (owner decision B, Nov 17 2026): the set is skipped, naming
+that older run's load is on another schema than the set has now, the reload does not load it either: the set is skipped, naming
 the held run and the reason, until the held run is released. Only a well-formed hold of the set on its current schema excuses that schema change, the schema
 hashes of the older run's records must be SHA-256 values, and an unresolved promotion still refuses. The result is one of
 

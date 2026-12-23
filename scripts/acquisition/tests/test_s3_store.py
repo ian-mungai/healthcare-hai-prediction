@@ -43,7 +43,7 @@ SETTINGS = {
 }
 DATA_KEY = f"arn:aws:kms:{SETTINGS['aws_region']}:{SETTINGS['expected_account_id']}:key/00000000-0000-0000-0000-000000000000"
 OTHER_KEY = f"arn:aws:kms:{SETTINGS['aws_region']}:{SETTINGS['expected_account_id']}:key/11111111-1111-1111-1111-111111111111"
-# One bucket (owner decision B, Dec 15 2026): the bucket default stays SSE-S3 and every write names the data key.
+# One bucket: the bucket default stays SSE-S3 and every write names the data key.
 SSE_S3_DEFAULT = {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}}
 OUTPUTS = {
     "bucket_name": {"value": SETTINGS["data_bucket_name"]},

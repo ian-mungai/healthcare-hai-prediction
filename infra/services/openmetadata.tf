@@ -7,7 +7,7 @@ locals {
   om_code_mount   = "/opt/hai/repo"
   om_bootstrap_py = "${local.om_code_mount}/scripts/infrastructure/openmetadata_persistent_bootstrap.py"
 
-  # Memory profile. Each service task reserves at least its measured peak / 0.80, rounded up to 64 MiB and split across its containers (owner B, Nov 30 2026; peaks of the
+  # Memory profile. Each service task reserves at least its measured peak / 0.80, rounded up to 64 MiB and split across its containers (peaks of the
   # Nov 28 2026 host run, one-minute samples of task totals), and keeps the limits it had; the Airflow API server task keeps its 512 MiB. The services that were not measured
   # (the Airflow migration and the Polaris bootstrap) take the lowered values below when the flag is on and the deployed ones when it is off.
   memory_profile = {

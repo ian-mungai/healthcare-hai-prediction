@@ -625,8 +625,8 @@ run "no_statement_holds_a_wildcard_action_or_resource_except_the_task_list_and_t
     error_message = "The jobs policy is exactly var.want_launch_jobs, statement by statement. Only the task list, the revision read and the host group read take a resource wildcard. The container instance list names the cluster ARN. No action is a wildcard."
   }
 
-  # ecs:DescribeTaskDefinition takes no resource-level permission, so the preflight's read of the latest host revision (host launch capacity binding,
-  # owner A, Nov 10 2026) names "*". It is that one read action, held to the stack's region.
+  # ecs:DescribeTaskDefinition takes no resource-level permission, so the preflight's read of the latest host revision (host launch capacity binding)
+  # names "*". It is that one read action, held to the stack's region.
   assert {
     condition = (
       [for statement in jsondecode(aws_iam_role_policy.airflow_launch_jobs[0].policy).Statement : statement.Action if statement.Sid == "DescribeHostJobRevisions"][0] == "ecs:DescribeTaskDefinition" &&
@@ -818,7 +818,7 @@ run "launch_role_reads_only_the_launch_hold_and_the_apply_lock" {
   }
 }
 
-# A scheduled publisher run takes its code from the code run CI staged last (owner A, Nov 13 2026): one read of /<project>/current_code_run, no wildcard and no
+# A scheduled publisher run takes its code from the code run CI staged last: one read of /<project>/current_code_run, no wildcard and no
 # write. CI writes it (the code staging role).
 run "launch_role_reads_exactly_the_current_code_run_parameter" {
   command = plan

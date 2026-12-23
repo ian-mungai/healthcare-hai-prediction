@@ -295,7 +295,7 @@ def job_cases() -> list[Case]:
     add("read an approval of another name", "s3:GetObject", f"{STAGE}/approval.json", False)
     for key in ("other.json", "../code.sha256"):
         add(f"read inputs/{key} through the main policy", "s3:GetObject", f"{STAGE}/{key}", False)
-    # The staged code archive (owner A, Nov 11 2026): the acceptance report reads the publish contract from the archive it checks against code.sha256.
+    # The staged code archive: the acceptance report reads the publish contract from the archive it checks against code.sha256.
     add("read the staged code archive", "s3:GetObject", f"{STAGE}/code.tar.gz", True)
     add(
         "read the staged code archive of another run",
@@ -316,7 +316,7 @@ def job_cases() -> list[Case]:
     add("write a digest", "s3:PutObject", f"{STAGE}/code.sha256", False)
     add("list the bucket", "s3:ListBucket", f"arn:aws:s3:::{BUCKET}", False)
     add("read a drift record while drift is not named", "s3:GetObject", DRIFT_RECORD, False)
-    # The automatic acceptance report (owner A, Nov 11 2026): reads the layer run records, lists the lakehouse versions and describes the host group.
+    # The automatic acceptance report: reads the layer run records, lists the lakehouse versions and describes the host group.
     bucket = f"arn:aws:s3:::{BUCKET}"
     for name in ("layer_run.json", "pins.json", "silver_snapshot.json", "publish/commit.json", "publish/export/manifest.json"):
         add(f"read the layer run record {name}", "s3:GetObject", f"{LAYER_RUNS}/silver/silver_abcdef01/{name}", True)

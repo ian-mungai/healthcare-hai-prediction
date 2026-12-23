@@ -8,14 +8,14 @@ Each ECS container of a job runs one phase on the shared ``/workspace`` (the con
 - gold: ``pin``, ``build``, ``validate``, ``export``, ``publish``, ``upload``, ``maintain``
 - features: ``pin``, ``build``, ``validate``, ``export``, ``publish``, ``upload``, ``feast``
 
-The release of a held online load is a phase of the features job and no container of its own (owner decision A, Nov 15 2026; ECS allows 10 containers in a
+The release of a held online load is a phase of the features job and no container of its own (ECS allows 10 containers in a
 task definition): the last container, ``feast``, runs it. It releases the held online load of a model set after its model was promoted
 (``scripts.features.online_release``, which reads the hold record of the features run itself). The launch names the phase in ``LAYER_PHASE``. A features
 build leaves it empty: every build phase runs and ``feast`` applies Feast. A release launch sets it to ``release``: every build phase before ``feast`` ends at
 once, because they have nothing to do for a run that is already published, and ``feast`` releases, for the model in ``RELEASE_MODEL`` and the features run
 in ``FEATURES_RUN``. The release has no pin and no run folder of its own: the run of the launch only names its launch record.
 
-The same container runs the reload of the online store when the launch names ``reload`` in ``LAYER_PHASE`` (owner decision A, Nov 16 2026): ``host_session
+The same container runs the reload of the online store when the launch names ``reload`` in ``LAYER_PHASE``: ``host_session
 start`` launches it once per online model set after the services are stable. It needs only ``RELEASE_MODEL`` (the set) and runs
 ``scripts.features.online_reload``, which picks the run of the set itself, so ``FEATURES_RUN`` stays empty. Every build phase ends at once in a reload launch.
 Its result line (loaded, already loaded or skipped, a skip naming a held newer run and the reason) is what ``host_session start`` reads from the task's log.

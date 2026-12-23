@@ -1,4 +1,4 @@
-"""The one EC2 policy against the two it replaced (owner A, Dec 15 2026): it differs only on pinned pairs that AWS never evaluates.
+"""The one EC2 policy against the two it replaced: it differs only on pinned pairs that AWS never evaluates.
 
 The merged policy puts a wildcard resource type in its create, tag and change statements to fit the managed policy limit. Every request that it allows and the
 old ec2 and ec2network policies refused must be a pair of action and resource type that the AWS Service Authorization Reference does not list for the action

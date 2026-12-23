@@ -1,5 +1,5 @@
-# Server access logs of the project bucket (approved: replaces the acquisition-stage logging deferral once the owner turns it on). One bucket (owner decision B,
-# Dec 15 2026): the logs go under data_bucket_logs/ of the project bucket itself, expire after 30 days (main.tf) and can be read only by the owner's administrator
+# Server access logs of the project bucket (approved: replaces the acquisition-stage logging deferral once the owner turns it on). One bucket:
+# the logs go under data_bucket_logs/ of the project bucket itself, expire after 30 days (main.tf) and can be read only by the owner's administrator
 # path. The log delivery service may write under data_bucket_logs/ for the project bucket of this account and nothing else; it writes with the bucket default,
 # SSE-S3, because AWS delivers server access logs only to a target whose default encryption is SSE-S3 (so the default of this bucket stays SSE-S3 and every other
 # writer names the data key). The project profile needs s3:PutBucketLogging on the project bucket before an apply. The owner turns it on with

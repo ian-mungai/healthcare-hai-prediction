@@ -74,7 +74,7 @@ locals {
   publisher_selected = var.publisher_job_enabled ? toset(["publisher"]) : toset([])
   publisher_role     = "publisher_task"
   # The containers' run variables, which the launch request sets (orchestration/publisher_launch.py); each exists empty in its container. The capture root is the
-  # one exception: it defaults to raw/, and the request may override it with raw/ or one ingestion_test/<run ID>/ folder (owner decision D4).
+  # one exception: it defaults to raw/, and the request may override it with raw/ or one ingestion_test/<run ID>/ folder.
   publisher_run_variables = {
     fetch = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256", "HAI_DEADLINE_UTC"]
     run   = ["RUN_ID", "CODE_SHA256", "PUBLISHER_RUN_KIND", "HAI_CAPTURE_ROOT", "PUBLISHER_ORIGINAL_RUN", "PUBLISHER_RETRY_DAY", "HAI_DEADLINE_UTC"]

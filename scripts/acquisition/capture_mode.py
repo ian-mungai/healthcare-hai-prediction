@@ -1,4 +1,4 @@
-"""Capture mode: ingest each queue unit once and let its completion record decide skip (design 8.3, decisions D3 and D10).
+"""Capture mode: ingest each queue unit once and let its completion record decide skip.
 
 The run reads the tracked queue and ``capture_specs.json``, never a stored receipt. For each unit it lists ``<root>ingestion_units/<unit_key>/`` before any
 request. A verified record there means no request. Otherwise the unit is downloaded into its own working folder, stored through the project's storage path,

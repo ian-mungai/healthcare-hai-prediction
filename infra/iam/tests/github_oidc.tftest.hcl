@@ -1646,7 +1646,7 @@ run "plan_role_reads_no_parameter_metadata" {
     github_oidc_plan_role_enabled = true
   }
 
-  # Delivery plan role (owner A, Nov 10 2026): the plan role holds no parameter listing or tag read, and the delivery boundary stays unchanged.
+  # Delivery plan role: the plan role holds no parameter listing or tag read, and the delivery boundary stays unchanged.
   assert {
     condition     = jsondecode(aws_iam_role_policy.github["terraform_plan"].policy) == var.want_terraform_plan
     error_message = "The plan policy is exactly its var.want_ value, statement by statement: the plan role holds neither ssm:DescribeParameters nor ssm:ListTagsForResource (nor ssm:GetParameter), so it stays inside the unchanged delivery boundary."
@@ -1676,7 +1676,7 @@ run "no_delivery_role_can_apply_or_write_state" {
     github_oidc_deploy_services   = ["example_project_model_api_dev"]
   }
 
-  # D18: GitHub runs Terraform plans with the read-only plan role and the owner applies them. No role may write state or hold a lock.
+  # GitHub runs Terraform plans with the read-only plan role and the owner applies them. No role may write state or hold a lock.
   assert {
     condition = (
       join(",", sort(keys(aws_iam_role.github))) == "ci_image,code_staging,deploy,image_push,terraform_plan" &&
@@ -2195,7 +2195,7 @@ run "every_delivery_role_carries_its_own_boundary" {
   }
 
   # The deploy role's grants (registering the serving families, passing the serving roles) do not fit beside the push and plan grants in the 6,144
-  # characters of one managed policy, so the deploy role has a boundary of its own (owner decision D18).
+  # characters of one managed policy, so the deploy role has a boundary of its own.
   assert {
     condition = (
       length(aws_iam_role.github) == 5 &&
@@ -2461,7 +2461,7 @@ run "the_delivery_boundary_names_the_shared_secrets_and_the_exact_state_keys" {
   }
 }
 
-# D18 saved plans: CI saves each plan with its digest under one private prefix of the project bucket. The plan role may write there and nowhere else.
+# Saved plans: CI saves each plan with its digest under one private prefix of the project bucket. The plan role may write there and nowhere else.
 run "the_plan_role_writes_saved_plans_to_one_prefix_only" {
   command = plan
 
@@ -2543,7 +2543,7 @@ run "the_plan_save_stays_inside_the_boundary" {
   }
 }
 
-# D18 model releases: GitHub registers the next serving task definition revision itself. The deploy role may register only the two serving families,
+# Model releases: GitHub registers the next serving task definition revision itself. The deploy role may register only the two serving families,
 # and pass only the two serving task roles and the dedicated serving execution role. The shared execution role reads the PostgreSQL and Polaris root
 # secrets for the tasks that name them, so passing it with a registration right would let a crafted task pull them.
 run "the_deploy_role_registers_only_the_serving_families" {

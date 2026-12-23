@@ -18,8 +18,8 @@ the check and the stop loses its task. Its launch stays unresolved, and the next
 old, records it as cancelled: a cancelled launch is terminal, so trying again needs a new run.
 
 After the host-off is verified (``stop``, ``stop_after_failure``) and before the capacity is raised when the group already shows 0 desired and no instance
-(``host_on``), the session settles the launches that the stopped host leaves behind (owner decision A, Nov 24 2026;
-``scripts/infrastructure/host_launch_settle.py``, rule 11 of ``orchestration/ecs_launch.py``): every claimed launch of a catalog job with no end record is
+(``host_on``), the session settles the launches that the stopped host leaves behind
+(``scripts/infrastructure/host_launch_settle.py``, rule 11 of ``orchestration/ecs_launch.py``): every claimed launch of a catalog job with no end record is
 recorded ``cancelled`` when the host group has no instance, ECS lists no ACTIVE container instance and no unstopped task of the job, and the claim is older than
 20 minutes. Each launch is reported as a step by run, job and attempt. A settle failure is reported, never stops the host-off or the
 start, and the next stop or start repeats the settle.
@@ -1593,7 +1593,7 @@ class Session:
         feast container that loads the newest run of the set with load evidence again (``scripts.features.online_reload``). The store keeps no snapshot, so
         it is empty after every start. A launch that is refused, fails or passes its deadline raises, and ``start`` then stops the host unless ``keep_on``.
 
-        A launch that ends ``skipped`` (a held newer run on a changed schema, owner decision B, Nov 17 2026) is no failure: it loaded nothing, and the report
+        A launch that ends ``skipped`` (a held newer run on a changed schema) is no failure: it loaded nothing, and the report
         names the set, the held run and the reason. A launch whose log has no single complete result line is reported as unknown, never as reloaded. Two
         closing lines keep the two apart: the sets whose result confirmed a skip serve no online features, and the sets whose outcome is unknown may not. The
         answer is the sets that are not confirmed loaded (skipped, then unknown)."""

@@ -6,7 +6,7 @@ code digest and the run's code run. Each gate refuses before any record or ECS c
 input run) go into the spec, and the launch library holds every later attempt of the run and job to them.
 The host table (``config/orchestration/host_jobs.json``) may give a job its own containers and log container, where its host task definition differs from the
 job table's containers (the metadata job).
-Host launch capacity binding (owner A, Nov 10 2026): the gates refuse while the usable-memory inputs are not set. After the staged-input reads, the
+Host launch capacity binding: the gates refuse while the usable-memory inputs are not set. After the staged-input reads, the
 preflight describes the latest active revision of the job's host definition once and refuses it unless its capacity label is bound to the current
 inputs (``checked_revision``). The spec names that exact revision and the launch library runs it, so a revision registered later never runs in its place.
 """
@@ -95,7 +95,7 @@ REQUEST_KEYS = frozenset({"kind", "capture_root"})
 RETRY_REQUEST_KEYS = REQUEST_KEYS | {"original_run", "day"}
 # What a launch may never name: the staged inputs archive, the queue whose state a task restores, the resumed sources and the prior state of the earlier flow.
 RETIRED_KEYS = frozenset({"inputs_sha256", "queue_sha256", "resume_sources", "prior_state"})
-# The capture root is raw/ or one test folder of one run ID (owner decision D4). The task validates it again.
+# The capture root is raw/ or one test folder of one run ID. The task validates it again.
 CAPTURE_ROOT = re.compile(rf"raw/|ingestion_test/{INGESTION_RUN_PATTERN}/")
 DEADLINE_VARIABLE = "HAI_DEADLINE_UTC"
 # The job room that a family without reserve takes at task level: the services defaults job_cpu_units and host_job_cap_mib (a case compares them).
@@ -135,7 +135,7 @@ BINDING_FORM = re.compile(
 PHASES = {"promote": "promote", "research": "research", "canary_check": "canary", "owner_notice": "notify"}
 # The steps that the research DAG launches with their own closed parameters, besides its research step.
 CHAIN_TEMPLATES = ("canary_check", "owner_notice", "promote")
-# The release of a model set's held online load runs as a phase of the features family (owner decision A, Nov 15 2026): the last container of the features
+# The release of a model set's held online load runs as a phase of the features family: the last container of the features
 # task, feast, runs it (ECS allows 10 containers in a task definition), and LAYER_PHASE tells every phase container which one phase this launch runs. A
 # features build leaves it empty and runs every phase, feast as the Feast apply; the release step names ``release``, so the build phases end at once and the
 # feast container releases.
@@ -424,7 +424,7 @@ def serving_values(
     return {"SERVING_REQUEST": body, "SERVING_REQUEST_SHA256": hashlib.sha256(body.encode()).hexdigest()}
 
 
-# Launch hold during services applies (owner A, Nov 10 2026): the owner command around every services apply writes HELD_PREFIX... before it
+# Launch hold during services applies: the owner command around every services apply writes HELD_PREFIX... before it
 # changes anything and LAUNCH_HOLD_CLEAR only after the ECS services reach steady state. Any other value, or no parameter, holds every host launch.
 LAUNCH_HOLD_CLEAR = "clear"
 # The longest time from the start of the send boundary's hold and cap reads to the RunTask call. With one RunTask attempt (5 s to connect, 10 s to
@@ -1009,7 +1009,7 @@ class Preflight:
         return capacity
 
     def checked_revision(self, job: str, cap: int) -> tuple[str, int]:
-        """Host launch capacity binding (owner A, Nov 10 2026): the ARN and the job memory of the latest active revision of the job's host
+        """Host launch capacity binding: the ARN and the job memory of the latest active revision of the job's host
         definition, described once, after checking that it is bound to the current usable-memory cap. The services stack renders the cap's inputs
         into ``HAI_LAUNCH_HOST_CAPACITY`` (``usable_memory_mib=<n> system_reserve_mib=<n>``). The jobs stack labels the init container
         of every host revision it registers with the binding it was sized from (label ``hai.host_capacity``: the job memory, the same two inputs and the
@@ -1047,7 +1047,7 @@ class Preflight:
         return str(found.get("taskDefinitionArn", "")), int(binding["job"])
 
     def require_no_hold(self, job: str) -> None:
-        """Launch hold during services applies (owner A, Nov 10 2026): refuse every host launch while a services apply holds launches, and fail
+        """Launch hold during services applies: refuse every host launch while a services apply holds launches, and fail
         closed while no hold reader is wired or the hold parameter is missing."""
         if self.host_launch_hold is None:
             raise LaunchRefused(f"no launch hold reader is configured, so no {job} host job launches")

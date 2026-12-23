@@ -258,7 +258,7 @@ def contract_problems(contract: Contract) -> list[str]:
         problems += [f"{fact.name}: silver-only column {name} is not a column of {fact.silver_model}" for name in fact.silver_only if name not in silver_names]
         problems += [f"{fact.name}: silver-only column {name} is also a contract column" for name in fact.silver_only if name in {item for item, _ in mapped}]
         carried = [(name, kind) for name, kind in silver if name not in fact.silver_only]
-        # Column order in silver_columns.json is not binding (owner, A52 item 2): names and types are compared.
+        # Column order in silver_columns.json is not binding: names and types are compared.
         if sorted(mapped) != sorted(carried):
             problems.append(f"{fact.name}: contract columns differ from {fact.silver_model} in silver_columns.json")
         names = [column.name for column in fact.columns] + [key.name for key in fact.keys]

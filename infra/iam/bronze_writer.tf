@@ -17,7 +17,7 @@ locals {
   bronze_parameter_names = [var.aws_polaris_bronze_client_id_name, var.aws_polaris_bronze_client_secret_name]
   bronze_parameter_arns  = [for name in local.bronze_parameter_names : "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${name}"]
   # The loader reads the pseudonym key of the version its reviewed person-field policy names, at use, with this task role (no ECS secret injection). The job also
-  # creates that one version when it is missing (owner A, Dec 15 2026): a create without overwrite, and an overwrite is denied.
+  # creates that one version when it is missing: a create without overwrite, and an overwrite is denied.
   bronze_pseudonym_key_name = "${var.pseudonym_key_prefix}${jsondecode(file("${path.module}/../../config/lakehouse/person_policies.json")).key_version}"
   bronze_pseudonym_key_arn  = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${local.bronze_pseudonym_key_name}"
   bronze_storage_inputs = {

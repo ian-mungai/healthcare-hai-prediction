@@ -10,7 +10,7 @@ A file is protected only through a layout the policy lists. A header that matche
 (a stored version 1 capture, already filtered at acquisition) loads as it is after a guard checks its rows. Any other header stops the load. The key is
 read from Parameter Store at use, held in memory and never written or logged; every error carries a fixed code and no value.
 
-The bronze job creates the configured key version once, when it is missing, at the first transform that needs it (``ensure_key``, owner A, Dec 15 2026):
+The bronze job creates the configured key version once, when it is missing, at the first transform that needs it (``ensure_key``:
 a create without overwrite, so a version that exists is never changed and a second creator is refused and reads the winner's key. Only the key's name
 appears in an error, never a value.
 """
@@ -203,7 +203,7 @@ def parameter_store_reader(version: str | None = None) -> KeyReader:
     """A reader of the pseudonym key over the task's own identity, after the key version that the caller's policy selects exists.
 
     ``version`` is the ``key_version`` of the policy that a transform applies; without it the configured one is used. The first transform of a process that
-    needs a key version creates it when it is missing (owner A, Dec 15 2026), and success is remembered by the key's name, so another version is ensured
+    needs a key version creates it when it is missing, and success is remembered by the key's name, so another version is ensured
     on its own. A run that never transforms a table that needs the key, such as one whose metadata is unchanged, reads and writes nothing.
     """
     client = ssm_client()

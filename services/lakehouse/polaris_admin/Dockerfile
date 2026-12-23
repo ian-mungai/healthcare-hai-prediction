@@ -1,5 +1,5 @@
-# The one-time Polaris bootstrap image: the pinned apache/polaris-admin-tool image plus the deadline entrypoint of every finite job
-# (D1 section 5 item 1). The tool image has no Python, so the entrypoint is the static Go program services/hai/deadline_run.go
+# The one-time Polaris bootstrap image: the pinned apache/polaris-admin-tool image plus the deadline entrypoint of every finite job.
+# The tool image has no Python, so the entrypoint is the static Go program services/hai/deadline_run.go
 # (standard library only), built here and copied in. The build context named "hai" is services/hai (see docker-compose.yaml).
 # hai names the services/hai folder, which every build of this image passes as a named build context (infra/services/images.json build_contexts).
 # A named build context replaces the stage of the same name, so this stage only declares the name that COPY --from=hai reads; its base is the pinned

@@ -19,7 +19,7 @@ from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
 TAG = {"Project": P}
 # The policy files of the project user, by the service part of their name.
-# The iam policy also holds the delegated IAM administrator grants (owner A, Dec 9 2026): the project profile creates and changes project roles, instance
+# The iam policy also holds the delegated IAM administrator grants: the project profile creates and changes project roles, instance
 # profiles and project policies only with a project permissions boundary, and no path of it removes or replaces a boundary or edits a boundary or grant policy.
 SERVICES = (
     "athena",
@@ -63,7 +63,7 @@ def arn(service: str, rest: str, region: bool = True, account: bool = True) -> s
 REPOSITORY = arn("ecr", f"repository/{P}_spark_{E}")
 CLUSTER = arn("ecs", f"cluster/{P}_cluster_{E}")
 CAPACITY_PROVIDER = arn("ecs", f"capacity-provider/{P}_host_{E}")
-# ECS services and task definition families are named <project>_<name>_<environment> (owner B, Dec 19 2026). The old order <project>_<environment>_<name>
+# ECS services and task definition families are named <project>_<name>_<environment>. The old order <project>_<environment>_<name>
 # keeps only the Services statement until the cleanup commit, so the one services apply can delete the services of that order.
 SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_airflow_{E}")
 DEPLOYMENT = arn("ecs", f"service-deployment/{P}_cluster_{E}/{P}_airflow_{E}/0123456789abcdef")
@@ -203,11 +203,11 @@ OPENMETADATA_PASSWORDS = ("openmetadata_admin_password", "openmetadata_db_passwo
 # defined, so the folder grant of the project user reads and writes it like any undefined name under the folder (the accepted widening); no policy grants a
 # metadata listing, and the cases below pin that refusal.
 RETIRED_CAP_PARAMETER = "host_job_cap"
-# Launch hold during services applies (owner A, Nov 10 2026): the services apply command puts and reads the hold; it never deletes or tags it.
+# Launch hold during services applies: the services apply command puts and reads the hold; it never deletes or tags it.
 HOST_LAUNCH_HOLD = "host_launch_hold"
 HOST_LAUNCH_HOLD_STATEMENT = "SetHostLaunchHold"
 HOST_LAUNCH_HOLD_ACTIONS = ("PutParameter", "GetParameter")
-# Apply lock (owner A, Nov 10 2026): the services apply command creates the lock without overwrite, reads its holder and deletes its own lock.
+# Apply lock: the services apply command creates the lock without overwrite, reads its holder and deletes its own lock.
 SERVICES_APPLY_LOCK = "services_apply_lock"
 SERVICES_APPLY_LOCK_STATEMENT = "ManageServicesApplyLock"
 SERVICES_APPLY_LOCK_ACTIONS = ("PutParameter", "GetParameter", "DeleteParameter")
@@ -227,7 +227,7 @@ DHI_SHARED_FORBIDDEN = (
     "ListSecrets",
     "GetResourcePolicy",
 )
-# Terraform owns the metadata of the project's own secrets (owner A, Dec 15 2026): the infra/secrets root reads each parameter's metadata and tags and keeps the
+# Terraform owns the metadata of the project's own secrets: the infra/secrets root reads each parameter's metadata and tags and keeps the
 # Project and Environment tags. Its value reads and the one rewrite use the existing get and put grants. The statements live in the ssm policy. The tag grant
 # covers the folder. Operational names cannot be tagged. The six adopted names allow listing and adding tags only.
 DESCRIBE_STATEMENT = "DescribeParameterMetadata"
@@ -236,7 +236,7 @@ UNMANAGED_METADATA_DENY = "DenyMetadataOfUnmanagedParameters"
 SECRET_METADATA_ACTIONS = ("ListTagsForResource", "AddTagsToResource", "RemoveTagsFromResource")
 SECRET_METADATA_TAGS = {"Project": P, "Environment": E}
 OTHER_TAG = {"Other": "x"}
-# The project user's Parameter Store grant is one statement on the whole project folder (owner A, Nov 11 2026, reaffirmed Dec 15 2026), and an explicit Deny
+# The project user's Parameter Store grant is one statement on the whole project folder, and an explicit Deny
 # names each parameter that it must not touch. A name under the folder that no Terraform variable defines is allowed by the grant: the owner's widening.
 PROJECT_FOLDER_STATEMENT = "ManageProjectParameters"
 PROTECTED_STATEMENT = "DenyProtectedProjectParameters"
@@ -2599,7 +2599,7 @@ def family_boundary_scope_cases() -> Iterator[Case]:
     yield family_case("catalog", "publishes a notice to the alerts topic", "sns:Publish", TOPIC, True)
     yield family_case("catalog", "publishes to another topic", "sns:Publish", arn("sns", "other_topic"), False)
     yield family_case("catalog", "writes another parameter", "ssm:PutParameter", arn("ssm", f"parameter/{P}/redis_password"), False)
-    # The boundary alone keeps the pseudonym key create-once: the wide catalog role of these cases has no Deny of its own (owner A, Dec 15 2026).
+    # The boundary alone keeps the pseudonym key create-once: the wide catalog role of these cases has no Deny of its own.
     key = arn("ssm", f"parameter/{PARAMETER_FOLDER}/pseudonym_key_v1")
     yield family_case("catalog", "creates the pseudonym key without saying Overwrite=false", "ssm:PutParameter", key, False)
     yield family_case("catalog", "creates the pseudonym key with Overwrite=false", "ssm:PutParameter", key, True, {"ssm:Overwrite": "false"})
@@ -2630,7 +2630,7 @@ def family_boundary_scope_cases() -> Iterator[Case]:
 DELIVERY_BOUNDARY = "delivery_boundary"
 DELIVERY_ROLES = ("image_push", "deploy", "terraform_plan", "code_staging", "ci_image")
 DELIVERY_WIDE = "delivery_wide"
-# The deploy role has a boundary of its own (D18): the serving registration and PassRole grants do not fit beside the push and plan grants in 6,144 characters.
+# The deploy role has a boundary of its own: the serving registration and PassRole grants do not fit beside the push and plan grants in 6,144 characters.
 DEPLOY_BOUNDARY = "deploy_boundary"
 DEPLOY_WIDE = "deploy_wide"
 # The code staging role has a boundary of its own too: each push to main stages the commit's code archive as a code run and names it in one parameter.
@@ -2646,7 +2646,7 @@ STATE_PREFIX = "terraform_state"
 STATE_STACKS = ("platform", "services", "jobs")
 STATE_KEYS = tuple(f"{BUCKET}/{STATE_PREFIX}/{stack}/terraform.tfstate" for stack in STATE_STACKS)
 LOCK_KEYS = tuple(f"{key}.tflock" for key in STATE_KEYS)
-# D18 saved plans: CI saves each plan and its digest under this prefix. The plan role may put objects there and nothing else.
+# Saved plans: CI saves each plan and its digest under this prefix. The plan role may put objects there and nothing else.
 PLAN_PREFIX = "terraform_plans"
 PLAN_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 PLAN_OBJECTS = tuple(f"{BUCKET}/{PLAN_PREFIX}/{stack}/{PLAN_COMMIT}/{name}" for stack in STATE_STACKS for name in ("plan.bin", "plan.sha256"))
@@ -2654,7 +2654,7 @@ DEPLOY_SERVICE = arn("ecs", f"service/{P}_cluster_{E}/{P}_model_api_{E}")
 DEPLOY_STREAMLIT = arn("ecs", f"service/{P}_cluster_{E}/{P}_streamlit_{E}")
 # Services of the cluster that no delivery role may update: they serve no user and hold the data stores or the orchestration.
 UNSERVED_SERVICES = tuple(arn("ecs", f"service/{P}_cluster_{E}/{P}_{name}_{E}") for name in ("airflow", "postgres", "polaris", "mlflow"))
-# D18 model releases: the deploy role registers the serving families and passes the two serving task roles and the dedicated serving execution role. The shared
+# Model releases: the deploy role registers the serving families and passes the two serving task roles and the dedicated serving execution role. The shared
 # task execution role reads the PostgreSQL and Polaris root secrets for the tasks that name them, so it stays out of reach.
 SERVING_SERVICES = ("model_api", "streamlit")
 SERVING_ROLE_NAMES = ("model_api_task", "streamlit_task", "serving_execution")
@@ -2672,7 +2672,7 @@ REFUSED_PASS_ROLE_NAMES = (
 )
 SERVING_REVISIONS = tuple(arn("ecs", f"task-definition/{P}_{name}_{E}:7") for name in SERVING_SERVICES)
 DEPLOY_TASK_ROLES = SERVING_ROLES
-# D18 model releases: GitHub registers serving revisions that name a dedicated execution role. It must read none of the control-plane secrets.
+# Model releases: GitHub registers serving revisions that name a dedicated execution role. It must read none of the control-plane secrets.
 SERVING_PARAMETERS = (
     "model_api_key_hashes",
     "aws_polaris_serving_client_id",
@@ -2817,7 +2817,7 @@ def delivery_cases() -> Iterator[Case]:
         for principal in WIDE_PRINCIPALS:
             yield Case(f"delivery refused: {label}", request(action, resource, extra=extra), False, sid, principal)
 
-    # Saved plans (D18): the plan role puts the plan and its digest under terraform_plans/ and does nothing else with that prefix. A plan holds values,
+    # Saved plans: the plan role puts the plan and its digest under terraform_plans/ and does nothing else with that prefix. A plan holds values,
     # so no delivery role reads, lists, deletes or replaces another job's plan, and no write leaves the prefix.
     plan_role = f"delivery_{DELIVERY_ROLES[2]}"
     who = {plan_role: DELIVERY_ROLES[2], DELIVERY_WIDE: "boundary", DEPLOY_WIDE: "deploy boundary"}
@@ -2852,7 +2852,7 @@ def delivery_cases() -> Iterator[Case]:
         yield Case(f"delivery refused: saved plans: {role} puts a saved plan", request("s3:PutObject", PLAN_OBJECTS[0]), False, None, f"delivery_{role}")
     # The state keys stay readable and unwritable for the plan role while it saves plans.
     yield Case("delivery allowed: terraform_plan still reads a state key", request("s3:GetObject", STATE_KEYS[0]), True, None, plan_role)
-    # Delivery plan role (owner A, Nov 10 2026): the plan role lists no parameter metadata and no parameter tags.
+    # Delivery plan role: the plan role lists no parameter metadata and no parameter tags.
     yield Case("delivery refused: terraform_plan lists parameter metadata", request("ssm:DescribeParameters", "*"), False, None, plan_role)
     yield Case(
         "delivery refused: terraform_plan lists the tags of the launch hold",
@@ -3064,7 +3064,7 @@ def coverage_cases(documents: dict[str, dict[str, Any]]) -> Iterator[Case]:
                 yield Case(f"coverage: {name} {statement.get('Sid')} {item.action} {item.resource}", item, True, None, name)
 
 
-# The delegated IAM administrator (owner A, Dec 9 2026). The boundary policies the project profile may set on a role it creates: the five project family
+# The delegated IAM administrator. The boundary policies the project profile may set on a role it creates: the five project family
 # boundaries of the environment and the three delivery boundaries of github_oidc.tf. The administrator creates them at bootstrap.
 ADMIN_FAMILIES = ("role", "host", "launch", "catalog", "ingest")
 ADMIN_DELIVERY = ("delivery", "deploy", "code_staging")
@@ -3365,7 +3365,7 @@ def admin_other_cases() -> Iterator[Case]:
 
 
 def project_admin_cases() -> Iterator[Case]:
-    """Every request of the delegated IAM administrator policy (owner A, Dec 9 2026)."""
+    """Every request of the delegated IAM administrator policy."""
     yield from admin_role_cases()
     yield from admin_path_cases()
     yield from admin_policy_cases()
@@ -3675,7 +3675,7 @@ def code_staging_cases() -> Iterator[Case]:
 def serving_execution_cases() -> Iterator[Case]:
     """The dedicated serving execution role: it injects exactly the six serving parameters, pulls two images and writes two log groups.
 
-    GitHub registers serving task definition revisions that name this role (D18), so it must read none of the control-plane secrets that the shared task
+    GitHub registers serving task definition revisions that name this role, so it must read none of the control-plane secrets that the shared task
     execution role injects. The shared role's nine parameters are each refused.
     """
 

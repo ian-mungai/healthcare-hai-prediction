@@ -9,7 +9,7 @@ draw each dictionary's edges (``orchestration/ecs_lineage.py``). The bronze dict
 
 The description of a column is null where no dbt model file declares the column. scripts/quality/layer_glossary.py requires a description for every column
 of the silver column contract and the gold contract and for every staging column that a silver model reads (the bronze consumer contract) with the label hold
-columns. A staging column that no silver model reads passes through undeclared and keeps a null description (accepted limit, owner A, Dec 18 2026).
+columns. A staging column that no silver model reads passes through undeclared and keeps a null description (accepted limit).
 """
 
 from __future__ import annotations

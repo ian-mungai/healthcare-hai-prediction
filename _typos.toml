@@ -41,7 +41,7 @@ extend-words = { alos = "alos", ther = "ther", wht = "wht", othr = "othr" }
 
 [type.silver_staging_codes]
 # The staging column names that hold the publisher codes ALOS (average length of stay), THER (therapeutic), Wht and Othr (race categories): only these exact
-# names pass in the staging model file, so the same words in its descriptions are still checked (owner B, Dec 18 2026).
+# names pass in the staging model file, so the same words in its descriptions are still checked.
 extend-glob = ["_staging__models.yml"]
 [type.silver_staging_codes.extend-identifiers]
 acute_psych_cdrs_alos_cy = "acute_psych_cdrs_alos_cy"

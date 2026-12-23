@@ -1,4 +1,4 @@
-"""The data key that every write to the project bucket names (owner decision B, Dec 15 2026).
+"""The data key that every write to the project bucket names.
 
 The bucket default stays SSE-S3, so a write that names nothing is stored SSE-S3, and the bucket policy denies it. Each writer therefore sends SSE-KMS with the
 data key of the storage stack (its output ``data_key_arn``, passed to the writer as ``DATA_KEY_ARN``) on every put, every start of a multipart upload and every

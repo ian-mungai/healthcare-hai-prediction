@@ -85,7 +85,7 @@ def validate(
 
     ``suites`` is one folder (the gold runner passes its gold folder) or a list of folders (the silver atomic suites and the gold suites).
     With ``sealed_run`` and its ``completion`` record the validation reads the run's sealed copy (``database`` is None): the quality container checks the
-    copy it attached before it validates, and a check that does not accept the copy stops the call (D1 section 10 item 6).
+    copy it attached before it validates, and a check that does not accept the copy stops the call.
     """
     folders = [suites] if isinstance(suites, Path) else list(suites)
     if (sealed_run is None) != (completion is None) or (database is None) != (sealed_run is not None):

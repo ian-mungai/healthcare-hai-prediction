@@ -797,7 +797,7 @@ def case_e23(c: Checker, make: Callable[[], Any]) -> None:
 
 
 def case_e24(c: Checker, make: Callable[[], Any]) -> None:
-    """D6, D7, D14, D17, D18: every answer during a reload or a restart is the old load's full values, the new load's full values, or 503."""
+    """Every answer during a reload or a restart is the old load's full values, the new load's full values, or 503."""
     server = make()
     load(server, Hooks(server, "old"))
     c.check("before the reload every answer is the old load", all(outcome(server, key) == "old" for key in KEYS))

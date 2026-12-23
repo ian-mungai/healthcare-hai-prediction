@@ -170,7 +170,7 @@ resource "aws_iam_role_policy" "task_execution_model_api" {
   }))
 }
 
-# The Redis task creates the read-only user of the model API from its own password (D18). The shared execution role injects that one parameter into the Redis task. The
+# The Redis task creates the read-only user of the model API from its own password. The shared execution role injects that one parameter into the Redis task. The
 # model API gets the same parameter through the serving execution role, and the shared Redis password never reaches a serving task.
 resource "aws_iam_role_policy" "task_execution_redis_acl" {
   count = var.model_api_prepared ? 1 : 0

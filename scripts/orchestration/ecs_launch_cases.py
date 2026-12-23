@@ -884,7 +884,7 @@ def validation_failure() -> None:
 
 
 def runs_the_checked_revision() -> None:
-    """Host launch capacity binding (owner A, Nov 10 2026): the task runs the exact revision the preflight checked, never the family name, so a revision
+    """Host launch capacity binding: the task runs the exact revision the preflight checked, never the family name, so a revision
     registered after the check cannot run in its place."""
     rig = Rig()
     rig.ecs.register("example_job_gold_host_dev", NEED.memory_mib, None)  # a later revision, now the latest active one
@@ -1325,7 +1325,7 @@ def claim_of(rig: Rig, run: str, job: str = "gold") -> bool:
 
 
 def family_busy_while_a_task_of_the_family_runs() -> None:
-    """Owner decision A (Nov 7 2026): the host keeps one scratch folder per family, so a run of a family never starts beside a running task of the family's
+    """The host keeps one scratch folder per family, so a run of a family never starts beside a running task of the family's
     host definition. The refusal comes before the claim, so the refused run is not burned and launches once the family is free."""
     rig = Rig()
     rig.ecs.hold = True
@@ -2078,7 +2078,7 @@ def settle_gold(rig: Rig, proof: HostStopProof) -> list[Any]:
 
 
 def host_stop_settles_a_saved_task_that_ecs_forgot() -> None:
-    """Owner decision A (Nov 24 2026): the launch whose saved task ECS no longer describes stays unresolved at the gate, and a host stop that verifies no
+    """The launch whose saved task ECS no longer describes stays unresolved at the gate, and a host stop that verifies no
     instance settles it as cancelled, once, so the next launch of the family is admitted."""
     rig = Rig()
     arn = stopped_saved_launch(rig)
@@ -2289,7 +2289,7 @@ GIB = 2**30
 
 
 def fit_credits_the_family_own_idle_scratch() -> None:
-    """Owner decision A (Nov 7 2026, H2): the task's first container empties the launching family's own scratch folder, and the gate has shown the family
+    """The task's first container empties the launching family's own scratch folder, and the gate has shown the family
     idle, so admission counts the bytes in that folder as free. The host's free space alone is short here."""
     rig = Rig()
     rig.scratch_free = NEED.scratch_bytes - 10 * GIB

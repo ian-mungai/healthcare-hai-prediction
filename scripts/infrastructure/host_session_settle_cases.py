@@ -1,4 +1,4 @@
-"""Host session cases for the settle of launches by a host stop (owner decision A, Nov 24 2026): ``stop``, ``stop_after_failure`` and ``host_on`` end every
+"""Host session cases for the settle of launches by a host stop: ``stop``, ``stop_after_failure`` and ``host_on`` end every
 claimed launch that has no end record as ``cancelled`` once the host is shown stopped, so a launch whose task ECS no longer describes stops blocking its family.
 
 The stand-in host here keeps the launch records as S3 objects (``s3api get-object``, ``put-object`` with ``--if-none-match``, and

@@ -124,7 +124,7 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
                 add(f"{layer} payload refusal {root} {action}", layer, action, payload, False)
             add(f"{layer} payload other digest path {root}", layer, "s3:GetObjectVersion", f"{BUCKET}/{root}bronze_objects/other/" + "ab" * 32, False)
         add(f"{layer} pseudonym key read", layer, "ssm:GetParameters", KEY_PARAMETER, layer == "bronze")
-        # The bronze task role creates the key version once (owner A, Dec 15 2026): a create without overwrite is allowed, every overwrite is denied.
+        # The bronze task role creates the key version once: a create without overwrite is allowed, every overwrite is denied.
         add(f"{layer} pseudonym key create that does not say Overwrite=false", layer, "ssm:PutParameter", KEY_PARAMETER, False)
         add(f"{layer} pseudonym key create without overwrite", layer, "ssm:PutParameter", KEY_PARAMETER, layer == "bronze", {"ssm:Overwrite": ("false",)})
         for value in ("true", "True", "TRUE", "maybe"):

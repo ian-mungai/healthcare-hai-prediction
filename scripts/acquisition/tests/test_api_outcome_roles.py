@@ -1,4 +1,4 @@
-"""Owner decision A, Nov 12 2026: the recheck and the verifier compare the artifacts the capture compared, so a changed raw API page does not undo a match."""
+"""The recheck and the verifier compare the artifacts the capture compared, so a changed raw API page does not undo a match."""
 
 from __future__ import annotations
 

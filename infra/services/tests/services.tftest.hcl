@@ -101,7 +101,7 @@ run "memory_fits_host" {
 run "reservations_follow_measured_use_and_hard_limits_stay" {
   command = plan
 
-  # Owner B, Nov 30 2026: each service task reserves its measured peak (Nov 28 host run) / 0.80 rounded up to 64 MiB, split across its containers; the API
+  # Each service task reserves its measured peak (Nov 28 host run) / 0.80 rounded up to 64 MiB, split across its containers; the API
   # server keeps its size. The hard limits stay as they were.
   assert {
     condition = alltrue([
@@ -2181,7 +2181,7 @@ run "streamlit_with_repeated_types_is_refused" {
   expect_failures = [var.streamlit_hai_types]
 }
 
-# D18 serving: the model API and the dashboard are released by GitHub, which registers their task definition revisions and rolls the services to them. So they are
+# Serving: the model API and the dashboard are released by GitHub, which registers their task definition revisions and rolls the services to them. So they are
 # services of their own with ignore_changes on task_definition (an owner apply must not roll a release back), their task definitions use the dedicated serving
 # execution role, and the model API reads Feast through its own read-only Redis user.
 run "serving_services_are_their_own_resource" {
@@ -2682,7 +2682,7 @@ run "launch_mounts_are_always_present" {
   }
 }
 
-# The monthly schedule of ingestion_dag runs only where the deployment is production (owner Q3, Nov 9 2026): every Airflow container names its environment in
+# The monthly schedule of ingestion_dag runs only where the deployment is production: every Airflow container names its environment in
 # HAI_ENVIRONMENT and mounts the module that reads it.
 run "airflow_names_its_environment_and_mounts_the_schedule_module" {
   command = plan
@@ -2728,7 +2728,7 @@ run "airflow_mounts_the_ingestion_timetables_and_their_plugin" {
   }
 }
 
-# A scheduled publisher run takes its code from the code run that CI staged last (owner A, Nov 13 2026): every Airflow container names the one parameter that
+# A scheduled publisher run takes its code from the code run that CI staged last: every Airflow container names the one parameter that
 # holds it, and the launch role may read that parameter and nothing else under the project folder (infra/iam).
 run "airflow_names_the_current_code_run_parameter" {
   command = plan
@@ -2778,7 +2778,7 @@ run "launch_settings_come_from_the_stack_variables" {
   }
 }
 
-# Owner decision A (Nov 7 2026): the Airflow task that runs DAG steps runs as the Airflow launch role of infra/iam/airflow_launch.tf. Under the LocalExecutor
+# The Airflow task that runs DAG steps runs as the Airflow launch role of infra/iam/airflow_launch.tf. Under the LocalExecutor
 # every task runs inside the scheduler's task, so only the scheduler takes the role. The API server (with the migrate container), the DAG processor and the
 # triggerer run no step and call no AWS API, so they keep the control-plane role, which holds no permission.
 run "airflow_keeps_the_control_plane_role_without_a_launch_role" {
@@ -2960,7 +2960,7 @@ run "no_launch_role_and_no_launch_bucket_plan_with_an_empty_bucket_setting" {
   }
 }
 
-# One bucket (owner decision B, Dec 15 2026): the server names the data key on every artifact upload (MLflow 3.18.0 reads MLFLOW_S3_UPLOAD_EXTRA_ARGS as the ExtraArgs of its S3
+# One bucket: the server names the data key on every artifact upload (MLflow 3.18.0 reads MLFLOW_S3_UPLOAD_EXTRA_ARGS as the ExtraArgs of its S3
 # uploads), and the bucket default stays SSE-S3. Without the key the placeholder - is no key, so the upload fails closed.
 run "mlflow_names_the_data_key_on_every_upload" {
   command = plan

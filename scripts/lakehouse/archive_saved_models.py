@@ -11,7 +11,7 @@ into features/ with their YAML entries, the macros only they use and their singu
 suites and baselines (owner decision 3, Oct 10 2026: "keep the files for now. If needed they will be recovered or
 reused"). The E2E expectations stay in the runners at beab859 and are recorded as blob pointers with the names of the
 functions and constants that hold them. Reference outputs of the 23 models are exported read-only from the real and
-fixture builds of that commit as Parquet into the ignored data/features/reference/ (owner decision W0-1, option A: the
+fixture builds of that commit as Parquet into the ignored data/features/reference/ (the
 data-files check keeps data out of Git); the manifest records each export's SHA-256, rows and content fingerprint.
 Nothing is removed from the active project. Plan: plans/parallel_work_20261010/plan.md, wave 0 item 8.
 

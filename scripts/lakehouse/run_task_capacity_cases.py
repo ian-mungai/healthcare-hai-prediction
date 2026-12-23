@@ -332,7 +332,7 @@ def case_the_layers_choose_the_profile_by_phase(root: Path) -> None:
 
 
 def case_the_training_profile_gives_a_slot_one_thread_for_each_cpu(root: Path) -> None:
-    # The two training slots (owner B, Nov 30 2026): 6528 MiB with 2 CPUs (m4, Gradient boosting) or 1 CPU, and m3 (Mixed effects) with 21120 MiB and 3 CPUs.
+    # The two training slots: 6528 MiB with 2 CPUs (m4, Gradient boosting) or 1 CPU, and m3 (Mixed effects) with 21120 MiB and 3 CPUs.
     for memory, cpus in ((6528, 2), (6528, 1), (21120, 3)):
         found = task_capacity.derive(capacity(memory * MIB, cpus, siblings=0), "training")
         expect(found.threads == cpus, f"a training slot with {cpus} CPUs does not get one thread for each CPU")

@@ -17,7 +17,7 @@ A budget below the floor, an unreadable Docker or an
 unknown size unit stops with the figures instead of falling back to a fixed value. Failure modes:
 plans/group_c_20261006/failure_modes_c4.md and plans/spark_memory_20261008/failure_modes.md.
 
-Admission is an allocation in the launcher (D1 section 6): one heavy allocation holds the machine at a time, an E2E pool takes one
+Admission is an allocation in the launcher: one heavy allocation holds the machine at a time, an E2E pool takes one
 allocation for all its workers (``pool_plan`` splits it into equal shares) and each registered service's unused limit is held back as
 a growth reserve (``launch_plan``). Failure modes 759, 886 and 887 are in plans/wave0_20261010/failure_modes.md.
 """

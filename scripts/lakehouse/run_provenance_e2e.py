@@ -1,4 +1,4 @@
-"""End-to-end runs of the provenance package and the sealed build (D1 sections 10 and 15 row 914, failure modes 920 to 924).
+"""End-to-end runs of the provenance package and the sealed build.
 
 Run ``.venv/bin/python -m scripts.lakehouse.run_provenance_e2e [--launcher-patch] [--case NAME ...]``. Each case starts its own launcher process on its
 own test registry and fake Docker daemon (the harness of ``run_launcher_e2e``), drives it through the real client over the real socket and asserts the
@@ -941,7 +941,7 @@ def seal_binding(env: Env) -> dict[str, bool]:
 
 @case("snapshot_link_swap")
 def snapshot_link_swap(env: Env) -> dict[str, bool]:
-    """921 and 920 (D1 section 10 item 2, review round 1 finding 4): the snapshot is read through held directory descriptors, so a folder replaced by a link
+    """921 and 920: the snapshot is read through held directory descriptors, so a folder replaced by a link
     after the walk is not followed."""
     run, fakes = prepare(env)
     module = provenance()
@@ -999,7 +999,7 @@ def snapshot_link_swap(env: Env) -> dict[str, bool]:
 
 @case("seal_descriptor_traversal", "unpatched")
 def seal_descriptor_traversal(env: Env) -> dict[str, bool]:
-    """923 (D1 section 10 items 2 and 5, finding 4): sealing reads and writes the run folder only through held directory descriptors; the clone is the
+    """923: sealing reads and writes the run folder only through held directory descriptors; the clone is the
     checked build file."""
     run, fakes = prepare(env, builds=[{"mode": "success", "seconds": 0.3}])
     reply = dbt_submit(env, run, "full", ["build"])
@@ -1426,7 +1426,7 @@ def seal_concurrent(env: Env) -> dict[str, bool]:
 
 @case("seal_clone_replaced_path", "unpatched")
 def seal_clone_replaced_path(env: Env) -> dict[str, bool]:
-    """923 (D1 section 10 items 2 and 5, review delta 1 finding 4): once the seal holds its descriptors, a run folder or a sealed folder that is replaced by a
+    """923: once the seal holds its descriptors, a run folder or a sealed folder that is replaced by a
     link to another folder is not followed: nothing reads or writes through the link, and the other folder stays as it was. The swap happens when the seal
     starts to copy (the seal's own ``uuid`` call names the temporary copy), which is where a native copy would resolve both paths."""
     run, fakes = prepare(env, builds=[{"mode": "success", "seconds": 0.3}])
@@ -1681,7 +1681,7 @@ def read_with(session: AllocSession, completion: dict[str, Any], sql: str = "sel
 
 @case("reader_behind_consumer", "patched")
 def reader_behind_consumer(env: Env) -> dict[str, bool]:
-    """924 (D1 section 10 item 6, review round 1 finding 1): a reader of the sealed copy runs behind the fixed entrypoint's check of the object that reader
+    """924: a reader of the sealed copy runs behind the fixed entrypoint's check of the object that reader
     attached; its digest is in the result; a rejected result stops the caller."""
     run, fakes, entry = sealed_run(env)
     completion = entry["completion"]
@@ -2090,7 +2090,7 @@ def consumer_result_accepted(env: Env) -> dict[str, bool]:
 
 @case("no_token_exposure", "patched")
 def no_token_exposure(env: Env) -> dict[str, bool]:
-    """924 (D1 section 11 item 3): the run token appears in no container specification, registry record, log or file of the run folder."""
+    """924: the run token appears in no container specification, registry record, log or file of the run folder."""
     run, fakes, entry = sealed_run(env)
     token = str(run["token"])
     fakes.consumer["proceed"].set()
@@ -2284,7 +2284,7 @@ def marker_macros(env: Env) -> dict[str, bool]:
 
 @case("hook_command_coverage")
 def hook_command_coverage(env: Env) -> dict[str, bool]:
-    """922 (D1 section 10 items 4 and 5, review round 1 finding 3): for every dbt command the launcher admits, the launcher treats it as mutating exactly when
+    """922: for every dbt command the launcher admits, the launcher treats it as mutating exactly when
     dbt runs the hooks that drop the marker; the end hook writes the marker of an eligible build. Host dbt on a scratch project and a scratch DuckDB file
     (synthetic stub models; no real project, catalog or build)."""
     module = provenance()

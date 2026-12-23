@@ -1591,7 +1591,7 @@ def check_committed_default_plans(evidence: Evidence, workspace: Path, renderer:
             ):
                 step, result = evidence.run(label + f"_{entry}_reject", command, workspace, environment)
                 evidence.check(step, "override_refused_by_saved_plan_guard", result.returncode == 2 and message in result.stderr and not result.stdout)
-        # The project profile is the project's administrator (owner A, Dec 9 2026): the iam stack plans and applies as the project profile without an
+        # The project profile is the project's administrator: the iam stack plans and applies as the project profile without an
         # administrator, and a saved plan made for one profile is refused on the path of the other.
         project_wrapper = ["/bin/bash", "scripts/infrastructure/terraform.sh", "--iam"]
         project_check = [*renderer, "--stack", "iam", "--check"]
@@ -2067,7 +2067,7 @@ def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str)
             result.returncode == 2 and ("launch-hold" in result.stderr or "--jobs-" in result.stderr),
         )
         evidence.check(step, "no_lock_and_no_hold", len((workspace / "services_apply_calls.jsonl").read_text(encoding="utf-8").splitlines()) == before_holds)
-    # Launch hold during services applies (owner A, Nov 10 2026): a failed apply keeps the hold, and a hold that cannot be set stops the apply.
+    # Launch hold during services applies: a failed apply keeps the hold, and a hold that cannot be set stops the apply.
     for marker, label in (
         ("apply_fails", "failed_services_apply_keeps_the_hold"),
         ("hold_fails", "unset_hold_stops_the_services_apply"),

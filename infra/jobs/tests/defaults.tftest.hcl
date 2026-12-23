@@ -92,7 +92,7 @@ run "the_defaults_are_the_live_settings" {
   }
 }
 
-# One bucket (owner decision B, Dec 15 2026): every write to the data bucket names the data key, and a job without DATA_KEY_ARN refuses to write. So each task
+# One bucket: every write to the data bucket names the data key, and a job without DATA_KEY_ARN refuses to write. So each task
 # definition of this stack that holds the bucket name holds the key beside it (the test reads the sources, because the plan lists no container environment).
 run "every_job_that_names_the_bucket_names_the_data_key" {
   command = plan

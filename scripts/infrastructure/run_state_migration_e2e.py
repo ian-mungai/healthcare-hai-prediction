@@ -868,7 +868,7 @@ def migrated_backend_needs_the_durable_record(template: Path, work: Path, proble
 
 
 def data_key_is_named_on_every_state_write(template: Path, work: Path, problems: list[str]) -> None:
-    """One bucket (owner decision B, Dec 15 2026): the default stays SSE-S3, so the generated backend sets ``encrypt = true`` and the init passes ``kms_key_id``
+    """One bucket: the default stays SSE-S3, so the generated backend sets ``encrypt = true`` and the init passes ``kms_key_id``
     (the data key, from ``DATA_KEY_ARN``). Before the key exists the migration writes SSE-S3, which the bucket accepts. Once the cutover requires the key (the
     stand-in then denies every put that does not name SSE-KMS with exactly that key), the backend step points the switched backend at the key and every
     Terraform state and lock write names it. A key of another account is refused before any file changes."""

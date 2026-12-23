@@ -1030,7 +1030,7 @@ def start_reloads_every_online_set_after_the_services_are_stable() -> dict[str, 
 
 
 def a_skipped_reload_does_not_stop_start_and_is_reported() -> dict[str, bool]:
-    """Owner decision B, Nov 17 2026: a set whose reload ends skipped (a held newer run on a changed schema) loads nothing, and start goes on and says so."""
+    """A set whose reload ends skipped (a held newer run on a changed schema) loads nothing, and start goes on and says so."""
     host, session, lines = build({"reload_skipped:m2"}, openmetadata=True)
     message = failure(lambda: session.start(code=(CODE_RUN, CODE_SHA)))
     skipped = [line for line in lines if line.startswith("online_store_reload_skipped")]

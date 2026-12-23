@@ -425,7 +425,7 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
   }
 }
 
-# D18 Redis: the model API reads Feast through its own read-only Redis user, with a password of its own. The shared execution role injects that password into the
+# Redis: the model API reads Feast through its own read-only Redis user, with a password of its own. The shared execution role injects that password into the
 # Redis task, which creates the user from it. The serving execution role injects it into the model API (see serving_execution.tftest.hcl).
 run "the_redis_task_gets_the_password_of_the_model_api_user_only_while_prepared" {
   command = plan
