@@ -1874,9 +1874,14 @@ run "model_api_is_private_and_pinned" {
   assert {
     condition = alltrue([
       for container in jsondecode(aws_ecs_task_definition.service["model_api"].container_definitions) :
-      anytrue([for entry in container.environment : entry.name == "MODEL_API_BIND" && entry.value == "127.0.0.1"])
+      anytrue([for entry in container.environment : entry.name == "MODEL_API_BIND" && entry.value == "0.0.0.0"])
     ])
-    error_message = "The API binds the host loopback only, so no network path reaches it except Session Manager port forwarding."
+    error_message = "The API binds every host address, because the canary replay of the promote job reaches it from the job bridge. The host firewall drops port 8000 on every other interface."
+  }
+
+  assert {
+    condition     = output.host_ports_reachable_from_jobs.model_api == 8000
+    error_message = "The port of the model API is one of the ports the jobs reach."
   }
 
   assert {
@@ -2248,6 +2253,36 @@ run "serving_task_definitions_use_the_serving_execution_role" {
   }
 }
 
+run "only_the_model_api_needs_a_host_with_the_firewall_attribute" {
+  command = plan
+
+  variables {
+    host_memory_mib         = 32768
+    model_api_enabled       = true
+    streamlit_enabled       = true
+    model_api_task_role_arn = "arn:aws:iam::111111111111:role/example-model-api"
+    streamlit_task_role_arn = "arn:aws:iam::111111111111:role/example-streamlit"
+    model_api_manifest_uri  = "s3://example-data/serving/deployments"
+    model_api_registry_uri  = "s3://example-data/lakehouse/feast/registry.pb"
+    model_api_mlflow_uri    = "http://127.0.0.1:5100"
+  }
+
+  assert {
+    condition = [for constraint in aws_ecs_task_definition.service["model_api"].placement_constraints : "${constraint.type} ${constraint.expression}"] == [
+      "memberOf attribute:host_firewall == model_api_port_restricted"
+    ]
+    error_message = "The model API listens on every host address, so ECS may place it only on a host whose firewall restricts its port."
+  }
+
+  assert {
+    condition = (
+      alltrue([for key, definition in aws_ecs_task_definition.service : length(definition.placement_constraints) == 0 if key != "model_api"]) &&
+      alltrue([for definition in values(aws_ecs_task_definition.one_shot) : length(definition.placement_constraints) == 0])
+    )
+    error_message = "No other task needs the attribute, so every other service still starts on a host without it."
+  }
+}
+
 run "the_serving_tasks_inject_only_what_the_serving_execution_role_reads" {
   command = plan
 
@@ -2533,7 +2568,7 @@ run "serving_container_definitions_match_the_approved_versions" {
   assert {
     condition = alltrue([
       for pin in [
-        { id = "model_api/model_api", digest = "4e501dc77176600d00d8676ca7a33eb8da6719f3a1730dbac978c4de6f8e0d24" },
+        { id = "model_api/model_api", digest = "1545933e885104dca4fa28bd57fde57006fd806a618d84ae80997e0fc6a02c04" },
         { id = "redis/redis", digest = "ce2af684b34847e0b02ae2da433793198429e5f24b6feb6487a1a5b2971d8dfb" },
         { id = "streamlit/streamlit", digest = "1e8be34c12260f376122a08cb81384caeed59b5869ef570738274fe876f685af" },
       ] : output.execution_digests[pin.id] == pin.digest

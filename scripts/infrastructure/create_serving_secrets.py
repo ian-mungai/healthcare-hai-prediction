@@ -6,9 +6,11 @@ loopback address)::
     .venv/bin/python -m scripts.infrastructure.create_serving_secrets --hai-types HAI_1,HAI_2 --mlflow-url http://127.0.0.1:5000
 
 1. ``grafana_admin_password``: a random SecureString, created when absent.
-2. ``streamlit_model_api_key`` (random) and ``model_api_key_hashes``, the JSON object ``{"streamlit": "<SHA-256 of the key>"}`` that
-   ``scripts/serving/keys.py`` reads. Both are created when absent. Hashes that already exist are never changed: without a ``streamlit`` entry, with another
-   hash or with a page key that is missing, the tool refuses and names the parameter.
+2. The two callers of the model API: ``streamlit_model_api_key`` (the page) and ``canary_replay_model_api_key`` (the canary phase of the promote job), both
+   random, and ``model_api_key_hashes``, the JSON object ``{"streamlit": "<SHA-256 of the key>", "canary_replay": "<SHA-256 of the key>"}`` that
+   ``scripts/serving/keys.py`` reads. Each is created when absent. Hashes that exist without a ``canary_replay`` entry gain that one entry, every other entry
+   stays, and the model API knows the key after its next start. No key and no entry is ever replaced: hashes without a ``streamlit`` entry, an entry with
+   another hash and an entry whose key is missing are refused by name. Run one copy of the tool at a time, because the store has no conditional overwrite.
 3. ``model_api_mlflow_user`` (value ``model_api``) and ``model_api_mlflow_credential`` (random), created when absent. With ``--mlflow-url`` the tool then
    reads the administrator password from ``mlflow_admin_password`` into memory only and calls ``ensure_account`` of ``infra/services/scripts/mlflow_user.py``,
    the one owner of the model API account: that check creates the MLflow user (the credential travels in a JSON body, never in an address or the command
@@ -20,7 +22,7 @@ The served types come from ``--hai-types`` (the ``MODEL_API_HAI_TYPES`` text), e
 ``model_api_hai_types`` sits under its ``variables`` object, as ``data_contracts/infrastructure/services_preparation.schema.json`` defines; a file without
 the setting serves the default of the ``model_api_hai_types`` variable in ``infra/services/model_api.tf``; the file is read like the deployment inputs,
 so a repeated JSON member is refused), else the ``MODEL_API_HAI_TYPES`` environment variable.
-The output says ``created`` or ``present`` for each secret and gives the check's lines for the account.
+The output says ``created`` or ``present`` for each secret, or ``canary_replay added`` for hashes that gained the entry, and gives the lines of the check.
 A secret that cannot be set refuses by name, the other independent values are still made and the exit code is 1.
 The account check ends at one run deadline of ``RUN_SECONDS`` for the whole MLflow step, response bodies included.
 """
@@ -55,7 +57,8 @@ SERVICES_MODEL_API = REPO_ROOT / "infra/services/model_api.tf"
 MLFLOW_USER_VALUE = "model_api"
 ADMIN_USER = "admin"
 PAGE_KEY_ID = "streamlit"
-PAGE_KEY_BYTES = 24
+REPLAY_KEY_ID = "canary_replay"
+API_KEY_BYTES = 24
 TYPE_LIST = re.compile(r"HAI_[1-6](,HAI_[1-6]){0,5}")
 
 
@@ -63,9 +66,9 @@ class ServingSecretsError(RuntimeError):
     """A serving secret or MLflow step was refused or failed; the message names the secret or object and the action, never a value."""
 
 
-def new_page_key() -> str:
-    """The page's model API key: 24 random bytes as hex, the text the page presents and the key ring hashes."""
-    return secrets.token_hex(PAGE_KEY_BYTES)
+def new_api_key() -> str:
+    """A model API key: 24 random bytes as hex, the text its caller presents and the key ring hashes."""
+    return secrets.token_hex(API_KEY_BYTES)
 
 
 def reviewed_types(inputs: Path) -> str:
@@ -139,30 +142,57 @@ def ensure_grafana(store: secret_store.SecretStore) -> bool:
     return True
 
 
-def check_hashes(text: str, page_key: str) -> None:
-    """Refuse hashes that are not a key ring or whose ``streamlit`` entry is not the SHA-256 of the page key; the message names the parameter only."""
-    name = secret_store.MODEL_API_KEY_HASHES
+def hash_entries(text: str) -> dict[str, str]:
+    """The entries of stored hashes, refused when they are not a key ring; the message names the parameter only."""
     try:
-        entries = json.loads(text)
+        entries: dict[str, str] = json.loads(text)
         keys.KeyRing.from_hashes(entries)
     except (ValueError, TypeError, AttributeError, keys.KeyRingInvalid):
+        name = secret_store.MODEL_API_KEY_HASHES
         raise ServingSecretsError(f"{name}: is not a JSON object of key identifiers to SHA-256 hashes; left unchanged") from None
-    if PAGE_KEY_ID not in entries:
-        raise ServingSecretsError(f"{name}: has no {PAGE_KEY_ID} entry for {secret_store.STREAMLIT_MODEL_API_KEY}; left unchanged")
-    if entries[PAGE_KEY_ID] != keys.hash_key(page_key):
-        raise ServingSecretsError(f"{name}: its {PAGE_KEY_ID} entry is not the SHA-256 of {secret_store.STREAMLIT_MODEL_API_KEY}; left unchanged")
+    return entries
 
 
-def ensure_page_key(store: secret_store.SecretStore) -> bool:
-    """Create the page key and the hashes that name it; existing hashes that do not match the key are refused, never overwritten."""
-    key_name, hashes_name = secret_store.STREAMLIT_MODEL_API_KEY, secret_store.MODEL_API_KEY_HASHES
-    if store.find(hashes_name) is not None and store.find(key_name) is None:
-        raise ServingSecretsError(f"{hashes_name}: exists and {key_name} does not, so no new key can match its {PAGE_KEY_ID} entry; left unchanged")
-    page_key, key_created = store.ensure(key_name, new_page_key)
-    hashes, hashes_created = store.ensure(hashes_name, lambda: json.dumps({PAGE_KEY_ID: keys.hash_key(page_key)}))
-    check_hashes(hashes, page_key)
-    say(f"{key_name}: {state(key_created)}")
-    say(f"{hashes_name}: {state(hashes_created)}")
+def check_entry(entries: Mapping[str, str], key_id: str, key_name: str, key: str) -> None:
+    """Refuse hashes whose entry for the caller is missing or is not the SHA-256 of its key; the message names the parameters only."""
+    name = secret_store.MODEL_API_KEY_HASHES
+    if key_id not in entries:
+        raise ServingSecretsError(f"{name}: has no {key_id} entry for {key_name}; left unchanged")
+    if entries[key_id] != keys.hash_key(key):
+        raise ServingSecretsError(f"{name}: its {key_id} entry is not the SHA-256 of {key_name}; left unchanged")
+
+
+def ensure_api_keys(store: secret_store.SecretStore) -> bool:
+    """Create the page key, the canary replay key and the hashes that name both, or add the replay entry to hashes that lack it.
+
+    Everything that exists is checked before anything is created, so a refusal leaves the store as it was. The replay key is stored before its entry, so a run
+    that ends in between is finished by the next one with the same key."""
+    page_name, replay_name, hashes_name = secret_store.STREAMLIT_MODEL_API_KEY, secret_store.CANARY_REPLAY_MODEL_API_KEY, secret_store.MODEL_API_KEY_HASHES
+    text, hashes_state = store.find(hashes_name), state(False)
+    if text is not None:
+        entries = hash_entries(text)
+        for key_id, key_name in ((PAGE_KEY_ID, page_name), (REPLAY_KEY_ID, replay_name)):
+            key = store.find(key_name)
+            if key is None and (key_id in entries or key_id == PAGE_KEY_ID):
+                raise ServingSecretsError(f"{hashes_name}: exists and {key_name} does not, so no new key can match its {key_id} entry; left unchanged")
+            if key is not None and (key_id in entries or key_id == PAGE_KEY_ID):
+                check_entry(entries, key_id, key_name, key)
+    page_key, page_created = store.ensure(page_name, new_api_key)
+    replay_key, replay_created = store.ensure(replay_name, new_api_key)
+    if text is None:
+        made = {PAGE_KEY_ID: keys.hash_key(page_key), REPLAY_KEY_ID: keys.hash_key(replay_key)}
+        text, created = store.ensure(hashes_name, lambda: json.dumps(made))
+        hashes_state = state(created)
+    entries = hash_entries(text)
+    check_entry(entries, PAGE_KEY_ID, page_name, page_key)
+    if REPLAY_KEY_ID not in entries:
+        store.put(hashes_name, json.dumps({**entries, REPLAY_KEY_ID: keys.hash_key(replay_key)}))
+        hashes_state = f"{REPLAY_KEY_ID} added"
+    else:
+        check_entry(entries, REPLAY_KEY_ID, replay_name, replay_key)
+    say(f"{page_name}: {state(page_created)}")
+    say(f"{replay_name}: {state(replay_created)}")
+    say(f"{hashes_name}: {hashes_state}")
     return True
 
 
@@ -230,7 +260,7 @@ def run_steps(root: Path, endpoint: str | None, mlflow_url: str | None, hai_type
         sys.stderr.write(f"{error}\n")
         return 1
     failed = False
-    for step in (ensure_grafana, ensure_page_key):
+    for step in (ensure_grafana, ensure_api_keys):
         failed = attempt(functools.partial(step, store)) is None or failed
     login = attempt(lambda: ensure_mlflow_login(store))
     if login is None:

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
+import http.client
 import importlib
 import importlib.util
 import io
@@ -31,6 +33,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
+from orchestration.training_contract import chain_run_id
 from scripts import data_key
 from scripts.features import feast_aws_cases, online_cases
 from scripts.features import online_protocol as online
@@ -2614,6 +2617,408 @@ def case_replay_budget(c: Checker) -> None:
     c.check("a Retry-After that is not a number waits a short default within the budget", bool(waits) and all(0 < seconds <= 3.0 for seconds in waits))
 
 
+REPLAY_ROWS = 650
+REPLAY_DEPLOYMENT = chain_run_id(RESEARCH, HAI, "canary_deploy")
+
+
+@contextlib.contextmanager
+def replay_world(count: int = REPLAY_ROWS, deployed: bool = True, **options: Any) -> Iterator[World]:
+    """A world at the live limits (60 a minute, burst 20) that started before the canary of ``RESEARCH`` was deployed at a 10 percent share."""
+    with world(count=count, rate=60, burst=20, deployment=False, **options) as w:
+        if deployed:
+            deploy_replay_canary(w)
+        yield w
+
+
+def deploy_replay_canary(w: World, deployment_id: str = REPLAY_DEPLOYMENT, research_run: str = RESEARCH) -> None:
+    deploy.run(
+        registry=w.registry,
+        manifests=w.store,
+        hai_type=HAI,
+        candidate_version=CANDIDATE,
+        percent=10,
+        mode="canary",
+        canary_ttl_hours=TTL_HOURS,
+        research_run=research_run,
+        now=int(w.wall.now),
+        deployment_id=deployment_id,
+    )
+
+
+def replay_offline(count: int = REPLAY_ROWS) -> dict[str, float]:
+    """The offline prediction of the candidate for every hospital-window: the stub models differ by the version only."""
+    with world(count=count, percent=50) as w:
+        bodies = {key: ask(w, key).body for key in hospital_keys(count)}
+    return {key: body["prediction"] - float(body["model_version"]) + float(CANDIDATE) for key, body in bodies.items()}
+
+
+@dataclass
+class ReplayCalls:
+    """What one automatic replay did against the service: the answered statuses, the times of the requests, the timeouts and the waits.
+
+    ``before`` answers a request in place of the service and ``alter`` changes the body of an answer."""
+
+    w: World
+    seconds: float = 0.05
+    sent: list[tuple[str, float, int]] = field(default_factory=list)
+    probes: list[float] = field(default_factory=list)
+    timeouts: list[float] = field(default_factory=list)
+    before: Callable[[int], tuple[int, dict[str, str], Any] | None] = lambda number: None
+    alter: Callable[[int, dict[str, Any]], Any] = lambda number, body: body
+    health_body: Callable[[dict[str, Any]], Any] = lambda body: body
+
+    def pause(self, seconds: float) -> None:
+        self.w.clock.now += seconds
+        self.w.wall.now += seconds
+
+    def send(self, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
+        self.timeouts.append(timeout)
+        key, started = f"{payload['ccn']}:{payload['window_year']}", self.w.clock.now
+        if payload["ccn"] == replay.PROBE[0]:
+            self.probes.append(started)
+            reply = replay_send(self.w, payload, timeout)
+            self.pause(self.seconds)
+            return reply
+        answer = self.before(len(self.sent))
+        found = replay_send(self.w, payload, timeout) if answer is None else answer
+        found = (found[0], found[1], self.alter(len(self.sent), found[2]))
+        self.pause(self.seconds)
+        self.sent.append((key, started, found[0]))
+        return found
+
+    def health(self, timeout: float) -> dict[str, Any]:
+        self.timeouts.append(timeout)
+        found: dict[str, Any] = self.health_body(self.w.api.health().body)
+        return found
+
+
+def automatic(calls: ReplayCalls, offline: Mapping[str, float], **changes: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "research_run": RESEARCH,
+        "hai_type": HAI,
+        "candidate_version": CANDIDATE,
+        "stable_version": PRODUCTION,
+        "deployment_id": REPLAY_DEPLOYMENT,
+        "offline": offline,
+        "clock": calls.w.clock,
+        "sleep": calls.pause,
+    }
+    return replay.automatic(calls.send, calls.health, **{**values, **changes})
+
+
+def case_automatic_replay(c: Checker) -> None:
+    """The canary phase's own replay: it waits for this research run's deployment, sends a fixed choice of rows once each and never meets the live limits."""
+    offline = replay_offline()
+    order = sorted(offline, key=lambda key: hashlib.sha256(f"{RESEARCH}|{HAI}|{key}".encode()).hexdigest())
+    with replay_world() as w:
+        calls = ReplayCalls(w)
+        report = automatic(calls, offline)
+        c.check("a replay at the live limits ends with nothing stopped", report["stopped"] is None and report["statuses"] == {"200": 600})
+        last = min(order[:600], key=lambda key: canary.bucket(REPLAY_DEPLOYMENT, HAI, key[:6], int(key[7:])))
+        chosen = [key for key in order[:600] if key != last] + [last]
+        c.check("it sends the first 600 rows of the fixed hash order, each once and the lowest bucket last", [key for key, _, _ in calls.sent] == chosen)
+        c.check("the canary answers the last row", report["rows"][-1]["served_by"] == "canary")
+        c.check("the report counts the offline rows and the chosen ones", (report["corpus"]["offline_rows"], report["corpus"]["selected"]) == (650, 600))
+        starts = [at for _, at, _ in calls.sent]
+        c.check("requests start 1.1 seconds apart", all(abs(later - earlier - 1.1) < 1e-6 for earlier, later in zip(starts, starts[1:], strict=False)))
+        c.check("both sides answer enough rows at a 10 percent share", min(report["served_by"].values()) >= 30 and len(report["served_by"]) == 2)
+        c.check(
+            "each canary row has the candidate's offline prediction",
+            all(abs(row["prediction"] - offline[f"{row['ccn']}:{row['window_year']}"]) < 1e-9 for row in report["rows"] if row["served_by"] == "canary"),
+        )
+        c.check("each row says whether it fell back", all(row["fallback"] is False for row in report["rows"]))
+        c.check(
+            "each row holds the type, hospital and year that its answer names",
+            [(row["hai_type"], f"{row['ccn']}:{row['window_year']}") for row in report["rows"]] == [(HAI, key) for key in chosen],
+        )
+        c.check(
+            "the report names its run, versions and deployment",
+            [report[name] for name in ("schema", "research_run", "hai_type", "candidate_version", "stable_version", "deployment_id", "deployment_id_after")]
+            == [2, RESEARCH, HAI, CANDIDATE, PRODUCTION, REPLAY_DEPLOYMENT, REPLAY_DEPLOYMENT],
+        )
+        c.check("the probe that loaded the canary came 35 seconds after the first", len(calls.probes) == 2 and abs(calls.probes[1] - calls.probes[0] - 35) < 5)
+        c.check("the report counts the probes and the wait", report["probe"]["attempts"] == 2 and report["probe"]["waited_seconds"] >= 30)
+        c.check("a probe leaves no prediction row", len(rows_of(w)) == 600)
+        c.check("no request may take longer than 5 seconds", max(calls.timeouts) <= 5.0)
+        c.check("the report holds no key", KEY_A not in json.dumps(report))
+    few = dict(list(offline.items())[:40])
+    with replay_world() as w:
+        report = automatic(ReplayCalls(w), few)
+        c.check("fewer than 600 offline rows are all sent", report["requests"] == 40 and report["corpus"]["selected"] == 40)
+    with replay_world(deployed=False) as w:
+        calls = ReplayCalls(w)
+        report = automatic(calls, {})
+        c.check("no offline row means no request and no wait", not calls.sent and not calls.probes and report["requests"] == 0 and report["rows"] == [])
+    c.check(
+        "a row key of another form is refused",
+        all(rejected(partial(automatic, ReplayCalls(w)), {bad: 1.0}) for bad in ("", "AAA001:2022\n", "AAA001", "A:2022")),
+    )
+
+
+def case_automatic_replay_waits(c: Checker) -> None:
+    """The replay starts only when the API serves this run's canary beside the recorded Production version, and gives up after ten minutes."""
+    offline = replay_offline(40)
+
+    def never(name: str, prepare: Callable[[World], None], health_body: Callable[[dict[str, Any]], Any] = lambda body: body, **changes: Any) -> None:
+        with replay_world(count=40, deployed=False) as w:
+            prepare(w)
+            calls, began = ReplayCalls(w, health_body=health_body), w.clock.now
+            report = automatic(calls, offline, **changes)
+            waited = w.clock.now - began
+            c.check(f"{name}: the replay ends as not served and sends no row", report["stopped"] == "canary_not_served" and not calls.sent)
+            c.check(f"{name}: it gives up at ten minutes (waited {waited:.1f} s)", 595 <= waited <= 605)
+            c.check(f"{name}: it probes about every 35 seconds", 16 <= len(calls.probes) <= 19 and report["probe"]["attempts"] == len(calls.probes))
+
+    def refuses(body: Any) -> Any:
+        raise ConnectionRefusedError("synthetic")
+
+    def unloadable(w: World) -> None:
+        w.loader.unloadable.add(CANDIDATE)
+        deploy_replay_canary(w)
+
+    never("no canary is deployed", lambda w: None)
+    never("the candidate never loads", unloadable)
+    never("the API is not up", deploy_replay_canary, refuses)
+    never("the health answer is no object", deploy_replay_canary, lambda body: ["HAI_1"])
+    never("the health answer lacks the type", deploy_replay_canary, lambda body: {})
+    never("another stable version serves", deploy_replay_canary, stable_version="2")
+    never("another candidate serves", deploy_replay_canary, candidate_version="5")
+    never("the deployment of another run serves", lambda w: deploy_replay_canary(w, RUN_2, "research_ccccccc1"))
+    with replay_world(count=40) as w:
+        calls = ReplayCalls(w)
+
+        def slow(payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
+            found = calls.send(payload, timeout)
+            if payload["ccn"] == replay.PROBE[0]:
+                raise TimeoutError("synthetic")
+            return found
+
+        report = replay.automatic(
+            slow,
+            calls.health,
+            research_run=RESEARCH,
+            hai_type=HAI,
+            candidate_version=CANDIDATE,
+            stable_version=PRODUCTION,
+            deployment_id=REPLAY_DEPLOYMENT,
+            offline=offline,
+            clock=w.clock,
+            sleep=calls.pause,
+        )
+        c.check("a reload that outlives the probe is still found", report["stopped"] is None and report["requests"] == 40)
+    with replay_world(count=40) as w:
+        calls = ReplayCalls(w)
+        late: list[str] = []
+
+        def slow_when_served(body: dict[str, Any]) -> dict[str, Any]:
+            """The answer that shows the canary takes 700 s to arrive."""
+            if body.get(HAI, {}).get("candidate") == CANDIDATE:
+                late.append(body[HAI]["deployment_id"])
+                calls.pause(700.0)
+            return body
+
+        calls.health_body = slow_when_served
+        report = automatic(calls, offline)
+        c.check("the late health answer showed the canary", late == [REPLAY_DEPLOYMENT])
+        c.check("a health answer that comes after the ten minutes is not taken", report["stopped"] == "canary_not_served" and not calls.sent)
+
+
+def case_automatic_replay_stops(c: Checker) -> None:
+    """Every fault during the replay ends it at once with its reason, with no second attempt."""
+    offline = replay_offline(40)
+
+    def without(name: str) -> Callable[[dict[str, Any]], Any]:
+        return lambda body: {key: value for key, value in body.items() if key != name}
+
+    def with_value(name: str, value: Any) -> Callable[[dict[str, Any]], Any]:
+        return lambda body: {**body, name: value}
+
+    def stopped_by_body(name: str, change: Callable[[dict[str, Any]], Any], error: str) -> None:
+        """The sixth answer is the service's own with one change."""
+        with replay_world(count=40) as w:
+            calls = ReplayCalls(w, alter=lambda number, body: change(body) if number == 5 else body)
+            report = automatic(calls, offline)
+            c.check(f"{name}: the replay stops at the sixth request", report["stopped"] == "request_failed" and len(calls.sent) == 6 == report["requests"])
+            last = report["unanswered"][-1]["attempts"] if report["unanswered"] else [{}]
+            c.check(f"{name}: the row keeps one attempt and its cause", [(item.get("status"), item.get("error")) for item in last] == [(0, error)])
+
+    def stopped(name: str, answer: Any, reason: str = "request_failed", status: str | None = None, error: str | None = None) -> None:
+        def before(number: int) -> tuple[int, dict[str, str], Any] | None:
+            if number != 5:
+                return None
+            if isinstance(answer, Exception):
+                calls.sent.append(("raised", w.clock.now, 0))
+                raise answer
+            found: tuple[int, dict[str, str], Any] = answer
+            return found
+
+        with replay_world(count=40) as w:
+            calls = ReplayCalls(w, before=before)
+            report = automatic(calls, offline)
+            c.check(f"{name}: the replay stops as {reason} at the sixth request", report["stopped"] == reason and len(calls.sent) == 6 == report["requests"])
+            last = report["unanswered"][-1]["attempts"] if report["unanswered"] else []
+            c.check(f"{name}: the row keeps one attempt", len(last) == 1 and str(last[0]["status"]) == (status or "0") and last[0].get("error") == error)
+
+    for code in (401, 404, 429, 500, 503):
+        stopped(f"an answer {code}", (code, {"Retry-After": "1"}, {"error": "x"}), status=str(code))
+    stopped("a timeout", TimeoutError("secret text"), error="TimeoutError")
+    stopped("a refused connection", ConnectionRefusedError("secret text"), error="ConnectionRefusedError")
+    stopped("a cut answer", http.client.IncompleteRead(b"secret"), error="IncompleteRead")
+    stopped("an answer that is not JSON", json.JSONDecodeError("secret", "text", 0), error="JSONDecodeError")
+    for name, change in (
+        ("a list", lambda body: []),
+        ("no prediction", without("prediction")),
+        ("a prediction that is text", with_value("prediction", "1.0")),
+        ("a prediction that is true", with_value("prediction", True)),
+        ("a prediction that is NaN", with_value("prediction", float("nan"))),
+        ("a prediction that is infinite", with_value("prediction", float("-inf"))),
+        ("a prediction of 400 digits", with_value("prediction", 10**400)),
+        ("a prediction of 400 digits below zero", with_value("prediction", -(10**400))),
+        ("a prediction whose sum no float holds", with_value("prediction", 1.5e308)),
+        ("another side", with_value("served_by", "other")),
+        ("no version", with_value("model_version", None)),
+        ("no fallback flag", with_value("fallback", None)),
+    ):
+        stopped_by_body(f"a 200 answer with {name}", change, "AnswerInvalid")
+    for name, change in (
+        ("another type", with_value("hai_type", "HAI_2")),
+        ("no type", without("hai_type")),
+        ("another hospital", with_value("ccn", "999999")),
+        ("no hospital", without("ccn")),
+        ("another year", with_value("window_year", 1999)),
+        ("a year that is no whole number", lambda body: {**body, "window_year": float(body["window_year"])}),
+        ("no year", without("window_year")),
+    ):
+        stopped_by_body(f"a 200 answer with {name}", change, "AnswerDiffers")
+    with replay_world(count=40) as w:
+        calls = ReplayCalls(w, seconds=60.0)
+        report = automatic(calls, offline)
+        c.check("a replay that passes 1,500 seconds stops at its deadline", report["stopped"] == "deadline" and len(calls.sent) == 25)
+        c.check("the last timeouts are cut to the time left", min(calls.timeouts) <= 5.0)
+    for seconds, reason in ((37.4, None), (37.6, "deadline")):
+        with replay_world(count=40) as w:
+            calls = ReplayCalls(w, seconds=seconds)
+            report = automatic(calls, offline)
+            c.check(
+                f"40 requests of {seconds} s, the last begun in time: {40 * seconds:.0f} s end as {reason}",
+                report["stopped"] == reason and len(calls.sent) == 40 == report["requests"],
+            )
+    with replay_world(count=40) as w:
+        calls = ReplayCalls(w, seconds=37.6, before=lambda number: (503, {}, {"error": "x"}) if number == 39 else None)
+        c.check("a last answer that is late and refused ends as the deadline", automatic(calls, offline)["stopped"] == "deadline")
+    with replay_world(count=40) as w:
+
+        def redeploy(number: int) -> None:
+            if number == 20:
+                deploy_replay_canary(w, RUN_2)
+
+        report = automatic(ReplayCalls(w, before=redeploy), offline)
+        c.check(
+            "a deployment that changes during the replay is found after it",
+            report["stopped"] == "deployment_changed" and report["deployment_id"] == REPLAY_DEPLOYMENT and report["deployment_id_after"] == "other",
+        )
+    with replay_world(count=40) as w:
+        calls = ReplayCalls(w)
+
+        def silent(body_: dict[str, Any]) -> Any:
+            if calls.sent:
+                raise TimeoutError("synthetic")
+            return body_
+
+        calls.health_body = silent
+        report = automatic(calls, offline)
+        c.check(
+            "a health route that does not answer after the replay leaves the deployment unproven",
+            report["stopped"] == "deployment_changed" and report["deployment_id_after"] is None and report["requests"] == 40,
+        )
+    value: Any
+    for value in (None, float("inf"), float("nan"), 7, [], {}, True, "", KEY_A, "x" * 65):
+        with replay_world(count=40) as w:
+            calls = ReplayCalls(w)
+
+            def named(body_: dict[str, Any], calls: ReplayCalls = calls, value: Any = value) -> Any:
+                return {**body_, HAI: {**body_[HAI], "deployment_id": value}} if calls.sent else body_
+
+            calls.health_body = named
+            report, kept = automatic(calls, offline), None if value is None else "other"
+            c.check(
+                f"a deployment id of the form {type(value).__name__} after the replay is kept as {kept}, and the report can be stored without it",
+                report["stopped"] == "deployment_changed" and report["deployment_id_after"] == kept and KEY_A not in json.dumps(report, allow_nan=False),
+            )
+    with replay_world(count=40) as w:
+
+        def expire(number: int) -> None:
+            if number == 10:
+                w.wall.now += TTL_HOURS * 3600
+
+        report = automatic(ReplayCalls(w, before=expire), offline)
+        late = report["rows"][10:]
+        c.check(
+            "a canary that expires during the replay leaves the rest to stable", report["stopped"] is None and {row["served_by"] for row in late} == {"stable"}
+        )
+
+
+class NestedApi(BaseHTTPRequestHandler):
+    """A real HTTP answer of 200,000 nested lists, which the JSON reader gives up on."""
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        raw = b"[" * 200_000 + b"]" * 200_000
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def case_automatic_replay_unreadable_answer(c: Checker) -> None:
+    """An answer that the JSON reader cannot follow is a failed request over the real HTTP client, not an error that ends the phase."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NestedApi)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        send = replay.http_send(f"http://127.0.0.1:{server.server_address[1]}", KEY_A)
+        with replay_world(count=40) as w:
+            calls = ReplayCalls(w)
+
+            def first_probe_only(payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
+                return calls.send(payload, timeout) if payload["ccn"] == replay.PROBE[0] else send(payload, 5.0)
+
+            report = replay.automatic(
+                first_probe_only,
+                calls.health,
+                research_run=RESEARCH,
+                hai_type=HAI,
+                candidate_version=CANDIDATE,
+                stable_version=PRODUCTION,
+                deployment_id=REPLAY_DEPLOYMENT,
+                offline=replay_offline(40),
+                clock=w.clock,
+                sleep=calls.pause,
+            )
+        with tempfile.TemporaryDirectory() as folder:
+            corpus = Path(folder) / "corpus.csv"
+            corpus.write_text("000001,2023\n")
+            command = ["replay", "--url", f"http://127.0.0.1:{server.server_address[1]}", "--hai-type", HAI, "--corpus", str(corpus)]
+            errors = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", [*command, "--output", str(Path(folder) / "report.json")]),
+                mock.patch.dict(os.environ, {"MODEL_API_KEY": KEY_A}),
+                contextlib.redirect_stderr(errors),
+            ):
+                code = replay.main()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    c.check("the diagnostic command stops with one line and exit code 1", code == 1 and "replay stopped: RecursionError" in errors.getvalue())
+    c.check("the replay stops at the first request", report["stopped"] == "request_failed" and report["requests"] == 1)
+    c.check("and keeps the type of the error", report["unanswered"][0]["attempts"][0]["error"] == "RecursionError")
+
+
 class DrippingApi(BaseHTTPRequestHandler):
     """A real HTTP answer sent one byte at a time, so each read progresses and the whole answer takes far longer than any one read."""
 
@@ -3636,6 +4041,10 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "replay_and_compare": (case_replay_and_compare, "canary compare"),
     "replay_budget": (case_replay_budget, "canary compare"),
     "replay_http_drip": (case_replay_http_drip, "timeout network"),
+    "automatic_replay": (case_automatic_replay, "canary compare"),
+    "automatic_replay_waits": (case_automatic_replay_waits, "canary compare"),
+    "automatic_replay_stops": (case_automatic_replay_stops, "canary compare"),
+    "automatic_replay_unreadable_answer": (case_automatic_replay_unreadable_answer, "canary compare network"),
     "previous_record_format": (case_previous_record_format, "deploy compatibility"),
     "liveness_without_a_deployment": (case_liveness_without_a_deployment, "api monitoring"),
     "startup_binds_before_the_load": (case_startup_binds_before_the_load, "api startup"),

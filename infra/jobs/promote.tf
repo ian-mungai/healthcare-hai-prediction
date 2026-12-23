@@ -24,16 +24,20 @@ variable "alerts_topic_arn" {
 locals {
   # Two steps after the volume hand-over: fetch the run's code, then run one phase. The promote task runs the phase its PHASE variable names (promote, research,
   # canary or notify), which the launch library sets for each step (config/orchestration/ecs_broker_jobs.json). The phase logs in to MLflow as the train step does.
+  # The canary phase replays known rows against the model API with a key of its own, which the project's setup command creates (create_serving_secrets).
   # The training image has no shell: the init step and the phase are the step program of the image (services/hai/task_step.py) and the fetch runs the image's installer.
   promote_phase = ["training", "--cwd", "/workspace/code", "--", "$PHASE", "--run", "$RUN_ID"]
   promote_steps = [
     { name = "init", entry = local.task_step_entry, command = local.task_step_hand_over, secrets = [], variables = [] },
     { name = "fetch", entry = local.task_step_fetch.entry, command = local.task_step_fetch.command, secrets = [], variables = ["RUN_ID", "CODE_RUN_ID", "CODE_SHA256"] },
     {
-      name      = "promote"
-      entry     = local.task_step_entry
-      command   = local.promote_phase
-      secrets   = [{ name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_admin_password_name}" }]
+      name    = "promote"
+      entry   = local.task_step_entry
+      command = local.promote_phase
+      secrets = [
+        { name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${var.mlflow_admin_password_name}" },
+        { name = "MODEL_API_KEY", valueFrom = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/canary_replay_model_api_key" }
+      ]
       variables = ["RUN_ID", "CODE_SHA256", "TRAINING_PARAMETERS", "MLFLOW_TRACKING_URI", "PHASE"]
     },
   ]

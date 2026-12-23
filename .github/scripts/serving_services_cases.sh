@@ -6,6 +6,7 @@
 set -euo pipefail
 
 main="${SERVICES_MAIN:-infra/services/main.tf}"
+host_boot="${HOST_BOOT:-infra/iam/host_boot.sh.tftpl}"
 failures=0
 
 check() {
@@ -35,18 +36,26 @@ only_serving_ignores_the_task_definition() {
 }
 check "the serving services ignore changes to their task definition, and only to it" only_serving_ignores_the_task_definition
 
-# A service that exists before this change runs a revision with the shared execution role and the shared Redis password, and the release check refuses the next
-# revision rendered from it. So each serving service is replaced once, when the execution role of its task definition changes (the first owner apply), and by nothing
-# else: a trigger on the whole task definition would roll every release back, one on another attribute would never fire.
-replaced_by_the_execution_role_only() {
+# The serving services ignore their task definition, so two of its attributes replace a service once when the owner applies a change of them: the execution role
+# (an older revision names the shared role and the shared Redis password) and the placement constraint (an older revision runs on any host). A trigger on the whole
+# task definition would roll every release back, and one on another attribute would never fire.
+replaced_by_the_role_or_the_constraint_only() {
   [[ -n "$serving" && "$(grep -c 'replace_triggered_by' <<< "$serving")" -eq 1 ]] &&
-    grep -Eqx ' {4}replace_triggered_by += \[aws_ecs_task_definition\.service\[each\.key\]\.execution_role_arn\]' <<< "$serving"
+    grep -Eqx ' {4}replace_triggered_by += \[aws_ecs_task_definition\.service\[each\.key\]\.execution_role_arn, aws_ecs_task_definition\.service\[each\.key\]\.placement_constraints\]' <<< "$serving"
 }
-check "each serving service is replaced once when the execution role of its task definition changes, and by nothing else" replaced_by_the_execution_role_only
+check "each serving service is replaced when the execution role or the placement constraint of its task definition changes, and by nothing else" replaced_by_the_role_or_the_constraint_only
 serving_definitions_take_the_serving_role() {
   grep -q 'execution_role_arn *= contains(local.serving_keys, each.key) ? var.serving_execution_role_arn : var.execution_role_arn' "$main"
 }
 check "the task definitions of the serving services name the serving execution role, which the trigger watches" serving_definitions_take_the_serving_role
+# The host stack writes the attribute and the services stack asks for it. When the two differ, no host can take the model API.
+one_attribute_in_both_stacks() {
+  local written asked
+  written="$(sed -n 's/^ECS_INSTANCE_ATTRIBUTES=//p' "$host_boot" | jq -r 'to_entries | map("attribute:\(.key) == \(.value)") | join(",")' 2> /dev/null)"
+  asked="$(sed -n 's/^ *expression *= "\(attribute:.*\)"$/\1/p' "$main")"
+  [[ -n "$written" && "$written" == "$asked" ]]
+}
+check "the model API asks for the attribute that the host boot script writes" one_attribute_in_both_stacks
 check "the shared services do not ignore changes: an owner apply still rolls them to Terraform's revision" test -n "$shared" -a -z "$(grep 'ignore_changes\|lifecycle' <<< "$shared" || true)"
 
 # Whole for_each lines, so a changed operator or key expression fails: the shared resource leaves out the catalog and the serving services, the serving resource takes exactly the serving services.

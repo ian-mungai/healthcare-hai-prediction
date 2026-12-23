@@ -402,6 +402,11 @@
     },
     {
       "role": "job_execution",
+      "action": "ssm:GetParameters",
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${CANARY_REPLAY_MODEL_API_KEY_NAME}"
+    },
+    {
+      "role": "job_execution",
       "action": "ecr:BatchGetImage",
       "resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${PROJECT_NAME}_analytics_${ENVIRONMENT}",
       "scope": "silver"

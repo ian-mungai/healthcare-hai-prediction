@@ -258,6 +258,17 @@ resource "aws_ecs_task_definition" "service" {
     cpu_architecture        = "ARM64"
   }
 
+  # The model API listens on every host address, so it may start only on a host whose boot script (infra/iam) wrote this attribute after it checked the firewall that
+  # restricts the API's port. On any other host the task stays unplaced and nothing listens.
+  dynamic "placement_constraints" {
+    for_each = each.key == "model_api" ? ["memberOf"] : []
+
+    content {
+      type       = placement_constraints.value
+      expression = "attribute:host_firewall == model_api_port_restricted"
+    }
+  }
+
   dynamic "volume" {
     for_each = each.value.volumes
 
@@ -352,12 +363,14 @@ resource "aws_ecs_service" "catalog" {
 
 # GitHub registers a new task definition revision for each model API or dashboard release and updates the corresponding service.
 # An owner apply must not roll such a release back, so these two services ignore changes to task_definition.
-# The revision that an existing service runs was registered before this change: it names the shared task execution role and, for the model API, the shared Redis
-# password. GitHub renders its next revision from the running one, and the release check refuses that password, so the first release would fail. So the first owner
-# apply after this change replaces each service once: replace_triggered_by watches the execution role of the stack's own task definition, which changes from the
-# shared role to the serving execution role in that apply and in no later one, and the new service starts on the stack's revision (the serving execution role and
-# the model API's own Redis user). The services stop for the drain and the start of that one apply, as the Redis service restarts in it too. Every later apply
-# leaves the running revision alone again, because the execution role stays the same.
+# Two attributes of the stack's own task definition must still reach a service that already runs, so replace_triggered_by watches them. An owner apply that changes one of
+# them replaces the service, and the new service starts on the stack's revision:
+# - The execution role. An older revision names the shared task execution role and, for the model API, the shared Redis password. GitHub renders its next revision from the
+#   running one, and the release check refuses that password, so the first release would fail.
+# - The placement constraint. An older model API revision has none and could start on a host whose firewall does not restrict the API's port. The dashboard has no
+#   constraint, so this one never replaces it.
+# The service stops for the drain and the start of that one apply. A later apply with the same role and the same constraint leaves the running revision alone. A change of
+# anything else, such as only the hashes of the API keys, reaches the API at its next start, not through an apply.
 resource "aws_ecs_service" "serving" {
   for_each = { for key, service in local.services : key => service if contains(local.serving_keys, key) }
 
@@ -384,6 +397,6 @@ resource "aws_ecs_service" "serving" {
 
   lifecycle {
     ignore_changes       = [task_definition]
-    replace_triggered_by = [aws_ecs_task_definition.service[each.key].execution_role_arn]
+    replace_triggered_by = [aws_ecs_task_definition.service[each.key].execution_role_arn, aws_ecs_task_definition.service[each.key].placement_constraints]
   }
 }

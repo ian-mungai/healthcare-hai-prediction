@@ -6,6 +6,12 @@
       "Effect": "Allow",
       "Action": "ssm:GetParameters",
       "Resource": ["arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${MLFLOW_ADMIN_PASSWORD_NAME}"]
+    },
+    {
+      "Sid": "InjectCanaryReplayKey",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameters",
+      "Resource": ["arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${CANARY_REPLAY_MODEL_API_KEY_NAME}"]
     }
   ]
 }

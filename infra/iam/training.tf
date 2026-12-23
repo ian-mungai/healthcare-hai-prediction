@@ -13,8 +13,9 @@ locals {
     research_records = local.training_policy_documents.research_records
   }, local.training_owner_notice) : {}
   mlflow_parameter_values = merge(local.owner_policy_values, {
-    MLFLOW_DB_PASSWORD_NAME    = var.mlflow_db_password_name
-    MLFLOW_ADMIN_PASSWORD_NAME = var.mlflow_admin_password_name
+    MLFLOW_DB_PASSWORD_NAME          = var.mlflow_db_password_name
+    MLFLOW_ADMIN_PASSWORD_NAME       = var.mlflow_admin_password_name
+    CANARY_REPLAY_MODEL_API_KEY_NAME = var.canary_replay_model_api_key_name
   })
 }
 

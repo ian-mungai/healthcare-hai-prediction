@@ -152,6 +152,7 @@ PARAMETERS = (
     "airflow_db_password",
     "airflow_fernet_key",
     "airflow_jwt_secret",
+    "canary_replay_model_api_key",
     "grafana_admin_password",
     "mlflow_admin_password",
     "mlflow_db_password",
@@ -3709,7 +3710,7 @@ def serving_execution_cases() -> Iterator[Case]:
     yield case("cannot inject the Redis password of the control plane, only its own read-only user's", "ssm:GetParameters", parameter("redis_password"), False)
     for name in EXECUTION_PARAMETERS:
         yield case(f"cannot inject the control-plane parameter {name}", "ssm:GetParameters", parameter(name), False)
-    for name in ("airflow_admin", "other_secret", "mlflow_db_password", "mlflow_admin_password", "model_api_key_hashes_extra"):
+    for name in ("airflow_admin", "other_secret", "mlflow_db_password", "mlflow_admin_password", "canary_replay_model_api_key", "model_api_key_hashes_extra"):
         yield case(f"cannot inject {name}", "ssm:GetParameters", parameter(name), False)
     yield case(
         "cannot inject a serving name of another project",

@@ -491,7 +491,7 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         all(name.startswith(f"{declared['PARAMETER_FOLDER_NAME']}/") for name in declared["READ_PARAMETER_NAME"]),
         "every parameter that was read is under the folder of the one grant",
     )
-    check(len(declared["READ_PARAMETER_NAME"]) == 24 and len(declared["MANAGED_PARAMETER_NAME"]) == 23, "24 parameters are read and 23 are written")
+    check(len(declared["READ_PARAMETER_NAME"]) == 25 and len(declared["MANAGED_PARAMETER_NAME"]) == 24, "25 parameters are read and 24 are written")
     check(
         "/healthcare_hai_prediction/airflow_admin" in declared["READ_PARAMETER_NAME"]
         and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],

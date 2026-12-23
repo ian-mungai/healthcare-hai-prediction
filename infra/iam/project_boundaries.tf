@@ -43,7 +43,7 @@ locals {
     var.aws_polaris_bronze_client_id_name, var.aws_polaris_bronze_client_secret_name, var.aws_polaris_e2e_client_id_name, var.aws_polaris_e2e_client_secret_name,
     var.aws_polaris_features_client_id_name, var.aws_polaris_features_client_secret_name, var.aws_polaris_gold_client_id_name, var.aws_polaris_gold_client_secret_name,
     var.aws_polaris_reader_client_id_name, var.aws_polaris_reader_client_secret_name, var.aws_polaris_serving_client_id_name, var.aws_polaris_serving_client_secret_name,
-    var.aws_polaris_silver_client_id_name, var.aws_polaris_silver_client_secret_name, var.drift_mlflow_admin_password_name, var.grafana_admin_password_name,
+    var.aws_polaris_silver_client_id_name, var.aws_polaris_silver_client_secret_name, var.canary_replay_model_api_key_name, var.drift_mlflow_admin_password_name, var.grafana_admin_password_name,
     var.host_launch_hold_parameter_name, var.mlflow_admin_password_name, var.mlflow_db_password_name, var.mlflow_metadata_reader_password_name,
     var.model_api_key_hashes_name, var.model_api_mlflow_credential_name, var.model_api_mlflow_user_name, var.model_api_redis_password_name,
     var.openmetadata_admin_password_name, var.openmetadata_db_password_name, var.polaris_gold_client_id_name, var.polaris_gold_client_secret_name,

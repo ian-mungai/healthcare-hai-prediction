@@ -155,20 +155,21 @@ run "job_firewall_rules_cover_the_bridge_and_nothing_else" {
           "iifname \"docker0\" tcp dport 53 accept",
           "iifname \"docker0\" ip daddr 169.254.170.2 tcp dport 80 accept",
           "iifname \"docker0\" ip daddr 127.0.0.1 tcp dport 51679 accept",
-          "iifname \"docker0\" fib daddr type local tcp dport { 5100, 6379, 8181, 8585, 9091 } accept",
+          "iifname \"docker0\" fib daddr type local tcp dport { 5100, 6379, 8000, 8181, 8585, 9091 } accept",
           "iifname \"docker0\" tcp dport 443 accept",
           "iifname \"docker0\" drop"
         ] : strcontains(split("\nRULES\n", split("<<'RULES'\n", local.host_user_data)[1])[0], text)
       ])
     )
-    error_message = "The bridge may reach DNS, the task credential endpoint, Polaris, Redis, MLflow, the catalog and port 443, and nothing else."
+    error_message = "The bridge may reach DNS, the task credential endpoint, Polaris, Redis, MLflow, the model API, the catalog and port 443, and nothing else."
   }
 
-  # Every accept and drop of the job table names the bridge, so the host's own traffic (ECS agent, Session Manager, Docker) keeps its policy.
+  # Every accept and drop of the job table names the bridge, so the host's own traffic (ECS agent, Session Manager, Docker) keeps its policy. The one exception is
+  # the drop of the model API port on every interface but loopback and the bridge.
   assert {
     condition = alltrue([
       for line in split("\n", split("table inet platform_jobs {", split("\nRULES\n", split("<<'RULES'\n", local.host_user_data)[1])[0])[1]) :
-      strcontains(line, "iifname \"docker0\"") if endswith(trimspace(line), "accept") && !strcontains(line, "policy") || endswith(trimspace(line), "drop") && !strcontains(line, "policy")
+      strcontains(line, "iifname \"docker0\"") if trimspace(line) != "iifname != { \"lo\", \"docker0\" } tcp dport 8000 drop" && (endswith(trimspace(line), "accept") && !strcontains(line, "policy") || endswith(trimspace(line), "drop") && !strcontains(line, "policy"))
     ])
     error_message = "A job firewall rule that does not name the container bridge would reach the host's own traffic."
   }
@@ -181,6 +182,19 @@ run "job_firewall_rules_cover_the_bridge_and_nothing_else" {
     error_message = "Both chains end in a bridge-scoped drop and neither sets a drop policy."
   }
 
+  # The model API listens on every address, so the first input rule drops its port on every interface but loopback and the bridge. The rule names no address
+  # family and the table is of the family inet, so it covers IPv4 and IPv6.
+  assert {
+    condition = (
+      startswith(
+        trimspace(split("policy accept;", split("chain input {", split("\nRULES\n", split("<<'RULES'\n", local.host_user_data)[1])[0])[1])[1]),
+        "iifname != { \"lo\", \"docker0\" } tcp dport 8000 drop\n"
+      ) &&
+      length(regexall("8000", split("table inet platform_jobs {", split("\nRULES\n", split("<<'RULES'\n", local.host_user_data)[1])[0])[1])) == 2
+    )
+    error_message = "Port 8000 is dropped first on every interface but loopback and the bridge, and only the bridge rule opens it."
+  }
+
   # The metadata address is dropped in the forward chain before port 443 is accepted, and each chain ends with the drop.
   assert {
     condition = (
@@ -190,6 +204,27 @@ run "job_firewall_rules_cover_the_bridge_and_nothing_else" {
       endswith(trimspace(split("\n  }", split("chain input {", split("\nRULES\n", split("<<'RULES'\n", local.host_user_data)[1])[0])[1])[0]), "iifname \"docker0\" drop")
     )
     error_message = "The metadata address is dropped before port 443 is accepted, and each chain ends with the bridge drop."
+  }
+}
+
+# The model API is placed only on a host with this attribute. An instance from an older template has other firewall rules and no attribute.
+run "the_host_names_its_firewall_to_ecs_after_the_last_check" {
+  command = plan
+
+  assert {
+    condition = (
+      length(split("ECS_INSTANCE_ATTRIBUTES", local.host_user_data)) == 2 &&
+      strcontains(local.host_user_data, "\nECS_INSTANCE_ATTRIBUTES={\"host_firewall\":\"model_api_port_restricted\"}\nECS_CLUSTER=")
+    )
+    error_message = "Boot writes the firewall attribute once, in the agent configuration block that ends with the cluster name."
+  }
+
+  assert {
+    condition = strcontains(
+      split("ECS_INSTANCE_ATTRIBUTES", local.host_user_data)[0],
+      "run_within 60 \"Checking the firewall before the host attribute\" \"$guard_script\" check || {\n  echo \"The host firewall is not active, so the host does not join the cluster.\"\n  exit 1\n}\nstep \"Writing the ECS agent configuration\"\n"
+    )
+    error_message = "Boot checks the firewall rules directly before it writes the agent configuration, and stops when they are not active."
   }
 }
 

@@ -49,6 +49,7 @@ locals {
     model_api_mlflow_credential        = var.model_api_mlflow_credential_name
     model_api_redis_password           = var.model_api_redis_password_name
     streamlit_model_api_key            = var.streamlit_model_api_key_name
+    canary_replay_model_api_key        = var.canary_replay_model_api_key_name
     aws_polaris_reader_client_id       = var.aws_polaris_reader_client_id_name
     aws_polaris_reader_client_secret   = var.aws_polaris_reader_client_secret_name
     aws_polaris_e2e_client_id          = var.aws_polaris_e2e_client_id_name

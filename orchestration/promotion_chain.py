@@ -13,7 +13,8 @@ its steps, each launched once under a run of its own (``training_contract.chain_
 1. ``canary_deploy`` asks the serve family to deploy the challenger beside the Production model. The request is closed: the infection type and the mode canary.
    The serve preflight derives the version from the type's research record and the share and the lifetime from the job table. The deployment record
    carries the canary's expiry, and the model API serves the canary only before it.
-2. ``canary_check`` judges the canary replay stored for the research run and stores its result. The chain reads that result and goes on only for ``promote``.
+2. ``canary_check`` replays the challenger's offline rows against the model API, stores the report, judges it and stores its result. No person takes part.
+   The chain reads that result and goes on only for ``promote``.
 3. ``promote`` moves the Production alias to the challenger's version. The promote action refuses a version without a passed canary result, unless the
    registry has no Production version.
 4. ``release_online`` launches the release phase of the features family for the promoted model's set and the features run the model trained on. The phase

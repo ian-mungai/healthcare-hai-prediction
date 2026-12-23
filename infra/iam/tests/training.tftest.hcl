@@ -202,11 +202,23 @@ run "execution_roles_get_exactly_what_the_new_tasks_inject" {
         "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/mlflow_admin_password",
       ] &&
       aws_iam_role_policy.train_parameter[0].role == aws_iam_role.job["execution"].name &&
-      jsondecode(aws_iam_role_policy.train_parameter[0].policy).Statement[0].Resource == ["arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/mlflow_admin_password"] &&
-      jsondecode(aws_iam_role_policy.train_parameter[0].policy).Statement[0].Action == "ssm:GetParameters" &&
+      jsondecode(aws_iam_role_policy.train_parameter[0].policy).Statement == [
+        {
+          Sid      = "InjectMlflowAdministratorPassword"
+          Effect   = "Allow"
+          Action   = "ssm:GetParameters"
+          Resource = ["arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/mlflow_admin_password"]
+        },
+        {
+          Sid      = "InjectCanaryReplayKey"
+          Effect   = "Allow"
+          Action   = "ssm:GetParameters"
+          Resource = ["arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/canary_replay_model_api_key"]
+        },
+      ] &&
       jsondecode(aws_iam_role_policy.mlflow_parameter[0].policy).Statement[0].Action == "ssm:GetParameters"
     )
-    error_message = "The job execution role may pull the two training images and no other new repository, and inject the one MLflow administrator password. The host execution role may inject the MLflow database password and the administrator password."
+    error_message = "The job execution role may pull the two training images and no other new repository, and inject the MLflow administrator password and the model API key of the canary replay, nothing else. The host execution role may inject the MLflow database password and the administrator password."
   }
 }
 

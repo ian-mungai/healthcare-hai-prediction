@@ -225,6 +225,13 @@ variable "streamlit_model_api_key_name" {
   nullable    = false
 }
 
+variable "canary_replay_model_api_key_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/canary_replay_model_api_key"
+  nullable    = false
+}
+
 variable "aws_polaris_reader_client_id_name" {
   description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
   type        = string

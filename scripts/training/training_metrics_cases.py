@@ -101,7 +101,7 @@ def a_research_record_without_a_production_version_adds_no_version(root: Path) -
 def the_canary_decision_and_the_notice_verdict_are_closed_words(root: Path) -> dict[str, bool]:
     metrics_push.drain()
     training_metrics.canary_decision("HAI_1", {"decision": "promote", "failed": []})
-    training_metrics.canary_decision("HAI_2", {"decision": "hold", "failed": ["replay_report_missing"]})
+    training_metrics.canary_decision("HAI_2", {"decision": "hold", "failed": ["replay_incomplete"]})
     training_metrics.canary_decision("HAI_9", {"decision": "hold"})
     training_metrics.canary_decision("HAI_3", {"decision": "<script>"})
     for verdict in ("promoted", "promoted_not_rolled_out", "held", "rolled_back", "strange"):

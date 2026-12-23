@@ -280,20 +280,31 @@ def test_a_rollback_says_it_was_reversed_whatever_the_canary_said(canary: dict[s
 
 
 def canary_check_keys() -> set[str]:
-    """Every check key that the canary judgment can fail with, read from the code that appends it, plus the key of a missing replay report."""
+    """Every check key that the canary judgment can fail with, read from the code that appends it."""
     import inspect
     import re
 
-    keys = set(re.findall(r'failed\.append\("(\w+)"\)', inspect.getsource(auto_promotion.canary_checks)))
-    from scripts.training import aws_run
+    return set(re.findall(r'failed\.append\("(\w+)"\)', inspect.getsource(auto_promotion.canary_checks)))
 
-    keys |= set(re.findall(r'"failed": \["(\w+)"\]', inspect.getsource(aws_run)))
-    return keys
+
+def replay_stop_keys() -> set[str]:
+    """Every reason that the automatic replay can stop with, read from the code that sets it."""
+    import inspect
+    import re
+
+    from scripts.serving import replay
+
+    return set(re.findall(r'stopped = "(\w+)"', inspect.getsource(replay)))
+
+
+def test_every_replay_stop_reason_has_a_display_name_and_every_name_has_a_reason() -> None:
+    check(replay_stop_keys() == set(auto_promotion.STOP_NAMES), f"reasons {replay_stop_keys()}, names {set(auto_promotion.STOP_NAMES)}")
+    check(all(name.strip() and name == name.strip() for name in auto_promotion.STOP_NAMES.values()), "an empty display name")
 
 
 def test_every_canary_check_key_has_a_display_name_and_every_name_has_a_key() -> None:
     keys = canary_check_keys()
-    check(len(keys) >= 6, f"the scan found {keys}")
+    check(len(keys) >= 7, f"the scan found {keys}")
     check(
         keys == set(auto_promotion.CHECK_NAMES),
         f"keys without a name: {keys - set(auto_promotion.CHECK_NAMES)}, names without a key: {set(auto_promotion.CHECK_NAMES) - keys}",

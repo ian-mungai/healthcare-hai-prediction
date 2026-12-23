@@ -707,9 +707,9 @@ def terraform_names(root: Path) -> dict[str, bool]:
         "the source check matches every kind of block of the Secrets Manager and Parameter Store types": all(
             SECRET_RESOURCE.search(f'{kind} "{name}" "x" {{}}') for kind in ("resource", "data", "ephemeral") for name in (*family, *parameters)
         ),
-        "the 23 variable defaults equal the module's managed names in order": declared == list(secret_store.MANAGED),
-        "the 23 managed names and the read-only name are all different": len(set(ordered)) == len(ordered) == 24,
-        "the policy files grant the module's names: five shared secrets read only, 24 parameters read, 23 written": secret_store.policy_names(
+        "the 24 variable defaults equal the module's managed names in order": declared == list(secret_store.MANAGED),
+        "the 24 managed names and the read-only name are all different": len(set(ordered)) == len(ordered) == 25,
+        "the policy files grant the module's names: five shared secrets read only, 25 parameters read, 24 written": secret_store.policy_names(
             root / secret_store.VARIABLES
         )
         == {
@@ -1514,20 +1514,22 @@ def postgres_exporter_password_run(root: Path, endpoint: str) -> int:
 
 
 def serving_secrets_store(root: Path) -> dict[str, bool]:
-    """The serving secrets tool creates each Parameter Store value once, keeps the model API key hashes consistent with the page key and never overwrites."""
+    """The serving secrets tool creates each Parameter Store value once, keeps the model API key hashes consistent with the two API keys, adds the replay
+    key's entry to hashes that lack it and never replaces a key or an entry."""
     from scripts.infrastructure import create_serving_secrets as tool
     from scripts.serving import keys
 
     began = time.time() - 1
     prefix = secret_store.PREFIX
-    grafana, page_key, hashes, user, credential = (
+    grafana, page_key, replay_key, hashes, user, credential = (
         secret_store.GRAFANA_ADMIN_PASSWORD,
         secret_store.STREAMLIT_MODEL_API_KEY,
+        secret_store.CANARY_REPLAY_MODEL_API_KEY,
         secret_store.MODEL_API_KEY_HASHES,
         secret_store.MODEL_API_MLFLOW_USER,
         secret_store.MODEL_API_MLFLOW_CREDENTIAL,
     )
-    five = {grafana, page_key, hashes, user, credential}
+    six = {grafana, page_key, replay_key, hashes, user, credential}
     other = keys.hash_key("another-caller-" + os.urandom(4).hex())
     with tempfile.TemporaryDirectory(prefix="serving_secrets_cases_") as scratch, StandIn(shared={}) as stand_in:
         first_code, first = captured(lambda: tool.run(root, stand_in.endpoint))
@@ -1537,26 +1539,47 @@ def serving_secrets_store(root: Path) -> dict[str, bool]:
         rerun_quiet = stand_in.writes() == first_writes and stand_in.values == stored
         never_read_admin = all(name != secret_store.MLFLOW_ADMIN_PASSWORD for _, name in stand_in.requests())
         written_types = {(item["type"], item["tier"]) for item in stand_in.writes_seen}
-        seen = [stored.get(grafana, ""), stored.get(page_key, ""), stored.get(credential, "")]
+        seen = [stored.get(grafana, ""), stored.get(page_key, ""), stored.get(replay_key, ""), stored.get(credential, "")]
         leaked = files_holding([value for value in seen if value], [Path(scratch), root / "data"], began) if all(seen) else ["unchecked"]
         try:
             ring = keys.KeyRing.from_hashes(json.loads(stored[hashes]))
-            ring_names_page = ring.identify(stored[page_key]) == "streamlit"
+            ring_names_both = (ring.identify(stored[page_key]), ring.identify(stored[replay_key])) == ("streamlit", "canary_replay")
         except (KeyError, ValueError, keys.KeyRingInvalid):
-            ring_names_page = False
+            ring_names_both = False
     with StandIn(values={hashes: json.dumps({"other": other})}, shared={}) as stand_in:
         missing_code, missing = captured(lambda: tool.run(root, stand_in.endpoint))
-        missing_kept = stand_in.values[hashes] == json.dumps({"other": other}) and page_key not in stand_in.values
+        missing_kept = stand_in.values[hashes] == json.dumps({"other": other}) and not {page_key, replay_key} & set(stand_in.values)
         independent_created = {grafana, user, credential} <= set(stand_in.values)
     wrong_hashes = json.dumps({"streamlit": other})
     with StandIn(values={hashes: wrong_hashes, page_key: "page-key-" + os.urandom(4).hex()}, shared={}) as stand_in:
         kept_key = stand_in.values[page_key]
         wrong_code, wrong = captured(lambda: tool.run(root, stand_in.endpoint))
-        wrong_kept = stand_in.values[hashes] == wrong_hashes and stand_in.values[page_key] == kept_key
-    shared = json.dumps({"other": other, "streamlit": keys.hash_key("page-key-fixed")})
-    with StandIn(values={hashes: shared, page_key: "page-key-fixed"}, shared={}) as stand_in:
-        match_code, match = captured(lambda: tool.run(root, stand_in.endpoint))
-        match_kept = stand_in.values[hashes] == shared and stand_in.values[page_key] == "page-key-fixed"
+        wrong_kept = stand_in.values[hashes] == wrong_hashes and stand_in.values[page_key] == kept_key and replay_key not in stand_in.values
+    before = {"other": other, "streamlit": keys.hash_key("page-key-fixed")}
+    page_only = {hashes: json.dumps(before), page_key: "page-key-fixed"}
+    with StandIn(values=page_only, shared={}) as stand_in:
+        added_code, added = captured(lambda: tool.run(root, stand_in.endpoint))
+        added_key, added_hashes = stand_in.values.get(replay_key, ""), json.loads(stand_in.values[hashes])
+        added_changes = [change for change in stand_in.changed() if change[1] in (page_key, replay_key, hashes)]
+        added_values = dict(stand_in.values)
+        added_again_code, added_again = captured(lambda: tool.run(root, stand_in.endpoint))
+        added_quiet = stand_in.values == added_values
+    with StandIn(values={**page_only, replay_key: "replay-key-stored"}, shared={}) as stand_in:
+        resumed_code, _ = captured(lambda: tool.run(root, stand_in.endpoint))
+        resumed_hashes, resumed_key = json.loads(stand_in.values[hashes]), stand_in.values[replay_key]
+    entry_only = {**page_only, hashes: json.dumps({**before, "canary_replay": other})}
+    with StandIn(values=entry_only, shared={}) as stand_in:
+        entry_code, entry = captured(lambda: tool.run(root, stand_in.endpoint))
+        entry_kept = stand_in.values[hashes] == entry_only[hashes] and replay_key not in stand_in.values
+    with StandIn(values={**entry_only, replay_key: "replay-key-stored"}, shared={}) as stand_in:
+        differs_code, differs = captured(lambda: tool.run(root, stand_in.endpoint))
+        differs_kept = stand_in.values[hashes] == entry_only[hashes] and stand_in.values[replay_key] == "replay-key-stored"
+    with StandIn(values=page_only, denied={"OverwriteParameter"}, shared={}) as stand_in:
+        refused_code, refused = captured(lambda: tool.run(root, stand_in.endpoint))
+        refused_kept, refused_key = stand_in.values[hashes] == page_only[hashes], stand_in.values.get(replay_key, "")
+        stand_in.denied.clear()
+        repaired_code, _ = captured(lambda: tool.run(root, stand_in.endpoint))
+        repaired = json.loads(stand_in.values[hashes]) == {**before, "canary_replay": keys.hash_key(refused_key or "-")}
     with StandIn(values={page_key: "page-key-only"}, shared={}) as stand_in:
         late_code, _ = captured(lambda: tool.run(root, stand_in.endpoint))
         late_hashes = json.loads(stand_in.values.get(hashes, "{}"))
@@ -1569,24 +1592,23 @@ def serving_secrets_store(root: Path) -> dict[str, bool]:
         denied_values = dict(stand_in.values)
     options = {option for action in tool.parser()._actions for option in action.option_strings}
     return {
-        "the first run exits 0 and creates the five values with one create each": first_code == 0
-        and set(stored) == five
+        "the first run exits 0 and creates the six values with one create each": first_code == 0
+        and set(stored) == six
         and first_changes == [("CreateParameter", name) for _, name in first_changes]
-        and {name for _, name in first_changes} == five
-        and first_writes == 5,
+        and {name for _, name in first_changes} == six
+        and first_writes == 6,
         "every value is a SecureString on the standard tier": written_types == {("SecureString", "Standard")},
-        "the Grafana password, the page key and the credential are long random values": len(stored.get(grafana, "")) >= 32
-        and len(stored.get(credential, "")) >= 32
-        and len(set(seen)) == 3
-        and len(stored.get(page_key, "")) >= 32,
+        "the Grafana password, the two API keys and the credential are different long random values": len(set(seen)) == 4
+        and all(len(value) >= 32 for value in seen),
+        "the replay key has the form that the canary phase accepts": re.fullmatch(r"[A-Za-z0-9_-]{16,256}", stored.get(replay_key, "")) is not None,
         "the MLflow user value is model_api": stored.get(user) == "model_api" == tool.MLFLOW_USER_VALUE,
-        "the key hashes hold the streamlit entry, the SHA-256 of the stored page key, and the key ring accepts them": json.loads(stored.get(hashes, "{}"))
-        == {"streamlit": keys.hash_key(stored.get(page_key, "-"))}
-        and ring_names_page,
+        "the key hashes hold the SHA-256 of the two stored keys, and the key ring names each caller": json.loads(stored.get(hashes, "{}"))
+        == {"streamlit": keys.hash_key(stored.get(page_key, "-")), "canary_replay": keys.hash_key(stored.get(replay_key, "-"))}
+        and ring_names_both,
         "a second run exits 0, writes nothing and says present for each value": second_code == 0
         and rerun_quiet
-        and all(f"{name}: present" in second for name in five),
-        "the first run says created for each value": all(f"{name}: created" in first for name in five),
+        and all(f"{name}: present" in second for name in six),
+        "the first run says created for each value": all(f"{name}: created" in first for name in six),
         "a run without an MLflow address never reads the MLflow administrator password": never_read_admin,
         "no output or log line holds a generated value": all(seen) and not any(value in first + second for value in seen),
         "no file written since the run holds a generated value": leaked == [],
@@ -1599,11 +1621,29 @@ def serving_secrets_store(root: Path) -> dict[str, bool]:
         and hashes in wrong
         and "streamlit" in wrong
         and wrong_kept,
-        "hashes with other callers and the matching streamlit entry stay and the run says present": match_code == 0
-        and f"{hashes}: present" in match
-        and match_kept,
+        "an account with the page key and its hash gains the replay key and one entry, and every other entry and the page key stay": added_code == 0
+        and added_hashes == {**before, "canary_replay": keys.hash_key(added_key)}
+        and added_values[page_key] == "page-key-fixed"
+        and added_changes == [("CreateParameter", replay_key), ("OverwriteParameter", hashes)]
+        and f"{replay_key}: created" in added
+        and f"{hashes}: canary_replay added" in added,
+        "a second run on that account changes nothing": added_again_code == 0 and added_quiet and f"{hashes}: present" in added_again,
+        "a replay key whose entry is missing gets the entry of the stored key and stays": resumed_code == 0
+        and resumed_key == "replay-key-stored"
+        and resumed_hashes == {**before, "canary_replay": keys.hash_key("replay-key-stored")},
+        "a canary_replay entry without its key: exit 1, named, unchanged, no key created": entry_code == 1 and replay_key in entry and entry_kept,
+        "a canary_replay entry of another key: exit 1, named, both unchanged": differs_code == 1 and replay_key in differs and differs_kept,
+        "a refused write of the hashes: exit 1, named, the old hashes stay and the next run finishes with the same key": refused_code == 1
+        and hashes in refused
+        and refused_kept
+        and bool(refused_key)
+        and repaired_code == 0
+        and repaired,
+        "no message holds the replay key or its hash": bool(added_key)
+        and not any(value in added + refused + differs + entry for value in (added_key, keys.hash_key(added_key), "replay-key-stored", other)),
         "a page key without hashes gets hashes made from that key and the key stays": late_code == 0
-        and late_hashes == {"streamlit": keys.hash_key("page-key-only")}
+        and late_hashes.get("streamlit") == keys.hash_key("page-key-only")
+        and set(late_hashes) == {"streamlit", "canary_replay"}
         and late_kept,
         "hashes that are not a JSON object of key identifiers: exit 1, named, unchanged": garbled_code == 1 and hashes in garbled and garbled_kept,
         "a denied create exits 1, names a secret and stores nothing": denied_code == 1 and prefix in denied and not denied_values,

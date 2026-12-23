@@ -103,12 +103,13 @@ run "promote_secret_and_variables" {
   assert {
     condition = (
       jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[2].secrets == [
-        { name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/mlflow_admin_password" }
+        { name = "MLFLOW_TRACKING_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/mlflow_admin_password" },
+        { name = "MODEL_API_KEY", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/example_project/canary_replay_model_api_key" }
       ] &&
       length(jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[0].secrets) == 0 &&
       length(jsondecode(aws_ecs_task_definition.host["promote"].container_definitions)[1].secrets) == 0
     )
-    error_message = "Only the promote step holds the MLflow password, and no step holds a catalog credential."
+    error_message = "Only the promote step holds the MLflow password and the model API key of the canary replay, and no step holds a catalog credential."
   }
 
   assert {
@@ -118,6 +119,13 @@ run "promote_secret_and_variables" {
       !anytrue([for item in jsondecode(aws_ecs_task_definition.host["promote"].container_definitions) : anytrue([for entry in item.environment : strcontains(entry.name, "POLARIS")])])
     )
     error_message = "The launch fills exactly the variables the table names for each container, and the task needs no catalog address."
+  }
+
+  assert {
+    condition = alltrue([
+      for family, definition in aws_ecs_task_definition.host : family == "promote" || !strcontains(definition.container_definitions, "canary_replay_model_api_key")
+    ])
+    error_message = "No other job holds the model API key of the canary replay."
   }
 }
 
@@ -131,7 +139,7 @@ run "promote_secret_flow_is_clean" {
 
   assert {
     condition     = output.host_secret_flow.violations == [] && output.host_secret_flow.mutation_mismatches == [] && contains(output.host_secret_flow.containers_checked, "host_promote/promote")
-    error_message = "The MLflow password reaches no file, argument, log line or environment dump."
+    error_message = "The MLflow password and the model API key reach no file, argument, log line or environment dump."
   }
 }
 

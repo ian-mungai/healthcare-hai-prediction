@@ -338,12 +338,12 @@ def case_join_existing_state(work: Path) -> dict[str, bool]:
         text, digest = reviewed(item)
         after = run_apply(item, digest, report=reports.append)
         return {
-            "37 names were adopted first": before == wrapper.DONE and puts == 37,
+            "38 names were adopted first": before == wrapper.DONE and puts == 38,
             "the second plan imports six": "Plan: 6 to import, 0 to add, 6 to change, 0 to destroy." in text,
             "only the six advance once": item.terraform_puts() - puts == 6
             and item.stand_in.versions == {name: v + int(name in added) for name, v in versions.items()},
             "complete state": after == wrapper.DONE
-            and len(wrapper.state_addresses(item.root) or []) == 43
+            and len(wrapper.state_addresses(item.root) or []) == 44
             and wrapper.verify(item.root, report=lambda line: None) == wrapper.DONE,
             "no values exposed or changed": clean and not item.holders(text + "".join(reports)) and item.values_intact(),
         }
@@ -406,7 +406,7 @@ def case_names_match_the_policy_names(work: Path) -> dict[str, bool]:
         owned = set(wanted.names.values()) if wanted else set()
     return {
         "the root owns the managed names, the AWS Polaris pairs, the features pair and the six adopted names": owned == expected == set(item.names),
-        "the root holds 43 names": len(owned) == 43,
+        "the root holds 44 names": len(owned) == 44,
         "no excluded name is owned": not any(part in name for name in owned for part in EXCLUDED_NAMES),
         "every name is under the project prefix": all(name.startswith(secret_store.PREFIX) for name in owned),
     }
@@ -429,11 +429,11 @@ def case_import_apply_refresh_repeat(work: Path) -> dict[str, bool]:
         printed += refresh
         tagged = all(item.stand_in.tags.get(name) == {"Project": PROJECT, "Environment": "dev"} for name in item.names)
         return {
-            "the plan text imports every name and creates none": "Plan: 43 to import, 0 to add, 43 to change, 0 to destroy." in text,
+            "the plan text imports every name and creates none": "Plan: 44 to import, 0 to add, 44 to change, 0 to destroy." in text,
             "the apply finishes": applied == wrapper.DONE,
             "no value is in any file or text": item.holders(printed + "".join(reports)) == [],
             "the state check passes": verified == wrapper.DONE,
-            "every parameter is rewritten once with its own value": first_puts == 43 and versions == {2},
+            "every parameter is rewritten once with its own value": first_puts == 44 and versions == {2},
             "the stored values are unchanged": item.values_intact(),
             "every parameter carries the Project and Environment tags": tagged,
             "Terraform created no parameter": item.creates_by_terraform() == 0,
@@ -510,8 +510,8 @@ def case_one_write_refused(work: Path) -> dict[str, bool]:
             "no value is in any file after the failure": item.holders() == [],
             "nothing is published after the failure": kept == [],
             "the failure names the parameter that holds a value or is missing": any("redis_password" in line for line in report),
-            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == 43,
-            "the final state is clean and complete": len(wrapper.state_addresses(item.root) or []) == 43 and item.holders() == [],
+            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == 44,
+            "the final state is clean and complete": len(wrapper.state_addresses(item.root) or []) == 44 and item.holders() == [],
         }
 
 
@@ -781,7 +781,7 @@ def case_state_reading_is_three_valued(work: Path) -> dict[str, bool]:
         instances[1]["attributes"]["value"] = "another-value"
         state_path.write_text(json.dumps(document))
         report: list[str] = []
-        results["an insecure_value and a value are both found"] = wrapper.verify(item.root, report=report.append) == wrapper.FAILED and len(instances) == 43
+        results["an insecure_value and a value are both found"] = wrapper.verify(item.root, report=report.append) == wrapper.FAILED and len(instances) == 44
         reading = wrapper.read_state(item.root)
         results["only the two entries that hold a value are called dirty"] = len(reading.dirty) == 2 and len(reading.clean) == len(instances) - 2
         state_path.write_text(good)
@@ -1239,7 +1239,7 @@ def case_a_published_state_ends_the_run(work: Path) -> dict[str, bool]:
 
 
 def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
-    """Terraform rewrites each of the 43 parameters exactly once."""
+    """Terraform rewrites each of the 44 parameters exactly once."""
     with scene(work, "counted") as item:
         _, digest = reviewed(item)
         code = run_apply(item, digest)
@@ -1249,7 +1249,7 @@ def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
                 counts[name] = counts.get(name, 0) + 1
         return {
             "the apply finishes": code == wrapper.DONE,
-            "Terraform rewrote every one of the 43 names exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
+            "Terraform rewrote every one of the 44 names exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
         }
 
 

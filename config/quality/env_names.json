@@ -181,7 +181,7 @@
     "GUARD_READ_SECONDS": {"category": "shell", "reason": "Optional: the seconds one reading of the task metadata may take; the guard has a default."},
     "HAI_PYTHON_BUILDER": {"category": "shell", "reason": "Optional: the absolute path of the Python interpreter that builds .venv and the .tools environments, in place of config/python_builder.txt; the hosted CI jobs set it to the setup-python interpreter."},
     "HAI_LAUNCH_REPORT_DIR": {"category": "shell", "reason": "Optional folder of the layer reports of a silver or gold DAG; the code default is /opt/airflow/logs/layer_reports."},
-    "MODEL_API_KEY": {"category": "shell", "reason": "The key that the replay and compare tool presents to the model API; pass it for one command from a key file."},
+    "MODEL_API_KEY": {"category": "container", "reason": "The key of the canary replay, which the promote task of infra/jobs (promote.tf) gets from Parameter Store; the local replay and compare tool reads it from the shell."},
     "MYPYPATH": {"category": "shell", "reason": "MyPy's extra search path; while it is set the importer check checks every covered file."},
     "RUN_LOCK_TOKEN": {"category": "shell", "reason": "The token of a run that the run lock command line (scripts/lakehouse/run_lock.py) acquired; the caller exports it for one command. A run's token lives in the token store."},
     "TFLINT_PLUGIN_DIR": {"category": "shell", "reason": "Optional folder of the pinned TFLint rulesets."},

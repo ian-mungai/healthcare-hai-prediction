@@ -80,8 +80,8 @@ def check_version(version: Any, mode: str, number: str, current: str | None) -> 
     """Refuse a forward promotion of an unpassed version and a rollback to a version that never ran in production.
 
     A version that passed against the intercept + CMI baseline (``pass_baseline``) can become only the first champion: once production names another
-    version, a new version must pass against that champion. A forward promotion also needs the passed canary result that ``auto_promotion record`` tags on
-    the version, bound to the version number and its model run. The one exception is the first champion: while production
+    version, a new version must pass against that champion. A forward promotion also needs the passed canary result that the canary phase tags on the
+    version (``auto_promotion.record_canary``), bound to the version number and its model run. The one exception is the first champion: while production
     names no version, a version with the verdict ``pass`` or ``pass_baseline`` moves production with no canary result, because no canary can run beside a
     Production model that does not exist. Production naming this version already (a retry after the alias moved) is accepted without a canary result, since
     the retry moves no alias.

@@ -304,6 +304,19 @@ run "serving_parameter_names_stay_under_the_project_prefix" {
   expect_failures = [var.streamlit_model_api_key_name]
 }
 
+run "the_replay_key_name_is_one_parameter_and_no_pattern" {
+  command = plan
+
+  variables {
+    model_api_prepared               = true
+    model_api_registry_key           = "lakehouse/feast/registry.pb"
+    model_api_manifest_prefix        = "serving/deployments"
+    canary_replay_model_api_key_name = "/healthcare_hai_prediction/*"
+  }
+
+  expect_failures = [var.canary_replay_model_api_key_name]
+}
+
 run "the_page_role_exists_only_with_the_model_api_and_grants_nothing" {
   command = plan
 
@@ -396,6 +409,7 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
         "/healthcare_hai_prediction/model_api_mlflow_credential",
         "/healthcare_hai_prediction/model_api_redis_password",
         "/healthcare_hai_prediction/streamlit_model_api_key",
+        "/healthcare_hai_prediction/canary_replay_model_api_key",
       ] &&
       output.project_secret_names.read_parameters == [
         "/healthcare_hai_prediction/airflow_admin",
@@ -419,9 +433,10 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
         "/healthcare_hai_prediction/model_api_mlflow_credential",
         "/healthcare_hai_prediction/model_api_redis_password",
         "/healthcare_hai_prediction/streamlit_model_api_key",
+        "/healthcare_hai_prediction/canary_replay_model_api_key",
       ]
     )
-    error_message = "The managed and read parameters are exactly these: the five serving parameters the project sets are read and put by the project user while the model API is prepared. The serving pair stays with the catalog setup."
+    error_message = "The managed and read parameters are exactly these: the six serving parameters the project sets are read and put by the project user while the model API is prepared. The serving pair stays with the catalog setup."
   }
 }
 
@@ -501,6 +516,7 @@ run "the_shared_execution_role_injects_the_model_api_redis_password_and_nothing_
         "/healthcare_hai_prediction/model_api_mlflow_credential",
         "/healthcare_hai_prediction/model_api_redis_password",
         "/healthcare_hai_prediction/streamlit_model_api_key",
+        "/healthcare_hai_prediction/canary_replay_model_api_key",
       ] && var.model_api_redis_password_name != var.redis_password_name
     )
     error_message = "The managed parameters are exactly these: the project may create and put the password of the model API's Redis user, and it is not the shared Redis password."

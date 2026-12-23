@@ -572,8 +572,10 @@ from pathlib import Path
 state = Path(os.environ["BOOT_STATE"])
 table = state / "nft_table"
 arguments = sys.argv[1:]
-if os.environ.get("BOOT_NFT_FAIL"):
+if os.environ.get("BOOT_NFT_FAIL") == "1":
     sys.exit("Error: Could not process rule: Operation not supported")
+if os.environ.get("BOOT_NFT_FAIL") == "after_docker" and "start docker.service" in (state / "events.log").read_text(encoding="utf-8"):
+    sys.exit("Error: No such file or directory")
 def event(text):
     with (state / "events.log").open("a", encoding="utf-8") as log:
         log.write(text + "\\n")
@@ -3382,6 +3384,24 @@ def allow_privileged_containers(template: str, how: str) -> str:
     return template.replace(PRIVILEGE_SETTING, replacement)
 
 
+# The attribute that the placement constraint of the model API asks for: the agent sends it to ECS when the host registers.
+FIREWALL_ATTRIBUTE = 'ECS_INSTANCE_ATTRIBUTES={"host_firewall":"model_api_port_restricted"}\n'
+FIREWALL_CHECK = "Checking the firewall before the host attribute"
+FIREWALL_INACTIVE_MESSAGE = "The host firewall is not active, so the host does not join the cluster."
+
+
+def firewall_attribute_problems(config: str, log: str) -> list[str]:
+    """Name what is wrong with the firewall attribute of a host that joined; an empty list means it was written once, after the rules passed their check."""
+    problems = []
+    written = [line for line in config.splitlines(keepends=True) if line.startswith("ECS_INSTANCE_ATTRIBUTES=")]
+    if written != [FIREWALL_ATTRIBUTE]:
+        problems.append(f"the agent configuration holds {written} instead of the firewall attribute")
+    marks = [log.find(text) for text in (f"ended: {FIREWALL_CHECK} (status 0)", "Writing the ECS agent configuration")]
+    if min(marks) < 0 or marks[0] > marks[1]:
+        problems.append("the firewall was not checked before the agent configuration was written")
+    return problems
+
+
 def misplace_dependency(template: str) -> str:
     """Plant the defect the review found: the Docker and ECS drop-ins keep Requires= but in [Service], where systemd ignores it."""
     correct = "[Unit]\nRequires=platform_imds_guard.service\nAfter=platform_imds_guard.service\n\n[Service]\nExecStartPre=$guard_script apply\n"
@@ -4389,6 +4409,7 @@ def run_host_boot_cases(evidence: Evidence, bash: str, only: frozenset[str] | No
             "Formatting the data volume did not finish within 300 seconds and ignored the stop signal, so it was killed 10 seconds later.",
         ),
         "boot_firewall_fails_to_load": ({}, {"BOOT_NFT_FAIL": "1"}, "The metadata firewall did not start, so the host does not join the cluster."),
+        "boot_firewall_lost_before_the_host_joins": ({}, {"BOOT_NFT_FAIL": "after_docker"}, FIREWALL_INACTIVE_MESSAGE),
         "boot_core_dump_settings_ignored": ({}, {"BOOT_SYSCTL_IGNORE": "1"}, "The core dump settings did not take effect"),
         "boot_data_volume_not_found": ({}, {"BOOT_VOLUME_RESULT": ""}, "Exactly one data volume must carry the project tags"),
         "boot_data_volume_duplicated": (
@@ -4481,6 +4502,7 @@ def run_host_boot_cases(evidence: Evidence, bash: str, only: frozenset[str] | No
         "boot_docker_subnet_from_a_vendor_flag": "Checking the job bridge subnet",
         "boot_docker_subnet_from_the_daemon_file": "Checking the job bridge subnet",
         "boot_docker_never_starts": "Starting Docker",
+        "boot_firewall_lost_before_the_host_joins": FIREWALL_CHECK,
         "boot_docker_bridge_never_appears": "Waiting for docker0",
         "boot_docker_bridge_late_success": "Waiting for docker0",
         "boot_docker_bridge_late_success_uncapped": "Waiting for docker0",
@@ -4525,6 +4547,9 @@ def run_host_boot_cases(evidence: Evidence, bash: str, only: frozenset[str] | No
             sysctl = root / "state" / "sysctl"
             evidence.check(step, "boot_succeeded", result.returncode == 0)
             evidence.check(step, "cluster_joined_last", config.rstrip("\n").splitlines()[-1] == f"ECS_CLUSTER={BOOT_VALUES['cluster_name']}")
+            attribute_problems = firewall_attribute_problems(config, log)
+            step["firewall_attribute_problems"] = attribute_problems
+            evidence.check(step, "firewall_attribute_written_after_the_check", not attribute_problems)
             evidence.check(step, "host_network_task_roles", "ECS_ENABLE_TASK_IAM_ROLE_NETWORK_HOST=true" in config.splitlines())
             if name in planted_privilege:
                 evidence.check(step, "planted_privileged_containers_are_detected", not privileged_containers_disabled(config))
@@ -4617,6 +4642,7 @@ def run_host_boot_cases(evidence: Evidence, bash: str, only: frozenset[str] | No
                     evidence.check(step, "failure_names_the_failing_step", names_step)
             evidence.check(step, "stopped_within_deadline", step["duration_seconds"] < 15)
             evidence.check(step, "cluster_not_joined", "ECS_CLUSTER=" not in config)
+            evidence.check(step, "no_firewall_attribute", "ECS_INSTANCE_ATTRIBUTES" not in config)
             if name in BOOT_BRIDGE_REFUSED_CASES:
                 evidence.check(step, "ecs_configuration_not_written", not config)
             if name in BOOT_BRIDGE_REFUSED_CASES or name == "boot_docker_bridge_has_another_subnet":
@@ -4626,6 +4652,7 @@ def run_host_boot_cases(evidence: Evidence, bash: str, only: frozenset[str] | No
     if only is not None:
         return
     run_interface_plants(evidence, bash, template, gnu_timeout)
+    run_attribute_plants(evidence, bash, template, gnu_timeout)
     run_console_copy_cases(evidence, bash, template, gnu_timeout)
 
 
@@ -4717,6 +4744,31 @@ def run_interface_plants(evidence: Evidence, bash: str, template: str, gnu_timeo
         else:
             noticed = result.returncode != 0 or bool(interface_attachment_problems(scenario, calls, deadlines, log))
         evidence.check(step, "planted_interface_defect_is_detected", noticed)
+
+
+def run_attribute_plants(evidence: Evidence, bash: str, template: str, gnu_timeout: str) -> None:
+    """Plant three defects in the firewall attribute and require the checks above to notice each one."""
+    first_step = 'step "Writing the metadata firewall files"\n'
+    plants: dict[str, tuple[Callable[[str], str], dict[str, str]]] = {
+        "boot_plant_no_firewall_attribute": (lambda text: replace_once(text, FIREWALL_ATTRIBUTE, ""), {}),
+        # The attribute is written before the rules are loaded, so a host without them carries it.
+        "boot_plant_attribute_before_the_rules": (
+            lambda text: replace_once(
+                replace_once(text, FIREWALL_ATTRIBUTE, ""), first_step, f"cat >>\"$ecs_config_file\" <<'CONFIG'\n{FIREWALL_ATTRIBUTE}CONFIG\n{first_step}"
+            ),
+            {"BOOT_NFT_FAIL": "1"},
+        ),
+        # The last check is gone, so a host that lost its rules during the boot joins with the attribute.
+        "boot_plant_attribute_without_the_check": (
+            lambda text: replace_once(text, f'run_within 60 "{FIREWALL_CHECK}" "$guard_script" check', "true"),
+            {"BOOT_NFT_FAIL": "after_docker"},
+        ),
+    }
+    for name, (plant, case_environment) in plants.items():
+        root, _, step, _ = boot_host(evidence, bash, name, plant(template), {}, case_environment, gnu_timeout)
+        config = (root / "ecs.config").read_text(encoding="utf-8") if (root / "ecs.config").exists() else ""
+        noticed = "ECS_INSTANCE_ATTRIBUTES" in config if case_environment else bool(firewall_attribute_problems(config, (root / "boot.log").read_text("utf-8")))
+        evidence.check(step, "planted_attribute_defect_is_detected", noticed)
 
 
 def nft_check_prefix(evidence: Evidence, nft: str) -> list[str] | None:

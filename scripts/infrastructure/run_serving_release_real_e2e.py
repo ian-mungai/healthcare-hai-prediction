@@ -160,6 +160,7 @@ def planted_definition(plan: dict[str, Any], service: str) -> dict[str, Any]:
                 "networkMode": after["network_mode"],
                 "requiresCompatibilities": after["requires_compatibilities"],
                 "volumes": [],
+                "placementConstraints": after.get("placement_constraints") or [],
                 "containerDefinitions": json.loads(after["container_definitions"]),
             }
     raise RuntimeError(f"the plan holds no task definition for {service}")

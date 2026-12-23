@@ -1,5 +1,5 @@
 variable "model_api_enabled" {
-  description = "Run the private model API service on the host. It binds the host loopback only, so Session Manager port forwarding is the one way in. A public load balancer is a later, separate decision."
+  description = "Run the private model API service on the host. It binds every host address, and the host firewall opens its port to loopback and the job bridge only: Session Manager port forwarding and the canary replay of the promote job are the two ways in. A public load balancer is a later, separate decision."
   type        = bool
   default     = true
 }
@@ -185,7 +185,7 @@ locals {
     MLFLOW_HTTP_REQUEST_MAX_RETRIES = "0"
     MLFLOW_HTTP_REQUEST_TIMEOUT     = "20"
     MLFLOW_TRACKING_URI             = var.model_api_mlflow_uri
-    MODEL_API_BIND                  = "127.0.0.1"
+    MODEL_API_BIND                  = "0.0.0.0"
     MODEL_API_BURST                 = tostring(var.model_api_burst)
     MODEL_API_HAI_TYPES             = var.model_api_hai_types
     MODEL_API_MANIFEST_URI          = var.model_api_manifest_uri

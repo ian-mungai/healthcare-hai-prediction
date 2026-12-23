@@ -19,10 +19,11 @@ The task definition chains three containers on one shared ``/workspace``. A fetc
 - ``research`` (training image, a separate task): checks the research parameters (``research_dag``), records the code identity and runs the ``research`` action,
   which reads the finished MLflow runs of m1, m2 and m4 on one ``base_run``, runs RQ1 and RQ4 and sets the one ``challenger`` alias of each type. It stores
   ``research/<run>/research_<type>.json`` once. It moves no production alias.
-- ``canary`` (training image, a separate task of the promote family): judges the canary of one type's challenger from
-  ``research/<research run>/replay_<type>.json`` with the owner's pass rule, tags the registry version with the result on a pass and stores
-  ``canary_<type>.json`` once. A failed or missing replay is a stored hold, not a failed phase. ``TRAINING_PARAMETERS`` names the research run and the type
-  (``training_contract.chain_parameters_for``).
+- ``canary`` (training image, a separate task of the promote family): replays the challenger's offline rows against the model API on the host of
+  ``MLFLOW_TRACKING_URI`` with the key ``MODEL_API_KEY`` (``scripts.serving.replay.automatic``) and stores the report once as
+  ``research/<research run>/replay_<type>.json``. A stored report is judged and nothing is sent. The phase judges the report with the owner's pass rule, tags
+  the registry version with the result on a pass and stores ``canary_<type>.json`` once. A replay that stopped or failed a check is a stored hold, not a
+  failed phase. ``TRAINING_PARAMETERS`` names the research run and the type (``training_contract.chain_parameters_for``).
 - ``notify`` (training image, a separate task of the promote family): publishes the outcome of one type's challenger to the alerts topic
   ``ALERTS_TOPIC_ARN`` and stores ``notice_<type>.json`` once. It moves no alias and tags nothing.
 - ``promote`` (training image, a separate task): records the code identity and the promotion parameters, then runs the ``promote`` action. It moves the
@@ -52,6 +53,8 @@ import os
 import re
 import sys
 import tarfile
+import time
+import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -71,6 +74,7 @@ TRAINING_PHASES = ("prepare", "extract", "train")  # the phases of the train tas
 ARCHIVE = "code.tar.gz"
 COMMIT = re.compile(r"[a-f0-9]{40}")
 TRACKING_URI = re.compile(rf"http://(?:10\.[0-9]{{1,3}}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{{1,3}}\.[0-9]{{1,3}}:{mlflow_service.PORT}")
+MODEL_API_KEY = re.compile(r"[A-Za-z0-9_-]{16,256}")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 TOPIC = re.compile(r"arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}")
 ENVIRONMENT_DEFAULTS = {
@@ -365,12 +369,58 @@ def chain_phase(work: Path, run: str, step: str) -> tuple[dict[str, Any], str]:
     return parameters, destination
 
 
-def canary(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
-    """Judge the canary of the type's challenger from the replay report stored for the research run and store the result once.
+def model_api_url(uri: str) -> str:
+    """The address of the model API: it runs on the host of the MLflow service."""
+    from scripts.serving import replay
 
-    A pass tags the registry version with the result bound to the version and its model run, which the ``promote`` action requires. A replay that failed a
-    check, or that was never stored, is a hold: the result is stored with its reasons and the phase succeeds, so the decision, not the phase, carries the
-    outcome. A replay, record or version that do not name one candidate are refused (``auto_promotion.CandidateRefused``) and nothing is tagged.
+    return f"http://{urllib.parse.urlsplit(uri).hostname}:{replay.MODEL_API_PORT}"
+
+
+def model_api_clients(url: str, key: str) -> tuple[Any, Any]:
+    """The prediction and health calls of the replay."""
+    from scripts.serving import replay
+
+    return replay.http_send(url, key), replay.http_health(url)
+
+
+def replay_canary(client: Any, destination: str, parameters: dict[str, Any], record: dict[str, Any], uri: str) -> dict[str, Any]:
+    """Replay the challenger's offline rows against its canary, store the report once and return the stored one.
+
+    The report is written after the replay ended, so a task that dies in between leaves none and its retry sends every row again. When another run stored a
+    report first, that one is returned and this one is dropped. The key is checked before any request, and no message holds its text.
+    """
+    from scripts.serving import replay
+
+    key = os.environ.get("MODEL_API_KEY", "")
+    if not MODEL_API_KEY.fullmatch(key):
+        raise RunRefused("MODEL_API_KEY is not set or is not a model API key: 16 to 256 letters, digits, '_' or '-'")
+    research_run, hai_type = parameters["research_run"], parameters["hai_type"]
+    auto_promotion = importlib.import_module("scripts.training.auto_promotion")
+    send, health = model_api_clients(model_api_url(uri), key)
+    try:
+        expected = auto_promotion.expected_replay(record, research_run)
+        offline = record["promotion"]["challenger_predictions"]
+        report = replay.automatic(send, health, **expected, offline=offline, clock=time.monotonic, sleep=time.sleep)
+    except ValueError as error:
+        raise RunRefused(f"the canary of {hai_type} cannot be replayed from its challenger_predictions: {error}") from None
+    stored_key = training_contract.record_key("replay", research_run, hai_type)
+    try:
+        if promote_receipt.put_once(client, destination, stored_key, promote_receipt.canonical(report)):
+            return report
+    except promote_receipt.ReceiptError as error:
+        raise StepFailed("canary", EXIT_FAILED, "record_upload_failed", str(error)) from None
+    stored = chain_record(client, destination, "replay", parameters)
+    if stored is None:
+        raise StepFailed("canary", EXIT_FAILED, "record_upload_failed", f"{stored_key} is taken and cannot be read")
+    return stored
+
+
+def canary(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
+    """Replay the canary of the type's challenger, or take the report already stored for the research run, judge it and store the result once.
+
+    A pass tags the registry version with the result bound to the version and its model run, which the ``promote`` action requires. A replay that stopped or
+    failed a check is a hold: the result is stored with its reasons and the phase succeeds, so the decision, not the phase, carries the outcome. A replay,
+    record or version that do not name one candidate are refused (``auto_promotion.CandidateRefused``) and nothing is tagged.
     """
     auto_promotion = importlib.import_module("scripts.training.auto_promotion")
     parameters, destination = chain_phase(work, run, "canary_check")
@@ -383,13 +433,14 @@ def canary(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
     record = research_record(client, destination, parameters)
     report = chain_record(client, destination, "replay", parameters)
     if report is None:
-        decision: dict[str, Any] = {"decision": "hold", "failed": ["replay_report_missing"]}
-    else:
-        try:
-            decision = auto_promotion.record_canary(importlib.import_module("scripts.training.run_tracking").open_store(uri), record, report)
-        except (auto_promotion.CandidateRefused, ValueError, KeyError) as error:
-            raise RunRefused(f"the canary of {parameters['hai_type']} names no single candidate: {error}") from None
-    store_chain_record(client, destination, "canary", "canary", parameters, auto_promotion.canary_result(parameters["research_run"], record, decision))
+        report = replay_canary(client, destination, parameters, record, uri)
+    store = importlib.import_module("scripts.training.run_tracking").open_store(uri)
+    try:
+        decision: dict[str, Any] = auto_promotion.record_canary(store, record, report, parameters["research_run"])
+    except (auto_promotion.CandidateRefused, ValueError, KeyError) as error:
+        raise RunRefused(f"the canary of {parameters['hai_type']} names no single candidate: {error}") from None
+    result = auto_promotion.canary_result(parameters["research_run"], record, report, decision)
+    store_chain_record(client, destination, "canary", "canary", parameters, result)
     training_metrics.canary_decision(parameters["hai_type"], decision)
     step = {"step": "canary", "code": 0, "resumed": False, "decision": decision["decision"]}
     sys.stdout.write(json.dumps(step, sort_keys=True) + "\n")

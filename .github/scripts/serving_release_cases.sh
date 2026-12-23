@@ -38,6 +38,7 @@ definition() { # service
         '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_model_api_dev:3", revision: 3, status: "ACTIVE", registeredAt: "2026-11-01T00:00:00Z", registeredBy: "x",
           requiresAttributes: [{name: "x"}], compatibilities: ["EC2"], family: "example_project_model_api_dev", taskRoleArn: $role, executionRoleArn: $execution,
           networkMode: "host", requiresCompatibilities: ["EC2"], volumes: [],
+          placementConstraints: [{type: "memberOf", expression: "attribute:host_firewall == model_api_port_restricted"}],
           containerDefinitions: [{name: "model_api", image: $image, memory: 1280, secrets: [{name: "MODEL_API_KEY_HASHES", valueFrom: $hashes}, {name: "MLFLOW_TRACKING_USERNAME", valueFrom: $user}],
             logConfiguration: {logDriver: "awslogs", options: {"awslogs-group": "example_project_model_api_dev"}}}]}'
       ;;
@@ -134,6 +135,7 @@ rendered_api="$(printf '%s' "$good_api" | bash "$script" render model_api "$othe
 check "render sets the new image digest on the named container" test "$(jq -r '.containerDefinitions[0].image' <<< "${rendered_api:-null}" 2> /dev/null)" = "$registry/example_project_model_api_dev@$other_digest"
 check "render drops the read-only fields" test -n "$rendered_api" -a "$(jq -c '[has("taskDefinitionArn"), has("revision"), has("status"), has("registeredAt"), has("registeredBy"), has("requiresAttributes"), has("compatibilities")] | any' <<< "${rendered_api:-null}" 2> /dev/null)" = "false"
 check "render keeps the family and the task role" test "$(jq -r '[.family, .taskRoleArn] | join(",")' <<< "${rendered_api:-null}" 2> /dev/null)" = "example_project_model_api_dev,$(role example_project_model_api_task_dev)"
+check "render keeps the placement constraint, so a release never starts the API on a host without the firewall attribute" test "$(jq -c '.placementConstraints' <<< "${rendered_api:-null}" 2> /dev/null)" = '[{"type":"memberOf","expression":"attribute:host_firewall == model_api_port_restricted"}]'
 check "render sets the serving execution role" test "$(jq -r '.executionRoleArn' <<< "${rendered_api:-null}" 2> /dev/null)" = "$(role example_project_serving_execution_dev)"
 check "render keeps the container settings" test "$(jq -c '.containerDefinitions[0] | del(.image) == ($ARGS.named.good.containerDefinitions[0] | del(.image))' --argjson good "$good_api" <<< "${rendered_api:-null}" 2> /dev/null)" = "true"
 check "render tags the revision with the project, which the deploy role's registration requires" test "$(jq -c '.tags' <<< "${rendered_api:-null}" 2> /dev/null)" = '[{"key":"Project","value":"example_project"}]'

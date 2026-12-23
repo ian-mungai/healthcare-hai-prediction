@@ -260,6 +260,7 @@ class Fixture:
             "data_contracts/training/extract_manifest.schema.json",
             "data_contracts/training/model_contract.json",
             "config/training/census_regions.json",
+            "config/orchestration/ecs_broker_jobs.json",
             model_code.RECORD,
             *(item["path"] for item in json.loads((REAL / model_code.RECORD).read_text())["files"]),
         ):

@@ -438,6 +438,17 @@ variable "streamlit_model_api_key_name" {
   }
 }
 
+variable "canary_replay_model_api_key_name" {
+  description = "Parameter Store SecureString name of the API key the canary phase of the promote job presents to the model API. The project may read, create and put it, and the job execution role injects it into the promote task only."
+  type        = string
+  default     = "/healthcare_hai_prediction/canary_replay_model_api_key"
+
+  validation {
+    condition     = length(var.canary_replay_model_api_key_name) <= 512 && can(regex("^/(?:[A-Za-z0-9_]+/){0,14}[A-Za-z0-9_]+$", var.canary_replay_model_api_key_name)) && !can(regex("^/(?i:aws|ssm)", var.canary_replay_model_api_key_name))
+    error_message = "Use a parameter path of at most 512 characters that starts with a slash and has up to 15 parts of letters, digits and underscores; dashes, wildcards, spaces and the prefixes aws and ssm are not allowed."
+  }
+}
+
 variable "lakehouse_reader_role_name" {
   description = "IAM role name of the lakehouse reader; only the project user may assume it, and the launcher asks for a short session of it for a read job."
   type        = string

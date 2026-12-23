@@ -144,7 +144,7 @@ fi
 # is nofail, so on a later boot without it the job folders would land on the snapshotted data volume underneath.
 # RequiresMountsFor makes each service require the mount unit, and ExecStartPre checks the mount itself, so a start fails
 # while the scratch volume is not mounted.
-# The job containers reach the host services (Polaris on 8181, the catalog on 5100, Redis on 6379 and MLflow on 8585) at the host address, which
+# The job containers reach the host services (Polaris on 8181, MLflow on 5100, Redis on 6379, the model API on 8000 and the catalog on 8585) at the host address, which
 # is the second interface's. Defect found in the first live run: amazon-ec2-net-utils gives that interface the policy rule "from <host address>
 # lookup 10001" (priority 10001), whose table sends everything out of the second interface, so the reply to a container left through the VPC
 # gateway instead of docker0 and the connection timed out, although the host itself and a container using the primary address connected.
@@ -529,6 +529,13 @@ if ! bridge_address_exact "$shown" "$docker_bridge_address"; then
   exit 1
 fi
 log "docker0 holds $docker_bridge_address alone, the subnet of the routing rule."
+# ECS places the model API only on a host with the attribute host_firewall, because the API listens on every address and the firewall restricts its port.
+# So the rules are checked once more here, and only then is the attribute written. The agent starts after this script and sends it when the host registers.
+# The placement constraint in infra/services/main.tf names the same attribute and value.
+run_within 60 "Checking the firewall before the host attribute" "$guard_script" check || {
+  echo "The host firewall is not active, so the host does not join the cluster."
+  exit 1
+}
 step "Writing the ECS agent configuration"
 cat >>"$ecs_config_file" <<CONFIG
 ECS_ENABLE_TASK_IAM_ROLE=true
@@ -536,5 +543,6 @@ ECS_ENABLE_TASK_IAM_ROLE_NETWORK_HOST=true
 ECS_ENABLE_AWSLOGS_EXECUTIONROLE_OVERRIDE=true
 ECS_AWSVPC_BLOCK_IMDS=true
 ECS_DISABLE_PRIVILEGED=true
+ECS_INSTANCE_ATTRIBUTES={"host_firewall":"model_api_port_restricted"}
 ECS_CLUSTER=${cluster_name}
 CONFIG

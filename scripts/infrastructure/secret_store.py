@@ -1,6 +1,6 @@
 """Read, create and put the project's managed secrets in AWS Systems Manager Parameter Store; a value lives in memory and nowhere else.
 
-The 21 managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
+The 24 managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
 can compare the two. Each is a SecureString parameter named ``/healthcare_hai_prediction/<name_with_underscores>`` on the standard tier, encrypted with
 the AWS managed key ``aws/ssm``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
 region come from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
@@ -52,6 +52,7 @@ MODEL_API_MLFLOW_USER = PREFIX + "model_api_mlflow_user"
 MODEL_API_MLFLOW_CREDENTIAL = PREFIX + "model_api_mlflow_credential"
 MODEL_API_REDIS_PASSWORD = PREFIX + "model_api_redis_password"
 STREAMLIT_MODEL_API_KEY = PREFIX + "streamlit_model_api_key"
+CANARY_REPLAY_MODEL_API_KEY = PREFIX + "canary_replay_model_api_key"
 MANAGED = (
     POSTGRES_PASSWORD,
     POLARIS_ROOT_SECRET,
@@ -76,6 +77,7 @@ MANAGED = (
     MODEL_API_MLFLOW_CREDENTIAL,
     MODEL_API_REDIS_PASSWORD,
     STREAMLIT_MODEL_API_KEY,
+    CANARY_REPLAY_MODEL_API_KEY,
 )
 READ_ONLY = (AIRFLOW_ADMIN,)
 # The five shared Secrets Manager secrets (project rule 35, amended Dec 15 2026): the four API keys and the Docker Hardened Images read token. The owner
@@ -87,7 +89,7 @@ SHARED_VARIABLES = (*API_KEY_VARIABLES, "dhi_token_secret_name")
 DOCKER_READ_NAME_VARIABLE = "dhi_token_secret_name"
 READ_ONLY_VARIABLES = ("airflow_admin_secret_name",)
 JOB_READER_VARIABLES = ("aws_polaris_reader_client_id_name", "aws_polaris_reader_client_secret_name")
-# Twelve of the fourteen AWS Polaris pair names: outside the 21 managed names, written only by the AWS catalog setup (scripts/lakehouse/aws_catalog_setup.py).
+# Twelve of the fourteen AWS Polaris pair names: outside the 24 managed names, written only by the AWS catalog setup (scripts/lakehouse/aws_catalog_setup.py).
 # The other two, the features pair, are declared beside the job writer variables (FEATURES_PAIR_VARIABLES).
 AWS_POLARIS_VARIABLES = (
     *JOB_READER_VARIABLES,
@@ -190,7 +192,7 @@ def policy_names(variables: Path, overrides: Mapping[str, str] | None = None) ->
     """The names the project user's policy files grant, read from the variable defaults (or the ``.env`` ``overrides``), sorted: one list for each placeholder.
 
     ``SHARED_SECRET_NAME`` is the five Secrets Manager secrets (read only), ``API_KEY_SECRET_NAME`` the four API keys among them (the delivery boundary
-    describes these four and no more), ``READ_PARAMETER_NAME`` the 17 parameters the user may read and ``MANAGED_PARAMETER_NAME`` the 16 it may also put.
+    describes these four and no more), ``READ_PARAMETER_NAME`` the 25 parameters the user may read and ``MANAGED_PARAMETER_NAME`` the 24 it may also put.
     The ten AWS Polaris pair names have their own statements and single-name placeholders.
     These variable defaults and the ``.env`` names are the only source of the names: no policy file lists one.
     """
