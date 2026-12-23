@@ -812,4 +812,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # ``python -m`` loads this file as ``__main__`` and other modules import it by its package name, with exception classes of its own. Run the package copy,
+    # so that every module shares one set of classes.
+    from scripts.infrastructure.render_project_config import main as packaged_main
+
+    packaged_main()

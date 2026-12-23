@@ -19,7 +19,7 @@
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409"
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378"
       },
       "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and aws_runner runs run_command(command[0], ...)",
       "lines": [
@@ -44,7 +44,7 @@
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409"
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378"
       },
       "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws",
       "lines": [
@@ -71,7 +71,7 @@
         "scripts/acquisition/process.py": "sha256:513147dbaa392c4860cf41476ab48c91305d5525c3990bf20faac43e3889dcd7",
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409"
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378"
       },
       "reason": "aws_runner (imported from the Census collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws",
       "lines": [
@@ -109,7 +109,7 @@
         "scripts/acquisition/task_role.py": "sha256:6bd26a6b56d30141bdccaec933137b2b550392b659a0f1f158bc42fa17212b0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/acquisition/wonder_export_contract.py": "sha256:60759b00fd5ea0687486e76ed60bff625e6e8b1388a828f9c6809fcf14aa6005",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "imports a plan module named in the PLANNED table (scripts.acquisition collector contracts); the plan loaders read and validate plans and start no process",
@@ -148,7 +148,7 @@
         "scripts/acquisition/task_role.py": "sha256:6bd26a6b56d30141bdccaec933137b2b550392b659a0f1f158bc42fa17212b0d",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/acquisition/wonder_export_contract.py": "sha256:60759b00fd5ea0687486e76ed60bff625e6e8b1388a828f9c6809fcf14aa6005",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "aws_runner (imported from the BLS collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws",
@@ -165,7 +165,7 @@
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
@@ -188,7 +188,7 @@
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
@@ -206,7 +206,7 @@
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
@@ -223,7 +223,7 @@
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
@@ -241,7 +241,7 @@
       "file_sha256": "5ccc5833524e2a74eb6563d8fd2776421898ca446fec584de478b5770f8c72ad",
       "dependencies": {
         "scripts/acquisition/s3_store.py": "sha256:d02fda54d5030d6858c01cc0e9068af1ec81025458e80f77195f9cd0ae488531",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
@@ -270,7 +270,7 @@
         "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
         "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
         "scripts/data_key.py": "sha256:3fe67bb639b176c227f4fea99a8547861e0ca6e4b2cbdb3c47b2c08c3c679658",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "AwsCli keeps cli_tools.run_argv as its default runner; every AwsCli.call builds a list that starts with the literal aws",
@@ -325,7 +325,7 @@
       "dependencies": {
         "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225",
         "scripts/infrastructure/state_migration_s3_stand_in.py": "sha256:248abc9556553ff1a6bc0dd1eb0b1571f3d65f235413e4fadff40fabe4bf5379",
-        "scripts/infrastructure/state_protection.py": "sha256:3577f9e86cdb0fb5a84846771a979d8b58f87574f287e5d780aed7034f2459f0",
+        "scripts/infrastructure/state_protection.py": "sha256:5f51d6da6481593e30f7c04e823047a0b391d460c1da1869c591314fee460fa0",
         "scripts/infrastructure/synthetic_workspace.py": "sha256:93c9515c41876390eb0685ed9709a2f1a88fcae39358456f4f2e33236a9e3db5",
         "scripts/infrastructure/systemd_model.py": "sha256:243c2005d72cbc71203b570d16c75c4324fd80524a6959b27abcb0ea9fb23ec2",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
@@ -499,7 +499,7 @@
       "file_sha256": "895f5e0e0a794bfca03f7b068d1b435b95bb5f87a2c8073e574827ad1dc90580",
       "dependencies": {
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "tests/support.py": "sha256:1540c4e5ea0e2e8093e0b002469522ec6c2ba7a9684db1c192371b44f7f1a1cd"
@@ -521,7 +521,7 @@
       "file_sha256": "895f5e0e0a794bfca03f7b068d1b435b95bb5f87a2c8073e574827ad1dc90580",
       "dependencies": {
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/infrastructure/secret_store.py": "sha256:3e15422f0f241c3286cd78b44366c87626129863db43fd098a7b0805ffb87c54",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608",
         "tests/support.py": "sha256:1540c4e5ea0e2e8093e0b002469522ec6c2ba7a9684db1c192371b44f7f1a1cd"
@@ -1415,7 +1415,7 @@
         "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
         "scripts/infrastructure/host_launch_settle.py": "sha256:3810c60e618ad8f1618a79c686158779296f0667ad6bf0e477c890dbf704a06a",
         "scripts/infrastructure/render_platform_config.py": "sha256:24359f680dbc00d864ba27c631ac8dc921a068ce51d828200063afa72e749df4",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/process.py": "sha256:afa79efb00f511ee53807d0398eaccb7747ec3061ec69c45399cd317aa556608"
       },
       "reason": "tolerant_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
@@ -1619,7 +1619,7 @@
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
         "scripts/infrastructure/host_session.py": "sha256:8864cec5fd86e7b13513e68aa2335f5dc163ff039120f4b3c04e366b61827472",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:68bf2ce02f5fd29b0420f796e26ef9363f4543ffceca01a706d8ac319e6e0409",
+        "scripts/infrastructure/render_project_config.py": "sha256:610cf786bb2800534bd5dbacd26941b6b64fab379f5d8689a1080f7b3361d378",
         "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225"
       },
       "reason": "tolerant_runner (imported from host_session) is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",

@@ -880,4 +880,8 @@ def main(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    # ``python -m`` loads this file as ``__main__`` and other modules import it by its package name, with exception classes of its own. Run the package copy,
+    # so that every module shares one set of classes.
+    from scripts.infrastructure.state_protection import main as packaged_main
+
+    raise SystemExit(packaged_main(sys.argv[1:]))
