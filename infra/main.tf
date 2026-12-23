@@ -17,6 +17,7 @@ provider "aws" {
 resource "aws_s3_bucket" "data" {
   #checkov:skip=CKV2_AWS_62:Approved acquisition-stage deferral; review when an event consumer is implemented.
   #checkov:skip=CKV_AWS_144:Approved acquisition-stage deferral; review recovery requirements and destination before production.
+  #checkov:skip=CKV_AWS_145:Approved SSE-S3 default for access log delivery; with data_key_writes_required on, the bucket policy denies every other write that does not name the data key.
   bucket        = var.data_bucket_name
   force_destroy = false
 
