@@ -298,7 +298,10 @@ def replay_stop_keys() -> set[str]:
 
 
 def test_every_replay_stop_reason_has_a_display_name_and_every_name_has_a_reason() -> None:
-    check(replay_stop_keys() == set(auto_promotion.STOP_NAMES), f"reasons {replay_stop_keys()}, names {set(auto_promotion.STOP_NAMES)}")
+    """``unknown`` is the one name without a reason in the replay: a stored result has it when the report gives a value that is no known reason."""
+    reasons = replay_stop_keys()
+    check("unknown" not in reasons, "the replay writes the reason that stands for every other value")
+    check(reasons | {"unknown"} == set(auto_promotion.STOP_NAMES), f"reasons {reasons}, names {set(auto_promotion.STOP_NAMES)}")
     check(all(name.strip() and name == name.strip() for name in auto_promotion.STOP_NAMES.values()), "an empty display name")
 
 
