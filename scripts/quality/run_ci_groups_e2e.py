@@ -49,6 +49,7 @@ import ast
 import base64
 import contextlib
 import copy
+import fnmatch
 import hashlib
 import importlib
 import json
@@ -247,6 +248,8 @@ CORE = [
     "configuration_checks",
     "configuration_policy_checks",
     "configuration_pytest_checks",
+    "configuration_pytest_policy",
+    "configuration_pytest_glossary",
     "configuration_host_checks",
     "configuration_owner_checks",
     "configuration_disk_move_checks",
@@ -266,6 +269,8 @@ SPLIT_FROM = {
     "ci_tooling_runtime": "ci_tooling_checks",
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
+    "configuration_pytest_policy": "configuration_pytest_checks",
+    "configuration_pytest_glossary": "configuration_pytest_checks",
     "configuration_owner_checks": "configuration_host_checks",
     "configuration_disk_move_checks": "configuration_owner_checks",
     "configuration_image_move_checks": "configuration_owner_checks",
@@ -279,7 +284,7 @@ SPLIT_FROM = {
 
 # The groups that every scope selects in the parts that hold them. Written here and never read from the configuration, so a group that leaves its
 # ``always`` list fails the selection cases.
-ALWAYS_SELECTED = {"configuration_pytest_checks"}
+ALWAYS_SELECTED = {"configuration_pytest_checks", "configuration_pytest_policy", "configuration_pytest_glossary"}
 
 
 def with_split_groups(wanted: list[str]) -> list[str]:
@@ -2916,18 +2921,22 @@ def core_scratch(root: Path) -> Path:
     return root
 
 
-def registry_split_case() -> dict[str, Any]:
-    """The test files that the general pytest run leaves out are the files the registry group runs, so no test file runs twice or not at all."""
+def pytest_split_case() -> dict[str, Any]:
+    """The test files that the general pytest run leaves out are the files the other pytest groups run, so no test file runs twice or not at all."""
     groups = core_commands.inventory(ROOT)
 
     def pytest_words(group: str) -> list[str]:
         return [word for command in groups.get(group, []) if " -m pytest " in command for word in shlex.split(command)]
 
     ignored = [word.removeprefix("--ignore-glob=") for word in pytest_words("configuration_pytest_checks") if word.startswith("--ignore-glob=")]
-    named = [word for word in pytest_words("registry_checks") if word.startswith("tests/")]
-    left_out = sorted(path.relative_to(ROOT).as_posix() for pattern in ignored for path in ROOT.glob(pattern))
+    others = ("registry_checks", "configuration_pytest_policy", "configuration_pytest_glossary")
+    named = [word for group in others for word in pytest_words(group) if word.startswith("tests/")]
+    # Pytest matches --ignore-glob against the whole path, so its * also crosses folders. The shell's * does not.
+    tests = {path.relative_to(ROOT).as_posix() for name in ("test_*.py", "*_test.py") for path in (ROOT / "tests").rglob(name)}
+    left_out = sorted(path for path in tests if any(fnmatch.fnmatch(path, pattern) for pattern in ignored))
     run = sorted(path.relative_to(ROOT).as_posix() for pattern in named for path in ROOT.glob(pattern))
-    return {"case": "registry_tests_run_in_the_registry_group_only", "passed": bool(left_out) and run == left_out, "left_out": left_out, "run": run}
+    passed = bool(left_out) and run == left_out and len(set(run)) == len(run)
+    return {"case": "each_test_file_runs_in_one_pytest_group", "passed": passed, "left_out": left_out, "run": run}
 
 
 def image_script_selection_case() -> dict[str, Any]:
@@ -2965,7 +2974,7 @@ def state_migration_selection_case() -> dict[str, Any]:
 
 
 def core_command_cases() -> list[dict[str, Any]]:
-    """Every Core command runs once, in one of the nineteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
+    """Every Core command runs once, in one of the twenty-one hosted Core parts, and the guard fails on a dropped or a duplicated command."""
     cases: list[dict[str, Any]] = [
         {"case": "core_commands_run_exactly_once", "passed": not core_commands.findings(ROOT), "findings": core_commands.findings(ROOT)}
     ]
@@ -2994,13 +3003,13 @@ def core_command_cases() -> list[dict[str, Any]]:
     )
     cases.append(
         {
-            "case": "nineteen_hosted_core_jobs_run_the_nineteen_parts",
-            "passed": len(config.get("parts", {})) == 19 and hosted == sorted(config.get("parts", {})),
+            "case": "twenty_one_hosted_core_jobs_run_the_twenty_one_parts",
+            "passed": len(config.get("parts", {})) == 21 and hosted == sorted(config.get("parts", {})),
             "parts": sorted(config.get("parts", {})),
             "hosted": hosted,
         }
     )
-    cases += [registry_split_case(), image_script_selection_case(), state_migration_selection_case()]
+    cases += [pytest_split_case(), image_script_selection_case(), state_migration_selection_case()]
     first_group = next(iter(core_commands.inventory(ROOT)))
     plants = {
         "dropped_command_is_found": ("dropped command", lambda root: drop_first_command(root, first_group)),
@@ -4839,6 +4848,8 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "configuration_checks",
                 "configuration_policy_checks",
                 "configuration_pytest_checks",
+                "configuration_pytest_policy",
+                "configuration_pytest_glossary",
                 "configuration_host_checks",
                 "configuration_owner_checks",
                 "configuration_disk_move_checks",
@@ -5108,6 +5119,8 @@ BODY_SELECTION = {
     "configuration_checks": ["configuration_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_policy_checks": ["configuration_policy_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_checks": ["configuration_pytest_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_pytest_policy": ["configuration_pytest_policy", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_pytest_glossary": ["configuration_pytest_glossary", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_host_checks": ["configuration_host_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_owner_checks": ["configuration_owner_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_disk_move_checks": ["configuration_disk_move_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],

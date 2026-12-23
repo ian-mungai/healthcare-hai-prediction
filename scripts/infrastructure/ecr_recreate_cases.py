@@ -121,7 +121,8 @@ class Scratch:
         selecting = f'"{sys.executable}" -I -B "{STAND_INS}"'
         for tool in ("aws", "docker", "terraform"):
             self.write(f"bin/{tool}", f'#!/bin/sh\nexec {python} {tool} "$@"\n', 0o755)
-        self.write("bin/sleep", "#!/bin/sh\nexit 0\n", 0o755)
+        # A short real wait: with none, the 60 waits of the start check can end before the stand-in Docker does, and the check reports a run past its deadline.
+        self.write("bin/sleep", "#!/bin/sh\nexec /bin/sleep 0.1\n", 0o755)
         for tool in ("cp", "mv", "rm", "touch"):
             changed = f'PATH=/usr/bin:/bin {tool} "$@" || exit\ncase "$*" in *plans/ecr_kms/*) exec {python} file {tool} "$@" ;; esac\n'
             self.write(f"bin/{tool}", f"#!/bin/sh\n{changed}", 0o755)

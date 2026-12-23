@@ -124,9 +124,21 @@
     },
     {
       "job": "Core Configuration Pytest Checks",
-      "measured_minutes": 38,
-      "timeout_minutes": 84,
-      "basis": "estimate, no hosted run yet: pytest with coverage took 1,020 s wall and 1,462 CPU s for 4,878 tests on the Mac (Dec 11 2026, load average 20 to 200; serial, no xdist), about 2,040 s hosted at 2.0 times the Mac time (run 46065260865: the registry tests took 646 s on the Mac and about 1,290 s hosted); about 4 minutes of setup and gates; 2,280 s is 38 minutes, under the 45 minute target; 2.2 times the 38 minute estimate; it moved out of Core Configuration Policy Checks, which held it with the policy E2E at 68 minutes"
+      "measured_minutes": 35,
+      "timeout_minutes": 78,
+      "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that"
+    },
+    {
+      "job": "Core Configuration Pytest Policy Checks",
+      "measured_minutes": 41,
+      "timeout_minutes": 90,
+      "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,822 s for the 710 tests of this job that it reached and the same mean for the other 125, so about 2,140 s, plus about 5 minutes of setup and gates; 2.2 times that"
+    },
+    {
+      "job": "Core Configuration Pytest Glossary Checks",
+      "measured_minutes": 32,
+      "timeout_minutes": 71,
+      "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that"
     },
     {
       "job": "Policy Script Defects (Shard 1 of 2)",
@@ -316,9 +328,9 @@
     },
     {
       "job": "Core Configuration Owner and Catalog Checks",
-      "measured_minutes": 27,
-      "timeout_minutes": 54,
-      "basis": "hosted runs 45744875006, 45762150940 and 45788952319 (Nov 26 2026) took 24 to 27 minutes and run 45788757320 passed its 30 minute timeout"
+      "measured_minutes": 44.5,
+      "timeout_minutes": 98,
+      "basis": "hosted run 51382069191 (Dec 23 2026) took 2,661 s, 82% of the former 54 minute timeout; 2.2 times that"
     },
     {
       "job": "Core Configuration Disk Move Checks",
@@ -388,9 +400,9 @@
     },
     {
       "job": "Lakehouse Silver Checks",
-      "measured_minutes": 5.5,
-      "timeout_minutes": 11,
-      "basis": "hosted, 331 s on PR 72 run 41521618599 with the build marker cases, cancelled at the 5 minute limit"
+      "measured_minutes": 9.5,
+      "timeout_minutes": 21,
+      "basis": "hosted run 51382069191 (Dec 23 2026) took 566 s, 85% of the former 11 minute timeout; 2.2 times that"
     },
     {
       "job": "Lakehouse Gold Checks",

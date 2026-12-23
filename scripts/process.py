@@ -101,6 +101,8 @@ PROC_START_FIELD = 19
 # the stop of a launch must not fail for that. A program named with a path, or one these folders do not hold, is looked up as before.
 SYSTEM_PROGRAM_FOLDERS = ("/bin", "/usr/bin")
 LISTING_SECONDS = 5.0
+# The interpreter that runs ``TABLE_READER``, kept from the import: a caller that replaces ``sys.executable`` for its own programs does not change the listing.
+READER_PYTHON = sys.executable
 # The script that reads the records of the process table in a helper process (``python -I``), so that ``LISTING_SECONDS`` ends a read that blocks: a
 # blocked read cannot be interrupted in a thread, and an alarm reaches only the main thread. Its argument is the table's folder; the pids to read come on
 # its standard input, one per line, so its arguments do not grow with the table (a large host's pid list can exceed the argument limit, E2BIG).
@@ -416,9 +418,9 @@ def list_table_processes() -> list[ProcessRow]:
         raise SessionListingFailed(f"{PROC_ROOT} could not be read: {failure}") from None
     pids = [name for name in names if name.isascii() and name.isdigit()]
     wanted = set(pids)
-    if not sys.executable:
+    if not READER_PYTHON:
         raise SessionListingFailed("the path of this interpreter is unknown, so the process table cannot be read within a deadline")
-    returncode, output, error = run_lister([sys.executable, "-I", "-c", TABLE_READER, PROC_ROOT], "the process table reader", "\n".join(pids))
+    returncode, output, error = run_lister([READER_PYTHON, "-I", "-c", TABLE_READER, PROC_ROOT], "the process table reader", "\n".join(pids))
     if returncode:
         raise SessionListingFailed(error.strip() or f"the process table reader exited {returncode}")
     try:

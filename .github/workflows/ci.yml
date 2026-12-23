@@ -340,7 +340,7 @@ jobs:
   core:
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    # The former Local CI Core job is nineteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
+    # The former Local CI Core job is twenty-one jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
     # suites of its groups and splits no command and no scenario; config/quality/core_commands.json lists every command and the CI groups E2E fails on a dropped or a
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
@@ -356,7 +356,7 @@ jobs:
             timeout: 15  # wall time 7.5 min, estimate: typecheck 203 s
           - part: core_sql_terraform
             title: Core SQL and Terraform Checks
-            timeout: 75  # wall time 34 min, estimate: the storage, iam, platform and alerts stacks and the services proofs took 900 s on the development Mac (Dec 23 2026, load average over 60), about 1,800 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; SQL style beside them 752 s hosted; run 51382069191 passed the 34 minute timeout with the state migration E2E in the job
+            timeout: 75  # wall time 34 min, estimate: the Terraform stacks and the services proofs took 900 s on the development Mac (Dec 23 2026, load average over 60), about 1,800 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; SQL style beside them 752 s hosted; run 51382069191 passed the 34 minute timeout with the state migration E2E in the job
           - part: core_terraform_services
             title: Core Terraform Services and Jobs Checks
             timeout: 34  # wall time 17 min, estimate: services stack 352 s and jobs stack 435 s hosted (Nov 21 2026) plus their static checks and about 3 minutes of setup and gates
@@ -368,13 +368,19 @@ jobs:
             timeout: 80  # wall time 36 min, estimate: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (Core Configuration Pytest Checks) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: registry tests 646 s on the Mac, about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay here; 2.2 times the 36 minute estimate
           - part: core_configuration_pytest
             title: Core Configuration Pytest Checks
-            timeout: 84  # wall time 38 min, estimate: pytest with coverage took 1,020 s wall and 1,462 CPU s for 4,878 tests on the Mac (Dec 11 2026, load average 20 to 200; serial), about 2,040 s hosted at 2.0 times the Mac time; about 4 minutes of setup and gates; under the 45 minute target; 2.2 times the 38 minute estimate; it moved out of Core Configuration Policy Checks
+            timeout: 78  # wall time 35 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that
+          - part: core_configuration_pytest_policy
+            title: Core Configuration Pytest Policy Checks
+            timeout: 90  # wall time 41 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,822 s for the 710 tests of this job that it reached and the same mean for the other 125, so about 2,140 s, plus about 5 minutes of setup and gates; 2.2 times that
+          - part: core_configuration_pytest_glossary
+            title: Core Configuration Pytest Glossary Checks
+            timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that
           - part: core_configuration_host
             title: Core Configuration Host Checks
             timeout: 32  # wall time 16 min, estimate: 10 commands, 757 s hosted (Nov 21 2026: IAM preflight E2E 698 s); the owner scripts, host session plants, catalog and Glue mirror E2Es are Core Configuration Owner and Catalog Checks
           - part: core_configuration_owner
             title: Core Configuration Owner and Catalog Checks
-            timeout: 54  # wall time 24 to 27 min on hosted runs (Nov 26 2026), one run passed 30; estimate: 4 commands, 784 s hosted (Nov 21 2026: host session plants 320 s, owner scripts E2E, AWS catalog setup E2E 157 s)
+            timeout: 98  # wall time 44.5 min: hosted run 51382069191 (Dec 23 2026) took 2,661 s, 82% of the former 54 minute timeout; 2.2 times that
           - part: core_configuration_disk_move
             title: Core Configuration Disk Move Checks
             timeout: 99  # wall time 45 min, estimate: 2473 processor seconds on the development Mac (Dec 22 2026), 2 cores at half its speed plus 4 minutes of setup; no hosted run yet
@@ -1012,7 +1018,7 @@ jobs:
             timeout: 20  # max 12.2 min
           - layer: Silver
             part: silver
-            timeout: 11  # max 3.3 min on main (Oct 28 2026); 5.5 min with the build marker cases on PR 72 run 41521618599, cut at 5
+            timeout: 21  # wall time 9.5 min: hosted run 51382069191 (Dec 23 2026) took 566 s, 85% of the former 11 minute timeout; 2.2 times that
           # The gold layer's model metadata E2E, its longest command, runs in the gold_metadata job; writer_setup has timing assertions and runs
           # alone, before the other gold commands of this job.
           - layer: Gold

@@ -5,5 +5,5 @@
 # shellcheck disable=SC2154,SC2329
 
 registry_checks() {
-  timed "registry_checks: ingestion registry tests" "$python_bin" -m pytest tests/test_ingestion_registry*.py -q
+  timed "registry_checks: ingestion registry tests" "$python_bin" -m pytest tests/test_ingestion_registry*.py -q -p no:cacheprovider
 }
