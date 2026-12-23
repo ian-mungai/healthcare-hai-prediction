@@ -28,7 +28,8 @@ locals {
 # data_volume_snapshot_id during the attended swap, or empty on a fresh deployment); prevent_destroy blocks in-place
 # replacement so the old volume stays intact until the swapped volume passes live checks. No final snapshot: the project
 # profile has no permission to create one, so a destroy would fail on it. The daily snapshots of the schedule below and
-# the catalog backups in S3 are the recovery path.
+# the catalog backups in S3 are the recovery path. While the volume is on the project key, a restore from a snapshot waits
+# for the same owner decision as the swap: no profile may create a volume on that key from a snapshot yet.
 resource "aws_ebs_volume" "data" {
   availability_zone = data.aws_subnet.public["0"].availability_zone
   type              = "gp3"

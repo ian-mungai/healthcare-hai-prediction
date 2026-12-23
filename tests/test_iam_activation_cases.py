@@ -618,6 +618,7 @@ def preparation_drift(registry: dict[str, Any], preparation: Path, defaults: dic
     )
     planned = matrix.case_variables(matrix.Case("reviewed_preparation", matrix.profile_inputs(registry["profiles"], "reviewed_preparation")), environment)
     names = (renderer.PREPARATION_NAMES | renderer.OPTIONAL_PREPARATION_NAMES) - set(renderer.DERIVED_PREPARATION_FLAGS)
+    planned["data_key_services"] = renderer.selected_services(planned["data_key_services"])  # a set in Terraform: the renderer sorts it too
     pairs = {name: (planned.get(name, defaults.get(name)), rendered.get(name, defaults.get(name))) for name in sorted(names)}
     return {name: pair for name, pair in pairs.items() if json.dumps(pair[0], sort_keys=True) != json.dumps(pair[1], sort_keys=True)}
 
@@ -637,6 +638,15 @@ def test_the_reviewed_preparation_profile_is_the_rendered_preparation_in_every_e
     changed.write_text(json.dumps({**document, "job_endpoints_enabled": not document["job_endpoints_enabled"]}), encoding="utf-8")
     drift = preparation_drift(registry, changed, defaults, "prod")
     check(set(drift) == {"job_endpoints_enabled"}, f"a flag changed in the preparation file was not reported as drift: {drift}")
+    # The guide adds the root volume first and the budget alerts last. Terraform takes a set, so the written order is no drift, but another service is.
+    services, profile = ["host_root", "budget_alerts"], registry["profiles"]["reviewed_preparation"]["set"]
+    profile["data_key_services"] = services[:1]
+    changed.write_text(json.dumps({**document, "data_key_services": services}), encoding="utf-8")
+    drift = preparation_drift(registry, changed, defaults, "prod")
+    check(set(drift) == {"data_key_services"}, f"services added to the preparation file alone were not reported as drift: {drift}")
+    profile["data_key_services"] = services
+    drift = preparation_drift(registry, changed, defaults, "prod")
+    check(not drift, f"both files hold the services in the order of the guide, but the test reports drift: {drift}")
 
 
 def test_the_script_defect_copy_leaves_state_and_variable_files_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

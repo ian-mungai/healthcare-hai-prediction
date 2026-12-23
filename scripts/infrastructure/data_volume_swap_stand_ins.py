@@ -3,8 +3,8 @@
 ``data_volume_swap_cases`` puts small scripts with these names into a scratch repository root and runs the owner scripts there. The world is one JSON file
 (``STAND_IN_WORLD``): the volumes and snapshots with their tags, the volumes in the platform state, whether the host runs, the saved plan and every call.
 The rules of the real services that the swap relies on are kept: a volume becomes available only when the host is off, boot needs exactly one data volume
-with the boot name, only the administrator creates snapshots and tags, a plan without a data volume and without a snapshot creates an empty volume and a
-plan that would replace the data volume is refused.
+with the boot name, only the administrator creates snapshots and tags, the project user creates no volume from a snapshot unless IAM allows it, a plan without
+a data volume and without a snapshot creates an empty volume and a plan that would replace the data volume is refused.
 
 ``break`` names one step: its command does its work and then exits 1, so the script stops right after it. ``apply_data`` and ``apply_scratch`` stop an apply
 after the data volume was created and after the old scratch volume was deleted and left the state. ``apply_scratch_deletion`` stops it between these two:
@@ -12,7 +12,8 @@ AWS deleted the volume and the state still holds it. ``held`` gives the attribut
 lists the addresses that the state marks as tainted. ``search`` changes every search by name while it is set: it leaves out the ``hidden`` volumes, shows
 the ``names`` that it gives and fails for a name with the text ``fails``. A read by ID is always right, but it fails for the volumes in ``unreadable``.
 ``renamed`` keeps the name from before the last rename. A volume with ``deleting`` is still listed, and Terraform and boot no longer count it. A volume with
-``elsewhere`` is in use by another host, so a stop of this one does not detach it.
+``elsewhere`` is in use by another host, so a stop of this one does not detach it. ``snapshot_decision`` is what IAM answers when the project user asks whether
+it may create a volume from a snapshot. ``None`` refuses the question itself. An apply creates a volume from a snapshot only when the answer is ``ALLOWED``.
 """
 
 from __future__ import annotations
@@ -36,6 +37,9 @@ World = dict[str, Any]
 FACTS_QUERY = "Volumes[0].[State,KmsKeyId||'none',SnapshotId||'none',Tags[?Key=='Name'].Value|[0]||'none']"
 SNAPSHOT_QUERY = "Snapshots[0].[State,VolumeId]"
 ROWS_QUERY = "Volumes[].[VolumeId,State,Encrypted,KmsKeyId]"
+CREATE, SNAPSHOTS, ALLOWED = "ec2:CreateVolume", f"arn:aws:ec2:{REGION}::snapshot/*", "allowed"
+# The answer of the committed policies of the project user. tests/test_kms_ebs.py compares it with their evaluation.
+SNAPSHOT_DECISION = "explicitDeny"
 
 
 class Stop(Exception):
@@ -140,6 +144,14 @@ def aws(arguments: list[str], world: World) -> str:
         if one(arguments, "--auto-scaling-group-names") != name_of("host"):
             raise Stop("unknown group")
         return "1\ti-0123456789abcdef0\n" if world["host"] else "0\tNone\n"
+    if command == "iam simulate-principal-policy":
+        asked = {name: one(arguments, f"--{name}") for name in ("policy-source-arn", "action-names", "resource-arns", "query")}
+        user = f"arn:aws:iam::{KEY.split(':')[4]}:user/{PROFILE}"
+        if asked != {"policy-source-arn": user, "action-names": CREATE, "resource-arns": SNAPSHOTS, "query": "EvaluationResults[0].EvalDecision"}:
+            raise Stop(f"the stand-in aws does not know the question {asked}")
+        if world["snapshot_decision"] is None:
+            raise Stop("An error occurred (AccessDenied) when calling the SimulatePrincipalPolicy operation: not authorized")
+        return f"{world['snapshot_decision']}\n"
     if command == "ec2 describe-volumes":
         return described(arguments, world)
     if command == "ec2 wait volume-available":
@@ -264,6 +276,8 @@ def wrapper(arguments: list[str], world: World) -> str:
             forget(world, address)
         if source and world["snapshots"][source]["state"] != "completed":
             raise Stop("a volume cannot come from a snapshot that is not completed")
+        if source and world["snapshot_decision"] != ALLOWED:
+            raise Stop(f"api error UnauthorizedOperation: You are not authorized to perform this operation. {CREATE} on {source}")
         state[address] = new_volume(world, "host_data" if address == DATA else "host_scratch", KEY if keyed else MANAGED_KEY, source)
         if address == DATA:
             volumes[state[address]]["content"] = world["snapshots"][source]["content"] if source else "empty"

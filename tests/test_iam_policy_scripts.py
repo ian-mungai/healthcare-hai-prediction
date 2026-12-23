@@ -3656,6 +3656,7 @@ def test_the_rendered_boundaries_name_what_the_plan_test_names(tmp_path: Path, i
     preparation.update(
         {
             "alerts_topic_enabled": True,
+            "data_key_services": ["budget_alerts", "host_root"],
             "model_api_manifest_prefix": "serving/deployments",
             "model_api_registry_key": "lakehouse/feast/registry.pb",
             "publisher_job_enabled": True,

@@ -7,6 +7,8 @@ from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = Path(__file__).resolve().relative_to(ROOT).as_posix()
+# The two tags as the applied configuration set them. A test that starts from that configuration takes them from here.
+RETIRED_TAGS = {"ManagedBy": "Terraform", "DataClassification": "Public"}
 PATTERN = "(^|[^A-Za-z0-9])(managed[_-]?by|data[_-]?classification)([^A-Za-z0-9]|$)"
 
 

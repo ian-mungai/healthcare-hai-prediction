@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -19,11 +20,15 @@ from urllib.parse import parse_qs
 import pytest
 
 from scripts.infrastructure import data_key_cutover as cutover
+from scripts.infrastructure import data_volume_swap_stand_ins as swap_world
+from scripts.infrastructure import policy_cases, state_protection
 from scripts.infrastructure import render_platform_config as platform_renderer
 from scripts.infrastructure import render_project_config as project_renderer
-from scripts.infrastructure import state_protection
+from scripts.infrastructure.data_volume_swap_cases import Scratch
+from scripts.infrastructure.policy_evaluator import build_request, decide, load_policies
 from scripts.process import run_command
 from tests.support import check
+from tests.test_removed_tag_keys import RETIRED_TAGS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLATFORM_STACK = REPO_ROOT / "infra" / "platform"
@@ -414,6 +419,60 @@ def change_of(plan: dict[str, Any], address: str) -> dict[str, Any]:
     raise AssertionError(f"{address} not found in plan resource_changes")
 
 
+def compact(value: Any) -> Any:
+    """A planned value without its empty parts. The provider writes null, an empty text, a zero and an empty list for the same unset argument."""
+    if isinstance(value, dict):
+        return {name: kept for name, item in value.items() if (kept := compact(item)) not in (None, "", 0, [], {})}
+    return [compact(item) for item in value] if isinstance(value, list) else value
+
+
+def state_of(plan: dict[str, Any]) -> dict[str, Any]:
+    """The state after an apply of a saved plan, with a made-up ID and ARN where only AWS knows them."""
+    resources: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in plan["planned_values"]["root_module"]["resources"]:
+        if item["mode"] != "managed":
+            continue
+        kind, values, address = item["type"], item["values"], item["address"]
+        attributes = {"id": values.get("name") or address, **values}
+        if kind == "terraform_data":
+            # Terraform keeps an unset input with its type. The state of a data key that is not selected holds a null text.
+            wrapped = {"value": values.get("input"), "type": "number" if isinstance(values.get("input"), int) else "string"}
+            attributes = {"id": address, "input": wrapped, "output": wrapped, "triggers_replace": None}
+        elif kind not in ("aws_ecr_lifecycle_policy", "aws_ecs_cluster_capacity_providers"):
+            attributes = {"arn": f"arn:aws:{kind}:{REGION}:{ACCOUNT}:{address}", **attributes}
+        source = "terraform.io/builtin/terraform" if kind == "terraform_data" else "registry.terraform.io/hashicorp/aws"
+        row = {"mode": "managed", "type": kind, "name": item["name"], "provider": f'provider["{source}"]', "instances": []}
+        index = {"index_key": item["index"]} if "index" in item else {}
+        instances = resources.setdefault((kind, item["name"]), row)["instances"]
+        instances.append({**index, "schema_version": item["schema_version"], "attributes": attributes})
+    return {**stand_in_platform_state(), "outputs": {}, "resources": list(resources.values())}
+
+
+def applied_platform_state(plan: dict[str, Any]) -> dict[str, Any]:
+    """The state that the applied platform configuration left, from a plan of this code from nothing. The differences are written out: every resource with
+    tags carried the retired default tag, the volumes and the log groups named the retired tag of the data class themselves, the volumes were on the AWS
+    managed key, the repositories named AES256 and ``terraform_data.scratch_key`` did not exist."""
+    state = state_of(plan)
+    state["resources"] = [item for item in state["resources"] if item["name"] != "scratch_key"]
+    managed, classified = ({name: value} for name, value in RETIRED_TAGS.items())
+    for item in state["resources"]:
+        for attributes in (instance["attributes"] for instance in item["instances"]):
+            if item["type"] == "aws_ebs_volume":
+                attributes["tags"] = {**attributes["tags"], **RETIRED_TAGS}
+                attributes["kms_key_id"] = f"arn:aws:kms:{REGION}:{ACCOUNT}:key/aws-managed-ebs"
+            if item["type"] == "aws_cloudwatch_log_group":
+                attributes["tags"] = dict(classified)
+            if "tags_all" in attributes:
+                attributes["tags_all"] = {**attributes["tags_all"], **(attributes.get("tags") or {}), **managed}
+            if item["type"] == "aws_ecr_repository":
+                attributes["encryption_configuration"] = [{"encryption_type": "AES256", "kms_key": ""}]
+    return state
+
+
+def changes_of(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {item["address"]: item["change"] for item in plan["resource_changes"] if item["change"]["actions"] not in (["no-op"], ["read"])}
+
+
 # --- Part A: platform renderer stage guard and wrapper options ---
 
 
@@ -650,6 +709,26 @@ def test_migration_guide_calls_the_wrapper_with_bash_in_the_service_encryption_p
     check(wrapper in section and not bare, f"terraform.sh has no execute bit, so every call names bash: {bare}")
 
 
+def test_migration_guide_brings_the_platform_stack_to_this_code_before_the_first_service() -> None:
+    text = MIGRATION_GUIDE.read_text(encoding="utf-8")
+    before = text.split("\n## Service encryption\n", 1)[1].split("\n### CloudWatch Logs\n", 1)[0]
+    record = before.find("record services-named")
+    calls = [(found.start(), found[1]) for found in re.finditer(r"`bash scripts/infrastructure/terraform\.sh --platform (\w+[^`]*)`", before)]
+    order = [call.split()[0] for place, call in calls if place > record >= 0]
+    check(order == ["plan", "apply"], f"a platform plan and apply without a service option follow the record and precede the first service: {calls}")
+
+
+def test_the_disk_move_starts_from_the_committed_right_to_create_from_a_snapshot(tmp_path: Path) -> None:
+    """The stand-in answers as the committed policies decide, so the move cannot pass its cases with a right that the project user does not hold."""
+    documents = load_policies(REPO_ROOT / "infra/iam/policies", policy_cases.VALUES).values()
+    asked = build_request(swap_world.CREATE, swap_world.SNAPSHOTS.replace(swap_world.REGION, policy_cases.R))
+    named = next(case.request for case in policy_cases.forbidden_cases() if case.label == "forbidden ec2:CreateVolume from a snapshot")
+    answers = {"allow": swap_world.ALLOWED, "deny": "explicitDeny", "implicit_deny": "implicitDeny"}
+    decided = {answers[decide(documents, request).effect] for request in (asked, named)}
+    held = Scratch(tmp_path, set(), {}).read()["snapshot_decision"]
+    check(decided == {held}, f"the committed policies decide {decided}, and the world of the disk move starts with {held}")
+
+
 def test_offline_init_uses_the_provider_folder_only_when_it_exists(tmp_path: Path) -> None:
     stack, providers = tmp_path / "stack", tmp_path / "providers"
     stack.mkdir()
@@ -844,6 +923,35 @@ def test_owner_scripts_read_the_volumes_from_the_real_state_output(render: Rende
         result.stdout == f"{OLD_DATA_VOLUME_ID}|{AWS_MANAGED_EBS_KEY}||true|||",
         f"the script reads the state values and the taint mark: {result.stdout} {result.stderr[-300:]}",
     )
+
+
+def test_first_platform_plan_only_takes_tags_off_and_the_logs_plan_then_changes_only_log_groups(tmp_path: Path) -> None:
+    with aws_data_stand_in() as endpoint:
+        stack, state_path = prepare_offline_platform(tmp_path, endpoint), tmp_path / "platform.tfstate"
+
+        def planned(label: str, state: dict[str, Any] | None, **inputs: Any) -> dict[str, Any]:
+            if state is not None:
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+            return require_plan(*plan_offline(stack, None if state is None else state_path, inputs), label)
+
+        first = planned("the first plan of this code", applied_platform_state(planned("a plan from nothing", None)))
+        changes = changes_of(first)
+        check(changes.pop("terraform_data.scratch_key")["actions"] == ["create"], "the first plan creates terraform_data.scratch_key")
+        others = {address: change["actions"] for address, change in changes.items() if change["actions"] != ["update"]}
+        check(not others, f"the first plan replaces and destroys nothing: {others}")
+        tagged = {item["address"] for item in first["resource_changes"] if "tags_all" in (item["change"]["after"] or {})}
+        check(set(changes) == tagged and len(tagged) > 20, f"the first plan updates each resource with tags and no other: {sorted(set(changes) ^ tagged)}")
+        for address, change in changes.items():
+            before, after = (compact({name: value for name, value in change[side].items() if name not in ("tags", "tags_all")}) for side in ("before", "after"))
+            kept = {name: value for name, value in change["before"]["tags_all"].items() if name not in RETIRED_TAGS}
+            check(before == after and change["after"]["tags_all"] == kept != change["before"]["tags_all"], f"{address} loses the retired tags and nothing else")
+        reconciled = state_of(first)
+        check(changes_of(planned("the plan after the step", reconciled)) == {}, "after the step a plan holds no change")
+        logs = changes_of(planned("the logs plan", reconciled, data_key_services=["logs"], data_key_arn=KEY))
+        groups = {address for address in tagged if address.startswith("aws_cloudwatch_log_group.platform[")}
+        check(set(logs) == groups and len(groups) > 5, f"the logs plan changes the log groups and nothing else: {sorted(set(logs) ^ groups)}")
+        keyed = all(change["actions"] == ["update"] and change["after"]["kms_key_id"] == KEY for change in logs.values())
+        check(keyed, "every log group is put on the key in place")
 
 
 def test_real_plan_volumes_off_and_prevent_destroy_and_swap_and_rollback(tmp_path: Path) -> None:

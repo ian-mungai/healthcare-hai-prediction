@@ -675,7 +675,7 @@ def write_denies(bucket: str, key: str) -> dict[str, dict[str, Any]]:
 def policy_additions(root: Path, target: Deployment, text: str) -> Additions:
     """The statements that ``infra/main.tf`` and ``infra/logging.tf`` add to the bucket policy after the key exists, in the groups that Terraform writes whole,
     for the comparator of the state prefix (``state_protection.check_policy``): the deny of the log prefix from the recorded stage key, the two statements of
-    the access logs for the approved reader on record and the two write denies of the recorded key from the stage roles-named. The key and the reader come
+    the access logs for the approved reader on record and the two write denies of the recorded key from the stage roles-named on. The key and the reader come
     from their records, never from ``text``, the policy under check. A policy without any of these statements needs no record, so none is read."""
     from scripts.infrastructure import access_logging
 
@@ -693,7 +693,7 @@ def policy_additions(root: Path, target: Deployment, text: str) -> Additions:
     groups = [tuple(statement for statement in logs if statement["Sid"] == LOG_DENY)]
     if reader:
         groups.append(tuple(statement for statement in logs if statement["Sid"] != LOG_DENY))
-    if held.stage == ROLES_NAMED:
+    if held.stage in NAMED:
         groups.append(tuple(write_denies(target.bucket, held.data_key_arn).values()))
     return tuple(groups)
 

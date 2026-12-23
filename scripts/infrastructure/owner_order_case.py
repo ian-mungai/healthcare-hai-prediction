@@ -6,7 +6,8 @@ loopback stand-ins (S3, STS, IAM, the SSM parameter and the EC2 offerings that t
 the real ones. The platform, services and alerts roots keep their real variables and renders and hold one built-in resource with the outputs that other
 renders read.
 
-The storage state is the one that the live deployment holds: the bucket with its separate logging bucket, no state protection and no data key. Every plan runs
+The storage state is the one that the live deployment holds: the bucket with its separate logging bucket and the tags of the applied configuration, no state
+protection and no data key. Every plan runs
 with ``-refresh=false``, because the stand-in holds the bucket policy, the lifecycle rules and the objects and no other setting of the bucket.
 
 The IAM state holds what a running host needs and what no stand-in creates (the network, the host with its role and profile, the Glue databases and the other
@@ -65,6 +66,7 @@ from scripts.infrastructure.state_migration_s3_stand_in import (
 )
 from scripts.infrastructure.state_protection import expected_document, load_deployment
 from scripts.process import run_command
+from tests.test_removed_tag_keys import RETIRED_TAGS
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/terraform_state_migration.md"
@@ -99,6 +101,8 @@ TRANSPORT = {
 }
 DELIVERY_BOUNDARIES = {"code_staging", "delivery", "deploy"}
 LOGS_BUCKET = f"{BUCKET}-logs"
+# The tags that every resource of the storage stack keeps. The applied configuration also set RETIRED_TAGS on the bucket.
+KEPT_TAGS = {"Project": PROJECT, "Environment": "dev"}
 STEP_SECONDS = 600
 KEY_TYPES = ("aws_kms_key", "aws_kms_alias")
 LOG_RULES = ("expire_access_logs", "clear_access_log_delete_markers")
@@ -198,8 +202,12 @@ class OwnerCheckout:
         self.run("git", "init", "-q")
 
     def environment(self) -> dict[str, str]:
-        services = ("S3", "STS", "SSM", "EC2", "IAM")
+        services = ("S3", "S3_CONTROL", "STS", "SSM", "EC2", "IAM")
+        # The proxy is the stand-in too, which refuses every host. So a call to a service that is not in the list fails the case and never reaches AWS.
         return {
+            **dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY"), self.bucket.endpoint),
+            "NO_PROXY": "127.0.0.1,registry.terraform.io,releases.hashicorp.com",
+            "CHECKPOINT_DISABLE": "1",
             **{f"AWS_ENDPOINT_URL_{name}": self.bucket.endpoint for name in services},
             "PATH": f"{self.root / 'tools'}:{os.environ['PATH']}",
             "HOME": str(self.root / "home"),
@@ -345,7 +353,9 @@ def live_resource(item: dict[str, Any]) -> dict[str, Any]:
     """A planned resource of the storage stack as the live state holds it."""
     values = {"id": BUCKET, **item["values"]}
     if item["type"] == "aws_s3_bucket":
-        values |= {"arn": f"arn:aws:s3:::{BUCKET}", "bucket": BUCKET}
+        # The bucket itself named the last retired tag. The other one came from the provider.
+        own = dict(list(RETIRED_TAGS.items())[-1:])
+        values |= {"arn": f"arn:aws:s3:::{BUCKET}", "bucket": BUCKET, "tags": own, "tags_all": {**KEPT_TAGS, **RETIRED_TAGS}}
     if item["type"] != "aws_s3_bucket":
         values["bucket"] = BUCKET
     if item["type"] == "aws_s3_bucket_policy":
@@ -365,6 +375,41 @@ def detach_command() -> list[str]:
     if found is None:
         raise RuntimeError("the guide names no state detach of the separate logging bucket")
     return [word.strip("'") for word in found.group(1).split()]
+
+
+def storage_commands(saved: str) -> list[list[str]]:
+    """The wrapper calls that the guide writes between the detach and the prefix sheet, with ``saved`` as the saved plan."""
+    order = GUIDE.read_text(encoding="utf-8").partition("\n## Owner order\n")[2].partition("\n### Steps\n")[2].partition("state_prefix_apply.sh")[0]
+    calls = re.findall(r"`(bash scripts/infrastructure/terraform\.sh [^`]+)`", order)
+    return [[saved if word == "SAVED" else word for word in re.sub(r"<[^>]+>", "SAVED", call).split()] for call in calls]
+
+
+def storage_brought_to_this_code(owner: OwnerCheckout, expect: Callable[[bool, str], None]) -> None:
+    """The step of the guide before the prefix sheet: its plan only takes the retired tags off the bucket, its apply does that, and a second plan is empty."""
+    saved = str(owner.root / "plans/storage_tags.tfplan")
+    commands = storage_commands(saved)
+    if [command[2:4] for command in commands] != [["--before-data-key", "plan"], ["--before-data-key", "apply"]]:
+        expect(False, f"the guide plans and applies the storage stack before the prefix sheet: {commands}")
+        return
+    plan, apply = commands
+    code, output = owner.run(*plan)
+    expect(code == 0, f"the storage plan before the prefix sheet: exit {code}: {output[-1500:]}")
+    if code:
+        return
+    document = json.loads(owner.needed("terraform", "-chdir=infra", "show", "-json", saved))
+    changes = {item["address"]: item["change"] for item in document["resource_changes"] if item["change"]["actions"] not in (["no-op"], ["read"])}
+    outputs = [name for name, change in document.get("output_changes", {}).items() if change["actions"] != ["no-op"]]
+    bucket = changes.get("aws_s3_bucket.data", {"actions": [], "before": {}, "after": {}})
+    before, after = ({name: value for name, value in bucket[side].items() if name not in ("tags", "tags_all")} for side in ("before", "after"))
+    expect(
+        list(changes) == ["aws_s3_bucket.data"] and bucket["actions"] == ["update"] and before == after and not outputs,
+        f"the storage plan before the prefix sheet updates the bucket in place and nothing else: {sorted(changes)}, {bucket['actions']}, outputs {outputs}",
+    )
+    expect(bucket["after"].get("tags_all") == KEPT_TAGS, f"the plan takes only the retired tags off the bucket: {bucket['after'].get('tags_all')}")
+    code, output = owner.run(*apply)
+    expect(code == 0 and owner.bucket.tags == KEPT_TAGS, f"the storage apply before the prefix sheet: exit {code}, tags {owner.bucket.tags}: {output[-1500:]}")
+    code, output = owner.run(*plan)
+    expect(code == 0 and "No changes." in output, f"the second storage plan holds no change: exit {code}: {output[-900:]}")
 
 
 def missing_principals(output: str, bucket: StateBucket) -> tuple[set[str], set[str]]:
@@ -430,6 +475,11 @@ def steps(root: Path, bucket: StateBucket, expect: Callable[[bool, str], None]) 
     removed = re.findall(r"^Removed (\S+)$", output, re.MULTILINE)
     expect(code == 0 and sorted(removed) == sorted(f"{kind}.logs[0]" for kind in OLD_LOGGING), f"the detach of the old logging bucket: exit {code}: {output}")
     sheet = "scripts/infrastructure/owner/state_prefix_apply.sh"
+    bucket.tags = {**KEPT_TAGS, **RETIRED_TAGS}
+    code, output = prefix_sheet(owner, sheet)
+    refused = code != 0 and "plan shape: refused (aws_s3_bucket.data: update)" in output and bucket.lifecycle_document is None
+    expect(refused, f"the prefix sheet refuses a bucket that still carries the retired tags: exit {code}: {output[-900:]}")
+    storage_brought_to_this_code(owner, expect)
     # The question names the plan's SHA-256, so the answer comes from the approval that the sheet wrote.
     code, output = prefix_sheet(owner, sheet)
     expect(code == 0 and "check: ok" in output, f"{sheet}: exit {code}: {output[-1500:]}")
@@ -1144,7 +1194,7 @@ def prefix_sheet(owner: OwnerCheckout, sheet: str) -> tuple[int, str]:
         "while digest is None and sheet.poll() is None and time.monotonic() < deadline:\n"
         "    for name in glob.glob('plans/state_prefix_*/approve_plan.txt'):\n"
         "        found = re.search(r'^plan sha256: ([0-9a-f]{64})$', open(name).read(), re.M)\n"
-        "        digest = found and found.group(1)\n"
+        "        digest = digest or (found and found.group(1))\n"
         "    time.sleep(0.1)\n"
         "if digest:\n"
         "    sheet.stdin.write('apply ' + digest[:12] + '\\n')\n"

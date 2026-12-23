@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from scripts.infrastructure import render_jobs_config
+from scripts.infrastructure import data_key_cutover, render_jobs_config
 from scripts.infrastructure import render_project_config as renderer
 from scripts.infrastructure.render_project_config import (
     SECRET_NAME_SETTINGS,
@@ -36,8 +36,10 @@ TEST_PROJECT_PROFILE = f"{TEST_PROJECT_NAME}_{TEST_ENVIRONMENT}"
 
 
 @pytest.fixture
-def environment() -> dict[str, Any]:
-    return {
+def environment(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The settings of .env, at the last recorded stage of the key move with the key of the storage stack: the committed services on the key render in any
+    checkout."""
+    settings = {
         "AWS_ACCOUNT_ID": "111111111111",
         "AWS_PROFILE": TEST_PROJECT_PROFILE,
         "AWS_REGION": "eu-west-1",
@@ -45,6 +47,9 @@ def environment() -> dict[str, Any]:
         "PROJECT_NAME": TEST_PROJECT_NAME,
         "S3_BUCKET": "example-project-ci-bucket",
     }
+    monkeypatch.setattr(data_key_cutover, "load_deployment", lambda _root: None)
+    monkeypatch.setattr(data_key_cutover, "load", lambda _root, _target: data_key_cutover.Record(data_key_cutover.SERVICES_NAMED, storage_key(settings)))
+    return settings
 
 
 @pytest.fixture
@@ -756,8 +761,14 @@ def sanitize(document: dict[str, object], environment: dict[str, Any]) -> dict[s
     return json.loads(text)
 
 
+def live_inputs() -> dict[str, Any]:
+    """The sanitized live inputs with the services on the key that the committed file selects: the owner changes that list one service at a time."""
+    committed = json.loads(renderer.PREPARATION_PATH.read_text(encoding="utf-8"))
+    return {**json.loads(LIVE_INPUTS.read_text(encoding="utf-8")), "data_key_services": sorted(committed["data_key_services"])}
+
+
 def test_committed_iam_inputs_render_every_live_key(environment: dict[str, Any]) -> None:
-    live = json.loads(LIVE_INPUTS.read_text(encoding="utf-8"))
+    live = live_inputs()
     rendered = sanitize(render_committed_inputs(environment), environment)
     check(sorted(rendered) == sorted(live), "a fresh render from the committed file writes exactly the live key set")
     check(rendered == live, "a fresh render from the committed file writes the live values, with the .env values as placeholders")
@@ -921,7 +932,7 @@ def test_cli_writes_the_derived_iam_inputs_and_none_of_the_preparation_only_sett
     )
     settings = {"alerts_topic_enabled", "athena_owner_is_project_user", "publisher_secret_arns_enabled"}
     check(not settings & written.keys(), "no preparation-only setting is forwarded to Terraform")
-    check(sanitize(written, environment) == json.loads(LIVE_INPUTS.read_text(encoding="utf-8")), "the written file equals the sanitized live inputs")
+    check(sanitize(written, environment) == live_inputs(), "the written file equals the sanitized live inputs")
 
 
 @pytest.mark.parametrize("change", [None, "alerts_topic_arn"])
@@ -1021,9 +1032,13 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     for folder in ("scripts", "config"):
         shutil.copytree(repository / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     (root / "infra" / "iam").mkdir(parents=True)
+    # The copy selects no service on the key: the renderer runs as its own program here and would read the cutover record from the bucket.
+    preparation = root / "config" / "aws" / "iam_preparation.json"
+    preparation.write_text(json.dumps({**json.loads(preparation.read_text(encoding="utf-8")), "data_key_services": []}), encoding="utf-8")
     (root / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
-    reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
+    loaded = renderer.load_preparation(environment["S3_BUCKET"], preparation)
+    reviewed = renderer.derive_environment_inputs(loaded, iam, data_key=lambda _iam: storage_key(environment))
     plan = {
         "complete": True,
         "variables": {key: {"value": value} for key, value in {**iam, **reviewed}.items()},

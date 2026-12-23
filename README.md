@@ -48,11 +48,15 @@ The project's images are for linux/arm64. The steps below do not cover container
 
    1. Record the names: `.venv/bin/python -m scripts.infrastructure.external_secrets`. The command asks only for the Docker ID and the five secret names, never a value. It writes them to the `.env` of this checkout. Each name is at most 60 characters. The command refuses a `.env` or a checkout folder that is a symbolic link and takes no other file.
 
-   2. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`.
+   2. Create the project key when it does not exist yet. The IAM inputs name it. When the storage stack is already applied, follow the [owner order](docs/terraform_state_migration.md#owner-order) and then step 1 of the [data key cutover](docs/terraform_state_migration.md#data-key-cutover).
 
-   3. Apply the project user's policies with the administrator profile (an owner step).
-   4. Apply the IAM stack with the project profile (an owner step). After steps 3 and 4, the project user may read all five secrets. The image push role and the CI image role may each read only the Docker read token (`dhi_token`).
-   5. Run the command of step 1 again. It checks that each secret exists and can be read. If one cannot be read, the command stops with the missing names and the steps to create them by hand. The command records the names, makes no call and repeats this order in two cases: before the render exists and when the render holds other names than `.env`.
+      Stop here in a new AWS account. These steps change an applied storage stack. This repository has no command yet for its first apply: a plan with `--before-data-key` needs the applied stack. The wrapper refuses to apply a plan with the write denies before the key exists.
+
+   3. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`. The command refuses while the storage state holds no key.
+
+   4. Apply the project user's policies with the administrator profile (an owner step).
+   5. Apply the IAM stack (an owner step): the first time with the administrator profile, as step 2 of the data key cutover says, later with the project profile. After steps 4 and 5, the project user may read all five secrets. The image push role and the CI image role may each read only the Docker read token (`dhi_token`).
+   6. Run the command of step 1 again. It checks that each secret exists and can be read. If one cannot be read, the command stops with the missing names and the steps to create them by hand. The command records the names, makes no call and repeats this order in two cases: before the render exists and when the render holds other names than `.env`.
 
    The image push workflow and the `Orchestration Image Checks` job of the continuous integration (CI) workflow (`.github/workflows/image_checks.yml`) read two GitHub Actions repository variables that you set:
 

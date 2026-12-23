@@ -444,13 +444,18 @@ def storage_before_data_key(iam: Mapping[str, str], directory: Path) -> None:
     project_data_key_absent(result.stdout if result.returncode == 0 else None, iam)
 
 
+def selected_services(services: object, allowed: tuple[str, ...] = ("host_root", "budget_alerts")) -> list[str]:
+    """The service selection in the order of a Terraform set, or a refusal of any other form."""
+    if not isinstance(services, list) or any(name not in allowed for name in services) or len(set(services)) != len(services):
+        raise ConfigurationError(f"Choose each data_key_services value once among {', '.join(allowed)}.")
+    return sorted(services)
+
+
 def require_service_key(root: Path, services: object, key: object, allowed: tuple[str, ...] = ("host_root", "budget_alerts")) -> None:
     """Check service selections against the durable cutover record before writing inputs or checking a plan."""
     from scripts.infrastructure import data_key_cutover as cutover
 
-    if not isinstance(services, list) or any(name not in allowed for name in services) or len(set(services)) != len(services):
-        raise ConfigurationError(f"Choose each data_key_services value once among {', '.join(allowed)}.")
-    if not services:
+    if not selected_services(services, allowed):
         return
     try:
         held = cutover.load(root, cutover.load_deployment(root))
@@ -496,10 +501,10 @@ def derive_environment_inputs(
             raise ConfigurationError(DATA_KEY_REFUSAL)
         inputs["data_bucket_kms_key_arn"] = data_key(iam)
     if "data_key_services" in inputs:
-        require_service_key(REPO_ROOT, inputs["data_key_services"], inputs.get("data_bucket_kms_key_arn"))
-        services = inputs["data_key_services"]
-        if isinstance(services, list):
-            inputs["data_key_services"] = sorted(services)
+        # The stand-in key serves renders that never reach a plan of the deployment, so no cutover record can name it.
+        if data_key is not stand_in_data_key:
+            require_service_key(REPO_ROOT, inputs["data_key_services"], inputs.get("data_bucket_kms_key_arn"))
+        inputs["data_key_services"] = selected_services(inputs["data_key_services"])
     return inputs
 
 

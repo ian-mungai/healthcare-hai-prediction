@@ -1,12 +1,14 @@
 """Run the two data volume swap scripts as written against stand-in tools, stop them after every step and run them again.
 
 Each case builds a scratch repository root with the owner script and the tools of ``data_volume_swap_stand_ins`` first on the PATH, runs the script with
-bash and reads the world it left. The generated case takes every stop point of both scripts, changes what the search by name answers, what the state
-says about a volume and what AWS says about it by ID, runs the move and then the way back and checks the same rules each time (``Proof``). It also loses
-the attempt record at every stop point and types the ID of every volume there, it puts a second volume that could be the old one beside it, and it deletes
-the old volume too. A few single cases cover what it does not reach. Together they reach every row of the closed table with which both scripts judge the old
-volume (``ACCEPTED``, ``REFUSED``). Every command that the scripts ran is returned, so the caller gives each one to its real parser. The planted
-defects are changes to the script text, run through the same cases: each names the check that it must fail first.
+bash and reads the world it left. The generated case takes every stop point of both scripts, changes what the search by name answers, what the state says
+about a volume and what AWS says about it by ID, runs the move and then the way back and checks the same rules each time (``Proof``). It also loses the
+attempt record at every stop point and types the ID of every volume there, it puts a second volume that could be the old one beside it, and it deletes the
+old volume too. It also takes the right to create a volume from a snapshot away at every stop point of the move. Every other case starts with that right,
+which the committed policies do not give (``world.SNAPSHOT_DECISION``). A few single cases cover what the generated case does not reach. Together they
+reach every row of the closed table with which both scripts judge the old volume (``ACCEPTED``, ``REFUSED``). Every command that the scripts ran is
+returned, so the caller gives each one to its real parser. The planted defects are changes to the script text, run through the same cases: each names the
+check that it must fail first.
 """
 
 from __future__ import annotations
@@ -113,6 +115,7 @@ class Scratch:
             "search": RIGHT,
             "renamed": {},
             "break": None,
+            "snapshot_decision": world.SNAPSHOT_DECISION,
             "plan": None,
             "made": 0,
             "calls": [],
@@ -304,6 +307,8 @@ SNAPSHOT_GONE = Combination(SWAP, "apply_data", fault="snapshot gone")
 GIVEN_UP = "move given up"
 # The attempt record is lost at the stop point, on a clean start or with the failed volumes of an earlier attempt: the owner types an ID.
 LOST, LOST_LATER = "record lost", "record lost with earlier failed volumes"
+# IAM does not let the project user create a volume from a snapshot, at every stop point of the move.
+NO_RIGHT = "no right to create a volume from a snapshot"
 # A second volume could be the old one: the record names it, or the record is lost and the owner types it first.
 RECORD_NAMES_SECOND, LOST_BESIDE_SECOND = "record names a second candidate", "record lost beside a second candidate"
 # AWS deleted the old volume, the record is lost and the owner types the ID of every volume that exists. A second volume has a valid attempt name.
@@ -326,6 +331,7 @@ def combinations() -> list[Combination]:
         *(Combination(ROLLBACK, *row) for row in product(ROLLBACK_STEPS, SEARCHES)),
         SNAPSHOT_GONE,
         *(Combination(SWAP, step, fault=GIVEN_UP) for step in steps),
+        *(Combination(SWAP, step, fault=NO_RIGHT) for step in SWAP_STEPS),
         *(Combination(SWAP, step, fault=fault) for step, fault in product(steps, NO_RIGHT_RECORD)),
         *(Combination(ROLLBACK, step, fault=fault) for step, fault in product(ROLLBACK_STEPS, NO_RIGHT_RECORD)),
         *(Combination(script, step, fault=OLD_DELETED) for script, stops in OLD_DELETED_STEPS.items() for step in stops),
@@ -375,6 +381,8 @@ def plant(document: dict[str, Any], row: Combination) -> None:
         document["unreadable"] = [volume]
     if row.fault == "snapshot gone":
         document["snapshots"] = {}
+    if row.fault == NO_RIGHT:
+        document["snapshot_decision"] = world.SNAPSHOT_DECISION
     if row.fault in (RECORD_NAMES_SECOND, LOST_BESIDE_SECOND, OLD_DELETED):
         document["volumes"][COPY] = dict(SECOND)
     if row.fault == OLD_DELETED:
@@ -454,6 +462,8 @@ class Proof:
             return self.wrong_record()
         if row.fault == OLD_DELETED:
             return self.without_the_old_volume()
+        if row.fault == NO_RIGHT:
+            return self.without_the_right()
         moved = 0 if row.fault == GIVEN_UP else self.run(SWAP, exempt=row.blind)
         self.rule(moved == 0 or not row.finishes, "I7 the move finishes", scratch.output[-200:])
         returned = self.run(ROLLBACK, exempt=row.blind)
@@ -516,8 +526,23 @@ class Proof:
         self.rule(kept == {item: {**row, "attached": False} for item, row in before.items()}, "I16 without the old volume the move changes no volume")
         return self.broken
 
+    def without_the_right(self) -> list[str]:
+        """The project user may not create a volume from a snapshot. While the new data volume does not exist, the move stops before any change and names the
+        action and the way back, which finishes. When it exists, only the scratch volume is left, so the move finishes."""
+        scratch = self.scratch
+        if scratch.read()["state"].get(world.DATA) not in (None, OLD):
+            moved = self.run(SWAP)
+            self.rule(moved == 0 and swapped(scratch), "I17 a move whose new data volume exists needs no right", scratch.output[-300:])
+            return self.broken
+        self.refused(SWAP, world.CREATE, "I17 without the right the move changes nothing and names the action")
+        self.rule(scratch.last_line.endswith(f"{WAY_BACK}."), "I17 without the right a recorded attempt is sent to the way back", scratch.last_line[:300])
+        returned = self.run(ROLLBACK)
+        self.rule(returned == 0 and restored(scratch), "I17 the way back needs no right", scratch.output[-300:])
+        return self.broken
+
     def refused(self, script: str, volume: str, rule: str, answers: str = ANSWERS) -> None:
-        """One script gets the ID of a volume that is not the old one: it exits 1, leaves everything equal and names the volume and the next run."""
+        """One script gets the ID of a volume that is not the old one: it exits 1, leaves everything equal and names the volume and the next run. ``volume`` is
+        any other cause that the refusal must name."""
         scratch = self.scratch
         before = {**scratch.read(), "calls": []}, scratch.record(), scratch.record(FAILED_LIST)
         code, changed = scratch.run(script, answers=answers)
@@ -631,6 +656,33 @@ def scenes() -> dict[str, Callable[[Scratch], dict[str, bool]]]:
         code, _ = scratch.run(SWAP)
         ended = code == 0 and swapped(scratch) and scratch.made("create-snapshot") == 1
         return {"a bare apply does not confirm the swap plan": bare, f"the same command then finishes with the same snapshot ({code})": ended}
+
+    def no_right(scratch: Scratch) -> dict[str, bool]:
+        """The first run on a running host, for every answer of IAM that is no permission. Then the owner gives the right, and the same command finishes."""
+        found = {}
+        no, unread = "may not create a volume from a snapshot", "did not answer whether"
+        for label, answer, said in (
+            ("the committed policies", world.SNAPSHOT_DECISION, no),
+            ("no statement that allows it", "implicitDeny", no),
+            ("an empty answer", "", unread),
+            ("an answer without a result", "None", unread),
+            ("a refused question", None, unread),
+        ):
+            scratch.set(snapshot_decision=answer)
+            before = {**scratch.read(), "calls": []}
+            code, changed = scratch.run(SWAP)
+            calm = (
+                code == 1
+                and not changed
+                and {**scratch.read(), "calls": []} == before
+                and scratch.record() is None
+                and "Administrator profile" not in scratch.output
+            )
+            named = all(part in scratch.last_line for part in (world.CREATE, said, "Nothing was changed", "script again")) and WAY_BACK not in scratch.output
+            found[f"no right, {label}: the move stops before any change and says why ({code}, {changed}): {scratch.last_line[:300]}"] = calm and named
+        scratch.set(snapshot_decision=world.ALLOWED)
+        code, _ = scratch.run(SWAP)
+        return {**found, f"no right: with the right the same command finishes ({code}): {scratch.output[-160:]}": code == 0 and swapped(scratch)}
 
     def ambiguous(scratch: Scratch) -> dict[str, bool]:
         """A second volume with the boot name exists before the first move."""
@@ -997,6 +1049,7 @@ def scenes() -> dict[str, Callable[[Scratch], dict[str, bool]]]:
         "full swap": full,
         "full rollback": back,
         "refusals": refusals,
+        "no right to create from a snapshot": no_right,
         "ambiguous": ambiguous,
         "unrecorded scratch volume of a rollback": unrecorded_way_back,
         "extra scratch volume": extra_scratch,
@@ -1024,6 +1077,7 @@ def play(name: str, texts: dict[str, str]) -> tuple[dict[str, bool], set[str]]:
     calls: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="volume_swap_") as folder:
         scratch = Scratch(Path(folder).resolve(), calls, texts)
+        scratch.set(snapshot_decision=world.ALLOWED)
         try:
             if " | " not in name:
                 return scenes()[name](scratch), calls
@@ -1063,6 +1117,7 @@ def generated(chosen: Callable[[Combination], bool] = lambda row: True) -> tuple
     def save(point: tuple[str, str, bool]) -> tuple[dict[str, Any], str | None, str | None]:
         with tempfile.TemporaryDirectory(prefix="volume_swap_") as folder:
             scratch = Scratch(Path(folder).resolve(), set(), texts)
+            scratch.set(snapshot_decision=world.ALLOWED)
             stop_at(scratch, *point)
             return scratch.read(), scratch.record(), scratch.record(FAILED_LIST)
 
@@ -1113,7 +1168,57 @@ FAILED_RECORD = """for volume in $NEW_VOLS $LOST_SCRATCH; do grep -Fxq "$volume"
 FAILED_RENAMES = """for volume in $NEW_VOLS; do rename "$volume" "$FAILED_DATA"; done
 for volume in $LOST_SCRATCH; do rename "$volume" "$FAILED_SCRATCH"; done
 """
+GATE = 'if in_phase start restart resume && [ "$DATA_IS" != new ]; then'
 MUTANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("no question for the right", SWAP, GATE, "if false; then", "no right to create from a snapshot", "no right, the committed policies"),
+    (
+        "a question after the attempt record",
+        SWAP,
+        GATE,
+        'if in_phase start; then ATTEMPT="$(openssl rand -hex 4)"; record_write move; fi\n' + GATE,
+        "no right to create from a snapshot",
+        "no right, the committed policies",
+    ),
+    *(
+        (f"{label} that counts as the right", SWAP, "    allowed) ;;", f"    allowed | {answer}) ;;", "no right to create from a snapshot", f"no right, {case}")
+        for label, answer, case in (
+            ("an implicit deny", "implicitDeny", "no statement that allows it"),
+            ("an empty answer", '""', "an empty answer"),
+            ("an answer without a result", "None", "an answer without a result"),
+        )
+    ),
+    (
+        "a refused question that counts as the right",
+        SWAP,
+        "|| MAY_CREATE=unread",
+        "|| MAY_CREATE=allowed",
+        "no right to create from a snapshot",
+        "no right, a refused question",
+    ),
+    *(
+        (f"no question in the phase {phase}", SWAP, GATE, GATE.replace(f" {phase}", ""), f"{SWAP} | {step} | right | right | {NO_RIGHT}", check)
+        for phase, step, check in (
+            ("start", "retag_host_data_pre_kms", "I17 without the right the move changes nothing"),
+            ("restart", "state_rm", "I17 without the right the move changes nothing"),
+            ("resume", "plan", "I17 without the right a recorded attempt"),
+        )
+    ),
+    (
+        "a question when only the scratch volume is left",
+        SWAP,
+        GATE,
+        "if in_phase start restart resume; then",
+        f"{SWAP} | apply_data | right | right | {NO_RIGHT}",
+        "I17 a move whose new data volume exists",
+    ),
+    (
+        "a recorded attempt that is not sent to the way back",
+        SWAP,
+        'if [ "$RECORDED" != none ]; then echo',
+        "if false; then echo",
+        f"{SWAP} | plan | right | right | {NO_RIGHT}",
+        "I17 without the right a recorded attempt",
+    ),
     (
         "an old volume taken from the search",
         SWAP,

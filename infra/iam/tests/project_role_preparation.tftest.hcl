@@ -36,6 +36,7 @@ variables {
   bronze_qualification_collection  = jsondecode(file("../../config/aws/iam_preparation.json")).bronze_qualification_collection
   bronze_writer_prepared           = jsondecode(file("../../config/aws/iam_preparation.json")).bronze_writer_prepared
   data_bucket_kms_key_arn          = jsondecode(file("../../config/aws/iam_preparation.json")).data_key_enabled ? "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000" : null
+  data_key_services                = jsondecode(file("../../config/aws/iam_preparation.json")).data_key_services
   drift_prepared                   = jsondecode(file("../../config/aws/iam_preparation.json")).drift_prepared
   evidently_ui_prepared            = jsondecode(file("../../config/aws/iam_preparation.json")).evidently_ui_prepared
   host_catalog_setup_prepared      = jsondecode(file("../../config/aws/iam_preparation.json")).host_catalog_setup_prepared
@@ -88,6 +89,7 @@ run "every_preparation_input_is_mapped" {
       "bronze_qualification_collection",
       "bronze_writer_prepared",
       "data_key_enabled",
+      "data_key_services",
       "drift_prepared",
       "evidently_ui_prepared",
       "host_catalog_setup_prepared",

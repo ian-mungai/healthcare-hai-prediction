@@ -2848,10 +2848,12 @@ def check_admits_the_recorded_key_statements_whole(template: Path, work: Path, p
     cases: tuple[tuple[str, str, str, list[dict[str, Any]], str], ...] = (
         ("the key stage with the closed log prefix", "key", key, closed, ""),
         ("the key stage with the access logs", "key", key, closed + reads(reader), ""),
-        ("the last stage with both write denies", "roles-named", key, closed + reads(reader) + writes(key), ""),
+        ("the named roles with both write denies", "roles-named", key, closed + reads(reader) + writes(key), ""),
+        ("the last stage with both write denies", "services-named", key, closed + reads(reader) + writes(key), ""),
         ("no recorded key", "pre-key", "", closed, "DenyLogPrefixWritesExceptLogDelivery"),
         ("write denies before their stage", "key", key, closed + writes(key), "DenyWritesThatNameNoAwsKmsEncryption"),
         ("write denies of another key", "roles-named", key, closed + writes(other), "DenyWritesThatNameNoDataKey"),
+        ("write denies of another key at the last stage", "services-named", key, closed + writes(other), "DenyWritesThatNameNoDataKey"),
         ("one write deny alone", "roles-named", key, closed + writes(key)[:1], "DenyWritesThatNameNoDataKey: the statement is missing"),
         ("a widened log deny", "key", key, widened, "DenyLogPrefixWritesExceptLogDelivery"),
         ("access logs of another reader", "key", key, closed + reads("role/another_reader"), "DenyLogReadsToEveryoneElse"),
@@ -3104,6 +3106,12 @@ def prefix_plan_mutants() -> dict[str, tuple[Any, str]]:
         "an imported resource": (
             lambda plan: plan["resource_changes"].append({"address": "aws_s3_bucket.other", "change": {"actions": ["no-op"], "importing": {"id": "x"}}}),
             "aws_s3_bucket.other: imported",
+        ),
+        "a bucket that only loses a tag": (
+            lambda plan: plan["resource_changes"][2].update(
+                {"change": {"actions": ["update"], "before": {"bucket": "b", "tags_all": {"Owner": "x"}}, "after": {"bucket": "b", "tags_all": {}}}}
+            ),
+            "aws_s3_bucket.data: update",
         ),
         "an output change": (lambda plan: plan["output_changes"].update({"bucket": {"actions": ["update"]}}), "output.bucket: update"),
         "a transport statement that became an allow": (

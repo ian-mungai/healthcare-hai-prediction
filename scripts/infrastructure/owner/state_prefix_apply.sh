@@ -15,7 +15,8 @@
 # the new plan holds as no change, and checks and prints only the remaining change; you confirm that plan by its SHA-256 and step 2 applies it. When nothing remains (both updates are live
 # and only the read-back failed), the saved plan holds no change: step 2 applies it (it changes nothing) and the wrapper's read-back marks the record verified.
 # This step comes before the data key exists, so both wrapper calls take --before-data-key: the plan keeps the stack in its applied shape and creates no key. Detach the old logging
-# bucket from the storage state first (docs/terraform_state_migration.md, owner order).
+# bucket from the storage state first, then bring the storage stack to this code with its own plan and apply (docs/terraform_state_migration.md, owner order steps 1 and 2).
+# Without that second step the plan also takes tags off aws_s3_bucket.data and step 1 refuses it.
 # Run it from any folder of the main checkout, in one shell. It makes one new folder under the ignored plans/ folder that holds every file it saves (RECORD_DIR). A long plan goes
 # to a file in that folder and only its change lines reach the terminal. Rollback: docs/terraform_state_migration.md.
 set -euo pipefail

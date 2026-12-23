@@ -2,10 +2,10 @@
 
 Real Terraform and boto3 talk to it through ``AWS_ENDPOINT_URL_S3`` and ``AWS_ENDPOINT_URL_STS``, so the backend block, the lock file and the copy make the
 same calls they make against AWS. It answers path-style S3 requests (object PUT with ``If-None-Match``, GET, HEAD, DELETE, ListObjectsV2 and the versioning,
-policy, lifecycle and logging reads, the policy and lifecycle writes, and the policy read of other named buckets), the STS ``GetCallerIdentity`` query and the
-two public facts that the IAM plan reads (an SSM parameter and the EC2 instance type offerings). For the apply of the IAM stack it keeps the roles, their inline
-and attached policies, the managed policies and the identity provider that the administrator creates (``iam_call``). A permissions boundary must be one that
-the case put into ``iam_boundaries``. Each access key belongs to a role.
+policy, lifecycle, logging and tag reads, the policy, lifecycle and tag writes, and the policy read of other named buckets), the STS ``GetCallerIdentity``
+query and the two public facts that the IAM plan reads (an SSM parameter and the EC2 instance type offerings). For the apply of the IAM stack it keeps the
+roles, their inline and attached policies, the managed policies and the identity provider that the administrator creates (``iam_call``). A permissions
+boundary must be one that the case put into ``iam_boundaries``. Each access key belongs to a role.
 
 What the IAM stand-in enforces: each IAM body decodes exactly into the input of its operation in the installed botocore IAM model (an unknown member, a member
 given twice or in another form is refused) and meets every constraint that the model states for each member at every depth: required, min, max, pattern and
@@ -18,6 +18,7 @@ quota of an account that raised none.
 What it does not prove: the service's own checks beyond these (whether an action, a resource ARN, a condition key or a service principal exists, the
 semantics of a document), that the account has the default quotas, or how long a new role stays unknown to another service. Those are proven only at the
 attended apply. It decides no request by a policy.
+An S3 Control tag call is refused as AWS refuses a user without the right, and a client that takes the stand-in as its proxy reaches no other host.
 The stand-in enforces the state prefix rule of the bucket policy by the key's role: under the state prefix only the exact state and lock key of each stack
 answers, and only to the project key. Every request is recorded with its role, and every request that it refuses also in ``refusals()``.
 
@@ -46,6 +47,7 @@ from xml.sax.saxutils import escape
 
 from botocore.loaders import Loader
 from botocore.model import ListShape, ServiceModel, Shape, StructureShape
+from defusedxml import ElementTree
 
 from scripts.infrastructure.policy_form import PolicyFormError, no_constant, parse_policy, unique_keys
 
@@ -539,6 +541,10 @@ def key_plan(bucket: str, project: str, region: str, environment: str = "dev") -
     return {"resource_changes": changes, "output_changes": outputs}
 
 
+# The first path element of every S3 Control call.
+S3_CONTROL = "v20180820"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # Why the stand-in refused the request in hand, empty when it did not, and the IAM action of the request in hand.
@@ -863,6 +869,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, json.dumps({"Parameter": parameter}).encode(), "application/x-amz-json-1.1")
 
     def dispatch(self, role: str, method: str, name: str, key: str, query: dict[str, list[str]]) -> int:
+        if name == S3_CONTROL and key.startswith("tags/"):
+            # The policies of the project user hold none of the three S3 Control tag actions. On this answer the provider uses the bucket's own tag calls.
+            asked = {"GET": "ListTagsForResource", "POST": "TagResource", "DELETE": "UntagResource"}.get(method, method)
+            arn = self.bucket.identities.get(role, (ACCOUNT, role))[1]
+            error = f"<Error><Code>AccessDenied</Code><Message>User: {arn} is not authorized to perform: s3:{asked}</Message></Error>"
+            return self.reply(403, f"<ErrorResponse>{error}<RequestId>stand-in</RequestId></ErrorResponse>".encode())
         if name in self.bucket.other_policies and not key and method == "GET" and "policy" in query:
             policy = self.bucket.other_policies[name]
             if self.bucket.faults.deny_all or role in ("unknown", "anonymous"):
@@ -953,6 +965,12 @@ class Handler(BaseHTTPRequestHandler):
             store.lifecycle_document = body
             store.lifecycle_minimum = {name: value for name in (MINIMUM_SIZE,) if (value := self.headers.get(name))}
             return self.reply(200, headers=store.lifecycle_minimum)
+        if method == "PUT" and "tagging" in query:
+            sent = ElementTree.fromstring(self.read_body())
+            store.tags = {str(tag.findtext("{*}Key")): str(tag.findtext("{*}Value")) for tag in sent.iterfind(".//{*}Tag")}
+            return self.reply(204)
+        if method == "HEAD" and not query:
+            return self.reply(200)
         if method != "GET":
             self.refusal = f"MethodNotAllowed: {method} of the bucket"
             return self.error(405, "MethodNotAllowed")
@@ -961,6 +979,9 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 f'<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>{store.versioning}</Status></VersioningConfiguration>'.encode(),
             )
+        if "tagging" in query:
+            tags = "".join(f"<Tag><Key>{escape(name)}</Key><Value>{escape(value)}</Value></Tag>" for name, value in store.tags.items())
+            return self.reply(200, f'<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet>{tags}</TagSet></Tagging>'.encode())
         if "logging" in query:
             enabled = (
                 ""
@@ -996,6 +1017,12 @@ class Handler(BaseHTTPRequestHandler):
 
     do_GET = do_PUT = do_HEAD = do_DELETE = do_POST = handle_any
 
+    def do_CONNECT(self) -> None:
+        """A client that takes the stand-in as its proxy asks for a host outside it. Every such host is refused, so the request never leaves the machine."""
+        self.refusal = f"NotModelled: a request to {self.path}"
+        self.bucket.record(Seen("anonymous", "CONNECT", self.path, (), 403), self.refusal)
+        self.reply(403)
+
 
 class StateBucket:
     """The bucket, its access keys and its recorded requests. Use as a context manager; ``endpoint`` is the loopback URL."""
@@ -1014,6 +1041,7 @@ class StateBucket:
         self.encryption: dict[str, tuple[str | None, str | None]] = {}
         self.reads: dict[str, int] = {}
         self.versioning = "Enabled"
+        self.tags: dict[str, str] = {}
         self.policy: dict[str, Any] | str | None = None
         self.lifecycle: list[str | dict[str, Any]] = []
         # The lifecycle configuration that a client put, answered as it came; ``lifecycle`` names the rules of a bucket that nobody wrote.

@@ -3161,6 +3161,10 @@ def test_service_inputs(checkout: Path, stage: str | None, monkeypatch: pytest.M
     monkeypatch.setattr(config, "REPO_ROOT", checkout)
     _, iam = config.load_configuration(checkout / ".env")
     preparation = {"data_key_enabled": True, "data_key_services": ["host_root", "budget_alerts"]}
+    inputs = config.derive_environment_inputs(preparation, iam, config.stand_in_data_key)
+    check(inputs["data_key_services"] == ["budget_alerts", "host_root"], "a render with the stand-in key needs no record")
+    with pytest.raises(config.ConfigurationError, match="once among host_root, budget_alerts"):
+        config.derive_environment_inputs({**preparation, "data_key_services": ["logs"]}, iam, config.stand_in_data_key)
     if stage == "services-named":
         inputs = config.derive_environment_inputs(preparation, iam, lambda _: KEY)
         check(inputs["data_key_services"] == ["budget_alerts", "host_root"], "Terraform orders sets of strings")

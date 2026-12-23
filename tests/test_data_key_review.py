@@ -555,8 +555,17 @@ def test_the_read_back_refuses_a_read_deny_that_leaves_version_tags_open(monkeyp
         read_back(monkeypatch, target=BUCKET_NAME, policy=policy)
 
 
-def test_the_guide_detaches_the_old_logging_resources_before_the_first_storage_plan() -> None:
+def test_the_guide_detaches_the_old_logging_resources_before_the_first_storage_plan_and_brings_the_bucket_to_this_code_before_the_prefix_sheet() -> None:
     text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
     order = text[text.index("## Owner order") :]
-    places = [order.find(step) for step in ("state rm 'aws_s3_bucket.logs[0]'", "owner/state_prefix_apply.sh", "--data-key-cutover plan")]
-    check(places == sorted(places) and places[0] >= 0, f"the state detach comes before the first storage plan of the new code, then the key plan: {places}")
+    places = [
+        order.find(step)
+        for step in (
+            "state rm 'aws_s3_bucket.logs[0]'",
+            "--before-data-key plan -out",
+            "--before-data-key apply",
+            "owner/state_prefix_apply.sh",
+            "--data-key-cutover plan",
+        )
+    ]
+    check(places == sorted(places) and places[0] >= 0, f"the state detach, the plan and apply of this code, the prefix sheet, then the key plan: {places}")

@@ -67,7 +67,8 @@ resource "aws_ecr_lifecycle_policy" "image" {
   })
 
   # Replacing a repository deletes its lifecycle policy in AWS, while repository = each.value.name stays the same string.
+  # The ARN is unknown only while the repository is replaced. The whole repository would also trigger on a change of its tags.
   lifecycle {
-    replace_triggered_by = [aws_ecr_repository.image[each.key]]
+    replace_triggered_by = [aws_ecr_repository.image[each.key].arn]
   }
 }
