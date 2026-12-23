@@ -1,9 +1,10 @@
-"""The one EC2 policy against the two it replaced: it differs only on pinned pairs that AWS never evaluates.
+"""The one EC2 policy against the two it replaced: it differs only on pinned pairs that AWS never evaluates and on the two grants added after the merge.
 
 The merged policy puts a wildcard resource type in its create, tag and change statements to fit the managed policy limit. Every request that it allows and the
 old ec2 and ec2network policies refused must be a pair of action and resource type that the AWS Service Authorization Reference does not list for the action
-(``tests/fixtures/ec2_merge_not_listed_pairs.json``), or a CreateTags request on a network type whose creating action creates another type. The seven requests
-of six pairs that the reference does list stay refused. A new widening on any other pair fails.
+(``tests/fixtures/ec2_merge_not_listed_pairs.json``), or a CreateTags request on a network type whose creating action creates another type. Two grants came
+after the merge: the tags at a launch and a volume from a snapshot with the project tag. The seven requests of six pairs that the reference does list stay
+refused. A new widening on any other pair fails.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from scripts.infrastructure import policy_cases, run_policy_e2e
+from scripts.infrastructure import policy_cases, policy_evaluator, run_policy_e2e
 from scripts.infrastructure.policy_evaluator import Request, decide
 from tests.support import check
 
@@ -65,12 +66,19 @@ def test_the_six_listed_pairs_stay_refused_as_they_were(suite: tuple[dict[str, d
         check(not decide(held_new, request).allowed, f"{action} on {kind} stays refused")
 
 
-def test_the_launch_tags_are_the_only_addition_after_the_merge(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:
+def test_the_launch_tags_and_the_project_snapshot_are_the_only_additions_after_the_merge(
+    suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]],
+) -> None:
     documents, _ = suite
     held = policy_cases.principals(documents)["user"]
     launch = {**TAGGED, "ec2:CreateAction": ("RunInstances",)}
     allowed = {kind for kind in run_policy_e2e.EC2_TYPES if decide(held, Request("ec2:CreateTags", policy_cases.arn("ec2", f"{kind}/x"), launch)).allowed}
     check(allowed == {"instance", "network-interface", "volume"}, f"tags at a launch reach exactly what the launch template tags: {sorted(allowed)}")
+    old = policy_cases.principals(run_policy_e2e.ec2_merge_baseline_documents(documents))["user"]
+    actions = {action for action in policy_evaluator.allowed_actions(held) if action.startswith("ec2:")}
+    requests = [Request(action, policy_cases.SNAPSHOT, {"aws:ResourceTag/Project": (policy_cases.P,)}) for action in sorted(actions)]
+    added = [request.action for request in requests if decide(held, request).allowed and not decide(old, request).allowed]
+    check(added == ["ec2:CreateVolume"], f"a project snapshot gains exactly the creation of a volume: {added}")
 
 
 @pytest.mark.parametrize(
@@ -82,15 +90,21 @@ def test_the_launch_tags_are_the_only_addition_after_the_merge(suite: tuple[dict
         "add DeleteSnapshot to the change statement",
         "add a creating action to the create statement",
         "let tags at a launch reach every resource type",
+        "drop the denial of other snapshots",
+        "add DeleteSnapshot to the snapshot statement",
     ],
 )
 def test_a_new_widening_fails_the_comparison(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]], plant: str) -> None:
     documents, cases = suite
     changed = copy.deepcopy(documents)
     if plant.startswith("drop the denial of the instance"):
-        policy_cases.drop(changed, "ec2", "DenyOnInstances")
+        policy_cases.drop(changed, "ec2", "DenyInstances")
     elif plant.startswith("drop the denial of network tags"):
         policy_cases.drop(changed, "ec2", "DenyNetTags")
+    elif plant.startswith("drop the denial of other snapshots"):
+        policy_cases.drop(changed, "ec2", "DenySnapshots")
+    elif plant.endswith("to the snapshot statement"):
+        policy_cases.add_action(changed, "ec2", "FromSnapshot", "ec2:DeleteSnapshot")
     elif "RunInstances" in plant:
         statement = policy_cases.by_sid(changed, "ec2", "Change")
         statement["Action"] = [*statement["Action"], "ec2:RunInstances"]
@@ -98,7 +112,7 @@ def test_a_new_widening_fails_the_comparison(suite: tuple[dict[str, dict[str, An
         statement = policy_cases.by_sid(changed, "ec2", "Change")
         statement["Action"] = [*statement["Action"], "ec2:DeleteSnapshot"]
     elif "launch" in plant:
-        policy_cases.drop(changed, "ec2", "DenyLaunchTagsElsewhere")
+        policy_cases.drop(changed, "ec2", "DenyLaunchTags")
     else:
         statement = policy_cases.by_sid(changed, "ec2", "CreateAndTag")
         statement["Action"] = [*statement["Action"], "ec2:CreateKeyPair"]

@@ -396,6 +396,11 @@ def launch_tag_cases() -> Iterator[pc.Case]:
         pc.build_request("ec2:CreateTags", INSTANCE_ARN, region=None, tags=tags, extra={"ec2:CreateAction": "CreateVolume"}),
         False,
     )
+    yield pc.Case(
+        "infra refused: CreateTags while AuthorizeClientVpnIngress on a security group rule",
+        pc.build_request("ec2:CreateTags", SGR, region=None, tags=tags, extra={"ec2:CreateAction": "AuthorizeClientVpnIngress"}),
+        False,
+    )
 
 
 BAD_TAGS = {
@@ -593,6 +598,22 @@ def unrestricted_removal(statement: dict[str, Any]) -> None:
     without("StringEquals")(statement)
 
 
+def security_group_pattern(value: str) -> Callable[[dict[str, Any]], None]:
+    """Another value in place of the pattern that lets the two security group rule actions tag what they create."""
+
+    def change(statement: dict[str, Any]) -> None:
+        condition = statement["Condition"]["StringLikeIfExists"]
+        condition["ec2:CreateAction"].remove("AuthorizeSecurityGroup*")
+        condition["ec2:CreateAction"].append(value)
+
+    return change
+
+
+def plain_text(statement: dict[str, Any]) -> None:
+    condition = statement["Condition"]
+    condition["StringEqualsIfExists"] = condition.pop("StringLikeIfExists")
+
+
 def defects() -> dict[str, tuple[str, pc.Mutation]]:
     """A planted defect for each scope of the grants of the IAM root: another project's tag, an untagged create and a name that is no project name."""
     n = "ec2"
@@ -616,7 +637,28 @@ def defects() -> dict[str, tuple[str, pc.Mutation]]:
         ),
         "network tags go on any create action": (
             "infra refused: create vpc: ec2:CreateTags",
-            edit(n, "CreateAndTag", without("StringEqualsIfExists")),
+            edit(n, "CreateAndTag", without("StringLikeIfExists")),
+        ),
+        "tags go on while any action creates": (
+            "infra refused: create vpc: ec2:CreateTags",
+            edit(n, "CreateAndTag", security_group_pattern("*")),
+        ),
+        "tags go on while any authorize action creates": (
+            "infra refused: CreateTags while AuthorizeClientVpnIngress",
+            edit(n, "CreateAndTag", security_group_pattern("Authorize*")),
+        ),
+        "tags go on while an ingress rule is created only": (
+            "infra: create security group rule: ec2:CreateTags",
+            edit(n, "CreateAndTag", security_group_pattern("AuthorizeSecurityGroupIngress")),
+        ),
+        "the pattern of the security group rules is plain text": ("infra: create security group rule: ec2:CreateTags", edit(n, "CreateAndTag", plain_text)),
+        "creates need a lowercase project key": (
+            "infra: create vpc: ec2:CreateVpc",
+            edit(n, "CreateAndTag", lambda s: s["Condition"]["ForAnyValue:StringEquals"].update({"aws:TagKeys": "project"})),
+        ),
+        "the tag key denial asks for a lowercase project key": (
+            "ec2:CreateVolume with a lowercase key is denied",
+            edit(n, "DenyTagKey", lambda s: s["Condition"]["ForAllValues:StringNotEquals"].update({"aws:TagKeys": "project"})),
         ),
         "network tags accept the Project tag of another project": (
             "infra refused: create security group: ec2:CreateTags",
@@ -624,15 +666,15 @@ def defects() -> dict[str, tuple[str, pc.Mutation]]:
         ),
         "network tags go on later": (
             "infra refused: create launch template: ec2:CreateTags",
-            lambda documents: pc.drop(documents, "ec2", "DenyTaggingAfterCreate"),
+            lambda documents: pc.drop(documents, "ec2", "DenyLateTags"),
         ),
         "an instance starts outside a template": (
             "infra refused: RunInstances of an instance outside a launch template",
-            edit(n, "LaunchFromTemplate", without("Bool")),
+            edit(n, "LaunchNew", without("Bool")),
         ),
         "an image is used outside a template": (
             "infra refused: RunInstances of an image outside a launch template",
-            edit(n, "LaunchTheEcsImage", without("Bool")),
+            edit(n, "LaunchImage", without("Bool")),
         ),
         "an instance starts in a subnet of another project": (
             "infra refused: RunInstances into a subnet of another project",
@@ -712,10 +754,10 @@ def defects() -> dict[str, tuple[str, pc.Mutation]]:
         ),
         "tags at a launch go on any resource type": (
             "infra refused: CreateTags while RunInstances on vpc",
-            lambda documents: pc.drop(documents, "ec2", "DenyLaunchTagsElsewhere"),
+            lambda documents: pc.drop(documents, "ec2", "DenyLaunchTags"),
         ),
         "tags on an instance need no launch": (
             "infra refused: CreateTags while CreateVolume on an instance",
-            lambda documents: pc.drop(documents, "ec2", "DenyOnInstances"),
+            lambda documents: pc.drop(documents, "ec2", "DenyInstances"),
         ),
     }

@@ -896,7 +896,7 @@ def removal_cases() -> Iterator[Case]:
     """Removal follows the resource's project tag. EC2 also protects all keys used for access or host lookup."""
     owned = {"aws:ResourceTag/Project": P}
     for action, sid, resources in (
-        ("ec2:DeleteTags", "RemoveOtherTags", (VOLUME, ADDRESS, SNAPSHOT, arn("ec2", "vpc/vpc-123"), arn("ec2", "launch-template/lt-123"))),
+        ("ec2:DeleteTags", "RemoveTags", (VOLUME, ADDRESS, SNAPSHOT, arn("ec2", "vpc/vpc-123"), arn("ec2", "launch-template/lt-123"))),
         ("ecs:UntagResource", "Untag", (CLUSTER, CAPACITY_PROVIDER, SERVICE, TASK_DEFINITION, TASK)),
         ("iam:UntagRole", "UntagProjectRoles", (ADMIN_ROLE, READER)),
     ):
@@ -930,7 +930,7 @@ def removal_cases() -> Iterator[Case]:
             f"ec2:CreateTags on existing data volume sets {key}",
             request("ec2:CreateTags", VOLUME, tags={key: P}, extra=DATA_VOLUME_TAGS, region=None),
             False,
-            "DenyTaggingAfterCreate",
+            "DenyLateTags",
         )
 
 
@@ -954,16 +954,43 @@ def tag_policy_problems(documents: dict[str, dict[str, Any]]) -> list[str]:
                     prefix, _, tag = key.lower().partition("/")
                     if prefix in ("aws:resourcetag", "ec2:resourcetag", "ssm:resourcetag") and not tag.startswith("aws:"):
                         reads.add(tag)
-    removal = next((s for s in statements(documents, "ec2") if s["Sid"] == "RemoveOtherTags"), {})
+    removal = next((s for s in statements(documents, "ec2") if s["Sid"] == "RemoveTags"), {})
     protected = removal.get("Condition", {}).get("ForAllValues:StringNotEqualsIgnoreCase", {}).get("aws:TagKeys", [])
     if {key.lower() for key in protected} != reads:
-        problems.append(f"RemoveOtherTags must protect EC2 resource tag keys {sorted(reads)}")
+        problems.append(f"RemoveTags must protect EC2 resource tag keys {sorted(reads)}")
     for statement in statements(documents, "ec2"):
-        if statement["Sid"] == "DenyTaggingAfterCreate" and statement.get("Condition") != {"Null": {"ec2:CreateAction": "true"}}:
-            problems.append("DenyTaggingAfterCreate must cover every tag key")
+        if statement["Sid"] == "DenyLateTags" and statement.get("Condition") != {"Null": {"ec2:CreateAction": "true"}}:
+            problems.append("DenyLateTags must cover every tag key")
         if statement["Effect"] == "Allow" and "ec2:CreateTags" in as_list(statement["Action"]) and statement["Sid"] != "CreateAndTag":
             problems.append(f"Unexpected EC2 tagging grant {statement['Sid']}")
     return problems
+
+
+def snapshot_volume_cases() -> Iterator[Case]:
+    """The project user creates a volume only from a snapshot with the exact Project tag. AWS authorizes the snapshot and the new volume apart: the snapshot
+    part carries the tags of the snapshot and no request tags, the volume part carries the request tags."""
+    own, action = {"aws:ResourceTag/Project": P}, "ec2:CreateVolume"
+    yield Case("create a volume from a project snapshot", request(action, SNAPSHOT, extra=own, region=None), True, "FromSnapshot")
+    refused: dict[str, tuple[dict[str, str] | None, dict[str, str]]] = {
+        "another project's snapshot": (None, {"aws:ResourceTag/Project": "other_project"}),
+        "a snapshot without tags": (None, {}),
+        "a snapshot without tags while the new volume gets the tag": (TAG, {}),
+        "a snapshot that another account shares": (None, {"ec2:Owner": "222222222222"}),
+        "a snapshot with the project value in capitals": (None, {"aws:ResourceTag/Project": P.upper()}),
+    }
+    for label, (tags, extra) in refused.items():
+        yield Case(f"create a volume from {label}", request(action, SNAPSHOT, tags=tags, extra=extra, region=None), False, "DenySnapshots")
+    account_form = arn("ec2", "snapshot/snap-0123456789abcdef0")
+    yield Case("create a volume from a snapshot ARN with an account", request(action, account_form, tags=TAG, region=None), False, "DenySnapshots")
+    yield Case("create a volume from a tagged snapshot ARN with an account", request(action, account_form, extra=own, region=None), False, implicit=True)
+    elsewhere = SNAPSHOT.replace(R, "ap-southeast-2")
+    yield Case("create a volume from a project snapshot of another region", request(action, elsewhere, extra=own, region=None), False, implicit=True)
+    yield Case("create a volume on an instance", request(action, INSTANCE, tags=TAG, region=None), False, "DenySnapshots")
+    launch = {**own, "ec2:IsLaunchTemplateResource": "true"}
+    yield Case("launch an instance from a project snapshot", request("ec2:RunInstances", SNAPSHOT, extra=launch, region=None), False, implicit=True)
+    for create, resource in ((action, VOLUME), ("ec2:AllocateAddress", ADDRESS)):
+        yield Case(f"{create} with another value is denied", request(create, resource, tags={"Project": "other_project"}, region=None), False, "DenyTagValue")
+        yield Case(f"{create} with a lowercase key is denied", request(create, resource, tags={"project": P}, region=None), False, "DenyTagKey")
 
 
 def tag_cases() -> Iterator[Case]:
@@ -982,13 +1009,13 @@ def tag_cases() -> Iterator[Case]:
             f"ec2:CreateTags later on a {label} with the project value",
             request("ec2:CreateTags", resource, tags=TAG, extra={"aws:ResourceTag/Project": P}, region=None),
             False,
-            "DenyTaggingAfterCreate",
+            "DenyLateTags",
         )
         yield Case(
             f"ec2:CreateTags later on a {label} with another tag",
             request("ec2:CreateTags", resource, tags={"Owner": "x"}, extra={"aws:ResourceTag/Project": P}, region=None),
             False,
-            "DenyTaggingAfterCreate",
+            "DenyLateTags",
         )
     families = (("ecr", REPOSITORY), ("logs", LOG_GROUP), ("sns", TOPIC), ("cloudwatch", ALARM), ("dlm", SCHEDULE))
     for service, resource in families:
@@ -3454,11 +3481,6 @@ def forbidden_cases() -> Iterator[Case]:
         request("autoscaling:CreateOrUpdateTags", GROUP.replace("host_dev", "other_dev"), tags=ECS_GROUP_TAG, region=None),
         False,
     )
-    yield Case(
-        "forbidden ec2:CreateVolume from a snapshot",
-        request("ec2:CreateVolume", arn("ec2", "snapshot/snap-0123456789abcdef0", account=False), tags=TAG, extra=rich, region=None),
-        False,
-    )
     yield Case("forbidden ec2:DeleteVolume of an untagged volume", request("ec2:DeleteVolume", VOLUME, region=None), False)
     yield Case(
         "forbidden ec2:DeleteVolume of another project's volume",
@@ -3751,6 +3773,7 @@ def current_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
     yield from logging_bucket_cases()
     yield from removal_cases()
     yield from tag_cases()
+    yield from snapshot_volume_cases()
     yield from kms_cases()
     yield from container_instance_cases()
     yield from session_cases()
@@ -3898,6 +3921,71 @@ APPROVED_OWNER_ACTIONS = {
         "ssm:GetParameters",
     },
 }
+
+
+def snapshot_volume_defects() -> dict[str, tuple[str, Mutation]]:
+    """A planted defect for each statement, resource and condition that decides whether a volume may come from a snapshot."""
+    from scripts.infrastructure.project_infra_cases import edit, resource, without
+
+    grant, deny, value, key = "FromSnapshot", "DenySnapshots", "DenyTagValue", "DenyTagKey"
+    own, bare = "create a volume from a project snapshot", "create a volume from a snapshot without tags"
+    tag = {"aws:ResourceTag/Project": P}
+
+    def every_resource(statement: dict[str, Any]) -> None:
+        del statement["NotResource"]
+        statement["Resource"] = "*"
+
+    def spare_volumes(statement: dict[str, Any]) -> None:
+        statement["NotResource"] = [statement["NotResource"], "arn:aws:ec2:*:*:volume/*"]
+
+    def spare_addresses(statement: dict[str, Any]) -> None:
+        statement["NotResource"] = [statement["NotResource"], "arn:aws:ec2:*:*:elastic-ip/*"]
+
+    def condition(operator: str) -> Callable[[dict[str, Any]], None]:
+        return lambda statement: statement.update(Condition={operator: tag})
+
+    def swap(statement: dict[str, Any]) -> None:
+        statement["Effect"] = "Deny" if statement["Effect"] == "Allow" else "Allow"
+
+    volume, address = "ec2:CreateVolume", "ec2:AllocateAddress"
+    return {
+        "no right to create from a snapshot": (own, lambda docs: drop(docs, "ec2", grant)),
+        "the snapshot grant denies": (own, edit("ec2", grant, swap)),
+        "the snapshot grant reaches every region": (f"{own} of another region", edit("ec2", grant, resource("arn:aws:ec2:*::snapshot/*"))),
+        "the snapshot grant reaches the form with an account": (
+            "create a volume from a tagged snapshot ARN with an account",
+            edit("ec2", grant, resource(f"arn:aws:ec2:{R}:*:snapshot/*")),
+        ),
+        "the snapshot grant also launches instances": (
+            "launch an instance from a project snapshot",
+            lambda docs: add_action(docs, "ec2", grant, "ec2:RunInstances"),
+        ),
+        "every snapshot may become a volume": (bare, lambda docs: drop(docs, "ec2", deny)),
+        "the snapshot denial allows": (bare, edit("ec2", deny, swap)),
+        "the snapshot denial has no condition": (own, edit("ec2", deny, without("StringNotEquals"))),
+        "the snapshot denial hits the project tag": (own, edit("ec2", deny, condition("StringEquals"))),
+        "the snapshot denial ignores letter case": (
+            "create a volume from a snapshot with the project value in capitals",
+            edit("ec2", deny, condition("StringNotEqualsIgnoreCase")),
+        ),
+        "the snapshot denial needs a tag": (
+            bare,
+            edit("ec2", deny, lambda statement: statement["Condition"].update(Null={"aws:ResourceTag/Project": "false"})),
+        ),
+        "the snapshot denial leaves out instances": ("create a volume on an instance", edit("ec2", deny, resource("arn:aws:ec2:*:*:snapshot/*"))),
+        "the snapshot denial leaves out snapshots": (bare, edit("ec2", deny, resource("arn:aws:ec2:*:*:instance/*"))),
+        "the snapshot denial leaves out the form with an account": (
+            "create a volume from a snapshot ARN with an account",
+            edit("ec2", deny, lambda statement: statement.update(Resource=["arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*::snapshot/*"])),
+        ),
+        "the instance denial covers volumes from a snapshot": (own, lambda docs: add_action(docs, "ec2", "DenyInstances", volume)),
+        "the tag value denial covers snapshots": (own, edit("ec2", value, every_resource)),
+        "the tag key denial covers snapshots": (own, edit("ec2", key, every_resource)),
+        "the tag value denial leaves out volumes": (f"{volume} with another value is denied", edit("ec2", value, spare_volumes)),
+        "the tag key denial leaves out volumes": (f"{volume} with a lowercase key is denied", edit("ec2", key, spare_volumes)),
+        "the tag value denial leaves out addresses": (f"{address} with another value is denied", edit("ec2", value, spare_addresses)),
+        "the tag key denial leaves out addresses": (f"{address} with a lowercase key is denied", edit("ec2", key, spare_addresses)),
+    }
 
 
 def planted_defects() -> dict[str, tuple[str, Mutation]]:
@@ -4173,7 +4261,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         del by_sid(documents, "s3", "CreateSingleCopyContentObjectsOnce")["Condition"]
 
     def tags_after_create(documents: dict[str, dict[str, Any]]) -> None:
-        drop(documents, "ec2", "DenyTaggingAfterCreate")
+        drop(documents, "ec2", "DenyLateTags")
 
     def pass_role_any_service(documents: dict[str, dict[str, Any]]) -> None:
         del by_sid(documents, "iam", "PassProjectRolesToEcsTasks")["Condition"]
@@ -4191,16 +4279,16 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         by_sid(documents, "ssm", "PortForwardDocumentsOnly")["Resource"] = f"arn:aws:ssm:{R}:{A}:document/{P}_*_forward_{E}"
 
     def console_of_any_named_instance(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "ReadProjectHostConsole")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
+        del by_sid(documents, "ec2", "HostConsole")["Condition"]["StringEquals"]["aws:ResourceTag/Name"]
 
     def console_of_any_project(documents: dict[str, dict[str, Any]]) -> None:
-        del by_sid(documents, "ec2", "ReadProjectHostConsole")["Condition"]["StringEquals"]["aws:ResourceTag/Project"]
+        del by_sid(documents, "ec2", "HostConsole")["Condition"]["StringEquals"]["aws:ResourceTag/Project"]
 
     def console_of_every_instance(documents: dict[str, dict[str, Any]]) -> None:
-        by_sid(documents, "ec2", "ReadProjectHostConsole")["Resource"] = "*"
+        by_sid(documents, "ec2", "HostConsole")["Resource"] = "*"
 
     def console_screenshot(documents: dict[str, dict[str, Any]]) -> None:
-        add_action(documents, "ec2", "ReadProjectHostConsole", "ec2:GetConsoleScreenshot")
+        add_action(documents, "ec2", "HostConsole", "ec2:GetConsoleScreenshot")
 
     def session_of_any_user(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "ssm", "EndOwnSessions")["Resource"] = f"arn:aws:ssm:{R}:{A}:session/*"
@@ -4228,7 +4316,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
 
     def unprotect(key: str) -> Mutation:
         def mutate(documents: dict[str, dict[str, Any]]) -> None:
-            by_sid(documents, "ec2", "RemoveOtherTags")["Condition"]["ForAllValues:StringNotEqualsIgnoreCase"]["aws:TagKeys"].remove(key)
+            by_sid(documents, "ec2", "RemoveTags")["Condition"]["ForAllValues:StringNotEqualsIgnoreCase"]["aws:TagKeys"].remove(key)
 
         return mutate
 
@@ -5545,7 +5633,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "EC2 removal ignores ownership": (
             "ec2:DeleteTags refuses another project",
-            project_infra_cases.edit("ec2", "RemoveOtherTags", project_infra_cases.unrestricted_removal),
+            project_infra_cases.edit("ec2", "RemoveTags", project_infra_cases.unrestricted_removal),
         ),
         "ECS removal ignores ownership": (
             "ecs:UntagResource refuses another project",
@@ -5555,7 +5643,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "iam:UntagRole refuses another project",
             project_infra_cases.edit("iam", "UntagProjectRoles", project_infra_cases.unrestricted_removal),
         ),
-        "EC2 can remove all tags": ("ec2:DeleteTags protects ()", project_infra_cases.edit("ec2", "RemoveOtherTags", project_infra_cases.without("Null"))),
+        "EC2 can remove all tags": ("ec2:DeleteTags protects ()", project_infra_cases.edit("ec2", "RemoveTags", project_infra_cases.without("Null"))),
         "EC2 can remove Name": ("ec2:DeleteTags protects ('Name',)", unprotect("Name")),
         "EC2 can remove Project": ("ec2:DeleteTags protects ('Project',)", unprotect("Project")),
         "Change also grants removal": ("ec2:DeleteTags protects ('Project',)", lambda docs: add_action(docs, "ec2", "Change", "ec2:DeleteTags")),
@@ -5571,6 +5659,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         ),
         "the execution role reads every parameter in the project folder": ("execution: another name in the project folder", execution_wildcard),
         "ecr create accepts a lowercase project key (review round 4 finding 1)": ("create ecr:CreateRepository: lowercase key", lowercase_key_ecr),
+        **snapshot_volume_defects(),
         "ec2 volume and address creates accept a lowercase project key": ("create ec2:CreateVolume: lowercase key", lowercase_key_volume),
         "log group create without the Project tag": ("create logs:CreateLogGroup: no tags", untagged_create_logs),
         "service created without tag propagation (finding 3)": ("ecs:CreateService propagates 'NONE'", service_without_propagation),

@@ -38,11 +38,9 @@
       }
     },
     {
-      "Sid": "ReadProjectHostConsole",
+      "Sid": "HostConsole",
       "Effect": "Allow",
-      "Action": [
-        "ec2:GetConsoleOutput"
-      ],
+      "Action": "ec2:GetConsoleOutput",
       "Resource": "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
       "Condition": {
         "StringEquals": {
@@ -73,11 +71,9 @@
           "aws:RequestTag/Project": "${PROJECT_NAME}"
         },
         "ForAnyValue:StringEquals": {
-          "aws:TagKeys": [
-            "Project"
-          ]
+          "aws:TagKeys": "Project"
         },
-        "StringEqualsIfExists": {
+        "StringLikeIfExists": {
           "ec2:CreateAction": [
             "CreateVolume",
             "AllocateAddress",
@@ -89,9 +85,8 @@
             "CreateVpcEndpoint",
             "CreateNetworkInterface",
             "CreateLaunchTemplate",
-            "AuthorizeSecurityGroupIngress",
-            "AuthorizeSecurityGroupEgress",
-            "RunInstances"
+            "RunInstances",
+            "AuthorizeSecurityGroup*"
           ]
         }
       }
@@ -150,9 +145,7 @@
     {
       "Sid": "LaunchUses",
       "Effect": "Allow",
-      "Action": [
-        "ec2:RunInstances"
-      ],
+      "Action": "ec2:RunInstances",
       "Resource": [
         "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:launch-template/*",
         "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:subnet/*",
@@ -165,11 +158,9 @@
       }
     },
     {
-      "Sid": "LaunchFromTemplate",
+      "Sid": "LaunchNew",
       "Effect": "Allow",
-      "Action": [
-        "ec2:RunInstances"
-      ],
+      "Action": "ec2:RunInstances",
       "Resource": [
         "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:instance/*",
         "arn:aws:ec2:${AWS_REGION}:${AWS_ACCOUNT_ID}:volume/*",
@@ -185,11 +176,9 @@
       }
     },
     {
-      "Sid": "LaunchTheEcsImage",
+      "Sid": "LaunchImage",
       "Effect": "Allow",
-      "Action": [
-        "ec2:RunInstances"
-      ],
+      "Action": "ec2:RunInstances",
       "Resource": "arn:aws:ec2:${AWS_REGION}::image/*",
       "Condition": {
         "Bool": {
@@ -204,7 +193,7 @@
         "ec2:CreateVolume",
         "ec2:AllocateAddress"
       ],
-      "Resource": "*",
+      "NotResource": "arn:aws:ec2:*:*:snapshot/*",
       "Condition": {
         "StringNotEquals": {
           "aws:RequestTag/Project": "${PROJECT_NAME}"
@@ -218,21 +207,17 @@
         "ec2:CreateVolume",
         "ec2:AllocateAddress"
       ],
-      "Resource": "*",
+      "NotResource": "arn:aws:ec2:*:*:snapshot/*",
       "Condition": {
         "ForAllValues:StringNotEquals": {
-          "aws:TagKeys": [
-            "Project"
-          ]
+          "aws:TagKeys": "Project"
         }
       }
     },
     {
-      "Sid": "DenyTaggingAfterCreate",
+      "Sid": "DenyLateTags",
       "Effect": "Deny",
-      "Action": [
-        "ec2:CreateTags"
-      ],
+      "Action": "ec2:CreateTags",
       "Resource": "*",
       "Condition": {
         "Null": {
@@ -241,7 +226,7 @@
       }
     },
     {
-      "Sid": "RemoveOtherTags",
+      "Sid": "RemoveTags",
       "Effect": "Allow",
       "Action": "ec2:DeleteTags",
       "Resource": [
@@ -264,11 +249,10 @@
       }
     },
     {
-      "Sid": "DenyOnInstances",
+      "Sid": "DenyInstances",
       "Effect": "Deny",
       "Action": [
         "ec2:CreateTags",
-        "ec2:CreateVolume",
         "ec2:ModifyNetworkInterfaceAttribute"
       ],
       "Resource": [
@@ -284,17 +268,12 @@
     {
       "Sid": "DenyNetTags",
       "Effect": "Deny",
-      "Action": [
-        "ec2:CreateTags"
-      ],
+      "Action": "ec2:CreateTags",
       "Resource": [
         "arn:aws:ec2:*:*:volume/*",
         "arn:aws:ec2:*:*:elastic-ip/*"
       ],
       "Condition": {
-        "Null": {
-          "ec2:CreateAction": "false"
-        },
         "StringNotEquals": {
           "ec2:CreateAction": [
             "CreateVolume",
@@ -305,7 +284,7 @@
       }
     },
     {
-      "Sid": "DenyLaunchTagsElsewhere",
+      "Sid": "DenyLaunchTags",
       "Effect": "Deny",
       "Action": "ec2:CreateTags",
       "NotResource": [
@@ -316,6 +295,26 @@
       "Condition": {
         "StringEquals": {
           "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "FromSnapshot",
+      "Effect": "Allow",
+      "Action": "ec2:CreateVolume",
+      "Resource": "arn:aws:ec2:${AWS_REGION}::snapshot/*"
+    },
+    {
+      "Sid": "DenySnapshots",
+      "Effect": "Deny",
+      "Action": "ec2:CreateVolume",
+      "Resource": [
+        "arn:aws:ec2:*:*:instance/*",
+        "arn:aws:ec2:*:*:snapshot/*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/Project": "${PROJECT_NAME}"
         }
       }
     }

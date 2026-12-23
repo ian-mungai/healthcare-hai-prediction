@@ -275,4 +275,4 @@ def test_an_ssm_tag_read_on_ec2_instances_must_be_protected_from_removal(suite: 
     mutated = copy.deepcopy(documents)
     policy_cases.by_sid(mutated, "ssm", "PortForwardToProjectHost")["Condition"]["StringEquals"]["ssm:resourceTag/ExtraTag"] = "value"
     problems = policy_cases.tag_policy_problems(mutated)
-    check(any("RemoveOtherTags must protect" in problem and "extratag" in problem for problem in problems), f"an SSM read of ExtraTag is flagged: {problems}")
+    check(any("RemoveTags must protect" in problem and "extratag" in problem for problem in problems), f"an SSM read of ExtraTag is flagged: {problems}")

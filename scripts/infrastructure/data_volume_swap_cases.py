@@ -5,7 +5,7 @@ bash and reads the world it left. The generated case takes every stop point of b
 about a volume and what AWS says about it by ID, runs the move and then the way back and checks the same rules each time (``Proof``). It also loses the
 attempt record at every stop point and types the ID of every volume there, it puts a second volume that could be the old one beside it, and it deletes the
 old volume too. It also takes the right to create a volume from a snapshot away at every stop point of the move. Every other case starts with that right,
-which the committed policies do not give (``world.SNAPSHOT_DECISION``). A few single cases cover what the generated case does not reach. Together they
+which the committed policies give (``world.ALLOWED``). A few single cases cover what the generated case does not reach. Together they
 reach every row of the closed table with which both scripts judge the old volume (``ACCEPTED``, ``REFUSED``). Every command that the scripts ran is
 returned, so the caller gives each one to its real parser. The planted defects are changes to the script text, run through the same cases: each names the
 check that it must fail first.
@@ -115,7 +115,7 @@ class Scratch:
             "search": RIGHT,
             "renamed": {},
             "break": None,
-            "snapshot_decision": world.SNAPSHOT_DECISION,
+            "snapshot_decision": world.ALLOWED,
             "plan": None,
             "made": 0,
             "calls": [],
@@ -382,7 +382,7 @@ def plant(document: dict[str, Any], row: Combination) -> None:
     if row.fault == "snapshot gone":
         document["snapshots"] = {}
     if row.fault == NO_RIGHT:
-        document["snapshot_decision"] = world.SNAPSHOT_DECISION
+        document["snapshot_decision"] = world.DENIED
     if row.fault in (RECORD_NAMES_SECOND, LOST_BESIDE_SECOND, OLD_DELETED):
         document["volumes"][COPY] = dict(SECOND)
     if row.fault == OLD_DELETED:
@@ -658,11 +658,16 @@ def scenes() -> dict[str, Callable[[Scratch], dict[str, bool]]]:
         return {"a bare apply does not confirm the swap plan": bare, f"the same command then finishes with the same snapshot ({code})": ended}
 
     def no_right(scratch: Scratch) -> dict[str, bool]:
-        """The first run on a running host, for every answer of IAM that is no permission. Then the owner gives the right, and the same command finishes."""
+        """The first run on a running host, for every answer of IAM that is no permission. After the policy apply the same command finishes."""
         found = {}
-        no, unread = "may not create a volume from a snapshot", "did not answer whether"
+        no = (
+            "may not create a volume from a snapshot",
+            "Plan the policies of the project user with infra.iam.scripts.manage_policies",
+            "find the other policy or boundary",
+        )
+        unread = ("did not answer whether",)
         for label, answer, said in (
-            ("the committed policies", world.SNAPSHOT_DECISION, no),
+            ("an explicit deny", world.DENIED, no),
             ("no statement that allows it", "implicitDeny", no),
             ("an empty answer", "", unread),
             ("an answer without a result", "None", unread),
@@ -678,7 +683,7 @@ def scenes() -> dict[str, Callable[[Scratch], dict[str, bool]]]:
                 and scratch.record() is None
                 and "Administrator profile" not in scratch.output
             )
-            named = all(part in scratch.last_line for part in (world.CREATE, said, "Nothing was changed", "script again")) and WAY_BACK not in scratch.output
+            named = all(part in scratch.last_line for part in (world.CREATE, *said, "Nothing was changed", "script again")) and WAY_BACK not in scratch.output
             found[f"no right, {label}: the move stops before any change and says why ({code}, {changed}): {scratch.last_line[:300]}"] = calm and named
         scratch.set(snapshot_decision=world.ALLOWED)
         code, _ = scratch.run(SWAP)
@@ -1077,7 +1082,6 @@ def play(name: str, texts: dict[str, str]) -> tuple[dict[str, bool], set[str]]:
     calls: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="volume_swap_") as folder:
         scratch = Scratch(Path(folder).resolve(), calls, texts)
-        scratch.set(snapshot_decision=world.ALLOWED)
         try:
             if " | " not in name:
                 return scenes()[name](scratch), calls
@@ -1117,7 +1121,6 @@ def generated(chosen: Callable[[Combination], bool] = lambda row: True) -> tuple
     def save(point: tuple[str, str, bool]) -> tuple[dict[str, Any], str | None, str | None]:
         with tempfile.TemporaryDirectory(prefix="volume_swap_") as folder:
             scratch = Scratch(Path(folder).resolve(), set(), texts)
-            scratch.set(snapshot_decision=world.ALLOWED)
             stop_at(scratch, *point)
             return scratch.read(), scratch.record(), scratch.record(FAILED_LIST)
 
@@ -1168,16 +1171,19 @@ FAILED_RECORD = """for volume in $NEW_VOLS $LOST_SCRATCH; do grep -Fxq "$volume"
 FAILED_RENAMES = """for volume in $NEW_VOLS; do rename "$volume" "$FAILED_DATA"; done
 for volume in $LOST_SCRATCH; do rename "$volume" "$FAILED_SCRATCH"; done
 """
+TAG_ASKED = ' --context-entries "ContextKeyName=aws:ResourceTag/Project,ContextKeyValues=${PROJECT},ContextKeyType=string"'
 GATE = 'if in_phase start restart resume && [ "$DATA_IS" != new ]; then'
 MUTANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
-    ("no question for the right", SWAP, GATE, "if false; then", "no right to create from a snapshot", "no right, the committed policies"),
+    ("a question without the tag of the snapshot", SWAP, TAG_ASKED, "", "full swap", "a full swap ends on the keyed volumes"),
+    ("a question for the tag of another project", SWAP, TAG_ASKED, TAG_ASKED.replace("${PROJECT}", "other"), "full swap", "a full swap ends on"),
+    ("no question for the right", SWAP, GATE, "if false; then", "no right to create from a snapshot", "no right, an explicit deny"),
     (
         "a question after the attempt record",
         SWAP,
         GATE,
         'if in_phase start; then ATTEMPT="$(openssl rand -hex 4)"; record_write move; fi\n' + GATE,
         "no right to create from a snapshot",
-        "no right, the committed policies",
+        "no right, an explicit deny",
     ),
     *(
         (f"{label} that counts as the right", SWAP, "    allowed) ;;", f"    allowed | {answer}) ;;", "no right to create from a snapshot", f"no right, {case}")

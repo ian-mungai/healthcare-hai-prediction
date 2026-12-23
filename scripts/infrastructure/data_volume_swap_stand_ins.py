@@ -13,7 +13,8 @@ lists the addresses that the state marks as tainted. ``search`` changes every se
 the ``names`` that it gives and fails for a name with the text ``fails``. A read by ID is always right, but it fails for the volumes in ``unreadable``.
 ``renamed`` keeps the name from before the last rename. A volume with ``deleting`` is still listed, and Terraform and boot no longer count it. A volume with
 ``elsewhere`` is in use by another host, so a stop of this one does not detach it. ``snapshot_decision`` is what IAM answers when the project user asks whether
-it may create a volume from a snapshot. ``None`` refuses the question itself. An apply creates a volume from a snapshot only when the answer is ``ALLOWED``.
+it may create a volume from a snapshot with the project tag. A question without that tag gets ``DENIED``. ``None`` refuses the question itself. An apply
+creates a volume from a snapshot only when the answer is ``ALLOWED``.
 """
 
 from __future__ import annotations
@@ -37,9 +38,10 @@ World = dict[str, Any]
 FACTS_QUERY = "Volumes[0].[State,KmsKeyId||'none',SnapshotId||'none',Tags[?Key=='Name'].Value|[0]||'none']"
 SNAPSHOT_QUERY = "Snapshots[0].[State,VolumeId]"
 ROWS_QUERY = "Volumes[].[VolumeId,State,Encrypted,KmsKeyId]"
-CREATE, SNAPSHOTS, ALLOWED = "ec2:CreateVolume", f"arn:aws:ec2:{REGION}::snapshot/*", "allowed"
-# The answer of the committed policies of the project user. tests/test_kms_ebs.py compares it with their evaluation.
-SNAPSHOT_DECISION = "explicitDeny"
+CREATE, SNAPSHOTS, ALLOWED, DENIED = "ec2:CreateVolume", f"arn:aws:ec2:{REGION}::snapshot/*", "allowed", "explicitDeny"
+# The right holds only for a snapshot with the project tag, so the question must name that tag. tests/test_kms_ebs.py compares the two answers, with the tag and
+# without it, with the evaluation of the committed policies.
+TAGGED_SNAPSHOT = f"ContextKeyName=aws:ResourceTag/Project,ContextKeyValues={PROJECT},ContextKeyType=string"
 
 
 class Stop(Exception):
@@ -151,7 +153,7 @@ def aws(arguments: list[str], world: World) -> str:
             raise Stop(f"the stand-in aws does not know the question {asked}")
         if world["snapshot_decision"] is None:
             raise Stop("An error occurred (AccessDenied) when calling the SimulatePrincipalPolicy operation: not authorized")
-        return f"{world['snapshot_decision']}\n"
+        return f"{world['snapshot_decision'] if values(arguments, '--context-entries') == [TAGGED_SNAPSHOT] else DENIED}\n"
     if command == "ec2 describe-volumes":
         return described(arguments, world)
     if command == "ec2 wait volume-available":

@@ -721,12 +721,34 @@ def test_migration_guide_brings_the_platform_stack_to_this_code_before_the_first
 def test_the_disk_move_starts_from_the_committed_right_to_create_from_a_snapshot(tmp_path: Path) -> None:
     """The stand-in answers as the committed policies decide, so the move cannot pass its cases with a right that the project user does not hold."""
     documents = load_policies(REPO_ROOT / "infra/iam/policies", policy_cases.VALUES).values()
-    asked = build_request(swap_world.CREATE, swap_world.SNAPSHOTS.replace(swap_world.REGION, policy_cases.R))
-    named = next(case.request for case in policy_cases.forbidden_cases() if case.label == "forbidden ec2:CreateVolume from a snapshot")
+    entry = dict(part.split("=", 1) for part in swap_world.TAGGED_SNAPSHOT.replace(swap_world.PROJECT, policy_cases.P).split(","))
+    asked = swap_world.SNAPSHOTS.replace(swap_world.REGION, policy_cases.R)
     answers = {"allow": swap_world.ALLOWED, "deny": "explicitDeny", "implicit_deny": "implicitDeny"}
-    decided = {answers[decide(documents, request).effect] for request in (asked, named)}
+    tagged, bare = (
+        answers[decide(documents, build_request(swap_world.CREATE, asked, extra=tags)).effect]
+        for tags in ({entry["ContextKeyName"]: entry["ContextKeyValues"]}, None)
+    )
     held = Scratch(tmp_path, set(), {}).read()["snapshot_decision"]
-    check(decided == {held}, f"the committed policies decide {decided}, and the world of the disk move starts with {held}")
+    check(tagged == held, f"for a project snapshot the committed policies decide {tagged}, and the world of the disk move starts with {held}")
+    check(bare == swap_world.DENIED, f"without the tag the committed policies decide {bare}, and the stand-in answers {swap_world.DENIED}")
+
+
+def test_the_migration_guide_applies_and_checks_the_right_before_the_disk_move() -> None:
+    text = MIGRATION_GUIDE.read_text(encoding="utf-8")
+    part = text.split("\n### Amazon EBS\n", 1)[1].split("\n### ", 1)[0]
+    steps = (
+        "manage_policies plan",
+        "manage_policies apply",
+        "aws iam simulate-principal-policy",
+        "--dry-run",
+        "bash scripts/infrastructure/owner/data_volume_swap.sh",
+    )
+    order = [part.find(step) for step in steps]
+    check(
+        -1 not in order and order == sorted(order), f"the policy plan, its apply and both checks come before the move: {dict(zip(steps, order, strict=True))}"
+    )
+    entry = swap_world.TAGGED_SNAPSHOT.replace(swap_world.PROJECT, "<project>")
+    check(entry in part, f"the check asks IAM the question of step 0: {entry}")
 
 
 def test_offline_init_uses_the_provider_folder_only_when_it_exists(tmp_path: Path) -> None:

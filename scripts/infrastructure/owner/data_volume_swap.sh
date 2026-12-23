@@ -7,8 +7,8 @@
 # work folders only) and must destroy nothing else: read the change lines before you type the confirmation, which names the first 12 characters of the plan file's SHA-256.
 # The administrator profile runs only the rename, the snapshot and its wait, because the project user does not hold those grants. Every other command uses the project profile.
 # The attempt record plans/data_volume_swap/attempt.txt names the old volume and the snapshot. It is not in Git, so run this script and the way back only from the checkout that holds it.
-# Step 0 asks IAM whether the project profile may create a volume from a snapshot, because the apply needs that right. The project user does not hold it: until the owner decides who creates
-# the volume, the script stops there and changes nothing.
+# Step 0 asks IAM whether the project profile may create a volume from a snapshot with the project tag, because the apply needs that right. The EC2 policy of the project user gives it after the
+# manage_policies apply of the administrator. Before that apply the script stops there and changes nothing.
 # When the script stops, run it again the same way. Step 0 reads the record, the IDs in the Terraform state and each volume by its ID, and picks one phase before any change. When the
 # facts fit no phase, it changes nothing and names the way back. Between the removal from the state and the apply, the wrapper refuses every platform plan that names no snapshot.
 # The script keeps the old volume and the snapshot and prints the two commands that delete them. The way back is data_volume_swap_rollback.sh.
@@ -206,15 +206,15 @@ case "$RECORDED $DATA_IS $OLD_IS $SNAP_IS $SCRATCH_IS ${EXTRAS:-none}" in
     exit 1
     ;;
 esac
-# The apply of step 6 creates the data volume from the snapshot with the project profile. IAM says before the first change whether it may. Every answer other than allowed stops the script, and
-# so does a call that fails.
+# The apply of step 6 creates the data volume from the snapshot with the project profile. IAM says before the first change whether it may. The right holds only for a snapshot with the project
+# tag, which step 4 sets, so the question names that tag. Every answer other than allowed stops the script, and so does a call that fails.
 if in_phase start restart resume && [ "$DATA_IS" != new ]; then
   MAY_CREATE="" STOP=""
-  MAY_CREATE="$(aws iam simulate-principal-policy --policy-source-arn "arn:aws:iam::$(cut -d: -f5 <<< "$DATA_KEY_ARN"):user/${PROJECT_PROFILE}" --action-names ec2:CreateVolume --resource-arns "arn:aws:ec2:${REGION}::snapshot/*" --query 'EvaluationResults[0].EvalDecision' --output text --profile "$PROJECT_PROFILE" --region "$REGION")" || MAY_CREATE=unread
+  MAY_CREATE="$(aws iam simulate-principal-policy --policy-source-arn "arn:aws:iam::$(cut -d: -f5 <<< "$DATA_KEY_ARN"):user/${PROJECT_PROFILE}" --action-names ec2:CreateVolume --resource-arns "arn:aws:ec2:${REGION}::snapshot/*" --context-entries "ContextKeyName=aws:ResourceTag/Project,ContextKeyValues=${PROJECT},ContextKeyType=string" --query 'EvaluationResults[0].EvalDecision' --output text --profile "$PROJECT_PROFILE" --region "$REGION")" || MAY_CREATE=unread
   case "$MAY_CREATE" in
     allowed) ;;
-    explicitDeny | implicitDeny) STOP="The project profile may not create a volume from a snapshot (ec2:CreateVolume: $MAY_CREATE). Nothing was changed. The move waits for the decision of the owner (docs/terraform_state_migration.md, Amazon EBS). Run this script again after it." ;;
-    *) STOP="IAM did not answer whether the project profile may create a volume from a snapshot (ec2:CreateVolume: ${MAY_CREATE:-no answer}). Nothing was changed. Fix the cause and run this script again." ;;
+    explicitDeny | implicitDeny) STOP="The project profile may not create a volume from a snapshot of this project (ec2:CreateVolume: $MAY_CREATE). Nothing was changed. Plan the policies of the project user with infra.iam.scripts.manage_policies and apply what the plan changes (docs/terraform_state_migration.md, Amazon EBS). When the plan changes nothing, find the other policy or boundary that denies it. Then run this script again." ;;
+    *) STOP="IAM did not answer whether the project profile may create a volume from a snapshot of this project (ec2:CreateVolume: ${MAY_CREATE:-no answer}). Nothing was changed. Fix the cause and run this script again." ;;
   esac
   if [ -n "$STOP" ]; then
     echo "$STOP" >&2

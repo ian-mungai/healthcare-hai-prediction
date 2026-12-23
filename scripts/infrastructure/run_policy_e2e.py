@@ -1423,8 +1423,9 @@ def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: lis
 
     The allowed differences are pinned in ``tests/fixtures/ec2_merge_not_listed_pairs.json``: the pairs of action and resource type that the AWS Service
     Authorization Reference does not list for the action (the lead's check of Dec 15 2026), and a CreateTags request on a network type whose
-    ``ec2:CreateAction`` creates another type (the four types in ``closed_tag_types`` are denied, so no exemption covers them). A request that the old pair
-    allowed and the merged policy refuses, or a difference on any other pair, is a problem.
+    ``ec2:CreateAction`` creates another type (the four types in ``closed_tag_types`` are denied, so no exemption covers them). Two grants came after the merge:
+    the tags at a launch and a volume from a snapshot with the project tag. A request that the old pair allowed and the merged policy refuses, or a difference
+    on any other pair, is a problem.
     """
 
     pinned = json.loads(EC2_NOT_LISTED.read_text(encoding="utf-8"))
@@ -1453,9 +1454,14 @@ def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: lis
             and probe.context.get("aws:RequestTag/Project") == (policy_cases.P,)
             and "Project" in probe.context.get("aws:TagKeys", ())
         )
+        snapshot_volume = (
+            [probe.action, kind] == pinned["snapshot_volume_pair"]
+            and probe.resource.startswith(f"arn:aws:ec2:{policy_cases.R}::snapshot/")
+            and probe.context.get("aws:ResourceTag/Project") == (policy_cases.P,)
+        )
         if before and not now:
             problems.append(f"narrowed: {probe.action} on {kind}: allowed before, refused now")
-        elif not (pinned_pair or impossible_tag or launch_tag):
+        elif not (pinned_pair or impossible_tag or launch_tag or snapshot_volume):
             problems.append(
                 f"widened: {probe.action} on {kind} with {sorted(probe.context)}: refused before, allowed now, and the pair is not in the pinned list"
             )
@@ -1965,8 +1971,8 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
             return edit
 
         for description, edit in {
-            "tags at a launch reach every resource type": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyLaunchTagsElsewhere"),
-            "the denial of the instance and snapshot pairs is lost": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyOnInstances"),
+            "tags at a launch reach every resource type": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyLaunchTags"),
+            "the denial of the instance and snapshot pairs is lost": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyInstances"),
             "the denial of network tags on volumes and addresses is lost": lambda copy_: policy_cases.drop(copy_, "ec2", "DenyNetTags"),
             "the change statement gains RunInstances": add_change_action("ec2:RunInstances"),
             "the change statement gains DeleteSnapshot": add_change_action("ec2:DeleteSnapshot"),

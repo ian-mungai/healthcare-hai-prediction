@@ -860,5 +860,10 @@
   "network-interface",
   "volume"
  ],
- "launch_tag_note": "Added after the merge (lead, review round 4): CreateTags with ec2:CreateAction=RunInstances and the Project tag in the request, on the types that the host launch template tags. The old pair refused these, so the launch could not tag what it starts"
+ "launch_tag_note": "Added after the merge (lead, review round 4): CreateTags with ec2:CreateAction=RunInstances and the Project tag in the request, on the types that the host launch template tags. The old pair refused these, so the launch could not tag what it starts",
+ "snapshot_volume_pair": [
+  "ec2:CreateVolume",
+  "snapshot"
+ ],
+ "snapshot_volume_note": "Added after the merge: CreateVolume from a snapshot of the project's region that carries the Project tag, for the move of the data volume to the project key and a restore from a daily snapshot. The old pair refused every snapshot"
 }
