@@ -9,7 +9,12 @@ damaged package archive and a missing push gate. The lock cases compare the requ
 its requirements and its build requirements) with the export of the tool's group of ``uv.lock`` now; no installed package is inspected. They cover copies
 that match (the good cases), a copy that differs (the build copy of DVC alone too), a missing copy and one that cannot be read (each names the installer
 command to rerun), a lock that cannot be read, a receipt that cannot be looked up (its folder cannot be entered)
-and a lint tool whose manifest entry names no group. The yamllint cases run the one selector of ``scripts.quality.lint_sources`` (the private
+and a lint tool whose manifest entry names no group. The interpreter cases give ``.venv`` (a folder of the main checkout, or the main checkout's folder
+behind a linked worktree's link), one lock environment and the leftover ``.tools/yamllint`` that the lint command selects a python of another version:
+each is named with its version and the command that rebuilds or removes it. The linked-layout cases give the layout the installers make (``.venv``
+a link to ``.venvs/py313-<key>``, ``.tools/dvc`` a link to ``dvc-<key>``) behind a linked worktree's links: the check reads through every link, so the
+project Python passes and a dvc environment of another version is named.
+The yamllint cases run the one selector of ``scripts.quality.lint_sources`` (the private
 ``.tools/yamllint`` python when its path exists, executable or not, else ``.venv``) through both the check and the lint command: a pinned binary in
 ``.tools/bin`` that hides a stale ``.venv`` module, a private interpreter without execute permission, a stale private copy (its message names the repair
 of that copy) and a probe whose process cleanup is not confirmed (named, and the process still ends with the cleanup-failure status 70). Each of these ends
@@ -33,6 +38,7 @@ from scripts.lakehouse.dbt_package_archive import ARCHIVES, RECORD, pack, sha
 from scripts.process import clear_git_environment, run_command
 from scripts.quality.check_tools import OTHER_EXECUTABLES
 from scripts.quality.hook_stage import hook_stage
+from scripts.quality.python_version import version
 from scripts.quality.run_checks_e2e import Case, git, scratch_repo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +46,8 @@ PYTHON = ROOT / ".venv" / "bin" / "python"
 PRE_COMMIT = ROOT / ".venv" / "bin" / "pre-commit"
 ARCHIVE_FILES = (RECORD, "dbt/package-lock.yml")
 ARCHIVE_FOLDER = str(ARCHIVES)
+PROJECT = version(ROOT)
+OTHER = f"3.{int(PROJECT.split('.')[1]) - 1}"
 
 
 def head_repo(scratch: Path) -> Path:
@@ -190,10 +198,12 @@ def synthetic_archive(repo: Path) -> None:
     (repo / relative).write_bytes(data)
 
 
-def stand_in_python(path: Path, reports: str | None, mode: int = 0o755) -> None:
-    """A python whose ``-m yamllint --version`` prints ``reports`` (nothing for None) and exits 0."""
+def stand_in_python(path: Path, reports: str | None, mode: int = 0o755, minor: str = PROJECT) -> None:
+    """A python of version ``minor`` (its ``--version``) whose ``-m yamllint --version`` prints ``reports`` (nothing for None) and exits 0."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/bin/sh\n[ \"$*\" = '-m yamllint --version' ] && echo '{reports}'\nexit 0\n")
+    path.write_text(
+        f"#!/bin/sh\n[ \"$1\" = --version ] && echo 'Python {minor}.4' && exit 0\n[ \"$*\" = '-m yamllint --version' ] && echo '{reports}'\nexit 0\n"
+    )
     path.chmod(mode)
 
 
@@ -230,7 +240,7 @@ def lock_stand_in(repo: Path, tools: dict[str, dict[str, str]]) -> None:
         text = f"{group}-package==1.0.0 \\\n    --hash=sha256:{'0' * 64}\n"
         build = f"setuptools==70.0.0 \\\n    --hash=sha256:{'2' * 64}\n" if group == "dvc" else ""
         (repo / ".tools/lock_stub" / f"{group}.txt").write_text(text + build)
-        (repo / ".tools" / folder).mkdir(exist_ok=True)
+        stand_in_python(repo / ".tools" / folder / "bin/python", None)
         (repo / ".tools" / folder / "requirements.txt").write_text(text)
         if build:
             (repo / ".tools" / folder / "build_requirements.txt").write_text(build)
@@ -329,7 +339,7 @@ def tools_cases() -> list[tuple[str, bool, str]]:
         (repo / ".ps_blocked/bin").mkdir(parents=True)
         python = repo / ".venv/bin/python"
         python.write_text(
-            "#!/bin/sh\n[ \"$*\" = '-m yamllint --version' ] && { echo '"
+            f"#!/bin/sh\n[ \"$1\" = --version ] && echo 'Python {PROJECT}.4' && exit 0\n[ \"$*\" = '-m yamllint --version' ] && {{ echo '"
             + f"yamllint {pinned}"
             + '\'; : > "$(dirname "$0")/../../.ps_blocked/once"; }\nexit 0\n'
         )
@@ -354,6 +364,43 @@ def tools_cases() -> list[tuple[str, bool, str]]:
         private_yamllint(f"yamllint {pinned}", f"yamllint {pinned}", mode=0o644)(scratch, repo)
         for place in (repo / ".venv/bin/yamllint", repo / ".tools/bin/yamllint"):
             place.unlink(missing_ok=True)
+
+    def old_environment(_: Path, repo: Path) -> None:
+        """The main checkout's .venv is a folder whose python is another version (as after the project raised its Python)."""
+        (repo / ".venv").unlink()
+        stand_in_python(repo / ".venv/bin/python", f"yamllint {pinned}", minor=OTHER)
+
+    def linked_to_an_old_environment(scratch: Path, repo: Path) -> Path:
+        linked = worktree(scratch, repo)
+        old_environment(scratch, repo)
+        return linked
+
+    def old_private_yamllint(_: Path, repo: Path) -> None:
+        """The leftover .tools/yamllint that the lint command selects holds the pinned yamllint on another Python; .venv stays the real one, so the hook
+        runs the real check."""
+        stand_in_python(repo / ".tools/yamllint/bin/python", f"yamllint {pinned}", minor=OTHER)
+
+    def old_lock_environment(_: Path, repo: Path) -> None:
+        stand_in_python(repo / ".tools/dvc/bin/python", None, minor=OTHER)
+
+    def linked_layout(scratch: Path, repo: Path, minor: str = PROJECT) -> Path:
+        """The layout scripts/install.sh and the tool installers make: .venv links to .venvs/py313-<key>, .tools/dvc links to dvc-<key> (whose python
+        reports ``minor``), and a linked worktree's .venv and .tools link to the main checkout's, so check-tools reads through two links."""
+        hashed = "0123456789abcdef"
+        (repo / ".venvs").mkdir()
+        (repo / ".venvs" / f"py313-{hashed}").symlink_to(os.path.realpath(repo / ".venv"))
+        (repo / ".venv").unlink()
+        (repo / ".venv").symlink_to(f".venvs/py313-{hashed}")
+        (repo / ".tools/dvc").rename(repo / f".tools/dvc-{hashed}")
+        (repo / ".tools/dvc").symlink_to(f"dvc-{hashed}")
+        stand_in_python(repo / f".tools/dvc-{hashed}/bin/python", None, minor=minor)
+        return worktree(scratch, repo)
+
+    def linked_layout_of_another_python(scratch: Path, repo: Path) -> Path:
+        return linked_layout(scratch, repo, OTHER)
+
+    def silent_lock_environment(_: Path, repo: Path) -> None:
+        (repo / ".tools/sqlfluff/bin/python").write_text("#!/bin/sh\nexit 0\n")
 
     def no_archive(_: Path, repo: Path) -> None:
         shutil.rmtree(repo / ARCHIVE_FOLDER)
@@ -545,6 +592,31 @@ def tools_cases() -> list[tuple[str, bool, str]]:
         ps_blocked,
         module="check_tools_ps_blocked",
         status=70,
+    )
+    rebuild = f"not the project Python {PROJECT} (pyproject.toml requires-python)"
+    case("environment_of_another_python_is_refused", (f".venv runs Python {OTHER}, {rebuild}", "run `bash scripts/install.sh` in "), old_environment)
+    case(
+        "linked_environment_of_another_python_names_the_main_checkout",
+        (f".venv runs Python {OTHER}, {rebuild}", "run `bash scripts/install.sh` in "),
+        linked_to_an_old_environment,
+    )
+    case(
+        "selected_yamllint_environment_of_another_python_is_refused",
+        (f"yamllint in .tools/yamllint runs Python {OTHER}, {rebuild}", leftover),
+        old_private_yamllint,
+        hook=True,
+    )
+    case("lock_environment_of_another_python_is_refused", (f"installed dvc runs Python {OTHER}, {rebuild}", f"run {dvc_command}"), old_lock_environment)
+    case(
+        "lock_environment_whose_python_reports_no_version_is_refused",
+        (f"installed sqlfluff runs no readable Python version, {rebuild}", f"run {sqlfluff_command}"),
+        silent_lock_environment,
+    )
+    case("linked_environments_of_the_project_python_pass_through_their_links", "", linked_layout)
+    case(
+        "linked_lock_environment_of_another_python_is_refused_through_its_link",
+        (f"installed dvc runs Python {OTHER}, {rebuild}", f"run {dvc_command}"),
+        linked_layout_of_another_python,
     )
     case("missing_package_archive_is_refused", "the dbt package archive does not verify", no_archive)
     case("damaged_package_archive_is_refused", "the dbt package archive does not verify", damaged_archive)

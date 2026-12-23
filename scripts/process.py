@@ -93,7 +93,7 @@ SESSION_VARIABLE = "PROCESS_LAUNCH_SESSION"
 # The command that lists every live process with its parent, process group, state and start time, and the seconds it may take.
 SESSION_LISTING = ("ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,lstart=")
 # The folder of the kernel's process table. Where ``PROC_ROOT/self/stat`` exists the session listing reads the table and starts no ``ps``: the job images
-# (python:3.12-slim) have no ``ps``. The choice is the capability, not the platform name, so a Linux host without a mounted table, and macOS, run ``ps``.
+# (the slim Python images) have no ``ps``. The choice is the capability, not the platform name, so a Linux host without a mounted table, and macOS, run ``ps``.
 PROC_ROOT = "/proc"
 # The 20th field after the command name in ``PROC_ROOT/<pid>/stat`` (proc(5) field 22) is the start time, in clock ticks since boot.
 PROC_START_FIELD = 19

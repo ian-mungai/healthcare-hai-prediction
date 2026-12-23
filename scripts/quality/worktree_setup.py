@@ -16,7 +16,7 @@ It makes or verifies, in this order, each item that Git ignores:
    Terraform itself finds every module that the configuration declares installed from its declared source; otherwise init runs again, and a modules command
    that cannot run, outlives its deadline or fails never ends as ready. Terraform runs only when the lock file and everything in an existing folder are
    plain files and folders with one name; the one link allowed is the one init makes to the copied providers.
-5. The generated requirement and pin files of ``lock_env images``, which include ``services/orchestration/constraints-3.12.txt``, the file that the
+5. The generated requirement and pin files of ``lock_env images``, which include ``services/orchestration/constraints-3.13.txt``, the file that the
    ``airflow-check`` service bind-mounts.
 
 Safety design, in the order the checks run for each destination:

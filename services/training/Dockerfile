@@ -7,7 +7,7 @@
 # hai names the services/hai folder, which every build of this image passes as a named build context (infra/services/images.json build_contexts).
 # A named build context replaces the stage of the same name, so this stage only declares the name that COPY --from=hai reads; its base is the pinned
 # base of the next stage.
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS hai
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS hai
 
 # The helper every task starts the step program through (infra/jobs host.tf task_step_entry): it makes the step the child subreaper of its program. It is the
 # static Go program services/hai/subreaper_exec.go (standard library only), built in the pinned golang stage with the flags of deadline_run in the other images.
@@ -16,7 +16,7 @@ COPY --from=hai subreaper_exec.go /src/subreaper_exec.go
 WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /subreaper_exec subreaper_exec.go
 
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS build
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS build
 
 # The OpenMP runtime that the XGBoost and scikit-learn wheels load. The hardened image has no package manager, so it is installed here and copied to /opt/gomp.
 # hadolint ignore=DL3008
@@ -46,7 +46,7 @@ COPY --from=subreaper --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec
 COPY --from=hai --chmod=0444 evidently_restore.py /opt/hai/evidently_restore.py
 RUN install -d -o 10001 -g 10001 /opt/training_home
 
-FROM dhi.io/python:3.12@sha256:f15f781e36b500ea418b45873c1b93327b3adbea5b3e38abbe3987c9fd75ec27
+FROM dhi.io/python:3.13@sha256:dd7871e56817ec948b89d0edaaf07baefa25dfa81d234552dc59f8b49dec9151
 
 COPY --from=build /opt/gomp /opt/gomp
 COPY --from=build /opt/venv /opt/venv

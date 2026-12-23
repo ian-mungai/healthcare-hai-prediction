@@ -548,7 +548,7 @@ def identity_cases(root: Path) -> Check:
         ("a launcher of another registry", "/usr/bin/python -m orchestration.launcher --test-registry {registry}-other serve", False),
         (
             "a launcher whose interpreter has options",
-            "/usr/bin/python3.12 -u -W ignore -X dev -m orchestration.launcher --test-registry {registry} serve",
+            "/usr/bin/python3.13 -u -W ignore -X dev -m orchestration.launcher --test-registry {registry} serve",
             True,
         ),
     ):

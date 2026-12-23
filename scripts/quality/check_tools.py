@@ -2,9 +2,10 @@
 
 Run from the worktree's root: ``.venv/bin/python -m scripts.quality.check_tools``. The ``check-tools`` pre-commit hook runs it before every commit and
 every push.
-It checks five things and names each problem with its fix:
+It checks six things and names each problem with its fix:
 
-1. In a linked worktree, ``.venv`` and ``.tools`` are links that point at the main checkout's own folders (the main checkout holds real folders).
+1. In a linked worktree, ``.venv`` and ``.tools`` are links that point at the main checkout's own ``.venv`` and ``.tools``
+   (in the main checkout ``.tools`` is a real folder and ``.venv`` is a link to a folder in ``.venvs``).
 2. Every pinned tool executable exists: each tool of ``config/quality_tools.json`` (its release binary in ``.tools/bin``, its pinned
    executable or, for a tool of installer ``requirements.txt``, ``.venv/bin`` or ``.tools/<tool>/bin/python``), the
    executables the hooks start from ``.tools``, the receipt of each release binary names the pinned version, and the yamllint that the lint command runs
@@ -17,6 +18,10 @@ It checks five things and names each problem with its fix:
    to run.
 4. The dbt package archive that the model gates read is present and verifies against its record (``scripts.lakehouse.dbt_package_archive``).
 5. The push gate is installed (``scripts.quality.pre_push check-shim``).
+6. The python of ``.venv``, of each lock-installed tool environment in ``.tools`` and of the yamllint environment that the lint command selects
+   (``lint_sources.yamllint_environment``, the leftover ``.tools/yamllint`` included) reports the project Python (``requires-python`` in pyproject.toml),
+   so an environment made by an older Python is named with the command that rebuilds it: ``bash scripts/install.sh`` in the checkout that owns ``.venv``
+   (the main checkout for a linked worktree), the tool's installer, or the removal of the leftover yamllint environment.
 
 Exit 0 when everything is in place; 1 with each problem named. E2E: ``.venv/bin/python -m scripts.quality.run_checks_e2e`` (the worktree checks).
 """
@@ -33,7 +38,7 @@ from typing import Any
 
 from scripts.lakehouse.dbt_package_archive import ArchiveError, verify
 from scripts.process import LaunchesNotStopped, TimeoutExpired, run_command
-from scripts.quality import lock_env
+from scripts.quality import lock_env, python_version
 from scripts.quality.lint_sources import yamllint_environment, yamllint_version
 from scripts.quality.lock_env import LockError
 from scripts.quality.pre_push import check_shim
@@ -223,6 +228,36 @@ def lock_problems(root: Path) -> list[str]:
     return found
 
 
+def interpreter_problems(root: Path) -> list[str]:
+    """Each python that does not report the project Python: ``.venv``'s, each existing lock-installed tool environment's and the yamllint python that the
+    lint command selects when it is not ``.venv``'s."""
+    try:
+        expected = python_version.version(root)
+        tools = json.loads((root / "config/quality_tools.json").read_text(encoding="utf-8"))["tools"]
+    except (python_version.VersionError, OSError, ValueError, KeyError) as error:
+        return [f"the project Python or the pinned tools cannot be read ({type(error).__name__}), so the environments cannot be checked"]
+    places = [(".venv", root / ".venv", f"run `bash scripts/install.sh` in {main_checkout(root) or root}")]
+    places += [
+        (f"installed {name}", root / ".tools" / name, f"run `{installer}`")
+        for name, (_, installer) in lock_environments(tools).items()
+        if (root / ".tools" / name).is_dir()
+    ]
+    yamllint_python, yamllint_label = yamllint_environment(root)
+    if yamllint_label != ".venv":
+        places.append((f"yamllint in {yamllint_label}", yamllint_python.parent.parent, f"remove {yamllint_label} and rerun `bash scripts/install.sh`"))
+    found = []
+    for label, environment, repair in places:
+        try:
+            reported = python_version.environment_version(environment)
+        except LaunchesNotStopped as failure:
+            found.append(f"{label} was not checked because the stop of its python probe is not confirmed ({type(failure).__name__}); rerun once `ps` runs")
+            continue
+        if reported != expected:
+            runs = f"runs Python {reported}" if reported else "runs no readable Python version"
+            found.append(f"{label} {runs}, not the project Python {expected} ({python_version.SOURCE} requires-python); {repair}")
+    return found
+
+
 def archive_problems(root: Path) -> list[str]:
     try:
         verify(root)
@@ -242,7 +277,7 @@ def problems(root: Path) -> list[str]:
     found = link_problems(root)
     if found:
         return found
-    return [*tool_problems(root), *lock_problems(root), *archive_problems(root), *gate_problems(root)]
+    return [*interpreter_problems(root), *tool_problems(root), *lock_problems(root), *archive_problems(root), *gate_problems(root)]
 
 
 def main() -> int:
@@ -252,7 +287,9 @@ def main() -> int:
     if found:
         sys.stderr.write("Fix each problem above and repeat the check. If the rule seems wrong, ask the owner. See README.md#install (check-tools).\n")
         return 1
-    sys.stdout.write("verified   the worktree links, the pinned tools, the lock environments, the dbt package archive and the push gate are in place\n")
+    sys.stdout.write(
+        "verified   the worktree links, the environments' Python, the pinned tools, the lock environments, the dbt package archive and the push gate\n"
+    )
     return 0
 
 

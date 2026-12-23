@@ -27,7 +27,7 @@ from typing import Any
 
 from scripts.infrastructure.render_project_config import ConfigurationError, build_configuration, dvc_local_config
 from scripts.process import SubprocessError, TimeoutExpired, run_command
-from scripts.quality import install_dvc, lock_env
+from scripts.quality import install_dvc, lock_env, python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DVC_HOME = ROOT / ".tools/dvc"
@@ -165,8 +165,9 @@ def other_platform_hashes(top: Path) -> Problems:
             kept.append(line)
     requirements = top / "wheels_only.txt"
     requirements.write_text("\n".join(kept) + "\n")
-    args = ["-m", "pip", "download", "--quiet", "--no-deps", "--only-binary=:all:", "--require-hashes", "--python-version", "3.12", "--implementation", "cp"]
-    args += ["--abi", "cp312", "--abi", "abi3", "--abi", "none", "-d", str(top / "wheels"), "-r", str(requirements)]
+    python = python_version.version()
+    args = ["-m", "pip", "download", "--quiet", "--no-deps", "--only-binary=:all:", "--require-hashes", "--python-version", python, "--implementation", "cp"]
+    args += ["--abi", f"cp{python.replace('.', '')}", "--abi", "abi3", "--abi", "none", "-d", str(top / "wheels"), "-r", str(requirements)]
     for tag in tags:
         args += ["--platform", tag]
     result = run_command(str(DVC_HOME / "bin/python"), args, timeout=DOWNLOAD_DEADLINE)

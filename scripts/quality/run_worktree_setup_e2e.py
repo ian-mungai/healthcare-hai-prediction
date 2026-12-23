@@ -29,7 +29,7 @@ from scripts.process import clear_git_environment, run_command
 from scripts.quality import worktree_setup
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN_FILE = "services/orchestration/constraints-3.12.txt"
+PIN_FILE = "services/orchestration/constraints-3.13.txt"
 PINS = "apache-airflow==3.1.0\n"
 STACKS = ("infra", "infra/iam", "infra/services", "infra/platform")
 TREES = ("data/analytics/dbt/dbt_packages", "data/analytics/dbt/package_archive", *(f"{stack}/.terraform" for stack in STACKS))
@@ -37,7 +37,7 @@ PROVIDER_FOLDER = "providers/registry.terraform.io/hashicorp/aws/6.66.0/linux_am
 PROVIDER_FILE = "terraform-provider-aws_v6.66.0_x5"
 JOBS_PROVIDER = f"infra/jobs/.terraform/{PROVIDER_FOLDER}/{PROVIDER_FILE}"
 BINARY = bytes(range(256)) * 1200 + b"\0tail"
-GITIGNORE = ".env\n*.tfvars.json\n.terraform/\n/data/\n/.worktrees/\n/services/orchestration/constraints-3.12.txt\n"
+GITIGNORE = ".env\n*.tfvars.json\n.terraform/\n/data/\n/.worktrees/\n/services/orchestration/constraints-3.13.txt\n"
 INFO_EXCLUDE = "/.venv\n/.tools\n"
 LOCK = 'provider "registry.terraform.io/hashicorp/aws" {\n  version     = "6.66.0"\n  constraints = "~> 6.0"\n}\n'
 TERRAFORM = r"""#!/usr/bin/env python3

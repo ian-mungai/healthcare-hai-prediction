@@ -6,10 +6,11 @@ Run from the repository root:
 
 The versions are pinned with hashes by the ``sqlfluff`` group of ``uv.lock`` (``scripts/quality/lock_env.py`` exports it). They go into their own virtual
 environment, ``.tools/sqlfluff``, because dbt-core caps pathspec below the version MyPy needs in ``.venv``. pip
-verifies every hash and installs wheels only. A rerun with the same requirements changes nothing; a failed install
-removes the copied requirements so the next run retries instead of looking current. It then installs the dbt packages
-from ``dbt/package-lock.yml`` into the ignored ``data/analytics/dbt/dbt_packages``, which the dbt templater needs to
-compile the project; a rerun reinstalls the same locked versions.
+verifies every hash and installs wheels only. The environment is built by the configured builder, whatever Python runs this installer, at its final
+path ``.tools/sqlfluff-<key>`` (``python_version.build_environment``; the key hashes the builder and the export), dbt packages are installed from
+``dbt/package-lock.yml`` into the ignored ``data/analytics/dbt/dbt_packages`` before ``.tools/sqlfluff`` is switched, and ``.tools/sqlfluff`` links to
+it last through a journaled switch; a failure at any step removes only the new folder, so the existing link and environment stay as they were. A rerun
+with the same requirements changes nothing.
 """
 
 from __future__ import annotations
@@ -24,12 +25,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from scripts.process import run_command
-from scripts.quality import lock_env
+from scripts.quality import lock_env, python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DESTINATION = ROOT / ".tools/sqlfluff"
-INSTALLED = DESTINATION / "requirements.txt"
-SQLFLUFF = DESTINATION / "bin/sqlfluff"
 DBT_PROJECT = ROOT / "dbt"
 DBT_WORK = ROOT / "data/analytics/dbt/deps"
 
@@ -49,53 +48,60 @@ def pinned_version() -> str:
     )
 
 
-def current() -> bool:
-    """Return whether the installed environment matches the lock's sqlfluff group and runs the pinned version."""
-    with exported() as source:
-        if not (SQLFLUFF.exists() and INSTALLED.exists() and filecmp.cmp(source, INSTALLED, shallow=False)):
-            return False
-    result = run_command(str(SQLFLUFF), ["--version"], timeout=60)
+def current(destination: Path | None = None) -> bool:
+    """Return whether the installed environment (or the one being built at ``destination``) runs the project Python, matches the lock's sqlfluff group
+    and runs the pinned version. A saved copy that cannot be read or a program that cannot start is not current, so the installer rebuilds the
+    environment."""
+    folder = DESTINATION if destination is None else destination
+    sqlfluff = folder / "bin/sqlfluff"
+    installed = folder / "requirements.txt"
+    if python_version.environment_version(folder) != python_version.version():
+        return False
+    try:
+        with exported() as source:
+            if not (sqlfluff.exists() and installed.exists() and filecmp.cmp(source, installed, shallow=False)):
+                return False
+        result = run_command(str(sqlfluff), ["--version"], timeout=60)
+    except OSError:
+        return False
     return result.returncode == 0 and result.stdout.strip().endswith(pinned_version())
 
 
-def base_python() -> str:
-    """Return the interpreter the running virtual environment was made from, by the path its pyvenv.cfg records.
+def prepare(token: str) -> tuple[str, tuple[Path, os.stat_result] | None]:
+    """Build a new generation folder for SQLFluff if needed without switching ``DESTINATION``; return ``(message, built)``."""
+    python_version.ensure_no_stale_journals([DESTINATION], ROOT)
+    pinned = pinned_version()
+    with exported() as source:
 
-    A virtual environment made by another one's Python records the versioned Homebrew Cellar folder, which a patch upgrade
-    removes, so the hook's interpreter link breaks; the recorded path (/opt/homebrew/opt/python@3.12/bin) survives it.
-    """
-    config = Path(sys.prefix) / "pyvenv.cfg"
-    if sys.prefix == sys.base_prefix or not config.exists():
-        return sys.executable
-    home = next((line.split("=", 1)[1].strip() for line in config.read_text().splitlines() if line.split("=", 1)[0].strip() == "home"), "")
-    candidate = Path(home) / f"python{sys.version_info.major}.{sys.version_info.minor}"
-    return str(candidate) if candidate.exists() else sys.executable
+        def into(folder: Path) -> None:
+            """Install the export into the environment being built at ``folder`` and save it there."""
+            pip = [str(folder / "bin/python"), "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary=:all:", "-r", str(source)]
+            result = run_command(pip[0], pip[1:], timeout=900)
+            if result.returncode:
+                raise SystemExit(f"pip install failed for sqlfluff {pinned}. Nothing usable was installed:\n{result.stderr[-2000:]}")
+            shutil.copyfile(source, folder / "requirements.txt")
+
+        built = python_version.build_environment(DESTINATION, 300, (source,), into, current, ROOT, token=token)
+        if built is None:
+            return f"unchanged  sqlfluff {pinned}", None
+    return f"installed  sqlfluff {pinned} with the dbt templater (hashes verified) in {DESTINATION.relative_to(ROOT)}", built
 
 
 def install() -> str:
-    """Create the environment and install the hash-pinned requirements; return what happened."""
-    pinned = pinned_version()
-    if current():
-        return f"unchanged  sqlfluff {pinned}"
-    INSTALLED.unlink(missing_ok=True)
-    if DESTINATION.exists():
-        shutil.rmtree(DESTINATION)
-    run_command(base_python(), ["-m", "venv", str(DESTINATION)], timeout=300, check=True)
-    with exported() as source:
-        pip = [str(DESTINATION / "bin/python"), "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary=:all:", "-r", str(source)]
-        result = run_command(pip[0], pip[1:], timeout=900)
-        if result.returncode:
-            raise SystemExit(f"pip install failed for sqlfluff {pinned}. Nothing usable was installed:\n{result.stderr[-2000:]}")
-        shutil.copyfile(source, INSTALLED)
-    return f"installed  sqlfluff {pinned} with the dbt templater (hashes verified) in {DESTINATION.relative_to(ROOT)}"
+    """Create the environment, install the hash-pinned requirements and publish the link; return what happened."""
+    token, defer = python_version.active_run_token()
+    message, built = prepare(token)
+    if built is not None:
+        python_version.publish_environments([(DESTINATION, built[0], built[1])], defer_confirm=defer, token=token)
+    return message
 
 
-def install_packages() -> str:
-    """Install the dbt packages from the committed lock file; return what happened."""
+def install_packages(environment: Path = DESTINATION) -> str:
+    """Install the dbt packages from the committed lock file using ``environment``; return what happened."""
     lock = DBT_PROJECT / "package-lock.yml"
     before = lock.read_bytes()
     env = {**os.environ, "DBT_PROFILES_DIR": str(DBT_PROJECT), "DBT_LOG_PATH": str(DBT_WORK / "logs"), "DBT_TARGET_PATH": str(DBT_WORK / "target")}
-    result = run_command(str(DESTINATION / "bin/dbt"), ["deps", "--project-dir", str(DBT_PROJECT)], cwd=ROOT, env=env, timeout=600)
+    result = run_command(str(environment / "bin/dbt"), ["deps", "--project-dir", str(DBT_PROJECT)], cwd=ROOT, env=env, timeout=600)
     if result.returncode:
         raise SystemExit(f"dbt deps failed:\n{(result.stdout + result.stderr)[-2000:]}")
     if lock.read_bytes() != before:
@@ -104,9 +110,19 @@ def install_packages() -> str:
 
 
 def main() -> int:
-    """Install SQLFluff and the dbt packages and report the result."""
-    sys.stdout.write(install() + "\n")
-    sys.stdout.write(install_packages() + "\n")
+    """Build SQLFluff and install the dbt packages before publishing the link, and report the result."""
+    token, defer = python_version.active_run_token()
+    message, built = prepare(token)
+    try:
+        packages_message = install_packages(built[0] if built is not None else DESTINATION)
+    except BaseException:
+        if built is not None:
+            python_version.discard_own(built[0], built[1], token)
+        raise
+    if built is not None:
+        python_version.publish_environments([(DESTINATION, built[0], built[1])], defer_confirm=defer, token=token)
+    sys.stdout.write(message + "\n")
+    sys.stdout.write(packages_message + "\n")
     return 0
 
 

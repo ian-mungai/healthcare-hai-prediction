@@ -45,11 +45,12 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install the build dependencies
         run: |
           python -m venv .venv
+          python -m scripts.quality.python_version --environment .venv
           .venv/bin/python scripts/quality/install_tools.py --tool uv
           .venv/bin/python -m scripts.quality.lock_env export host --output "$RUNNER_TEMP/host_lock"
           .venv/bin/python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/host_lock/requirements.txt"

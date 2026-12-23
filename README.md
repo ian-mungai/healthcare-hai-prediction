@@ -10,11 +10,13 @@ Supported hosts: macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and W
 
 Proven on: <!-- The lead fills this line after the host proofs: each host, the date and what ran. --> not recorded yet.
 
-Prerequisites: Python 3.12, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later and Docker (Docker Desktop on macOS).
+Prerequisites: Python 3.13, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later and Docker (Docker Desktop on macOS).
 
 On Windows, work inside a WSL 2 Linux distribution. Clone the repository inside the WSL file system, for example under your Linux home folder and not under `/mnt/c`. Install the prerequisites in that distribution, make sure that the Docker daemon is reachable from it and follow the same steps as on Linux. Native Windows is not supported.
 
 The project's images are for linux/arm64. The steps below do not cover container runs and image builds on an x86_64 host.
+
+The install script builds every environment with one Python 3.13 interpreter, the builder. `config/python_builder.txt` names the default builder, which is Homebrew's path on Apple silicon (`/opt/homebrew/opt/python@3.13/bin/python3.13`). On every other host or for another interpreter, set the environment variable `HAI_PYTHON_BUILDER` to the absolute path of a Python 3.13 interpreter before you run the script.
 
 1. Install everything from the repository root:
 
@@ -22,9 +24,9 @@ The project's images are for linux/arm64. The steps below do not cover container
    bash scripts/install.sh
    ```
 
-   The script creates the environment and installs the pinned tools, the hash-locked host dependencies, the hooks and the push gate. It also copies `.env.example` to `.env`. It checks the prerequisites first and names each one that is missing. A rerun on an installed checkout changes nothing and never overwrites `.env`. If the `check-tools` hook fails later, read [Fix a failed pinned-tools check](#fix-a-failed-pinned-tools-check).
+   The script creates the environment ([details](#how-the-install-script-builds-environments)) and installs the pinned tools, the hash-locked host dependencies, the hooks and the push gate. It also copies `.env.example` to `.env`. It checks the prerequisites first and names each one that is missing. A rerun on an installed checkout changes nothing and never overwrites `.env`. If the `check-tools` hook fails later, read [Fix a failed pinned-tools check](#fix-a-failed-pinned-tools-check).
 
-   To install only the pinned native tools in `.tools/bin` and the AWS ruleset for TFLint, which needs only Python 3.12:
+   To install only the pinned native tools in `.tools/bin` and the AWS ruleset for TFLint, which needs only the builder:
 
    ```sh
    bash scripts/install.sh --native-only
@@ -65,9 +67,37 @@ The project's images are for linux/arm64. The steps below do not cover container
 
    Each workflow assumes its own IAM role from a repository variable that holds the Amazon Resource Name (ARN) of the role: `AWS_ROLE_IMAGE_PUSH` for the push workflow and `AWS_ROLE_CI_IMAGE` for the CI job. The region is in `AWS_REGION`. None of these variables is a secret. The CI job runs in the GitHub environment `ci-image-checks`, which needs no approval and must allow every branch.
 
+### How the install script builds environments
+
+The builder:
+
+- The script never searches `PATH` for a Python. It uses `HAI_PYTHON_BUILDER` when it is set. Otherwise it uses the path in `config/python_builder.txt`. Hosted CI sets `HAI_PYTHON_BUILDER` to its own interpreter.
+- The script stops before any change when the builder is missing, is not an absolute path, does not report Python 3.13 or lies inside `.venv`, `.venvs` or `.tools`.
+
+The folders:
+
+- `.venv` is a link to `.venvs/py313-<KEY>`. `<KEY>` is a hash of the builder's path, the version that the builder reports and the exported host lock. `.tools/<TOOL>` is a link to `.tools/<TOOL>-<KEY>` in the same way for SQLFluff, DVC, import-linter and check-jsonschema.
+- An environment that has the current inputs and passes its checks stays as it is. A rerun on an installed checkout changes nothing and never overwrites `.env`.
+- The script builds any other environment in a new folder, checks it and then replaces the link in one rename. It never builds into an existing folder and never replaces or empties one. When a name is taken, it adds `-r2` or `-r3`.
+- After a failure or an interrupt, the script puts every link back. It removes only a folder that the same run created and that no link names. It keeps that folder too when it cannot read every link.
+- The script removes no earlier environment. In the checkout that owns the environments, its last step lists the folders and names each one that no link reaches. In a linked worktree, it runs the pinned-tools check instead. When it cannot read a place that can hold a link, it says that it cannot tell. You decide what to do with the folders.
+
+Other cases:
+
+- A run that was killed can leave a journal of its link change. The next run then stops and prints the `--resolve-journal` command to run. That command deletes no folder. Its choice `keep-old` is refused when another link would stop resolving.
+- A command that changes a link, a journal or a folder works only in the checkout that holds it. For another checkout, it changes nothing and prints the command to run there.
+- A `.venv` link that leads outside `.venvs`, as in a linked worktree, is used as it is while its environment is current for the lock. The script installs nothing into it. Otherwise the script stops and says to run it in the checkout that owns the environment.
+- When `.venv` is a folder from an older install, the script stops and names the upgrade script. Run `"$HAI_PYTHON_BUILDER" -m scripts.quality.upgrade_environments --apply`. It renames each environment folder. With the default builder, write its path in place of the variable. Then run `bash scripts/install.sh` again.
+- In a linked worktree, the script writes nothing into the main checkout's `.venv`, `.venvs` or `.tools`. It keeps the pre-commit store in the worktree's own `.pre_commit_cache`.
+
 ### Fix a failed pinned-tools check
 
-The `check-tools` hook runs before every commit and every push. This section covers two of its checks.
+The `check-tools` hook runs before every commit and every push. This section covers three of its checks.
+
+The Python version:
+
+- The hook asks the Python of `.venv` and of each tool environment in `.tools` for its version.
+- The hook fails when a version is not the project's Python version, which `requires-python` in `pyproject.toml` sets. Its message names the command that builds the environment again.
 
 The saved lock copies:
 

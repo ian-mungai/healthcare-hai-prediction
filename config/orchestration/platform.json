@@ -2,14 +2,14 @@
   "schema_version": 1,
   "airflow": {
     "version": "3.4.1",
-    "python": "3.12",
-    "base_image": "apache/airflow@sha256:b988b8debfe3aa993395fb5d276547e50c0e4dd38f53ecac457cb38586b8e3e7",
-    "official_tag": "apache/airflow:3.4.1-python3.12",
-    "image": "hai-airflow:3.4.1-python3.12",
+    "python": "3.13",
+    "base_image": "apache/airflow@sha256:027275fd9c9e4a646b4a91e1b2a0cf4cf3bf04b3c6a7f22e7894f1d04ede55f7",
+    "official_tag": "apache/airflow:3.4.1-python3.13",
+    "image": "hai-airflow:3.4.1-python3.13",
     "base_history_sha256": [
       "c807020ea8e1f74468a3b1384f1d3224aee93508ba557056782773009920277c",
       "5cc5539bbead5a9123d3d465fc1bb05d0e880bbe44f0f6af589151e46a34041e",
-      "e560e2737cbb3832ef53f9835752ae887992e4cd98782b2019f69ecb08d1f5d8",
+      "21b0ab0f0768eaab26f66ef041dcdccc072bc4506369badbb0335c94986184f6",
       "721ece2683296887ffcc315e021f277de900b6c2c14186ad0d6991c508fbc5fd"
     ],
     "base_history_source": "The SHA-256 of each of the four newest history entries of the pinned base image, newest first, over the text Docker reports (read from the arm64 image of that digest; none of the entries names an architecture). The image check takes every history entry newer than these as added by services/orchestration/Dockerfile and checks each one. A new base digest needs its own values here.",
@@ -20,11 +20,11 @@
       "hai.deadline_implementation": "go"
     },
     "constraints": {
-      "path": "services/orchestration/constraints-3.12.txt",
+      "path": "services/orchestration/constraints-3.13.txt",
       "generated_from": "the orchestration group of uv.lock (python -m scripts.quality.lock_env images); Git ignores the file",
-      "url": "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.12.txt",
-      "upstream_sha256": "dbd0a9fe315eab527fe1bca014421bb03e046dc4e8b007e45ed067565f1a3c8e",
-      "sha256": "05f5e4174641f9839c897b30d782fe7c4bb66287cf02ced806f44a761f815a2d"
+      "url": "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.13.txt",
+      "upstream_sha256": "1f8227f6b2c920cec3d35f70e7506b5f0c8650b062dcebe7c46b2804cd126fbb",
+      "sha256": "4ba067ebc5118701ba322561eeaa3879c89fed719af3c0c0d0e81b8aab0b6aea"
     },
     "user": "50000",
     "release_packages": {

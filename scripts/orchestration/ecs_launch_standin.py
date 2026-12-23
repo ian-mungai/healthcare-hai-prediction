@@ -2,7 +2,7 @@
 
 It mirrors only the parts of ``airflow/providers/amazon/aws/operators/ecs.py`` in apache-airflow-providers-amazon 9.42.0 that the launch operator
 subclasses or relies on. Cases that use it are stand-in based: rerun them against the real provider in the Airflow image after any provider upgrade.
-``MIRRORED_PROVIDER_VERSION`` is compared with the version pinned in ``services/orchestration/constraints-3.12.txt`` by the ``provider_pin`` case.
+``MIRRORED_PROVIDER_VERSION`` is compared with the version pinned in ``services/orchestration/constraints-3.13.txt`` by the ``provider_pin`` case.
 """
 
 from __future__ import annotations

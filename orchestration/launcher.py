@@ -1568,11 +1568,20 @@ def validate_duckdb_flags(flags: Sequence[str]) -> list[str]:
 
 
 def resolve_checked(path: Path, what: str) -> Path:
-    """``path`` resolved; a symlink loop (``RuntimeError`` on Python 3.12, ``OSError`` later) refuses the mount: what lies behind it cannot be checked."""
+    """``path`` resolved, a part that does not exist yet kept as given; a symlink loop refuses the mount: what lies behind it cannot be checked.
+
+    Strict resolution names the loop: the lenient form returns a looping path unresolved and raises nothing."""
+    refused = f"{what}: {path} is a symlink loop or cannot be resolved, so it cannot be checked"
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise LauncherError(refused, "mount") from error
     try:
         return path.resolve()
-    except (RuntimeError, OSError) as error:
-        raise LauncherError(f"{what}: {path} is a symlink loop or cannot be resolved, so it cannot be checked", "mount") from error
+    except OSError as error:
+        raise LauncherError(refused, "mount") from error
 
 
 def inside(path: Path, roots: Sequence[Path]) -> bool:

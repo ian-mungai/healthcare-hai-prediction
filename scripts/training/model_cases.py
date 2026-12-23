@@ -3219,8 +3219,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
     }
 
     plain_sources = {
-        "plain_statsmodels": ("/env/lib/python3.12/site-packages/statsmodels/regression/mixed_linear_model.py", "statsmodels.regression.mixed_linear_model"),
-        "plain_other": ("/env/lib/python3.12/site-packages/other_library/thing.py", "other_library.thing"),
+        "plain_statsmodels": ("/env/lib/python3.13/site-packages/statsmodels/regression/mixed_linear_model.py", "statsmodels.regression.mixed_linear_model"),
+        "plain_other": ("/env/lib/python3.13/site-packages/other_library/thing.py", "other_library.thing"),
         "plain_project": ("/work/statsmodels/project/warning_fixture.py", "project.warning_fixture"),
     }
 

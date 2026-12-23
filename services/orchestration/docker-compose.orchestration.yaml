@@ -11,7 +11,7 @@
 name: hai-orchestration
 
 x-airflow: &airflow
-  image: hai-airflow:3.4.1-python3.12
+  image: hai-airflow:3.4.1-python3.13
   # The Mac user's UID with group 0, as the official image supports; the files of the state folder are written for this UID.
   user: "${HAI_ORCH_UID:?set by the launcher}:0"
   environment:
@@ -199,7 +199,7 @@ services:
       - ${HAI_ORCH_REPO}/config/orchestration:/opt/hai/repo/config/orchestration:ro
       - ${HAI_ORCH_REPO}/config/lakehouse/bronze_tables.json:/opt/hai/repo/config/lakehouse/bronze_tables.json:ro
       - ${HAI_ORCH_REPO}/infra/jobs/tests:/opt/hai/repo/infra/jobs/tests:ro
-      - ${HAI_ORCH_REPO}/services/orchestration/constraints-3.12.txt:/opt/hai/constraints.txt:ro
+      - ${HAI_ORCH_REPO}/services/orchestration/constraints-3.13.txt:/opt/hai/constraints.txt:ro
       - ${HAI_ORCH_REPO}/config/orchestration/platform.json:/opt/hai/platform.json:ro
     mem_limit: ${JOB_MEMORY_LIMIT:?run through the orchestration_check template}
 

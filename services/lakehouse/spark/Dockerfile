@@ -1,4 +1,4 @@
-# Spark job image for the lakehouse loaders: Java 21, Python 3.12, Spark 4.1.2 and Iceberg 1.11.0.
+# Spark job image for the lakehouse loaders: Java 21, Python 3.13, Spark 4.1.2 and Iceberg 1.11.0.
 # Every download is pinned by digest or checksum, so a rebuild from a clean checkout gives the same image contents.
 # hai names the services/hai folder, which every build of this image passes as a named build context (infra/services/images.json build_contexts).
 # A named build context replaces the stage of the same name, so this stage only declares the name that COPY --from=hai reads; its base is the pinned
@@ -12,11 +12,11 @@ WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /deadline_run deadline_run.go \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /subreaper_exec subreaper_exec.go
 
-# The Java runtime comes from the hardened Temurin 21 JRE image (a COPY source only). Spark's own launcher scripts need bash and the Python 3.12 of the venv, and the
+# The Java runtime comes from the hardened Temurin 21 JRE image (a COPY source only). Spark's own launcher scripts need bash and the Python 3.13 of the venv, and the
 # hardened runtime images have neither a shell nor a package manager, so this image runs on the -dev variant of the hardened Python image, which has both.
 FROM dhi.io/eclipse-temurin:21@sha256:8142e83a54809cefbfa06bc75e3b5e5f374bbb273b105f70a5cf98d754daf35c AS jre
 
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG SPARK_VERSION=4.1.2
@@ -25,7 +25,7 @@ ARG ICEBERG_VERSION=1.11.0
 ARG ICEBERG_RUNTIME_SHA512=f4620bb2d20777146a769a8a939a5bed658e1d5708b6a5155e1f6e831c0bfd29bd1f82618dc59bc0f30399ffcb03add3e66656286692dc6c2be94e4e1f4e7479
 ARG ICEBERG_AWS_SHA512=bb50f7dc5f36a001efecf15e4d03eff955466f06557261fbacdd7fe0d88113c82e0b9b2af96cd554cef4a1d4c2348fc950270bc3f51cf6bf1e4526f46ce336a0
 
-# Python 3.12 and the CA bundle come with the base image, so no package is installed. The Java runtime is copied from the JRE stage.
+# Python 3.13 and the CA bundle come with the base image, so no package is installed. The Java runtime is copied from the JRE stage.
 COPY --from=jre /usr/lib/jvm/temurin-21 /usr/lib/jvm/temurin-21
 
 WORKDIR /opt

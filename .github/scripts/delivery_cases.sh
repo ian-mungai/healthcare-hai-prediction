@@ -91,7 +91,7 @@ push_sets_up_python_before_it_generates() {
   local setup generate
   setup="$(line_of_push 'actions/setup-python@')"
   generate="$(line_of_push 'scripts.quality.lock_env images')"
-  [[ -n "$setup" && -n "$generate" && "$setup" -lt "$generate" ]] && grep -q 'python-version: "3.12"' "$push"
+  [[ -n "$setup" && -n "$generate" && "$setup" -lt "$generate" ]] && grep -q 'python-version: "3.13"' "$push"
 }
 # The hardened base images of the Dockerfiles come from dhi.io, which refuses an anonymous pull, and a hosted runner starts with no sign-in. The step takes the Docker
 # ID and the secret's name from two repository variables (DHI_USERNAME and DHI_TOKEN_SECRET_NAME, set by the owner; neither is a secret), reads the read-only token from
@@ -367,7 +367,7 @@ check "model_api and streamlit build from their own Dockerfiles" model_api_and_s
 check "the push workflow takes its build arguments from the script" push_workflow_uses_the_script
 check "the push workflow generates the lock_env image files before the build" push_generates_the_lock_files_before_the_build
 check "the push workflow installs the pinned uv before it generates them" push_installs_the_pinned_uv_before_it_generates
-check "the push workflow sets up Python 3.12 before it generates them" push_sets_up_python_before_it_generates
+check "the push workflow sets up Python 3.13 before it generates them" push_sets_up_python_before_it_generates
 check "the push workflow checks out the LFS lock file" push_checks_out_the_lfs_lock
 check "the push workflow signs in to dhi.io in a step of its own" dhi_step_exists
 check "the stand-ins for the secret read and the login have fixed names, so no executable takes the name of a guarded tool" dhi_fixture_has_fixed_names

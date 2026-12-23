@@ -47,7 +47,7 @@ jobs:
         id: python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: uv.lock
 
@@ -83,11 +83,15 @@ jobs:
           path: ~/hai_wheelhouse
           key: python-env-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'scripts/quality/lock_env.py', 'scripts/quality/hosted_python_env.sh') }}
 
+      # The one builder of the .tools environments (scripts/quality/python_version.py create_environment) is the setup-python interpreter, named for
+      # this step and, through GITHUB_ENV, for every later step of the job.
       - name: Install shared dependencies
         shell: bash
         env:
           ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+          HAI_PYTHON_BUILDER: ${{ steps.python.outputs.python-path }}
         run: |
+          echo "HAI_PYTHON_BUILDER=$HAI_PYTHON_BUILDER" >> "$GITHUB_ENV"
           python scripts/quality/install_tools.py
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
           .venv/bin/python -m pip check
@@ -147,7 +151,7 @@ jobs:
           printf '%s' "$token" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin > /dev/null
 
       - name: Build the thin Airflow image
-        run: docker build --tag hai-airflow:3.4.1-python3.12 --build-context hai=services/hai services/orchestration
+        run: docker build --tag hai-airflow:3.4.1-python3.13 --build-context hai=services/hai services/orchestration
 
       - name: Run the image checks with a disposable test launcher
         run: .venv/bin/python -m scripts.orchestration.offline_checks --only image --test-launcher

@@ -187,7 +187,7 @@ class Scratch:
             entry: dict[str, Any] = {"program": name, "arguments": ["--version"], "expect": f"{name} version"}
             images[name] = {**common, "kind": "mirror", "tag": "1-arm64", "source": f"{location}@{self.pins[name]}", "entry_check": entry}
         for name in BUILDS:
-            self.write(f"services/{name}/Dockerfile", f"FROM python:3.12@{self.pins['postgres']}\n")
+            self.write(f"services/{name}/Dockerfile", f"FROM python:3.13@{self.pins['postgres']}\n")
             entry = {"modules": ["json"]}
             images[name] = {**common, "kind": "build", "tag": "1-arm64", "context": f"services/{name}", "local_tag": f"hai-{name}:1", "entry_check": entry}
         metadata = {}

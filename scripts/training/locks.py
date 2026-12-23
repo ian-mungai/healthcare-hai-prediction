@@ -15,6 +15,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
+PYTHON_TAG = "cp313"  # The wheel tag of the project Python (pyproject.toml requires-python), which the training image runs.
 TRAINING = {
     "mlflow": "3.18.0",
     "scikit-learn": "1.9.1",
@@ -154,11 +155,12 @@ def _wheel(filename: str) -> tuple[str, str]:
         raise LockError("wheel filename: invalid wheel filename")
     python_tag, abi_tag, platform_tag = parts[-3:]
     python_tags, abi_tags = set(python_tag.split(".")), set(abi_tag.split("."))
-    compatible = bool(python_tags & {"py3", "py312", "cp312"})
+    minor = int(PYTHON_TAG[3:])
+    compatible = bool(python_tags & {"py3", f"py3{minor}", PYTHON_TAG})
     if "abi3" in abi_tags:
-        compatible = compatible or any(re.fullmatch(r"cp3[0-9]+", tag) and 2 <= int(tag[3:]) <= 12 for tag in python_tags)
-    if not compatible or not abi_tags.intersection({"none", "abi3", "cp312"}):
-        raise LockError("wheel Python: a CPython 3.12 compatible wheel is required")
+        compatible = compatible or any(re.fullmatch(r"cp3[0-9]+", tag) and 2 <= int(tag[3:]) <= minor for tag in python_tags)
+    if not compatible or not abi_tags.intersection({"none", "abi3", PYTHON_TAG}):
+        raise LockError(f"wheel Python: a CPython 3.{minor} compatible wheel is required")
     platforms = platform_tag.split(".")
     pure = platforms == ["any"] and abi_tags == {"none"}
     arm64 = all(tag == "linux_aarch64" or (tag.startswith("manylinux") and tag.endswith("_aarch64")) for tag in platforms)

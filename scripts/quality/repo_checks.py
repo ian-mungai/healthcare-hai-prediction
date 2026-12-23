@@ -47,7 +47,7 @@ from markdown_it.rules_inline import newline as newline_rule
 from markdown_it.token import Token
 
 from scripts.process import run_command
-from scripts.quality import docker_calls, document_paths
+from scripts.quality import docker_calls, document_paths, python_version
 from scripts.quality.markdown_links import check_links, front_matter_length
 from scripts.quality.scan_secrets import scan_environment
 
@@ -766,7 +766,8 @@ def subprocess_imports(paths: list[str]) -> list[Finding]:
 
 
 def lint_settings() -> list[Finding]:
-    """Ruff keeps the standard rule sets and line length with no ignores; MyPy keeps its flags and has no loosening keys."""
+    """Ruff keeps the standard rule sets and line length with no ignores; MyPy keeps its flags and has no loosening keys; every Python pin names the
+    one version of pyproject.toml requires-python (scripts/quality/python_version.py)."""
     findings = []
     tool = tomllib.loads(Path("pyproject.toml").read_text()).get("tool", {})
     ruff = tool.get("ruff", {})
@@ -787,6 +788,7 @@ def lint_settings() -> list[Finding]:
         )
     findings.extend(mypy_profiles())
     findings.extend(mypy_commands())
+    findings.extend(python_pins())
     ci = "\n".join(path.read_text() for path in (Path(CI_SCRIPT), *sorted(Path(CI_GROUP_FILES).glob("*.sh"))))
     if not any(re.search(r"\b(?:mypy|scripts\.quality\.typecheck)\b", line) and all(flag in line for flag in MYPY_FLAGS) for line in ci.splitlines()):
         findings.append(
@@ -798,6 +800,18 @@ def lint_settings() -> list[Finding]:
             )
         )
     return findings
+
+
+def python_pins() -> list[Finding]:
+    """Every Python pin names the one version that pyproject.toml requires-python declares."""
+    rule = f"{POLICY}: lint settings (one Python version, scripts/quality/python_version.py)"
+    try:
+        expected, found = python_version.version(Path(".")), python_version.problems(Path("."))
+    except python_version.VersionError as error:
+        location, problem = str(error).split(": ", 1)
+        return [Finding(location, problem, rule, 'declare the project Python as requires-python = "==X.Y.*"')]
+    fix = f"name Python {expected} here, or change requires-python and every pin together"
+    return [Finding(location, problem, rule, fix) for location, problem in (entry.split(": ", 1) for entry in found)]
 
 
 def mypy_profiles() -> list[Finding]:
@@ -1369,7 +1383,7 @@ def requirement_names(lines_by_file: dict[str, list[str]]) -> set[str]:
 
 DOTTED_WORD = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*")
 IMPORT_CALLS = {"__import__", "import_module", "find_spec"}
-# The program of a Python command: python, python3, python3.12 (any folder) or a shell variable named like it.
+# The program of a Python command: python, python3, python3.13 (any folder) or a shell variable named like it.
 PYTHON_PROGRAM = re.compile(r"python[\d.]*|\$\{?\w*PYTHON\w*\}?", re.IGNORECASE)
 
 
@@ -1391,7 +1405,7 @@ def refers_to(dotted: str, prefixes: set[str]) -> bool:
 def command_modules(text: str) -> list[str]:
     """Return the modules a command written in one string runs with ``-m``, reading the interpreter options as CPython does.
 
-    A Python program is ``python``, ``python3.12`` or a path to one, behind a launcher (``uv run python``) or not, or a shell variable named like Python.
+    A Python program is ``python``, ``python3.13`` or a path to one, behind a launcher (``uv run python``) or not, or a shell variable named like Python.
     After it come options: ``-W`` and ``-X`` take a value (the rest of the word, or the next word), as does ``--check-hash-based-pycs``; other letters
     are flags that may share a word (``-uB``, ``-OO``); ``-m`` takes the module (attached or the next word). A word that is not an option, ``-``,
     ``--`` and ``-c`` end the options, so a later ``-m`` belongs to the script or the program, not to Python. The string is split like a shell line,

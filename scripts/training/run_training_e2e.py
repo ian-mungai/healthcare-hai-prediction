@@ -19,8 +19,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from scripts.process import TimeoutExpired, run_command
+from scripts.training.locks import PYTHON_TAG as TAG
 
 ROOT = Path(__file__).resolve().parents[2]
+OLDER = f"cp3{int(TAG[3:]) - 1}"  # A CPython older than the project's: its wheels are refused.
 SLOTS = ("m1_ols", "m2_elastic_net", "m3_mixed", "m4_boosting", "m5_spatial", "m6_fixed_effects", "rq4_reduced")
 CMS = ["feature_matrix_care_compare:c119__value__number", "feature_matrix_hospital_window:bed_count"]
 CMI_DERIVED = ["feature_matrix_hospital_window:cmi_cases_log", "feature_matrix_hospital_window:cmi_change"]
@@ -742,9 +744,9 @@ def _lock_cases(report: Report, scratch: Path) -> None:
         _edit(folder / "wheels.json", lambda d: d["images"]["training"][5].update(filename=filename))
 
     for filename, cause in (
-        ("mlflow-3.18.0-cp312-cp312-manylinux_2_17_x86_64.whl", "wheel platform"),
-        ("mlflow-3.18.0-cp312-cp312-macosx_11_0_arm64.whl", "wheel platform"),
-        ("mlflow-3.18.0-cp311-cp311-manylinux_2_17_aarch64.whl", "wheel Python"),
+        (f"mlflow-3.18.0-{TAG}-{TAG}-manylinux_2_17_x86_64.whl", "wheel platform"),
+        (f"mlflow-3.18.0-{TAG}-{TAG}-macosx_11_0_arm64.whl", "wheel platform"),
+        (f"mlflow-3.18.0-{OLDER}-{OLDER}-manylinux_2_17_aarch64.whl", "wheel Python"),
         ("mlflow-3.18.0.tar.gz", "wheel filename"),
     ):
         run(
@@ -755,7 +757,7 @@ def _lock_cases(report: Report, scratch: Path) -> None:
     run("missing_wheel_evidence", lambda f: _edit(f / "wheels.json", lambda d: d["images"].pop("training")), "wheel inventory")
     run("missing_package_wheel", lambda f: _edit(f / "wheels.json", lambda d: d["images"]["training"].pop()), "wheel inventory")
     run("unbound_wheel_hash", lambda f: _edit(f / "wheels.json", lambda d: d["images"]["training"][0].update(sha256="0" * 64)), "wheel hash")
-    run("native_arm64_wheel", partial(artifact_filename, filename="mlflow-3.18.0-cp312-cp312-manylinux_2_17_aarch64.whl"))
+    run("native_arm64_wheel", partial(artifact_filename, filename=f"mlflow-3.18.0-{TAG}-{TAG}-manylinux_2_17_aarch64.whl"))
     run("older_stable_abi_wheel", partial(artifact_filename, filename="mlflow-3.18.0-cp39-abi3-manylinux_2_17_aarch64.whl"))
     run("wrong_wheel_version", partial(artifact_filename, filename="mlflow-0.0.1-py3-none-any.whl"), "wheel filename")
 

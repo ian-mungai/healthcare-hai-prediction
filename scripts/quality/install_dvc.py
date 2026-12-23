@@ -10,8 +10,10 @@ All packages are wheels except one, antlr4-python3-runtime (a dependency of dvc 
 owner accepted this one source build as the only exception to wheels only): the export's build requirements install its hashed build tool first, and the second
 step builds that one archive with ``--no-build-isolation`` so that nothing unpinned is downloaded. After a successful install the installer saves both exports
 in ``.tools/dvc`` (``requirements.txt`` and ``build_requirements.txt``); a rerun with the same lock, and the ``check-tools`` hook, compare both saved copies
-with the lock now, so a change to the build tool pin alone is a change too. A failed install removes the saved copies so the next run retries instead of looking
-current. A Homebrew patch upgrade that removes the interpreter this environment links to makes ``dvc --version`` fail, so the next run rebuilds it.
+with the lock now, so a change to the build tool pin alone is a change too. A Homebrew patch upgrade that removes the interpreter this environment links
+to makes ``dvc --version`` fail, so the next run rebuilds it. The environment is built by the configured builder, whatever Python runs this installer,
+at its final path ``.tools/dvc-<key>`` (``python_version.create_environment``; the key hashes the builder and both exports), and ``.tools/dvc`` links to
+it; a failure at any step removes only the new folder, so the existing link, environment and saved copies stay as they were.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from scripts.process import run_command
-from scripts.quality import lock_env
+from scripts.quality import lock_env, python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DESTINATION = ROOT / ".tools/dvc"
@@ -50,17 +52,20 @@ def pinned_version(package: str, source: Path | None = None) -> str:
 
 
 def current(source: Path | None = None, build_source: Path | None = None, destination: Path = DESTINATION) -> bool:
-    """Return whether both saved exports of the environment match the lock's dvc group (or ``source`` and ``build_source``) and it runs the pinned version."""
+    """Return whether the environment runs the project Python, both its saved exports match the lock's dvc group (or ``source`` and ``build_source``) and
+    it runs the pinned version."""
+    if python_version.environment_version(destination) != python_version.version():
+        return False
     if source is None or build_source is None:
         with exported() as (requirements, build):
             return current(requirements, build, destination)
     dvc = destination / "bin/dvc"
     saved = ((source, destination / "requirements.txt"), (build_source, destination / "build_requirements.txt"))
-    if not (dvc.exists() and all(copy.exists() and filecmp.cmp(export, copy, shallow=False) for export, copy in saved)):
-        return False
     try:
+        if not (dvc.exists() and all(copy.exists() and filecmp.cmp(export, copy, shallow=False) for export, copy in saved)):
+            return False
         result = run_command(str(dvc), ["--version"], timeout=60)
-    except OSError:
+    except OSError:  # a saved copy that cannot be read or a program that cannot start: not current, so the installer rebuilds the environment
         return False
     return result.returncode == 0 and result.stdout.strip().endswith(pinned_version("dvc", source))
 
@@ -71,22 +76,22 @@ def install(source: Path | None = None, build_source: Path | None = None, destin
         with exported() as (requirements, build):
             return install(requirements, build, destination)
     pinned = pinned_version("dvc", source)
-    if current(source, build_source, destination):
+
+    def into(folder: Path) -> None:
+        """Install both exports into the environment being built at ``folder`` and save them there."""
+        python = str(folder / "bin/python")
+        pip = ["-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary=:all:", f"--no-binary={SOURCE_ONLY}", "--no-build-isolation"]
+        for requirements in (build_source, source):
+            result = run_command(python, [*pip, "-r", str(requirements)], timeout=PIP_DEADLINE)
+            if result.returncode:
+                raise SystemExit(f"pip install failed for dvc {pinned} from {requirements.name}. Nothing usable was installed:\n{result.stderr[-2000:]}")
+        shutil.copyfile(source, folder / "requirements.txt")
+        shutil.copyfile(build_source, folder / "build_requirements.txt")
+
+    if not python_version.create_environment(
+        destination, VENV_DEADLINE, (source, build_source), into, lambda folder: current(source, build_source, folder), ROOT
+    ):
         return f"unchanged  dvc {pinned}"
-    for name in ("requirements.txt", "build_requirements.txt"):
-        (destination / name).unlink(missing_ok=True)
-    if destination.exists():
-        shutil.rmtree(destination)
-    run_command(sys.executable, ["-m", "venv", str(destination)], timeout=VENV_DEADLINE, check=True)
-    python = str(destination / "bin/python")
-    pip = ["-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary=:all:", f"--no-binary={SOURCE_ONLY}", "--no-build-isolation"]
-    for requirements in (build_source, source):
-        result = run_command(python, [*pip, "-r", str(requirements)], timeout=PIP_DEADLINE)
-        if result.returncode:
-            shutil.rmtree(destination, ignore_errors=True)
-            raise SystemExit(f"pip install failed for dvc {pinned} from {requirements.name}. Nothing usable was installed:\n{result.stderr[-2000:]}")
-    shutil.copyfile(source, destination / "requirements.txt")
-    shutil.copyfile(build_source, destination / "build_requirements.txt")
     return f"installed  dvc {pinned} with dvc-s3 {pinned_version('dvc-s3', source)} (hashes verified) in {destination}"
 
 

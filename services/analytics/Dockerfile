@@ -13,7 +13,7 @@ WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /deadline_run deadline_run.go \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /subreaper_exec subreaper_exec.go
 
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS build
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS build
 
 COPY requirements.txt /opt/analytics/requirements.txt
 RUN python -m venv /opt/venv \
@@ -45,7 +45,7 @@ RUN cp -R /opt/analytics_home/.duckdb/extensions /opt/duckdb-extensions \
 USER 10001
 RUN HOME=/tmp duckdb -c "SET extension_directory='/opt/duckdb/extensions'; SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD iceberg; LOAD httpfs; LOAD aws; LOAD avro;"
 
-FROM dhi.io/python:3.12@sha256:f15f781e36b500ea418b45873c1b93327b3adbea5b3e38abbe3987c9fd75ec27
+FROM dhi.io/python:3.13@sha256:dd7871e56817ec948b89d0edaaf07baefa25dfa81d234552dc59f8b49dec9151
 
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/duckdb /opt/duckdb

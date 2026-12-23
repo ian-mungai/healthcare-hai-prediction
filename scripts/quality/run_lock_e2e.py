@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.process import SubprocessError, TimeoutExpired, run_command
-from scripts.quality import lock_env
+from scripts.quality import lock_env, python_version
 from scripts.quality.repo_checks import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -215,7 +215,7 @@ def platform_limit_is_reported() -> Problems:
         if lock_env.platform_problems(root):
             problems.append(f"the real lock was reported for a platform: {lock_env.platform_problems(root)}")
         lock = (root / "uv.lock").read_text(encoding="utf-8")
-        header = 'requires-python = "==3.12.*"\n'
+        header = f'requires-python = "=={python_version.version()}.*"\n'
         (root / "uv.lock").write_text(lock.replace(header, f"{header}supported-markers = [\n{limit},\n]\n", 1), encoding="utf-8")
         reported = lock_env.platform_problems(root)
         named = [platform for platform in lock_env.PLATFORMS if any(line.startswith(f"uv.lock:1: {platform} cannot install") for line in reported)]
@@ -301,14 +301,14 @@ def hashed_install() -> Problems:
         if not target:
             return [f"the first line of the import_linter export is not a pinned requirement: {lines[0][:80]!r}"]
         for label, content, diagnostic in (("wrong_hash", wrong, WRONG_HASH_DIAGNOSTIC), ("no_hash", bare, MISSING_HASH_DIAGNOSTIC)):
-            run_command(sys.executable, ["-m", "venv", str(top / label)], timeout=300, check=True)
+            python_version.create_environment(top / label, 300)
             (top / f"{label}.txt").write_text(content, encoding="utf-8")
             code, error = pip_install(top / label, top / f"{label}.txt")
             if code == 0:
                 problems.append(f"{label}: the install did not fail")
             elif diagnostic not in error or target.group(0) not in error:
                 problems.append(f"{label}: pip failed, but not with its hash diagnostic {diagnostic!r} for {target.group(0)}: {error.strip()[-300:]}")
-        run_command(sys.executable, ["-m", "venv", str(top / "good")], timeout=300, check=True)
+        python_version.create_environment(top / "good", 300)
         (top / "good.txt").write_text(text, encoding="utf-8")
         code, error = pip_install(top / "good", top / "good.txt")
         if code:
@@ -363,9 +363,15 @@ def acquisition_formats_enforced() -> Problems:
 
 
 HOSTED_ENV_SCRIPT = "scripts/quality/hosted_python_env.sh"
-# A stand-in for python: it logs its arguments, makes a folder for ``-m venv <folder>`` and can fail the first offline install (SHIM_FAIL_OFFLINE).
+# A stand-in for python: it logs its arguments, makes a folder for ``-m venv <folder>``, reports SHIM_VERSION for ``--version``, runs the real version
+# check with the real interpreter and can fail the first offline install (SHIM_FAIL_OFFLINE).
 SHIM = """#!/bin/bash
 echo "$(basename "$0")|$*" >> "$SHIM_LOG"
+if [[ "$1" == "--version" ]]; then echo "$SHIM_VERSION"; exit 0; fi
+if [[ "$1 $2 $3" == "-m scripts.quality.python_version --environment" ]]; then
+  target="$(cd "$4" && pwd)"
+  cd "$SHIM_ROOT" && exec "$SHIM_REAL" -m scripts.quality.python_version --environment "$target"
+fi
 if [[ "$1 $2" == "-m venv" ]]; then
   mkdir -p "$3/bin"
   cp "$0" "$3/bin/python"
@@ -378,7 +384,9 @@ exit 0
 """
 
 
-def hosted_env_run(top: Path, name: str, hit: str, wheels: bool, planted_venv: bool = False, fail_offline: bool = False) -> tuple[list[str], Path]:
+def hosted_env_run(
+    top: Path, name: str, hit: str, wheels: bool, planted_venv: bool = False, fail_offline: bool = False, reports: str = ""
+) -> tuple[list[str], Path]:
     """Run the hosted environment script against stand-ins for python; return the commands it started and the work folder."""
     work = top / name
     (work / "bin").mkdir(parents=True)
@@ -397,6 +405,9 @@ def hosted_env_run(top: Path, name: str, hit: str, wheels: bool, planted_venv: b
         "PATH": f"{work / 'bin'}:/usr/bin:/bin",
         "SHIM_LOG": str(log),
         "SHIM_FAIL_OFFLINE": str(int(fail_offline)),
+        "SHIM_VERSION": reports or f"Python {python_version.version()}.1",
+        "SHIM_ROOT": str(ROOT),
+        "SHIM_REAL": sys.executable,
         "RUNNER_TEMP": str(work / "temp"),
         "HOSTED_ENV_WHEELS": str(wheelhouse),
     }
@@ -424,6 +435,11 @@ def hosted_environment_script() -> Problems:
         planted, work = hosted_env_run(top, "planted", "true", wheels=True, planted_venv=True)
         tampered, _ = hosted_env_run(top, "tampered", "true", wheels=True, fail_offline=True)
         folderless, _ = hosted_env_run(top, "folderless", "true", wheels=False)
+        older = f"Python 3.{int(python_version.version().split('.')[1]) - 1}.9"
+        for label, reports in (("older", older), ("silent", "not a version")):
+            calls, _ = hosted_env_run(top, label, "true", wheels=True, reports=reports)
+            if calls[0] == "exit 0" or any("-m pip" in call for call in calls):
+                problems.append(f"{label}: an environment whose python reports {reports!r} must stop the script before any install: {calls}")
         for label, calls in (("miss", miss), ("hit", hit), ("planted", planted), ("tampered", tampered), ("folderless", folderless)):
             if calls[0] != "exit 0":
                 problems.append(f"{label}: the script failed: {calls}")

@@ -392,8 +392,26 @@ def install(manifest: Path, destination: Path, archives: Path | None, tools: lis
         publish(path, content, mode)
 
 
+def linked_worktree(root: Path) -> bool:
+    """Whether ``root`` is a linked worktree (its ``.git`` is a file that names a folder under ``worktrees``), as ``python_version.linked_worktree``;
+    this installer runs on a bare interpreter and imports nothing from the repository."""
+    git = root / ".git"
+    try:
+        first = git.read_text(encoding="utf-8").splitlines()[:1] if git.is_file() and not git.is_symlink() else []
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(first) and first[0].startswith("gitdir:") and "/worktrees/" in first[0]
+
+
+def contained(path: Path, root: Path) -> bool:
+    """Whether ``path`` resolves, every link followed (a relative path from the current folder, a name that does not exist yet up to its last existing part),
+    to a place inside ``root``, itself resolved; as ``python_version.contained``, this installer imports nothing from the repository."""
+    return Path(os.path.realpath(path)).is_relative_to(Path(os.path.realpath(root)))
+
+
 def main() -> None:
-    """Install approved project-scoped tools, with sanitized failure diagnostics."""
+    """Install approved project-scoped tools, with sanitized failure diagnostics. A linked worktree installs nothing into the shared ``.tools``: its
+    destination, resolved to its real path, must lie inside the worktree, and ``.tools`` there links to the owner checkout's."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=ROOT / "config/quality_tools.json")
     parser.add_argument("--destination", type=Path, default=ROOT / ".tools")
@@ -401,6 +419,11 @@ def main() -> None:
     parser.add_argument("--tool", action="append", help="install only this native tool (repeat to select more)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if linked_worktree(ROOT) and (ROOT / ".tools" in (args.destination, *args.destination.parents) or not contained(args.destination, ROOT)):
+        LOGGER.error(
+            "event=quality_install status=refused reason=linked_worktree the destination is outside this worktree; its .tools belongs to the owner checkout"
+        )
+        raise SystemExit(1)
     try:
         install(args.manifest, args.destination, args.archive_directory, args.tool)
     except DownloadFailed as error:

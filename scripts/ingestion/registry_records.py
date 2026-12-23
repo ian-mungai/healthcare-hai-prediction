@@ -175,7 +175,7 @@ def parse(body: bytes, what: str) -> Any:
 def read(root: Path, relative: Any, what: str) -> bytes:
     """The bytes of a file the tree holds at a relative path, or a refusal: a path that leaves the tree or cannot be read names nothing of its own.
 
-    A link that loops raises RuntimeError from ``resolve`` on Python 3.12, so it is refused with the other unreadable paths."""
+    A link that loops is no file (``is_file`` is false), so it is refused with the other unreadable paths."""
     unreadable = f"{what} points at no readable file of the tree"
     if not isinstance(relative, str):
         raise Refusal(unreadable)

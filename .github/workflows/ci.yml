@@ -82,7 +82,7 @@ jobs:
         id: python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: uv.lock
 
@@ -125,12 +125,16 @@ jobs:
           path: ~/hai_wheelhouse
           key: python-env-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'scripts/quality/lock_env.py', 'scripts/quality/hosted_python_env.sh') }}
 
+      # The one builder of the .tools environments (scripts/quality/python_version.py create_environment) is the setup-python interpreter, named for
+      # this step and, through GITHUB_ENV, for every later step of the job.
       - &setup_deps
         name: Install shared dependencies
         shell: bash
         env:
           ENV_CACHE_HIT: ${{ steps.python_env.outputs.cache-hit }}
+          HAI_PYTHON_BUILDER: ${{ steps.python.outputs.python-path }}
         run: |
+          echo "HAI_PYTHON_BUILDER=$HAI_PYTHON_BUILDER" >> "$GITHUB_ENV"
           python scripts/quality/install_tools.py
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
           .venv/bin/python -m pip check
@@ -1385,7 +1389,7 @@ jobs:
         id: python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       # The capture specification test runs the real outgoing secret scan (scripts/quality/scan_secrets.py), which reads .tools/bin/gitleaks.
       - name: Restore the wheel cache
@@ -1480,7 +1484,7 @@ jobs:
         id: python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Restore the wheel cache
         id: python_env

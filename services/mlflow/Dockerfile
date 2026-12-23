@@ -2,7 +2,7 @@
 # The base image is pinned by digest and the wheels by hash; nothing is fetched at run time. Telemetry stays off.
 # Build for Apple silicon: docker build --platform linux/arm64
 # requirements.txt is generated from the lock before each build: .venv/bin/python -m scripts.quality.lock_env images (the mlflow group of uv.lock; Git ignores the file).
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS build
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS build
 
 COPY requirements.txt /opt/mlflow/requirements.txt
 RUN python -m venv /opt/venv \
@@ -10,7 +10,7 @@ RUN python -m venv /opt/venv \
 
 RUN install -d -o 10005 -g 10005 /opt/mlflow_home
 
-FROM dhi.io/python:3.12@sha256:f15f781e36b500ea418b45873c1b93327b3adbea5b3e38abbe3987c9fd75ec27
+FROM dhi.io/python:3.13@sha256:dd7871e56817ec948b89d0edaaf07baefa25dfa81d234552dc59f8b49dec9151
 
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build --chown=10005:10005 /opt/mlflow_home /opt/mlflow_home

@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from scripts.process import run_command
+from scripts.quality import python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "scripts/quality/markdownlint"
@@ -47,6 +48,11 @@ def install() -> str:
     pinned = pinned_version()
     if current():
         return f"unchanged  markdownlint-cli2 {pinned}"
+    if python_version.linked_worktree(ROOT):
+        raise SystemExit(
+            f"markdownlint-cli2 {pinned} is missing or not current in the owner checkout's .tools, and this linked worktree never installs there; "
+            "run the installer in the owner checkout; nothing was changed"
+        )
     node = run_command("node", ["--version"], timeout=30, check=True).stdout.strip()
     if int(node.lstrip("v").split(".")[0]) < NODE_MAJOR_MINIMUM:
         raise SystemExit(f"markdownlint-cli2 needs Node.js {NODE_MAJOR_MINIMUM} or later. Found {node}. Nothing was installed")

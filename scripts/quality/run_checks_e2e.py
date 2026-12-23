@@ -210,9 +210,9 @@ def lock_files(groups: dict[str, tuple[dict[str, str], dict[str, str]]]) -> dict
     names = sorted(groups)
     declared = "".join(f"{group} = [{', '.join(f'"{name}=={version}"' for name, version in groups[group][0].items())}]\n" for group in names)
     conflicts = ", ".join(f'{{ group = "{group}" }}' for group in names)
-    pyproject = f'[project]\nname = "hai-prediction"\nversion = "0.0.0"\nrequires-python = "==3.12.*"\ndependencies = []\n\n[dependency-groups]\n{declared}'
+    pyproject = f'[project]\nname = "hai-prediction"\nversion = "0.0.0"\nrequires-python = "==3.13.*"\ndependencies = []\n\n[dependency-groups]\n{declared}'
     pyproject += f"\n[tool.uv]\npackage = false\nconflicts = [[{conflicts}]]\n"
-    lock = 'version = 1\nrevision = 3\nrequires-python = "==3.12.*"\nconflicts = [[\n'
+    lock = 'version = 1\nrevision = 3\nrequires-python = "==3.13.*"\nconflicts = [[\n'
     lock += "".join(f'    {{ package = "hai-prediction", group = "{group}" }},\n' for group in names)
     lock += ']]\n\n[[package]]\nname = "hai-prediction"\nversion = "0.0.0"\nsource = { virtual = "." }\n\n[package.dev-dependencies]\n'
     for group in names:
@@ -873,14 +873,14 @@ CALLED_WORKFLOW = f"name: called\non:\n  workflow_call:\n    inputs:\n      {INP
 STEPS_HEAD = "name: ci\non: push\njobs:\n  core:\n    runs-on: ubuntu-latest\n    steps:\n"
 SETUP_STEP = "      - uses: ./.github/actions/setup\n"
 INPUT_LINE = f'          {INPUT_NAME}: "true"\n'
-ANCHORED_INPUTS = STEPS_HEAD + SETUP_STEP + f'        with: &params\n{INPUT_LINE}          python-version: "3.12"\n'
-FLOW_ALIGNED = STEPS_HEAD + SETUP_STEP + f'        with: {{\n        {INPUT_NAME}: "true",\n        python-version: "3.12"\n        }}\n'
-FLOW_STEP = STEPS_HEAD + f'      - {{uses: ./.github/actions/setup, with: {{\n          {INPUT_NAME}: "true",\n          python-version: "3.12"\n        }}}}\n'
-ESCAPED_PARENT = STEPS_HEAD + SETUP_STEP + f'        "wi\\u0074h":\n{INPUT_LINE}          python-version: "3.12"\n'
+ANCHORED_INPUTS = STEPS_HEAD + SETUP_STEP + f'        with: &params\n{INPUT_LINE}          python-version: "3.13"\n'
+FLOW_ALIGNED = STEPS_HEAD + SETUP_STEP + f'        with: {{\n        {INPUT_NAME}: "true",\n        python-version: "3.13"\n        }}\n'
+FLOW_STEP = STEPS_HEAD + f'      - {{uses: ./.github/actions/setup, with: {{\n          {INPUT_NAME}: "true",\n          python-version: "3.13"\n        }}}}\n'
+ESCAPED_PARENT = STEPS_HEAD + SETUP_STEP + f'        "wi\\u0074h":\n{INPUT_LINE}          python-version: "3.13"\n'
 MERGED_HUNK = (
     STEPS_HEAD
     + SETUP_STEP
-    + f'        with:\n{INPUT_LINE}          python-version: "3.12"\n        env:\n          {RETIRED_ENV}: "old"\n          region: west\n'
+    + f'        with:\n{INPUT_LINE}          python-version: "3.13"\n        env:\n          {RETIRED_ENV}: "old"\n          region: west\n'
 )
 INLINE_ACTION = (
     f"name: setup\ndescription: setup\ninputs:\n  {INPUT_NAME}: {{description: Cache, default: 'false'}}\n  python-version: {{description: Version}}\n"
@@ -895,8 +895,8 @@ INPUT_CASES = [
         "step input removed, the same word is still a program in a script",
         "removed-names",
         True,
-        committed={".github/workflows/ci.yml": step_workflow("with:", f'  {INPUT_NAME}: "true"', '  python-version: "3.12"'), **INPUT_WORD_USE},
-        files={".github/workflows/ci.yml": step_workflow("with:", '  python-version: "3.12"')},
+        committed={".github/workflows/ci.yml": step_workflow("with:", f'  {INPUT_NAME}: "true"', '  python-version: "3.13"'), **INPUT_WORD_USE},
+        files={".github/workflows/ci.yml": step_workflow("with:", '  python-version: "3.13"')},
     ),
     Case(
         "action input removed, the same word is still a program in a script",
@@ -1283,7 +1283,11 @@ REMOVED_SCRIPT_CASES = [
 
 
 POLICY_DOCUMENT = "scripts/quality/repo_checks.py"
-RUFF_STANDARD = '[tool.ruff]\nline-length = 160\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["E", "F", "I", "B", "UP", "S", "SIM", "T20"]\n'
+PROJECT_PYTHON = '[project]\nrequires-python = "==3.13.*"\n\n'
+BEHIND_PYTHON = "3." + "12"  # A release behind the project Python, assembled so this file holds no stale pin.
+RUFF_STANDARD = (
+    PROJECT_PYTHON + '[tool.ruff]\nline-length = 160\ntarget-version = "py313"\n\n[tool.ruff.lint]\nselect = ["E", "F", "I", "B", "UP", "S", "SIM", "T20"]\n'
+)
 NO_ATTRIBUTE = f'has no attribute "{OLD_FUNCTION}"'
 # A package named like the removed function still exists, so its documented and imported name stays valid.
 SURVIVING_PACKAGE = {
@@ -1499,7 +1503,7 @@ DELETED_MODULE_ROUND_THREE = [
         ("with a path to python and a flag", f".venv/bin/python -u -m {DEAD_PATH} --check", DEAD_PATH),
         ("with uv run python", f"uv run python -m {DEAD_PATH}", DEAD_PATH),
         ("with a grouped interpreter option", f"python -Bm {DEAD_PATH} --check", DEAD_PATH),
-        ("with a versioned python at the end of a sentence", f"run /usr/bin/python3.12 -m {DEAD_PATH}.", DEAD_PATH),
+        ("with a versioned python at the end of a sentence", f"run /usr/bin/python3.13 -m {DEAD_PATH}.", DEAD_PATH),
     ]
 ]
 DELETED_MODULE_ROUND_THREE += [
@@ -1578,7 +1582,7 @@ DELETED_MODULE_ROUND_FOUR = [
         reason=f"{COMMAND_FILE}:1: {DEAD_PATH} {LEFTOVER}",
     )
     for label, prefix in [
-        ("-u -W ignore -X dev", "python3.12 -u -W ignore -X dev"),
+        ("-u -W ignore -X dev", "python3.13 -u -W ignore -X dev"),
         ("-W ignore", "python -W ignore"),
         ("-X dev", ".venv/bin/python -X dev"),
         ("attached -Wignore -Xdev", "python -Wignore -Xdev"),
@@ -1728,7 +1732,7 @@ DELETED_MODULE_CASES = [
 ]
 
 
-MYPY_SRC = '[tool.mypy]\npython_version = "3.12"\nexplicit_package_bases = true\nmypy_path = ["src"]\n'
+MYPY_SRC = '[tool.mypy]\npython_version = "3.13"\nexplicit_package_bases = true\nmypy_path = ["src"]\n'
 SRC_PACKAGE = {
     "src/acme/__init__.py": "",
     "src/acme/rig.py": UTIL_FUNCTION,
@@ -4068,19 +4072,35 @@ CASES = [
     ),
     Case("Ruff line length raised", "lint-settings", False, {"pyproject.toml": RUFF_STANDARD.replace("160", "200")}),
     Case(
+        "Ruff target behind the project Python",
+        "lint-settings",
+        False,
+        {"pyproject.toml": RUFF_STANDARD.replace("py313", "py" + BEHIND_PYTHON.replace(".", ""))},
+    ),
+    Case(
+        "Dockerfile base behind the project Python",
+        "lint-settings",
+        False,
+        {"pyproject.toml": RUFF_STANDARD, "services/one/Dockerfile": f"FROM python:{BEHIND_PYTHON}-slim\n"},
+    ),
+    Case(
+        "Dockerfile base on the project Python", "lint-settings", True, {"pyproject.toml": RUFF_STANDARD, "services/one/Dockerfile": "FROM python:3.13-slim\n"}
+    ),
+    Case("project Python not one release", "lint-settings", False, {"pyproject.toml": RUFF_STANDARD.replace('"==3.13.*"', '">=3.13"')}),
+    Case(
         "MyPy flag removed",
         "lint-settings",
         False,
         {"pyproject.toml": RUFF_STANDARD, "scripts/ci/groups/python_lint.sh": CI_SOURCE.replace(" --disallow-untyped-defs", "")},
     ),
     Case("MyPy loosened in settings", "lint-settings", False, {"pyproject.toml": RUFF_STANDARD + "\n[tool.mypy]\nignore_errors = true\n"}),
-    Case("MyPy alternate profile", "lint-settings", True, {"config/quality/mypy.ini": "[mypy]\npython_version = 3.12\n"}),
+    Case("MyPy alternate profile", "lint-settings", True, {"config/quality/mypy.ini": "[mypy]\npython_version = 3.13\n"}),
     Case("MyPy alternate profile loosened", "lint-settings", False, {"config/quality/mypy.ini": "[mypy]\nignore_missing_imports = True\n"}),
     Case(
         "MyPy per-module profile loosened",
         "lint-settings",
         False,
-        {"config/quality/mypy.ini": "[mypy]\npython_version = 3.12\n[mypy-example.*]\nfollow_imports = silent\n"},
+        {"config/quality/mypy.ini": "[mypy]\npython_version = 3.13\n[mypy-example.*]\nfollow_imports = silent\n"},
     ),
     Case(
         "MyPy TOML override loosened",

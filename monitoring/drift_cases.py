@@ -1,8 +1,9 @@
 """E2E cases for the drift check on synthetic fixtures: no real patient, hospital or CMS record is read or written.
 
 Every case writes small Parquet matrices with DuckDB from a fixed hash, starts ``python -m monitoring.drift_check`` as a child process and judges its exit
-code, its message and the record file it leaves. The cases that need Evidently run only when ``.tools/evidently`` exists and are reported as blocked
-otherwise, never as passed. The host environment has no Evidently by design, so a case that starts the check with it must see the dependency named.
+code, its message and the record file it leaves. The cases that need Evidently run only when ``.tools/evidently`` exists and its python reports the
+project Python (``requires-python``), and are reported as blocked otherwise, never as passed. The host environment has no Evidently by design, so a
+case that starts the check with it must see the dependency named.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import duckdb
 from jsonschema import Draft202012Validator
 
 from scripts.process import run_command
+from scripts.quality import python_version
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = str(ROOT / ".venv/bin/python")
@@ -150,6 +152,8 @@ def run_check(folder: Path, fixture: Fixture, *, evidently: bool = False, config
 def need_evidently() -> bool:
     if not EVIDENTLY_PYTHON.is_file():
         raise Blocked("needs .tools/evidently (an install the lead must approve)")
+    if python_version.environment_version(EVIDENTLY_PYTHON.parent.parent) != python_version.version():
+        raise Blocked(f"needs .tools/evidently on the project Python {python_version.version()} (a reinstall the lead must approve)")
     return True
 
 

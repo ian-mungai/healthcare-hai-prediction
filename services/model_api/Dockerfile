@@ -5,7 +5,7 @@
 # The base image is pinned by digest and the wheels by hash; nothing is fetched at run time. The image holds only the files the service imports and the seven
 # model code files of the closure record. The models come from MLflow at run time as data only: no artifact code runs. It runs as an unprivileged user on a
 # read-only root file system with a temporary folder mounted at /tmp.
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS build
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS build
 
 # The OpenMP runtime that the XGBoost and scikit-learn wheels load. The hardened image has no package manager, so it is installed here and copied to /opt/gomp.
 # hadolint ignore=DL3008
@@ -38,7 +38,7 @@ COPY --chmod=0444 feature_store/feature_store_aws.yaml /app/feature_store/featur
 # COPY --chmod=0444 also gives the folders it creates mode 0444 (seen with Docker 29), which a non-root user cannot enter: make every folder under /app readable and enterable.
 RUN find /app -type d -exec chmod 0555 {} +
 
-FROM dhi.io/python:3.12@sha256:f15f781e36b500ea418b45873c1b93327b3adbea5b3e38abbe3987c9fd75ec27
+FROM dhi.io/python:3.13@sha256:dd7871e56817ec948b89d0edaaf07baefa25dfa81d234552dc59f8b49dec9151
 
 COPY --from=build /opt/gomp /opt/gomp
 COPY --from=build /opt/venv /opt/venv

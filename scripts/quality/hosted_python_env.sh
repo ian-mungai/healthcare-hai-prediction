@@ -16,9 +16,11 @@ venv="${HOSTED_ENV_VENV:-.venv}"
 temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 flags=(--no-cache-dir --require-hashes --only-binary=:all:)
 
+# The python on PATH is chosen by name (setup-python), so the new environment's own python must report the project Python (pyproject.toml requires-python).
 fresh_environment() {
   rm -rf "$venv"
   python -m venv "$venv"
+  python -m scripts.quality.python_version --environment "$venv"
 }
 fresh_environment
 python -m scripts.quality.lock_env export "$group" --output "$temp/${group}_lock"

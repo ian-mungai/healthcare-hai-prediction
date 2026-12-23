@@ -52,7 +52,7 @@ IMAGE_FILES = {  # Group to the build-context files its Dockerfile copies (Git-i
     "training": {"requirements.txt": "services/training/requirements.txt"},
 }
 PIN_FILES = {
-    "orchestration": "services/orchestration/constraints-3.12.txt"
+    "orchestration": "services/orchestration/constraints-3.13.txt"
 }  # Group to its generated list of name==version pins (no hashes), which the in-image check mounts.
 PLATFORM_FILE = "config/orchestration/platform.json"
 IMAGE_ONLY = (set(IMAGE_FILES) | set(PIN_FILES)) - {"dvc"}  # The other groups are installed on the host; DVC is in the training image and on the host.

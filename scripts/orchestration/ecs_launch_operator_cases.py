@@ -156,7 +156,7 @@ def explicit_deferral_is_refused_even_when_configured() -> None:
 
 
 def provider_pin() -> None:
-    # The pin list comes from the lock, as services/orchestration/constraints-3.12.txt does, so a fresh checkout without that generated file runs the case.
+    # The pin list comes from the lock, as services/orchestration/constraints-3.13.txt does, so a fresh checkout without that generated file runs the case.
     match = re.search(r"^apache-airflow-providers-amazon==(\S+)$", pin_text("orchestration"), re.MULTILINE)
     require(
         match is not None and match.group(1) == MIRRORED_PROVIDER_VERSION,

@@ -81,7 +81,7 @@ airflow_command() {
   image=$(cat "$state/images/$id")
   case $image in
     *818f94af*) release=old; head=02ca36b0235b ;;
-    *b988b8de*) release=new; head=20f2f9e27083 ;;
+    *027275fd*) release=new; head=20f2f9e27083 ;;
     *) echo "unknown image $image" >&2; exit 2 ;;
   esac
   case "$2 $3" in
@@ -604,7 +604,7 @@ class Rehearsal:
             "the rehearsal exits 0": run.code == 0,
             "one Postgres container and then one Airflow container per image were run": len(runs) == 3
             and "postgres:17@sha256:" in runs[0]
-            and "@sha256:b988b8de" in runs[1]
+            and "@sha256:027275fd" in runs[1]
             and "@sha256:818f94af" in runs[2],
             "every container is run with --rm": bool(runs) and all(" --rm " in f" {call} " for call in runs),
             "the Postgres container has no network and keeps its data in memory": bool(runs)

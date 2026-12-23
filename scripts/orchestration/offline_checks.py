@@ -452,7 +452,7 @@ def mutation_cases(platform: dict[str, Any]) -> dict[str, bool]:
         "compose with another PostgreSQL digest refused": bool(compose_problems(compose.replace(postgres_digest, "f" * 64), platform)),
         "compose with an unpinned PostgreSQL tag refused": bool(compose_problems(compose.replace(f"@sha256:{postgres_digest}", ""), platform)),
         "compose with another Airflow image refused": bool(
-            compose_problems(compose.replace("image: hai-airflow:3.4.1-python3.12", "image: apache/airflow:latest", 1), platform)
+            compose_problems(compose.replace("image: hai-airflow:3.4.1-python3.13", "image: apache/airflow:latest", 1), platform)
         ),
         "compose with a socket mount refused": bool(
             compose_problems(compose.replace(volume, f"{volume}    - /var/run/engine.sock:/var/run/engine.sock\n", 1), platform)

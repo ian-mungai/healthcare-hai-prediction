@@ -4,7 +4,7 @@
 # The base image is pinned by digest and the wheels by hash; nothing is fetched at run time. The image holds only the files the page imports: no model, no feature
 # store code and no lake access. It runs as an unprivileged user on a read-only root file system with a temporary folder mounted at /tmp.
 # Hardened runtime: no shell, package manager or useradd. The -dev stage builds the environment; only the result is copied into the hardened image.
-FROM dhi.io/python:3.12-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7 AS build
+FROM dhi.io/python:3.13-dev@sha256:18f6171c15cd8c20ee977114a210b65d699485d62f5b63961a96b8f8f44bd647 AS build
 
 COPY services/streamlit/requirements.txt /opt/streamlit_app/requirements.txt
 RUN python -m venv /opt/venv \
@@ -19,7 +19,7 @@ COPY --chmod=0444 services/streamlit/config.toml /app/.streamlit/config.toml
 # COPY --chmod=0444 also gives the folders it creates mode 0444 (seen with Docker 29), which a non-root user cannot enter: make every folder under /app readable and enterable.
 RUN find /app -type d -exec chmod 0555 {} +
 
-FROM dhi.io/python:3.12@sha256:f15f781e36b500ea418b45873c1b93327b3adbea5b3e38abbe3987c9fd75ec27
+FROM dhi.io/python:3.13@sha256:dd7871e56817ec948b89d0edaaf07baefa25dfa81d234552dc59f8b49dec9151
 
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/streamlit_app /opt/streamlit_app

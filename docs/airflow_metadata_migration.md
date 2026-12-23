@@ -39,7 +39,7 @@ Every command after a `docker run` names the container by the ID that the `docke
   BUCKET='<DATA_BUCKET>'
   PG_IMAGE=postgres:17@sha256:d74eeac9a635390a49bc21bd49fccd973de707e2a53a76ac49b552b8712ec46f
   OLD=apache/airflow@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb
-  NEW=apache/airflow@sha256:b988b8debfe3aa993395fb5d276547e50c0e4dd38f53ecac457cb38586b8e3e7
+  NEW=apache/airflow@sha256:027275fd9c9e4a646b4a91e1b2a0cf4cf3bf04b3c6a7f22e7894f1d04ede55f7
   NAME="hai_airflow_rehearsal_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   FOLDER=""
   PG_ID=""

@@ -52,7 +52,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       # The Dockerfiles copy requirement files that Git ignores. lock_env writes them from the groups of uv.lock with the pinned uv; it needs no installed package.
       - name: Generate the image requirement files from the lock

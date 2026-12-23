@@ -1732,7 +1732,7 @@ class OutputConflict(ScanError):
     pass
 
 
-def rows(path: Path) -> Generator[tuple[bool, Any], None, None]:
+def rows(path: Path) -> Generator[tuple[bool, Any]]:
     if path.is_symlink() or not path.is_file():
         raise ScanError("input must be an existing regular file, not a symlink")
     if any(part.lower() in {"secrets"} for part in path.parts) or path.name in {"registry.json", ".env"}:
@@ -1899,7 +1899,7 @@ def main(argv: list[str] | None = None) -> int:
         status = lineage_worker(args.lineage_worker)
         sys.stdout.flush()
         sys.stderr.flush()
-        # The worker's whole output is result.json. Python 3.12 can crash with SIGSEGV while it finalizes with dbt, DuckDB and SQLFluff threads alive, after the
+        # The worker's whole output is result.json. CPython has crashed with SIGSEGV while it finalizes with dbt, DuckDB and SQLFluff threads alive, after the
         # result is written, and the parent then rejects the result. Leaving without finalization removes that crash.
         os._exit(status)
     root = args.root.resolve()
