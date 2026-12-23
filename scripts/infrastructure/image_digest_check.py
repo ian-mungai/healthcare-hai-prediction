@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_argument("--repository-urls", type=Path, required=True)
     cli.add_argument("--profile", required=True)
     cli.add_argument("--region", required=True)
-    cli.add_argument("--only", nargs="+", required=True)
+    cli.add_argument("--only", action="extend", nargs="+", required=True)
     cli.add_argument("--seconds", type=float, default=DEFAULT_SECONDS)
     args = cli.parse_args(argv)
     try:

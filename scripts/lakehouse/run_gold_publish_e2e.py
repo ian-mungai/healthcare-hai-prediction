@@ -1275,7 +1275,7 @@ def main() -> int:
     """Run one mode and write its report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mode", required=True, choices=MODES)
-    parser.add_argument("--case", nargs="+", default=[], help="suite and launcher modes: run these cases only")
+    parser.add_argument("--case", action="extend", nargs="+", default=[], help="suite and launcher modes: run these cases only")
     args = parser.parse_args()
     if args.case and args.mode not in ("suite", "launcher"):
         parser.error("--case applies to the suite and launcher modes only")

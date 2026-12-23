@@ -2463,7 +2463,7 @@ STAMP = ""
 def main(argv: Sequence[str] | None = None) -> int:
     global STAMP
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case", nargs="+", default=[], choices=sorted(CASES))
+    parser.add_argument("--case", action="extend", nargs="+", default=[], choices=sorted(CASES))
     parser.add_argument("--stamp", default=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     STAMP = args.stamp

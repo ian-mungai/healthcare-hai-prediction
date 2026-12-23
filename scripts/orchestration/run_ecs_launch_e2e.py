@@ -59,15 +59,18 @@ def git(*arguments: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--only", choices=tuple(SUITES))
-    parser.add_argument("--case")
+    parser.add_argument("--only", action="append", choices=tuple(SUITES))
+    parser.add_argument("--case", action="append")
     args = parser.parse_args()
+    selected = {suite: cases for suite, cases in SUITES.items() if not args.only or suite in args.only}
+    wanted = [] if "" in (args.case or ()) else args.case or []  # an empty name selects every case
+    unknown = sorted(set(wanted) - {name for cases in selected.values() for name in cases})
+    if unknown:
+        parser.error(f"no selected suite has the case: {', '.join(unknown)}")
     results = []
-    for suite, cases in SUITES.items():
-        if args.only and args.only != suite:
-            continue
+    for suite, cases in selected.items():
         for name, case in cases.items():
-            if args.case and args.case != name:
+            if wanted and name not in wanted:
                 continue
             try:
                 with mock.patch.dict(os.environ, {data_key.VARIABLE: ecs_launch_fake.STAND_IN_DATA_KEY}):
@@ -83,7 +86,7 @@ def main() -> int:
         "at": started.isoformat(),
         "revision": git("rev-parse", "HEAD") or "unknown",
         "uncommitted": git("status", "--short").splitlines(),
-        "mode": "full" if not (args.only or args.case) else "iteration",
+        "mode": "full" if not (args.only or wanted) else "iteration",
         "command": " ".join(["python", "-m", "scripts.orchestration.run_ecs_launch_e2e", *sys.argv[1:]]),
         "substitutions": SUBSTITUTIONS,
         "sources": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES if (ROOT / name).exists()},

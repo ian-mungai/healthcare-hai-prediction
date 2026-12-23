@@ -11,8 +11,8 @@ They read only the files the pushed range changed and take a few minutes:
 The steps run at once. Every step has the deadline ``pre_push.changed_file_seconds`` of config/quality/ci_groups.json and fails visibly with its name. The
 run exits 1 when any step fails, and the pre-push run then stops before the long groups.
 
-    .venv/bin/python -m scripts.quality.ci_changed_files --from <sha> --to <sha> [--root DIR] [--only NAME]
-    .venv/bin/python -m scripts.quality.ci_changed_files --file <path> [--file <path>] [--root DIR] [--only NAME]
+    .venv/bin/python -m scripts.quality.ci_changed_files --from <sha> --to <sha> [--root DIR] [--only NAME]...
+    .venv/bin/python -m scripts.quality.ci_changed_files --file <path> [--file <path>] [--root DIR] [--only NAME]...
 
 E2E: ``.venv/bin/python -m scripts.quality.run_ci_groups_e2e --selection-only``.
 """
@@ -115,7 +115,7 @@ def run_step(root: Path, step: dict[str, Any], seconds: int) -> dict[str, Any]:
     return {"name": step["name"], "exit": code, "seconds": round(time.monotonic() - started, 1), "output": text, "error": error}
 
 
-def run(root: Path, files: list[str], only: str = "", base: str = "HEAD", deleted: Sequence[str] = ()) -> int:
+def run(root: Path, files: list[str], only: Sequence[str] = (), base: str = "HEAD", deleted: Sequence[str] = ()) -> int:
     config = json.loads((root / CONFIG).read_text(encoding="utf-8"))
     seconds = int(config["pre_push"]["changed_file_seconds"])
     removed = [path for path in deleted if path.endswith(".py")]
@@ -124,7 +124,7 @@ def run(root: Path, files: list[str], only: str = "", base: str = "HEAD", delete
         return typecheck_importers.covered(typecheck_importers.importing_files(root, base, [*python, *removed]))
 
     try:
-        chosen = [step for step in steps(root, files, importers=importers if only in ("", "mypy") else no_importers) if not only or step["name"] == only]
+        chosen = [step for step in steps(root, files, importers=importers if not only or "mypy" in only else no_importers) if not only or step["name"] in only]
     except (ValueError, OSError, SyntaxError, TimeoutExpired) as error:
         sys.stdout.write(f"changed-file checks: the import graph failed: {error}\n")
         return 1
@@ -149,7 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from", dest="start", default="")
     parser.add_argument("--to", dest="end", default="")
     parser.add_argument("--file", action="append", default=[], help="a changed path (instead of --from and --to)")
-    parser.add_argument("--only", default="", choices=("", *NAMES))
+    parser.add_argument(
+        "--only", action="append", default=[], choices=("", *NAMES), help="run this check only; repeat it for more. An empty name selects every check"
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
     deleted: list[str] = []
@@ -161,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stderr.write("give --from and --to, or at least one --file\n")
         return 2
-    return run(root, files, args.only, args.start or "HEAD", deleted)
+    return run(root, files, () if "" in args.only else args.only, args.start or "HEAD", deleted)
 
 
 if __name__ == "__main__":

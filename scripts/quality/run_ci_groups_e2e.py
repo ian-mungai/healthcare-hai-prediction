@@ -7367,6 +7367,28 @@ def changed_file_check_cases(scratch: Path) -> list[dict[str, Any]]:
             "outcomes": {key: value[0] for key, value in outcomes.items()},
         }
     )
+    result = run_command(
+        str(PYTHON),
+        ["-m", "scripts.quality.ci_changed_files", "--root", str(root), "--file", "bad.py", "--only", "ruff_check", "--only", "ruff_format"],
+        cwd=ROOT,
+        timeout=120,
+    )
+    results.append(
+        {
+            "case": "changed_file_checks_run_every_check_of_a_repeated_only",
+            "passed": result.returncode == 1 and "FAIL ruff_check" in result.stdout and "FAIL ruff_format" in result.stdout,
+            "exit": result.returncode,
+        }
+    )
+    listed = []
+    for selection in ([], ["--only", ""]):
+        result = run_command(
+            str(PYTHON), ["-m", "scripts.quality.ci_changed_files", "--root", str(root), "--file", "bad.py", *selection], cwd=ROOT, timeout=120
+        )
+        listed.append([line for line in result.stdout.splitlines() if "changed files, checks" in line])
+    results.append(
+        {"case": "changed_file_checks_run_every_check_for_an_empty_only", "passed": len(listed[0]) == 1 and listed[0] == listed[1], "checks": listed}
+    )
     return results
 
 

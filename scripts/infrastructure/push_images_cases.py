@@ -867,6 +867,7 @@ def require_recorded() -> dict[str, bool]:
         recorded_code, _, _ = run(root, "record", "training=" + OTHER)
         present = run(root, *arguments, "--only", "training")
         other_missing = run(root, *arguments, "--only", "training", "analytics")
+        repeated = run(root, *arguments, "--only", "analytics", "--only", "training")
         unknown = run(root, *arguments, "--only", "no_such_image")
         after = {relative: (root / relative).read_bytes() for relative in before}
     return {
@@ -877,6 +878,7 @@ def require_recorded() -> dict[str, bool]:
         "one image of two missing still stops, and the plan names only the missing one": other_missing[0] == 1
         and "analytics" in other_missing[1]
         and "docker push" in other_missing[1],
+        "a repeated --only requires the images of both lists": repeated[0] == 1 and "analytics" in repeated[1] and "docker push" in repeated[1],
         "an unknown image is refused": unknown[0] == 1 and "unknown image" in said(unknown),
         "require writes no file": before == after,
     }
@@ -933,6 +935,7 @@ def digest_check() -> dict[str, bool]:
     denied, _ = attempt("denied")
     failed, _ = attempt("failed")
     hung, _ = attempt("hang", seconds="1")
+    repeated, _ = attempt("present", beside=("--only", "analytics"))
     beside = {"a failed read": attempt("failed", beside=("analytics",))[0], "a slow read": attempt("hang", seconds="1", beside=("analytics",))[0]}
     return {
         **{
@@ -942,6 +945,7 @@ def digest_check() -> dict[str, bool]:
             and "expire an older image" not in said(seen)
             for label, seen in beside.items()
         },
+        "a repeated --only checks the images of both lists": repeated[0] == 1 and "training: present" in repeated[1] and "analytics: missing" in repeated[1],
         "a digest that ECR holds passes with exit zero and prints no plan": present[0] == 0 and "docker push" not in said(present),
         "the check is one read-only describe-images call by digest with the profile and region named": len(present_calls) == 1
         and present_calls[0].startswith("aws ecr describe-images ")
