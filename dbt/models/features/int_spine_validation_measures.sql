@@ -136,7 +136,7 @@ any_period as (
 
 window_holds as (
     -- A held reviewed alias counts under the exact ID it would have entered as, before the prior-period rule; the hold record keeps
-    -- the published ID. Only the complications and deaths table has PSI aliases.
+    -- the published ID. Each source table takes only its own model's aliases: the PSI IDs and OP-32.
     select
         holds.entity_id,
         holds.window_start,
@@ -145,9 +145,17 @@ window_holds as (
     from {{ ref('fct_validation_window_hold') }} as holds
     left join {{ ref('measure_id_aliases') }} as aliases
         on
-            aliases.source_model = 'int_cc_complications_deaths_windows'
-            and holds.bronze_table = 'cms_cc_complications_and_deaths_hospital'
-            and holds.measure_id = aliases.published_measure_id
+            holds.measure_id = aliases.published_measure_id
+            and (
+                (
+                    holds.bronze_table = 'cms_cc_complications_and_deaths_hospital'
+                    and aliases.source_model = 'int_cc_complications_deaths_windows'
+                )
+                or (
+                    holds.bronze_table = 'cms_cc_unplanned_hospital_visits_hospital'
+                    and aliases.source_model = 'int_cc_unplanned_visits_windows'
+                )
+            )
 ),
 
 held as (

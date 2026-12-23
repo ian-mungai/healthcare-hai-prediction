@@ -675,6 +675,18 @@ def gold_rows(version: int = 1) -> Rows:
                 "row_count": 2,
             }
         )
+    # The renamed unplanned-visits ID OP-32 is held the same way, for a window inside the spine window: OP_32 has no row of its own there.
+    rows["fct_validation_window_hold"].append(
+        {
+            "bronze_table": "cms_cc_unplanned_hospital_visits_hospital",
+            "entity_id": "990003",
+            "measure_id": "OP-32",
+            "window_start": date(2023, 1, 1),
+            "window_end": date(2023, 12, 31),
+            "hold_reason": "repeated_in_file",
+            "row_count": 2,
+        }
+    )
     rows["fct_hac_program_year"].append(
         {
             "ccn": "990001",

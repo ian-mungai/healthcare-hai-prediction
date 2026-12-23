@@ -65,6 +65,16 @@ def built_support(report: Any, staging: Path, root: Path, run_folder: Path) -> N
             "a held PSI_90_SAFETY or PSI_13_POST_SEPSIS window is held under its reviewed ID, not absent from the source",
             aliased == [("PSI_13", "held_in_staging", None), ("PSI_90", "held_in_staging", None)],
         )
+        renamed = con.execute(
+            "select measure_control, alignment_status, value_number from int_spine_validation_measures "
+            "where spine_key = '990003:2023' and measure = 'OP_32' order by measure_control"
+        ).fetchall()
+        report.case(
+            "E01",
+            "DT7",
+            "a held OP-32 window is held under its reviewed ID OP_32, not absent from the source",
+            bool(renamed) and all(row[1:] == ("held_in_staging", None) for row in renamed),
+        )
         hac = con.execute(
             "select window_year, value_text, fiscal_year, alignment_status from int_spine_validation_measures "
             "where ccn = '990001' and measure = 'payment_reduction' order by window_year"
