@@ -957,7 +957,8 @@ def ci_case(source: dict[str, str], workspace: Path, deadline: float, name: str 
             timeout=remaining(deadline, 15),
         )
         selected[path] = result.returncode == 0 and "repository_code_checks" in json.loads(result.stdout)["run"]
-    environment.update(CI_PART="core", CI_SCOPE="full", PYTHON_BIN=str(PYTHON))
+    # As on hosted CI: a local run first fills the Terraform provider cache from the lock files, which this fixture does not hold.
+    environment.update(CI_PART="core", CI_SCOPE="full", PYTHON_BIN=str(PYTHON), GITHUB_ACTIONS="true")
     result = bounded("/bin/bash", ["scripts/run_ci.sh"], folder, environment, deadline)
     output = result.stdout + result.stderr
     commands = ("-m scripts.quality.container_mounts", "-m scripts.quality.run_container_mounts_e2e")
