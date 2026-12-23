@@ -45,6 +45,7 @@ one branch, the pushed commit in every checkout and a job list equal to ``config
 
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import copy
@@ -70,7 +71,7 @@ from unittest import mock
 from scripts.infrastructure.ecr_recreate_cases import REAL_CODE
 from scripts.lakehouse import feature_shards
 from scripts.process import TimeoutExpired, clear_git_environment, find_program, list_processes, run_command
-from scripts.quality import case_shards, ci_groups, ci_hooks, core_commands, scratch_marker
+from scripts.quality import case_shards, ci_groups, ci_hooks, core_commands, launcher_inputs, scratch_marker
 from scripts.quality import pre_push as pre_push_module
 from scripts.quality.repo_checks import load_yaml
 from scripts.quality.scratch_worktree import ScratchWorktrees
@@ -256,6 +257,7 @@ CORE = [
     "terraform_checks",
     "terraform_services_checks",
     "terraform_replace_proofs",
+    "terraform_state_migration",
 ]
 # The groups split from another group select on the same paths, apart from their own body file: a path that selects the origin selects the split group too.
 SPLIT_FROM = {
@@ -271,6 +273,7 @@ SPLIT_FROM = {
     "registry_checks": "configuration_policy_checks",
     "terraform_services_checks": "terraform_checks",
     "terraform_replace_proofs": "terraform_checks",
+    "terraform_state_migration": "terraform_checks",
 }
 
 
@@ -1465,7 +1468,11 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
             [*LAYERS[2:], "orchestration_checks", "sql_style"],
         ),
         path_case("layer_silver_columns_read_by_bronze_select_every_layer", "data_contracts/lakehouse/silver_columns.json", [*LAYERS, "orchestration_checks"]),
-        path_case("layer_bronze_table_map_selects_every_layer", "config/lakehouse/bronze_tables.json", [*LAYERS, "configuration_checks"]),
+        path_case(
+            "layer_bronze_table_map_selects_every_layer",
+            "config/lakehouse/bronze_tables.json",
+            [*LAYERS, "configuration_checks", "terraform_state_migration"],
+        ),
         staged_case(
             work,
             "layer_staged_gold_model_selects_silver_gold_and_features",
@@ -2367,7 +2374,7 @@ def selection_cases(work: Path) -> list[dict[str, Any]]:
             work,
             "storage_harness_dependency_" + Path(path).stem,
             ["--scope", "paths", "--path", path, "--part", "core+layers"],
-            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks"]
+            ["python_lint", *LAYERS, "repository_code_checks", "configuration_checks", "terraform_state_migration"]
             if not path.startswith("scripts/acquisition/")
             else ["python_lint", *LAYERS, "repository_code_checks"],
         )
@@ -2930,8 +2937,35 @@ def image_script_selection_case() -> dict[str, Any]:
     return {"case": "image_scripts_code_selects_both_image_groups", "passed": bool(skipped) and not any(skipped.values()), "skipped": skipped}
 
 
+def state_migration_selection_case() -> dict[str, Any]:
+    """The state migration group runs for every file that its runner imports, directly or through another module, and for every file that those modules name."""
+    tracked = set(git(ROOT, "ls-files").splitlines())
+    modules, waiting = set[str](), {"scripts/infrastructure/run_state_migration_e2e.py"}
+    while waiting:
+        path = waiting.pop()
+        modules.add(path)
+        names = launcher_inputs.imported_modules(ast.parse((ROOT / path).read_text(encoding="utf-8")), path)
+        waiting |= {file for name in names for file in launcher_inputs.module_files(name, tracked)} - modules
+    readers = ("scripts.infrastructure.run_state_migration_e2e", "scripts.infrastructure.owner_order_case", "scripts.infrastructure.state_migration")
+    named = set(reader_inputs(readers, tracked))
+    wanted = {
+        "docs/terraform_state_migration.md",
+        "config/lakehouse/bronze_tables.json",
+        "config/aws/iam_preparation.json",
+        "scripts/infrastructure/terraform.sh",
+    }
+    config = ci_groups.load()
+    skipped = sorted(path for path in modules | named if "terraform_state_migration" not in ci_groups.plan("paths", "all", paths=[path], config=config)["run"])
+    return {
+        "case": "state_migration_inputs_select_its_group",
+        "passed": wanted <= named and "scripts/infrastructure/data_key_cutover.py" in modules and not skipped,
+        "inputs_checked": len(modules | named),
+        "skipped": skipped[:6],
+    }
+
+
 def core_command_cases() -> list[dict[str, Any]]:
-    """Every Core command runs once, in one of the eighteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
+    """Every Core command runs once, in one of the nineteen hosted Core parts, and the guard fails on a dropped or a duplicated command."""
     cases: list[dict[str, Any]] = [
         {"case": "core_commands_run_exactly_once", "passed": not core_commands.findings(ROOT), "findings": core_commands.findings(ROOT)}
     ]
@@ -2960,13 +2994,13 @@ def core_command_cases() -> list[dict[str, Any]]:
     )
     cases.append(
         {
-            "case": "eighteen_hosted_core_jobs_run_the_eighteen_parts",
-            "passed": len(config.get("parts", {})) == 18 and hosted == sorted(config.get("parts", {})),
+            "case": "nineteen_hosted_core_jobs_run_the_nineteen_parts",
+            "passed": len(config.get("parts", {})) == 19 and hosted == sorted(config.get("parts", {})),
             "parts": sorted(config.get("parts", {})),
             "hosted": hosted,
         }
     )
-    cases += [registry_split_case(), image_script_selection_case()]
+    cases += [registry_split_case(), image_script_selection_case(), state_migration_selection_case()]
     first_group = next(iter(core_commands.inventory(ROOT)))
     plants = {
         "dropped_command_is_found": ("dropped command", lambda root: drop_first_command(root, first_group)),
@@ -5084,6 +5118,7 @@ BODY_SELECTION = {
     "terraform_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_checks"],
     "terraform_services_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_services_checks"],
     "terraform_replace_proofs": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_replace_proofs"],
+    "terraform_state_migration": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "terraform_state_migration"],
     "launcher": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "launcher"],
     "gate_stage_checks": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", "launcher", "gate_stage_checks"],
 }

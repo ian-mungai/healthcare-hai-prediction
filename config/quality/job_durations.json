@@ -88,9 +88,9 @@
     },
     {
       "job": "Core SQL and Terraform Checks",
-      "measured_minutes": 17,
-      "timeout_minutes": 34,
-      "basis": "estimate, hosted run 44930295246 (Nov 21 2026): SQL style 851 s beside the storage, iam, platform and alerts stacks and the services proofs (684 s) plus about 3 minutes of setup and gates; the services and jobs stacks are Core Terraform Services and Jobs Checks"
+      "measured_minutes": 34,
+      "timeout_minutes": 75,
+      "basis": "estimate: the storage, iam, platform and alerts stacks and the services proofs took 900 s on the development Mac (Dec 23 2026, load average over 60), about 1,800 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; SQL style beside them 752 s hosted; run 51382069191 passed the 34 minute timeout with the state migration E2E in the job"
     },
     {
       "job": "Core Terraform Services and Jobs Checks",
@@ -103,6 +103,12 @@
       "measured_minutes": 53,
       "timeout_minutes": 116,
       "basis": "estimate, no hosted run with the secret metadata E2E yet: the E2E took 1,136 s on the Mac (Dec 16 2026, load average 8 to 11), about 2,270 s hosted at 2.0 times the Mac time; hosted run 44930295246 (Nov 21 2026): jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s (682 s); about 3.5 minutes of setup and gates; 2.2 times the 53 minute estimate"
+    },
+    {
+      "job": "Core Terraform State Migration Checks",
+      "measured_minutes": 41,
+      "timeout_minutes": 90,
+      "basis": "estimate, no hosted run in a job of its own yet: the state migration E2E took 1,096 s on the development Mac (Dec 23 2026, load average over 60), about 2,190 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; 2.2 times the 41 minute estimate"
     },
     {
       "job": "Core Configuration Checks",

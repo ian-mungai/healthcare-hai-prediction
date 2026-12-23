@@ -16,6 +16,7 @@
   "Core SQL and Terraform Checks",
   "Core Terraform Services and Jobs Checks",
   "Core Terraform Replace Proof Checks",
+  "Core Terraform State Migration Checks",
   "Core Configuration Checks",
   "Core Configuration Policy Checks",
   "Core Configuration Pytest Checks",

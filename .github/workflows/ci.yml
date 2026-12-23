@@ -340,7 +340,7 @@ jobs:
   core:
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    # The former Local CI Core job is eighteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
+    # The former Local CI Core job is nineteen jobs, one for each part of "parts" in config/quality/ci_groups.json (owner decisions 161 and 163). Each runs complete command
     # suites of its groups and splits no command and no scenario; config/quality/core_commands.json lists every command and the CI groups E2E fails on a dropped or a
     # duplicated one. The wall time beside each timeout is an estimate until a complete hosted run of the new jobs exists: the longest group of the part from the
     # command seconds of the last complete hosted run of the former job (run 41521618599 of pull request 72, where all its groups ran together, so the figure is an
@@ -356,7 +356,7 @@ jobs:
             timeout: 15  # wall time 7.5 min, estimate: typecheck 203 s
           - part: core_sql_terraform
             title: Core SQL and Terraform Checks
-            timeout: 34  # wall time 17 min, estimate: SQL style 851 s hosted (Nov 21 2026) beside the storage, iam and platform roots, the alert topic root and the services proofs (684 s)
+            timeout: 75  # wall time 34 min, estimate: the storage, iam, platform and alerts stacks and the services proofs took 900 s on the development Mac (Dec 23 2026, load average over 60), about 1,800 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; SQL style beside them 752 s hosted; run 51382069191 passed the 34 minute timeout with the state migration E2E in the job
           - part: core_terraform_services
             title: Core Terraform Services and Jobs Checks
             timeout: 34  # wall time 17 min, estimate: services stack 352 s and jobs stack 435 s hosted (Nov 21 2026) plus their static checks and about 3 minutes of setup and gates
@@ -390,6 +390,9 @@ jobs:
           - part: core_terraform_replace_proofs
             title: Core Terraform Replace Proof Checks
             timeout: 116  # wall time 53 min, estimate, no hosted run with the secret metadata E2E yet: it took 1,136 s on the Mac (Dec 16 2026, load average 8 to 11), about 2,270 s hosted at 2.0 times the Mac time; jobs host-only proof 277 s, jobs replace order proof 341 s and services replace order proof 64 s hosted (Nov 21 2026); about 3.5 minutes of setup and gates; 2.2 times the 53 minute estimate
+          - part: core_terraform_state_migration
+            title: Core Terraform State Migration Checks
+            timeout: 90  # wall time 41 min, estimate, no hosted run in a job of its own yet: the state migration E2E took 1,096 s on the development Mac (Dec 23 2026, load average over 60), about 2,190 s hosted at 2.0 times the Mac time, plus about 4 minutes of setup and gates; 2.2 times the 41 minute estimate
           - part: core_ci_tooling
             title: Core CI Tooling Checks
             timeout: 30  # wall time 12 min, estimate: group selection 344 s and process stops 150 s on the Mac (387 s and about 275 s hosted) plus about 4 minutes

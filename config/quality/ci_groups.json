@@ -408,6 +408,20 @@
       "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",
       "^config/aws/serving_release\\.json$"
     ],
+    "terraform_state_migration": [
+      "^infra/",
+      "^\\.github/scripts/",
+      "^scripts/infrastructure/",
+      "^scripts/quality/(static_checks|install_tools)\\.py$",
+      "^scripts/data_key\\.py$",
+      "^scripts/ci/groups/terraform_state_migration\\.sh$",
+      "^tests/(support|test_removed_tag_keys)\\.py$",
+      "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",
+      "^config/quality_tools\\.json$",
+      "^config/aws/(serving_release|iam_preparation)\\.json$",
+      "^config/lakehouse/bronze_tables\\.json$",
+      "^docs/(terraform_state_migration)\\.md$"
+    ],
     "launcher": [
       "^scripts/quality/(launcher_inputs|source_reads)\\.py$",
       "^config/quality/launcher_inputs\\.json$",
@@ -599,12 +613,12 @@
     },
     "sql_style": {
       "job": "Core SQL and Terraform Checks",
-      "minutes": 34,
+      "minutes": 75,
       "cores": 2
     },
     "terraform_checks": {
       "job": "Core SQL and Terraform Checks",
-      "minutes": 34,
+      "minutes": 75,
       "cores": 2
     },
     "terraform_services_checks": {
@@ -615,6 +629,11 @@
     "terraform_replace_proofs": {
       "job": "Core Terraform Replace Proof Checks",
       "minutes": 116,
+      "cores": 2
+    },
+    "terraform_state_migration": {
+      "job": "Core Terraform State Migration Checks",
+      "minutes": 90,
       "cores": 2
     },
     "gate_stage_checks": {
@@ -756,6 +775,9 @@
     ],
     "core_terraform_replace_proofs": [
       "terraform_replace_proofs"
+    ],
+    "core_terraform_state_migration": [
+      "terraform_state_migration"
     ],
     "core_configuration": [
       "configuration_checks"

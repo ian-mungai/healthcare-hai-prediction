@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The terraform_checks check group of scripts/run_ci.sh (the storage, iam, platform and alerts stacks, the validation of the secrets stack, the services proofs and the Redis cases; the jobs host-only proof and the replace order proofs are the terraform_replace_proofs group and the services and jobs stacks are the terraform_services_checks group, so the groups run side by side). The dispatcher runs the group in its own shell process (run_group), which loads only
+# The terraform_checks check group of scripts/run_ci.sh (the storage, iam, platform and alerts stacks, the validation of the secrets stack, the services proofs and the Redis cases; the state migration E2E is the terraform_state_migration group, the jobs host-only proof and the replace order proofs are the terraform_replace_proofs group and the services and jobs stacks are the terraform_services_checks group, so the groups run side by side). The dispatcher runs the group in its own shell process (run_group), which loads only
 # scripts/quality/timing.sh (timed) and this file, and then calls the entry function. It gets python_bin, repo_root, scratch, quality_output, e2e_output and
 # CI_TIMING_FILE from the dispatcher beside the exported environment. This file defines functions only: the guard scripts/quality/ci_group_files.py checks it.
 # shellcheck disable=SC2154,SC2329
@@ -70,7 +70,6 @@ terraform_checks() {
   timed "terraform_checks: platform repository group cases" "$python_bin" -m scripts.infrastructure.run_platform_groups_e2e --output-directory "$e2e_output/platform_groups"
   timed "terraform_checks: serving release on the real definitions" "$python_bin" -m scripts.infrastructure.run_serving_release_real_e2e --output-directory "$e2e_output/serving_release_real"
   timed "terraform_checks: serving transition on the first apply" "$python_bin" -m scripts.infrastructure.run_serving_transition_e2e --output-directory "$e2e_output/serving_transition"
-  timed "terraform_checks: state migration into the project bucket" "$python_bin" -m scripts.infrastructure.run_state_migration_e2e --out "$e2e_output/state_migration"
   # A change to the bronze writer's managed policies updates them in place and never replaces one: the real IAM stack is planned with the real AWS provider, offline, from the provider cache that the
   # iam stack init above filled and the committed lock file, against a synthetic applied state, and a planted description change must show the replacement.
   timed "terraform_checks: IAM upgrade plan" "$python_bin" -m scripts.infrastructure.run_iam_upgrade_plan_e2e --output-directory "$e2e_output/iam_upgrade_plan"
