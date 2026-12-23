@@ -126,6 +126,9 @@ class StandInHandler(BaseHTTPRequestHandler):
         if action in stand_in.stalled or logical in stand_in.stalled or (action == "PutParameter" and name in stand_in.stalled_names):
             stand_in.released.wait(STALL_LIMIT_SECONDS)
         with stand_in.lock:
+            if action == "PutParameter" and (answer := stand_in.answered.get(self.headers.get("amz-sdk-invocation-id", ""))) is not None:
+                self.reply(200, answer)
+                return
             stand_in.log.append((action, name))
             known = (
                 (service == "AmazonSSM" and action in PARAMETER_ACTIONS)
@@ -282,7 +285,11 @@ class StandInHandler(BaseHTTPRequestHandler):
                 stand_in.descriptions[name] = str(request["Description"])
             if request.get("Tags"):
                 stand_in.tags[name] = {item["Key"]: item["Value"] for item in request["Tags"]}
-            self.reply(200, {"Version": stand_in.versions[name], "Tier": "Standard"})
+            answer = {"Version": stand_in.versions[name], "Tier": "Standard"}
+            invocation = self.headers.get("amz-sdk-invocation-id", "")
+            if invocation and not self.mute:
+                stand_in.answered[invocation] = answer
+            self.reply(200, answer)
 
 
 def parameter_arn(name: str) -> str:
@@ -302,6 +309,9 @@ class StandIn:
     ``late_commits`` maps an action to seconds the stand-in waits before it carries the call out, so a client that gave up has left when the change lands.
     ``stalled_names`` holds parameter names whose puts wait like a stalled action while every other put goes through. ``lose_replies`` takes the same
     actions as ``denied``: the call is carried out, then the connection closes without an answer, as a lost response does.
+    ``answered`` keeps the answer of every successful put that names the client's own ID of the call (``amz-sdk-invocation-id``, the same in each retry). A put
+    that arrives again gets that answer and writes nothing, because a loaded computer can lose an answer that no case wanted lost. A reply in ``lose_replies``
+    is not kept.
     ``echo_values`` makes a refused put name its value in the error text, as a careless service message could. ``refused_names`` holds parameter names whose
     puts are refused while every other put works. ``denied`` and ``stalled`` take an API action
     (``GetParameter``, ``PutParameter``, ``GetSecretValue``) or a logical one: ``CreateParameter``
@@ -340,6 +350,7 @@ class StandIn:
         self.changes: list[tuple[str, str]] = []
         self.writes_seen: list[dict[str, Any]] = []
         self.decrypted: list[str] = []
+        self.answered: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.server = StandInServer(("127.0.0.1", 0), StandInHandler)
         self.server.stand_in = self
@@ -356,7 +367,7 @@ class StandIn:
             table.pop(name, None)
 
     def writes(self) -> int:
-        """How many put calls arrived, successful or not."""
+        """How many put calls arrived, successful or not. A put answered from ``answered`` is not counted again."""
         with self.lock:
             return sum(1 for action, _ in self.log if action == "PutParameter")
 
@@ -366,7 +377,7 @@ class StandIn:
             return list(self.changes)
 
     def requests(self) -> list[tuple[str, str]]:
-        """Every request that arrived, as action and name, in order."""
+        """Every request that arrived, as action and name, in order, without the puts answered from ``answered`` (``raw_requests`` keeps those too)."""
         with self.lock:
             return list(self.log)
 

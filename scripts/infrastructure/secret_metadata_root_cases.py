@@ -1253,6 +1253,52 @@ def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
         }
 
 
+def case_a_write_that_the_client_sends_again_is_carried_out_once(work: Path) -> dict[str, bool]:
+    """On a busy computer the answer to a write can get lost on its way, and the provider's client sends the same call again. The stand-in answers it as
+    before and writes nothing, so no case counts a second write. A reply that a case loses on purpose (``lose_replies``) still leads to a second write, as at
+    the service."""
+
+    lost: list[str] = []
+    real = StandInHandler.reply
+
+    def reply(handler: Any, status: int, body: dict[str, Any], error: str = "") -> None:
+        """Lose the first answer to a write, after the stand-in has carried the write out."""
+        if status == 200 and set(body) == {"Version", "Tier"} and not lost:
+            lost.append("answer")
+            return
+        real(handler, status, body, error)
+
+    class First(set[str]):
+        """A set that holds its members for the first question only."""
+
+        def __contains__(self, member: object) -> bool:
+            if not super().__contains__(member):
+                return False
+            self.clear()
+            return True
+
+    results: dict[str, bool] = {}
+    for label, on_purpose in (("an answer that the network loses", False), ("a reply that the case loses", True)):
+        with scene(work, "purpose" if on_purpose else "network") as item, contextlib.ExitStack() as stack:
+            _, digest = reviewed(item)
+            if on_purpose:
+                item.stand_in.lose_replies = First({"OverwriteParameter"})
+            else:
+                stack.enter_context(mock.patch.object(StandInHandler, "reply", reply))
+            start_at = len(item.stand_in.raw_requests)
+            code = run_apply(item, digest)
+            puts = [name for action, name in item.stand_in.raw_requests[start_at:] if action == "PutParameter"]
+            again = {name for name in puts if puts.count(name) > 1}
+            versions = {name: item.stand_in.versions[name] for name in item.names}
+            twice = {name for name, version in versions.items() if version != 2}
+            results[f"{label}: the client sends that write again"] = bool(again) and twice <= again
+            results[f"{label}: the apply finishes"] = code == wrapper.DONE
+            results[f"{label}: {'two writes' if on_purpose else 'one write'} of that parameter and one of each other"] = (
+                sorted(versions[name] for name in twice) == [3] * on_purpose
+            )
+    return results
+
+
 def case_an_interrupted_proof_create_reports_its_name_and_run_id(work: Path) -> dict[str, bool]:
     """SIGTERM while the throwaway create has no answer: the create is tracked from dispatch to acknowledgement, so the report names the exact proof name and
     run ID even though the read-back found nothing yet; the create lands afterwards."""
@@ -3178,6 +3224,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "an_unfinished_apply_leaves_every_outcome_unknown": case_an_unfinished_apply_leaves_every_outcome_unknown,
     "conflicting_version_pages_are_refused": case_conflicting_version_pages_are_refused,
     "a_malformed_answer_is_never_an_exception": case_a_malformed_answer_is_never_an_exception,
+    "a_write_that_the_client_sends_again_is_carried_out_once": case_a_write_that_the_client_sends_again_is_carried_out_once,
     "every_stop_ends_in_the_recovery_report": case_every_stop_ends_in_the_recovery_report,
     "only_the_clean_finish_exits_zero": case_only_the_clean_finish_exits_zero,
     "a_stop_at_any_line_is_reported": case_a_stop_at_any_line_is_reported,
