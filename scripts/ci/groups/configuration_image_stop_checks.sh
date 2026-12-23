@@ -5,5 +5,5 @@
 # shellcheck disable=SC2154,SC2329
 
 configuration_image_stop_checks() {
-  timed "configuration_image_stop_checks: owner scripts E2E, part image_stops" "$python_bin" -m scripts.infrastructure.run_owner_scripts_e2e --part image_stops --out "$quality_output/owner_image_stops"
+  timed "configuration_image_stop_checks: owner scripts E2E part image_stops" "$python_bin" -m scripts.infrastructure.run_owner_scripts_e2e --part image_stops --out "$quality_output/owner_image_stops"
 }

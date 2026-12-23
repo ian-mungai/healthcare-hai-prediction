@@ -4431,7 +4431,7 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
         target = base / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, target)
-    (base / TIMING).write_text(DRY_TIMING)
+    (base / TIMING).write_text(dry_timing())
     gate = base / "scripts/acquisition/run_checks.sh"
     gate.parent.mkdir(parents=True)
     gate.write_text(DRY_ACQUISITION.replace("@FAIL@", "").replace("@SKIP@", ""))
@@ -5348,7 +5348,10 @@ def guard_cases() -> list[dict[str, Any]]:
 
 
 DRY_TIMING = """#!/usr/bin/env bash
-timed() { printf 'TIMED %s\\n' "$*"; }
+timed() {
+  local label="$1"
+@LABEL_RULE@  printf 'TIMED %s\\n' "$*"
+}
 timing_table() { :; }
 timing_entry() { :; }
 """
@@ -5370,6 +5373,14 @@ printf 'ACQ part=%s shard=%s count=%s dir=%s\\n' "${ACQUISITION_PART:-}" "$shard
 """
 
 
+def dry_timing() -> str:
+    """The stand-in ``timed`` with the label rule of the real one, so a dry run refuses each label that a real run refuses."""
+    rule = re.search(r'^  if \[\[ ! "\$label" =~ .*?^  fi\n', (ROOT / TIMING).read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    if rule is None:
+        raise ValueError(f"{TIMING} holds no label rule")
+    return DRY_TIMING.replace("@LABEL_RULE@", rule.group())
+
+
 def dry_run(
     work: Path,
     out: Path,
@@ -5382,7 +5393,7 @@ def dry_run(
 ) -> tuple[int, str]:
     """Run the dispatcher with a ``timed`` that only prints the command and a stand-in acquisition entry: the order, grouping and arguments of a full run
     without running any check. ``fail_shard`` makes that shard fail and ``skip_shard`` makes it leave no folder."""
-    (work / TIMING).write_text(timing or DRY_TIMING, encoding="utf-8")
+    (work / TIMING).write_text(timing or dry_timing(), encoding="utf-8")
     (work / "scripts/acquisition/run_checks.sh").write_text(DRY_ACQUISITION.replace("@FAIL@", fail_shard).replace("@SKIP@", skip_shard), encoding="utf-8")
     try:
         if prepare:
@@ -5648,6 +5659,18 @@ def dry_run_cases(work: Path, out: Path) -> list[dict[str, Any]]:
             "the_group_never_ran": "TIMED lakehouse_silver" not in log and PASS_LINES["silver"] not in log,
         }
         cases.append({"case": f"body_file_{label}_at_run_time_fails_with_its_name", "passed": all(checks.values()), "checks": checks, "exit": code})
+
+    def comma_label(tree: Path) -> None:
+        path = tree / GROUP_FILES / "lakehouse_silver.sh"
+        path.write_text(path.read_text(encoding="utf-8").replace('timed "lakehouse_silver: ', 'timed "lakehouse_silver, ', 1), encoding="utf-8")
+
+    code, log = dry_run(work, out, "local_label_refused", {"CI_SCOPE": "full", "CI_PART": "silver"}, prepare=comma_label)
+    checks = {
+        "exit_nonzero": code != 0,
+        "names_the_label": 'timed: the label "lakehouse_silver, ' in log,
+        "no_pass_line": PASS_LINES["silver"] not in log,
+    }
+    cases.append({"case": "a_label_that_timed_refuses_fails_the_dry_run", "passed": all(checks.values()), "checks": checks, "exit": code})
 
     def stage_sql_body(tree: Path) -> None:
         path = tree / GROUP_FILES / "sql_style.sh"

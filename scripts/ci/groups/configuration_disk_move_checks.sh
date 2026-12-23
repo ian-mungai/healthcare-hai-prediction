@@ -5,5 +5,5 @@
 # shellcheck disable=SC2154,SC2329
 
 configuration_disk_move_checks() {
-  timed "configuration_disk_move_checks: owner scripts E2E, part disk_move" "$python_bin" -m scripts.infrastructure.run_owner_scripts_e2e --part disk_move --out "$quality_output/owner_disk_move"
+  timed "configuration_disk_move_checks: owner scripts E2E part disk_move" "$python_bin" -m scripts.infrastructure.run_owner_scripts_e2e --part disk_move --out "$quality_output/owner_disk_move"
 }
