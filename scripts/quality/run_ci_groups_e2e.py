@@ -260,12 +260,16 @@ SPLIT_FROM = {
     "ci_tooling_runtime": "ci_tooling_checks",
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
-    "configuration_pytest_checks": "configuration_policy_checks",
     "configuration_owner_checks": "configuration_host_checks",
     "registry_checks": "configuration_policy_checks",
     "terraform_services_checks": "terraform_checks",
     "terraform_replace_proofs": "terraform_checks",
 }
+
+
+# The groups that every scope selects in the parts that hold them. Written here and never read from the configuration, so a group that leaves its
+# ``always`` list fails the selection cases.
+ALWAYS_SELECTED = {"configuration_pytest_checks"}
 
 
 def with_split_groups(wanted: list[str]) -> list[str]:
@@ -346,7 +350,7 @@ def selection_case(work: Path, name: str, args: list[str], want_run: list[str], 
     if split:
         want_run = with_split_groups(want_run)
     if part != "launcher":
-        unconditional = {"sql_style"} if scope in {"full", "range"} and "sql_style" in PART_GROUPS[part] else set()
+        unconditional = ALWAYS_SELECTED | ({"sql_style"} if scope in {"full", "range"} else set())
         want_run = [group for group in PART_GROUPS[part] if group in {*want_run, *unconditional}]
     code, plan, error = select(work, *["all" if argument == "core+layers" else argument for argument in args])
     run = plan["run"] if plan else None
@@ -492,10 +496,11 @@ def tooling_suites() -> list[str]:
 
 
 def install_tooling_filter(work: Path) -> Path:
-    """An interpreter stand-in that replaces the E2E suites of ci_tooling_checks, which start nested CI runs (this runner among them) and last about 15 minutes,
-    by a marker line and runs every other command for real. It lies outside the checkout, because the gates lint every untracked file in it."""
+    """An interpreter stand-in that replaces the E2E suites of ci_tooling_checks, which start nested CI runs (this runner among them), and the pytest run,
+    each about 15 minutes, by a marker line and runs every other command for real. It lies outside the checkout, because the gates lint every untracked
+    file in it."""
     path = work.parent / "tooling_filter.sh"
-    patterns = "|".join(f"*{module}*" for module in tooling_suites())
+    patterns = "|".join([*(f"*{module}*" for module in tooling_suites()), "'-m pytest'*"])
     path.write_text(
         f'#!/usr/bin/env bash\ncase "$*" in\n  {patterns}) printf \'stand-in for %s\\n\' "$*" >&2; exit 0 ;;\nesac\nexec {PYTHON} "$@"\n', encoding="utf-8"
     )
@@ -516,12 +521,13 @@ def docs_only_case(work: Path, out: Path, part: str) -> dict[str, Any]:
     finally:
         restore(work)
         tooling.unlink(missing_ok=True)
-    required = ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"]
+    required = ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime", *sorted(ALWAYS_SELECTED)]
     checks = {
         "exit_zero": code == 0,
         "reached_the_end": PASS_LINES[part] in log,
         "conditional_groups_skipped_with_reason": all(f"skipped {group}:" in log for group in PART_GROUPS[part] if group not in {*required, "launcher"}),
         "tooling_suites_stood_in": all(f"stand-in for -m {module}" in log for module in tooling_suites()) == (part in {"core", "all"}),
+        "pytest_stood_in": ("stand-in for -m pytest" in log) == (part in {"core", "all"}),
         "launcher_selected_and_started": (marker is not None and "run launcher" in log and marker.exists()) if launcher_part else "run launcher" not in log,
         "gates_ran": re.search(r"^gates: \d+ s$", log, re.MULTILINE) is not None,
         "markdown_lint_ran": "markdownlint-cli2 v" in log,
@@ -1205,11 +1211,12 @@ def markdown_case(work: Path, out: Path, name: str, replacement: str, want_failu
         config.write_text(text.replace('"MD013": false,', replacement, 1), encoding="utf-8")
         git(work, "add", ".markdownlint-cli2.jsonc")
     probes = write_markdown_probes(work)
+    tooling = install_tooling_filter(work)
     try:
-        code, log, _ = run_entry(work, out, name, {"CI_SCOPE": "staged", "CI_PART": "core"})
+        code, log, _ = run_entry(work, out, name, {"CI_SCOPE": "staged", "CI_PART": "core", "PYTHON_BIN": str(tooling)})
     finally:
         restore(work)
-        for path in [*probes, *extra]:
+        for path in [*probes, *extra, tooling]:
             path.unlink(missing_ok=True)
     if want_failure:
         unchanged = "README.md" if form == "root" else "docs/"
@@ -1220,7 +1227,12 @@ def markdown_case(work: Path, out: Path, name: str, replacement: str, want_failu
             "lints_upper_case_extensions": all(f"docs/{probe}" in log for probe in MARKDOWN_PROBES),
         }
     else:
-        checks = {"exit_zero": code == 0, "lint_ran": "markdownlint-cli2 v" in log, "no_violation": "Summary: 0 issues" in log and "MD0" not in log}
+        checks = {
+            "exit_zero": code == 0,
+            "pytest_stood_in": "stand-in for -m pytest" in log,
+            "lint_ran": "markdownlint-cli2 v" in log,
+            "no_violation": "Summary: 0 issues" in log and "MD0" not in log,
+        }
     return {"case": name, "passed": all(checks.values()), "checks": checks, "exit": code}
 
 
@@ -2097,6 +2109,13 @@ def selection_cases(work: Path) -> list[dict[str, Any]]:
             ["--scope", "paths", "--path", "newtop/tool.bin", "--part", "all"],
             [*WITH_LAYERS, "launcher", "gate_stage_checks"],
             "Unclassified",
+        ),
+        selection_case(
+            work, "documents_only_path_selects_only_the_pytest_group", ["--scope", "paths", "--path", "docs/ci_groups_probe.md", "--part", "all"], []
+        ),
+        *(
+            selection_case(work, f"always_group_stays_in_its_parts_{part}", ["--scope", "paths", "--path", "docs/ci_groups_probe.md", "--part", part], [])
+            for part in ("launcher", "bronze")
         ),
         selection_case(
             work,
@@ -5619,11 +5638,11 @@ def dry_run_cases(work: Path, out: Path) -> list[dict[str, Any]]:
     local = local_plan_of(log)
     checks = {
         "exit_zero": code == 0 and PASS_LINES["all"] in log,
-        "only_its_group_and_the_repository_group_ran": sorted(local["items"])
-        == ["ci_tooling_checks", "ci_tooling_runtime", "repository_code_checks", "sql_style"],
+        "only_its_group_the_repository_group_and_the_always_group_ran": sorted(local["items"])
+        == ["ci_tooling_checks", "ci_tooling_runtime", *sorted(ALWAYS_SELECTED), "repository_code_checks", "sql_style"],
         # sql_style.sh lies below scripts/, which the reviewed inventory_reads patterns of code_digest.py and code_closure.py name, so the dry run starts it.
         "launcher_selected_by_a_scripts_path": "TIMED launcher E2E" in log
-        and local["groups"] == {"launcher", "ci_tooling_checks", "ci_tooling_runtime", "repository_code_checks", "sql_style"},
+        and local["groups"] == {"launcher", "ci_tooling_checks", "ci_tooling_runtime", *ALWAYS_SELECTED, "repository_code_checks", "sql_style"},
         "no_acquisition_shard_ran": not local["shards"] and not local["combine_runs"] and "ACQ " not in log,
     }
     cases.append({"case": "staged_body_edit_runs_only_its_group_items", "passed": all(checks.values()), "checks": checks, "exit": code})

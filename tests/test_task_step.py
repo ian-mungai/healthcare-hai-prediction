@@ -31,6 +31,7 @@ import pytest
 
 from scripts.lakehouse import provenance
 from scripts.process import SESSION_VARIABLE, CompletedProcess, run_command
+from tests import support
 from tests.stage_fetch_support import archive, bucket, environment, silent_endpoint
 from tests.start_probe import DESCENDANTS, probe_copy
 from tests.support import check, run_step, subreaper_exec_folder
@@ -1653,6 +1654,17 @@ def test_the_sealed_readers_check_stays_the_first_line_of_standard_error_under_t
     found = provenance.accepted_check(SimpleNamespace(stderr=stderr, stdout="", exit_code=status, ok=status == 0), completion)
     check(status == 0 and found["sha256"] == completion["sha256"], f"{status} {stderr!r}")
     check(len(stderr.splitlines()) == 1 and "task_step" not in stderr, f"the step wrote on the reader's standard error: {stderr!r}")
+
+
+def test_a_linux_run_without_a_named_helper_folder_builds_the_helper_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A pytest run on Linux needs no preparation: the subreaper helper is built on first use. A named folder is taken as it is."""
+    monkeypatch.setattr(support, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
+    monkeypatch.setenv("HAI_SUBREAPER_EXEC_DIR", str(tmp_path))
+    check(subreaper_exec_folder() == tmp_path and not list(tmp_path.iterdir()), "a named folder is taken and nothing is built in it")
+    monkeypatch.delenv("HAI_SUBREAPER_EXEC_DIR")
+    folder = subreaper_exec_folder()
+    check(folder is not None and (folder / "subreaper_exec").read_bytes()[:4] == b"\x7fELF", f"{folder} holds a Linux build of the helper")
+    check(folder == subreaper_exec_folder(), "a second use builds nothing")
 
 
 def test_the_sealed_readers_check_stays_the_first_line_through_the_deadline_entrypoint_program(tmp_path: Path) -> None:

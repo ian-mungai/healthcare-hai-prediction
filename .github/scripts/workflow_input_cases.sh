@@ -65,8 +65,8 @@ check "the group installs nothing itself, so local CI keeps using the machine's 
 
 # --- the subreaper helper of the step program's tests ----------------------------------------------------------------------------------------------------
 # On Linux the tests of services/hai/task_step.py start the step as every job image does, through a build of services/hai/subreaper_exec.go in the folder that
-# HAI_SUBREAPER_EXEC_DIR names (tests/support.py subreaper_exec_folder), and refuse to run without it. No local run is on Linux, so these cases read the core job: it
-# builds the helper with the pinned Go of Setup Go, before the part runs, and hands its folder to the part.
+# HAI_SUBREAPER_EXEC_DIR names (tests/support.py subreaper_exec_folder). These cases read the core job: it builds the helper with the pinned Go of Setup Go, before
+# the part runs, and hands its folder to the part. It also runs every Go test file of services/hai with its program, which no run on macOS can do.
 helper_build="CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o \"${dollar}RUNNER_TEMP/subreaper_exec/subreaper_exec\" services/hai/subreaper_exec.go"
 helper_folder="          HAI_SUBREAPER_EXEC_DIR: ${dollar}{{ runner.temp }}/subreaper_exec"
 core_line() { core_job | grep -nF -- "$1" | head -1 | cut -d: -f1; }
@@ -78,10 +78,21 @@ helper_is_built_after_go_and_before_the_part() {
   go="$(core_line '- *setup_go')" build="$(core_line "$helper_build")" part="$(core_line '- name: Run this part of local CI')"
   [[ -n "$go" && -n "$build" && -n "$part" ]] && ((go < build && build < part))
 }
+go_tests_run_after_go() {
+  local go line test tests=0
+  go="$(core_line '- *setup_go')"
+  for test in services/hai/*_test.go; do
+    line="$(core_line "          go test -count=1 ${test%_test.go}.go $test")"
+    [[ -n "$go" && -n "$line" ]] && ((go < line)) || return 1
+    tests=$((tests + 1))
+  done
+  ((tests > 0))
+}
 
 check "the core job builds the subreaper helper with the flags of the images" core_builds_the_helper
 check "the core job hands the helper's folder to the part as HAI_SUBREAPER_EXEC_DIR" part_gets_the_helper_folder
 check "the helper is built with the pinned Go and before the part runs" helper_is_built_after_go_and_before_the_part
+check "the core job runs each Go test file of services/hai with its program" go_tests_run_after_go
 
 # --- the hosted caches: keys and paths -----------------------------------------------------------------------------------------------------------------
 # The hosted caches (the pip and npm caches of the setup steps, the dbt package archive and the Terraform providers) cannot be tried on this machine, and a bad key

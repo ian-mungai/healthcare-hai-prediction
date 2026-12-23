@@ -4724,7 +4724,7 @@ def two_pass_and_renderer_admission(template: Path, work: Path, problems: list[s
         original_env = env_file.read_text(encoding="utf-8")
         env_file.write_text(
             original_env.replace("PROJECT_NAME=example_project", "PROJECT_NAME=healthcare_hai_prediction").replace(
-                f"AWS_PROFILE={PROJECT_PROFILE}", "AWS_PROFILE=healthcare_hai_prediction_dev"
+                "AWS_PROFILE=example_project", "AWS_PROFILE=healthcare_hai_prediction"
             ),
             encoding="utf-8",
         )

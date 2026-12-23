@@ -30,6 +30,7 @@ cat > "$scratch/images.json" << 'JSON'
   "nested": {"kind": "build", "context": "services/nested", "dockerfile": "Dockerfile.arm", "tag": "1"},
   "plain": {"kind": "build", "context": "services/plain", "tag": "1"},
   "shared": {"kind": "build", "context": "services/shared", "build_contexts": {"hai": "services/hai", "dvc": "scripts/dvc"}, "tag": "1"},
+  "argued": {"kind": "build", "context": "services/argued", "build_args": {"SECOND": "2", "FIRST": "1"}, "build_contexts": {"hai": "services/hai"}, "tag": "1"},
   "mirrored": {"kind": "mirror", "tag": "1"}
 }}
 JSON
@@ -41,6 +42,17 @@ rooted_names_its_dockerfile() { [[ "$(args_of rooted)" == $'--file=services/root
 nested_joins_context_and_dockerfile() { [[ "$(args_of nested)" == $'--file=services/nested/Dockerfile.arm\nservices/nested' ]]; }
 plain_has_no_file_option() { [[ "$(args_of plain)" == "services/plain" ]]; }
 shared_lists_build_contexts() { [[ "$(args_of shared)" == $'--build-context=dvc=scripts/dvc\n--build-context=hai=services/hai\nservices/shared' ]]; }
+argued_lists_its_build_arguments() {
+  [[ "$(args_of argued)" == $'--build-arg=FIRST=1\n--build-arg=SECOND=2\n--build-context=hai=services/hai\nservices/argued' ]]
+}
+every_real_build_argument_is_printed() {
+  local name wanted found=0
+  while IFS=$'\t' read -r name wanted; do
+    args_of_real "$name" | grep -qxF -- "--build-arg=$wanted" || return 1
+    found=$((found + 1))
+  done < <(jq -r '.images | to_entries[] | .key as $name | .value.build_args // {} | to_entries[] | "\($name)\t\(.key)=\(.value)"' "$images")
+  ((found > 0))
+}
 refuses_a_mirror_and_an_unknown_image() { [[ -f "$build_args" ]] && ! args_of mirrored > /dev/null 2>&1 && ! args_of absent > /dev/null 2>&1; }
 real_dockerfiles_exist() {
   local name file found=0
@@ -347,6 +359,8 @@ check "a build with the repository root as context passes its Dockerfile" rooted
 check "a Dockerfile of a nested context is joined to the context" nested_joins_context_and_dockerfile
 check "a build without a dockerfile field has no file option" plain_has_no_file_option
 check "named build contexts come before the context, in key order" shared_lists_build_contexts
+check "the build arguments of an image come first, in key order" argued_lists_its_build_arguments
+check "every build argument of the real list reaches the hosted build" every_real_build_argument_is_printed
 check "a mirror and an unknown image are refused" refuses_a_mirror_and_an_unknown_image
 check "every dockerfile field of the registry names a file that exists" real_dockerfiles_exist
 check "model_api and streamlit build from their own Dockerfiles" model_api_and_streamlit_name_their_dockerfiles

@@ -437,11 +437,21 @@ jobs:
           [[ "$installed" == "$REDIS_VERSION" ]] || { echo "redis-server $installed is installed, not $REDIS_VERSION." >&2; exit 1; }
           redis-server --version
 
-      # On Linux the tests of services/hai/task_step.py start the step as every job image does, through services/hai/subreaper_exec.go, and refuse to run
-      # without it (tests/support.py subreaper_exec_folder): the helper is built with the pinned Go above and the flags of the images, and its folder goes to the part.
-      # .github/scripts/workflow_input_cases.sh checks both.
+      # On Linux the tests of services/hai/task_step.py start the step as every job image does, through services/hai/subreaper_exec.go
+      # (tests/support.py subreaper_exec_folder): the helper is built with the pinned Go above and the flags of the images, and its folder goes to the part.
+      # The two Go programs of the images build for Linux only, so their own tests run here and nowhere else.
+      # .github/scripts/workflow_input_cases.sh checks all three.
       - name: Build the subreaper helper for the step program's tests
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/subreaper_exec/subreaper_exec" services/hai/subreaper_exec.go
+
+      - name: Run the tests of the images' Go programs
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go test -count=1 services/hai/subreaper_exec.go services/hai/subreaper_exec_test.go
+          go test -count=1 services/hai/deadline_run.go services/hai/deadline_run_test.go
 
       - name: Run this part of local CI without the launcher E2E
         env:
