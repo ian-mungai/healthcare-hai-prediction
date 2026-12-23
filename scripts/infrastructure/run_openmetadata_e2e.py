@@ -25,6 +25,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration.training_contract import BASE_RUN, run_id_pattern
+from scripts import data_key
 from scripts.infrastructure.openmetadata_bootstrap import ADMIN_EMAIL
 from scripts.infrastructure.openmetadata_dictionary_edges_cases import CASES as DICTIONARY_EDGES_CASES
 from scripts.infrastructure.openmetadata_lineage_check_cases import CASES as LINEAGE_CHECK_CASES
@@ -239,6 +240,11 @@ def ingest_fails_when_the_workflow_fails_without_echoing_the_config() -> None:
     require("RuntimeError" in err and BEARER_VALUE not in out + err, err)
 
 
+# The data key of every case. The bucket policy denies a write that does not name it, so the stand-in stores refuse one too.
+STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+KEY_ARGUMENTS = data_key.put_arguments({data_key.VARIABLE: STAND_IN_DATA_KEY})
+
+
 class FakeS3:
     def __init__(self, keys: dict[str, bytes], page: int = 1000, deny: set[str] | None = None, deny_put: set[str] | None = None) -> None:
         self.keys = keys
@@ -270,11 +276,13 @@ class FakeS3:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return {"LastModified": datetime(2026, 11, 1, tzinfo=UTC) + timedelta(seconds=sorted(self.keys).index(Key))}
 
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **_: Any) -> dict[str, Any]:
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **options: Any) -> dict[str, Any]:
         from botocore.exceptions import ClientError
 
         if Key in self.deny_put:
             raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}, "PutObject")
+        named = {name: value for name, value in options.items() if name in ("ServerSideEncryption", "SSEKMSKeyId", "BucketKeyEnabled")}
+        require(named == KEY_ARGUMENTS, f"the put of {Key} does not name the data key: {named}")
         self.puts.append(f"{Bucket}/{Key}")
         self.keys[Key] = Body
         return {}
@@ -1843,7 +1851,8 @@ def main() -> int:
     for case in selected:
         started = time.monotonic()
         try:
-            case()
+            with mock.patch.dict(os.environ, {data_key.VARIABLE: STAND_IN_DATA_KEY}):
+                case()
             outcome, detail = "passed", ""
         except (Exception, SystemExit) as error:
             outcome, detail = "failed", f"{type(error).__name__}: {error}"[:400]

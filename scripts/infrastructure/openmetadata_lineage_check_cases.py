@@ -466,6 +466,15 @@ def a_refused_report_write_fails_the_task_and_still_prints_the_summary() -> None
     nothing_secret(out, err)
 
 
+def a_task_without_the_data_key_writes_no_report_and_still_prints_the_summary() -> None:
+    require = base().require
+    with mock.patch.dict(os.environ, {"DATA_KEY_ARN": "-"}):
+        code, out, err, s3 = run(Catalog(), store())
+    summary = summary_of(out)
+    require(code == 1 and summary["report_key"] is None and summary["failed"] == ["report_write"], (code, summary))
+    require("report_write" in err and "DataKeyError" in err and s3.puts == [], err)
+
+
 def a_rerun_reads_only_and_writes_the_same_key() -> None:
     require = base().require
     s3 = store()
@@ -798,6 +807,7 @@ CASES: list[Callable[[], None]] = [
     the_sample_is_capped_per_layer,
     published_tables_missing_from_the_catalog_are_reported_not_failed,
     a_refused_report_write_fails_the_task_and_still_prints_the_summary,
+    a_task_without_the_data_key_writes_no_report_and_still_prints_the_summary,
     a_rerun_reads_only_and_writes_the_same_key,
     the_token_never_appears_in_any_output,
     the_host_ingest_runs_the_check_last_and_refuses_a_missing_features_run,

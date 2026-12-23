@@ -390,7 +390,7 @@ def write_report(s3: Any, bucket: str, key: str, result: Mapping[str, Any]) -> s
         return str(error.response.get("Error", {}).get("Code", "")) or "ClientError"
     except AFTER_SEND as error:
         return f"{UNCONFIRMED}: the write ended with {type(error).__name__} after it was sent, so a report may or may not exist"
-    except BotoCoreError as error:
+    except (BotoCoreError, data_key.DataKeyError) as error:
         return type(error).__name__
     return None
 

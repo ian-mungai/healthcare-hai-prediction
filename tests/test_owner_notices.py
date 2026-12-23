@@ -16,7 +16,7 @@ import pytest
 from orchestration import owner_notice, training_contract
 from scripts.lakehouse import bronze_run
 from scripts.training import auto_promotion
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_carried_over import Bucket as RunBucket
 from tests.test_bronze_carried_over import run_record
 
@@ -99,7 +99,10 @@ class Bucket:
 def bronze_notice(files: list[str], skipped: list[dict[str, str]]) -> dict[str, str]:
     """The one notice that the check phase of a bronze run sends for the carried-over files and the skipped tables."""
     bucket = RunBucket({f"raw/ingestion_runs/{INGESTION}/run.json": run_record(files)})
-    bronze_run.record_carried_over(bucket, "bucket", BRONZE, "raw/", topic=TOPIC, notify=bucket, skipped=skipped)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
+        bronze_run.record_carried_over(bucket, "bucket", BRONZE, "raw/", topic=TOPIC, notify=bucket, skipped=skipped)
+    check(any(key.endswith("carried_over.json") for key in bucket.objects), f"the record of the notice was not kept: {sorted(bucket.objects)}")
     check(len(bucket.published) == 1, f"{len(bucket.published)} notices went out")
     return bucket.published[0]
 

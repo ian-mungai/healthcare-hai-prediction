@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import types
 import urllib.parse
@@ -22,6 +23,7 @@ from unittest import mock
 from botocore.exceptions import ClientError
 
 from orchestration import ecs_lineage
+from scripts import data_key
 from scripts.infrastructure import openmetadata_lineage_check_cases as check_cases
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,6 +147,7 @@ class Bucket:
         return {"Body": io.BytesIO(self.objects[key])}
 
     def put_object(self, **request: Any) -> dict[str, Any]:
+        require(check_cases.base().KEY_ARGUMENTS.items() <= request.items(), f"the put of {request['Key']} does not name the data key")
         self.objects[str(request["Key"])] = bytes(request["Body"])
         return {}
 
@@ -187,6 +190,19 @@ def dictionary_edges_are_drawn_by_the_replay_after_glue_ingestion() -> None:
     catalog.posted = []
     code, _, said = accept(catalog, healthy())
     require(code == 0 and catalog.posted == first and catalog.edges == expected_edges(), "a second run is not the same")
+
+
+def a_report_that_names_another_key_is_refused_by_the_store() -> None:
+    """The store compares the key of the report with the project's key, not with the one the task holds: a task with another valid ARN keeps no report."""
+    bucket, another = healthy(), check_cases.base().STAND_IN_DATA_KEY[:-1] + "e"
+    with mock.patch.dict(os.environ, {data_key.VARIABLE: another}):
+        try:
+            accept(Catalog(), bucket)
+        except AssertionError as refusal:
+            require("does not name the data key" in str(refusal), refusal)
+        else:
+            raise AssertionError("a report under another key was kept")
+    require(REPORT_KEY not in bucket.objects, "the refused report is in the store")
 
 
 def a_dictionary_without_its_edge_fails_acceptance_by_layer() -> None:
@@ -780,6 +796,7 @@ def host_ingest_replays_the_dictionary_edges_before_the_lineage_check() -> None:
 
 CASES: list[Callable[[], None]] = [
     dictionary_edges_are_drawn_by_the_replay_after_glue_ingestion,
+    a_report_that_names_another_key_is_refused_by_the_store,
     a_dictionary_without_its_edge_fails_acceptance_by_layer,
     an_answer_of_200_that_drew_nothing_fails_acceptance,
     a_missing_glossary_edge_fails_acceptance,
