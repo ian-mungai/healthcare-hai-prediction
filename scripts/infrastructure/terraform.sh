@@ -410,8 +410,9 @@ if [[ "$action" == apply && "$stack" == storage ]]; then
   "$python_bin" -m scripts.infrastructure.data_key_cutover check-apply ${check_args[@]+"${check_args[@]}"} "$plan_path" || exit 2
 fi
 if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || -n "$access_logging_given" ) ]]; then
-  # The renderer checked the saved plan against the inputs above and check-apply judged its changes. The administrator and the logging reader are kept as
-  # pending now and count as approved only after the apply exited 0 and the live buckets read back with the protection and the logging. Every decision ran
+  # The renderer checked the saved plan against the inputs above and check-apply judged its changes. The logging reader, and an
+  # administrator without a verified record, are kept as pending now. After the apply exited 0 each one counts as approved by its own read-back of the live
+  # bucket: the logging first, then the protection. Every decision ran
   # before any record is written, so a refused logging plan leaves an earlier pending administrator untouched for its retry.
   if [[ -n "$state_admin_given" ]]; then
     "$python_bin" -m scripts.infrastructure.state_protection remember --state-admin "$state_admin_given" || exit 2
@@ -422,22 +423,26 @@ if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || 
   terraform -chdir="$directory" apply -input=false "$@" || {
     code=$?
     if [[ -n "$state_admin_given" ]]; then
-      printf 'The storage apply failed, so the state administrator stays pending and counts as no approval.\n' >&2
+      printf 'The storage apply failed, so it approves no state administrator: one that was not verified before stays pending.\n' >&2
     fi
     if [[ -n "$access_logging_given" ]]; then
       printf 'The storage apply failed, so the access logging reader stays pending and counts as no approval.\n' >&2
     fi
     exit "$code"
   }
-  if [[ -n "$state_admin_given" ]]; then
-    "$python_bin" -m scripts.infrastructure.state_protection verify --state-admin "$state_admin_given" || {
-      printf 'The storage apply finished but the live bucket did not read back with the state protection. Check the bucket, then plan and apply again with --state-admin.\n' >&2
-      exit 1
-    }
-  fi
+  # The logging reader first: the state check reads the whole bucket policy and takes the reader of its log statements only from a verified record.
   if [[ -n "$access_logging_given" ]]; then
     "$python_bin" -m scripts.infrastructure.access_logging verify --access-logging "$access_logging_given" || {
       printf 'The storage apply finished but the live buckets did not read back with the access logging. Check the buckets, then plan and apply again with --access-logging.\n' >&2
+      if [[ -n "$state_admin_given" ]]; then
+        printf 'The state protection was not read back, so a state administrator that was not verified before stays pending: give --state-admin again as well.\n' >&2
+      fi
+      exit 1
+    }
+  fi
+  if [[ -n "$state_admin_given" ]]; then
+    "$python_bin" -m scripts.infrastructure.state_protection verify --state-admin "$state_admin_given" || {
+      printf 'The storage apply finished but the live bucket did not read back with the state protection. Check the bucket, then plan and apply again with --state-admin.\n' >&2
       exit 1
     }
   fi

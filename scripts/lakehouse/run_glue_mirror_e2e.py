@@ -778,19 +778,60 @@ def source_files(pattern: str) -> dict[str, str]:
 # The boundary inventory lists every project role and inline policy so that the plan test decides each grant against the role's boundary. It declares
 # only locals and outputs, so the reader role may appear there as one element of the policy list and one of the boundary list, and nowhere else.
 BOUNDARY_INVENTORY = "infra/iam/project_boundaries.tf"
+# The one other file that names the reader role: the data key stack reads the reader's policy to derive what it does in the data bucket and lists the role
+# among those that get the grant of that bucket's key.
+KEY_GRANTS = "infra/iam/data_key.tf"
+KEY_GRANT_LINES = [
+    '{ for key, policy in aws_iam_role_policy.athena_reader : "athena_reader/${key}" => { role = policy.role, policy = policy.policy } },',
+    '{ for role in aws_iam_role.athena_reader : "athena_reader" => role.name },',
+]
+# Every other way from the grants to the reader role: the locals of the data key stack, which all start with data_key_ but the bucket's ARN, the grant
+# resources and what the inventory derives from them. Outside its own file the stack is read only by these two lines of the inventory, and what they define is
+# read only inside the inventory, which declares no resource. The names are read from locals blocks with one definition per line at the indentation that
+# terraform fmt writes. A block or a line in another form is refused, so no definition is skipped.
+LOCALS_BLOCK = re.compile(r"^locals \{\n(.*?)^\}$", re.MULTILINE | re.DOTALL)
+LOCALS_HEADER = re.compile(r"\blocals\s*\{")
+KEY_GRANT_LOCAL = re.compile(r"^  ([\w-]+)\s*=(?!=)")
+KEY_STACK_REFERENCE = re.compile(r"\blocal\s*\.\s*data_key_\w+|\baws_iam_role_policy\s*\.\s*data_key\b")
+KEY_GRANT_RESOURCE = re.compile(r"\baws_iam_role_policy\s*\.\s*data_key\b")
+# The one line of the stack itself that reads the grant resources.
+KEY_GRANT_OF = "data_key_grant_of = { for policy in aws_iam_role_policy.data_key : policy.role => jsondecode(policy.policy).Statement[0] }"
+KEY_STACK_READS = [
+    (BOUNDARY_INVENTORY, "project_role_key_grants = [for policy in values(aws_iam_role_policy.data_key) : { role = policy.role, policy = policy.policy }]"),
+    (
+        BOUNDARY_INVENTORY,
+        "project_delivery_key_roles = { for key, role in aws_iam_role.github : role.name => role.permissions_boundary "
+        'if contains(keys(aws_iam_role_policy.data_key), "gh_${key}") }',
+    ),
+]
+KEY_INVENTORY_REFERENCE = re.compile(r"\blocal\s*\.\s*(?:project_role_key_grants|project_delivery_key_\w+)\b")
+KEY_INVENTORY_READS = 4
+KEY_GRANT_REFERENCE = re.compile(r"\blocal\s*\.\s*(?:data_key_role_candidates|data_key_grants)\b")
+# The two places that read the grant list: its switch, off while the stack names no key, and the for_each of the one policy.
+KEY_GRANT_READS = [
+    "data_key_grants = var.data_bucket_kms_key_arn == null ? {} : local.data_key_role_candidates",
+    "for_each = local.data_key_grants",
+]
+# The whole key grant policy without layout and comments: the use of the one key through S3, and nothing else.
+KEY_GRANT_POLICY = (
+    'for_each=local.data_key_grantsname="data_key"role=each.valuepolicy=jsonencode({Version="2012-10-17"Statement=[{Sid="UseTheDataBucketKeyThroughS3"'
+    'Effect="Allow"Action=try(local.data_key_needs[each.value].write,false)?["kms:Decrypt","kms:GenerateDataKey"]:["kms:Decrypt"]'
+    'Resource=var.data_bucket_kms_key_arnCondition={StringEquals={"kms:ViaService"="s3.${var.aws_region}.amazonaws.com"}}}]})'
+)
 INVENTORY_LISTS = {
     "aws_iam_role_policy.athena_reader,": r"project_role_policies = \[for policy in concat\((.*?)\) : \{ role = policy\.role",
-    "aws_iam_role.athena_reader,": r"project_role_boundaries = \{ for role in concat\((.*?)\) : role\.name =>",
+    "aws_iam_role.athena_reader,": r"project_role_boundaries = merge\(local\.project_delivery_key_roles, \{ for role in concat\((.*?)\) : role\.name =>",
 }
 # A for_each over either list reaches the reader role without naming it, so each list is read only by its own output, the plan test's input. The value of
 # each output, as the inventory writes it.
 INVENTORY_OUTPUTS = {
-    "project_role_policies": "concat(local.project_role_policies, local.project_role_managed_policies)",
+    "project_role_policies": "concat(local.project_role_policies, local.project_role_managed_policies, local.project_role_key_grants)",
     "project_role_boundaries": "local.project_role_boundaries",
 }
 INVENTORY_REFERENCE = re.compile(r"\blocal\s*\.\s*(?:project_role_policies|project_role_boundaries)\b")
 # The role-name maps key the reader role by its name, so a for_each over either reaches it by name. The family map is read only by the boundary map and
-# its output; the boundary map is read only as a role's permissions boundary lookup. Outside its stack file the reader's name is only the family map key.
+# its output; the boundary map is read only as a role's permissions boundary lookup. Outside its stack file the reader's name is only the
+# family map key and its keys in the two lists of the data key stack.
 FAMILY_REFERENCE = re.compile(r"\blocal\s*\.\s*project_role_family\b")
 BOUNDARY_REFERENCE = re.compile(r"\blocal\s*\.\s*project_role_boundary\b")
 BOUNDARY_LOOKUP = re.compile(r"^\s*permissions_boundary\s*=\s*lookup\(\s*local\.project_role_boundary\s*,", re.MULTILINE)
@@ -798,8 +839,9 @@ BOUNDARY_MAP = (
     "project_role_boundary = { for key, family in local.project_role_family : format(local.platform_name, key) => local.project_boundary_arn[family] }"
 )
 FAMILY_OUTPUT = re.compile(r'^output "project_role_family" \{\n  description = "[^"\n]*"\n  value       = local\.project_role_family\n\}$', re.MULTILINE)
+READER_REFERENCE = re.compile(r"\baws_iam_role(?:_policy)?\s*\.\s*athena_reader\b")
 READER_NAME = re.compile(r"(?<!aws_iam_role\.)(?<!aws_iam_role_policy\.)athena_reader")
-READER_NAME_LINES = [(BOUNDARY_INVENTORY, 'athena_reader           = "catalog"')]
+READER_NAME_LINES = [*((KEY_GRANTS, line) for line in KEY_GRANT_LINES), (BOUNDARY_INVENTORY, 'athena_reader           = "catalog"')]
 
 
 def unwrapped(text: str) -> str:
@@ -817,6 +859,11 @@ def unwrapped(text: str) -> str:
     return re.sub(r",? ?\)", ")", re.sub(r"\( ", "(", "".join(parts)))
 
 
+def without_layout(text: str) -> str:
+    """The text without white space outside its quoted strings, so a value that differs only by a space still differs."""
+    return re.sub(r'("(?:[^"\\]|\\.)*")|\s+', lambda found: found[1] or "", text)
+
+
 def references(pattern: re.Pattern[str], files: dict[str, str]) -> dict[str, int]:
     return {name: len(pattern.findall(text)) for name, text in files.items() if pattern.search(text)}
 
@@ -830,14 +877,14 @@ READER_STACK_LINES = [
     "role   = aws_iam_role.athena_reader[0].name",
     "reader_role_arn     = try(aws_iam_role.athena_reader[0].arn, null)",
 ]
-# The whole trust policy without white space: one statement that lets the one owner user assume the role.
+# The whole trust policy without layout: one statement that lets the one owner user assume the role.
 READER_TRUST = (
     'jsonencode({Version="2012-10-17"Statement=[{Effect="Allow"Action="sts:AssumeRole"'
     'Principal={AWS="arn:aws:iam::${var.expected_account_id}:user/${var.athena_owner_user}"}}]})'
 )
 # The stack's IAM resources by type and name, in any layout or label quoting: the layer writers' policies, the reader role and its policy and the catalog
 # task's read policy, and nothing that attaches a managed policy. The two policies that are not the reader's keep their role arguments, and the writer role
-# map keeps its definition, so no IAM block of the stack but the reader's own policy reaches the reader role, however its name is written. The header
+# map keeps its definition, so no IAM block of this file but the reader's own policy reaches the reader role, however its name is written. The header
 # pattern reads each resource block's type and name with or without quoted labels.
 RESOURCE_HEADER = re.compile(r'^\s*resource\s+"?([\w-]+)"?\s+"?([\w-]+)"?\s*\{', re.MULTILINE)
 STACK_IAM_BLOCKS = [
@@ -850,7 +897,7 @@ OTHER_POLICY_ARGUMENTS = {
     "athena_mirror_writer": {"for_each": ["local.athena_writer_roles"], "role": ["each.value"]},
     "openmetadata_glue_read": {"role": ["aws_iam_role.openmetadata_task[0].name"]},
 }
-# The writer role map without white space: each layer's writer role and the bronze writer role, behind their switches.
+# The writer role map without layout: each layer's writer role and the bronze writer role, behind their switches.
 WRITER_ROLES = (
     "merge(var.athena_mirror_prepared&&var.job_writer_layers_prepared?{forlayer,writerinlocal.athena_writer_layer:layer=>"
     "aws_iam_role.job_write_layer_task[writer].nameifcontains(keys(local.job_writer_layer_definitions),writer)}:{},"
@@ -881,6 +928,11 @@ def case_reader_access_is_one_role_for_one_user() -> Check:
         (found := re.search(pattern, inventory, re.DOTALL)) is not None and [line.strip() for line in found[1].splitlines()].count(element) == 1
         for element, pattern in INVENTORY_LISTS.items()
     ]
+    grants = terraform[KEY_GRANTS]
+    local_blocks = LOCALS_BLOCK.findall(grants)
+    definitions = [line for block in local_blocks for line in block.splitlines() if re.match(r" {0,3}[^\s#)}\]]", line)]
+    local_names = {found[1] if (found := KEY_GRANT_LOCAL.match(line)) is not None else line for line in definitions}
+    key_policy = re.search(r'^resource "aws_iam_role_policy" "data_key" \{\n(.*?)^\}', grants, re.MULTILINE | re.DOTALL)
     attachments = re.findall(r'resource "(aws_iam_[a-z_]*attachment|aws_iam_policy)" "(\w+)"', stack)
     roles = re.findall(r'resource "aws_iam_role" "(\w+)"', stack)
     writer_roles = re.search(r"^\s*athena_writer_roles\s*=\s*(merge\(.*?^\s*\))$", stack, re.MULTILINE | re.DOTALL)
@@ -888,7 +940,8 @@ def case_reader_access_is_one_role_for_one_user() -> Check:
         "reader_policy_names_no_principal": not re.search(r'"(Principal|NotPrincipal|NotAction|NotResource)"', template),
         "reader_policy_only_allows_and_denies_the_runs_table": template.count('"Effect": "Allow"') + 1 == template.count('"Effect"')
         and re.search(r'"Sid": "DenyPublishRunsBookkeeping",\s*"Effect": "Deny",\s*"Action": \["s3:GetObject"\]', template) is not None,
-        "reader_role_used_only_by_its_stack_file_and_the_boundary_inventory": users == ["infra/iam/athena_mirror.tf", BOUNDARY_INVENTORY]
+        "reader_role_used_only_by_its_stack_file_the_key_grants_and_the_boundary_inventory": users
+        == ["infra/iam/athena_mirror.tf", KEY_GRANTS, BOUNDARY_INVENTORY]
         and inventory_lines == list(INVENTORY_LISTS)
         and all(listed)
         and not re.search(r"^\s*(resource|data|module)\s", inventory, re.MULTILINE),
@@ -897,6 +950,26 @@ def case_reader_access_is_one_role_for_one_user() -> Check:
             re.search(rf'^output "{name}" \{{\n  description = "[^"\n]*"\n  value       = {re.escape(value)}\n\}}$', inventory, re.MULTILINE)
             for name, value in INVENTORY_OUTPUTS.items()
         ),
+        "the_one_policy_of_the_key_grants_gives_the_reader_only_the_use_of_the_data_key": references(KEY_GRANT_REFERENCE, sources)
+        == {KEY_GRANTS: len(KEY_GRANT_READS)}
+        and [line.strip() for line in grants.splitlines() if KEY_GRANT_REFERENCE.search(line)] == KEY_GRANT_READS
+        and RESOURCE_HEADER.findall(grants) == [("aws_iam_role_policy", "data_key")]
+        and key_policy is not None
+        and without_layout(re.sub(r"^\s*#.*$", "", key_policy[1], flags=re.MULTILINE)) == KEY_GRANT_POLICY
+        and [line.strip() for line in grants.splitlines() if READER_REFERENCE.search(line)] == KEY_GRANT_LINES
+        and not re.search(r"^\s*(data|module)\s", grants, re.MULTILINE),
+        "the_key_grants_reach_the_reader_role_nowhere_else": len(LOCALS_HEADER.findall(grants)) == len(local_blocks)
+        and [line.strip() for line in grants.splitlines() if KEY_GRANT_RESOURCE.search(line)] == [KEY_GRANT_OF]
+        and {name for name in local_names if not name.startswith("data_key_")} == {"data_bucket_arn"}
+        and [
+            (name, line.strip())
+            for name, text in terraform.items()
+            if name.startswith("infra/iam/") and name != KEY_GRANTS
+            for line in text.splitlines()
+            if KEY_STACK_REFERENCE.search(line)
+        ]
+        == KEY_STACK_READS
+        and references(KEY_INVENTORY_REFERENCE, terraform) == {BOUNDARY_INVENTORY: KEY_INVENTORY_READS},
         "role_name_maps_reach_the_reader_only_through_boundary_lookups": references(FAMILY_REFERENCE, sources) == {BOUNDARY_INVENTORY: 2}
         and [line.strip() for line in inventory.splitlines()].count(BOUNDARY_MAP) == 1
         and FAMILY_OUTPUT.search(inventory) is not None
@@ -908,7 +981,7 @@ def case_reader_access_is_one_role_for_one_user() -> Check:
         == READER_STACK_LINES
         and re.search(r'^  name   = "mirror_review"\n  role   = aws_iam_role\.athena_reader\[0\]\.name\n', policy, re.MULTILINE) is not None
         and not re.search(r"^\s*(inline_policy|managed_policy_arns)\b", role, re.MULTILINE),
-        "reader_role_trusts_only_the_owner_user": trust is not None and re.sub(r"\s", "", trust[1]) == READER_TRUST,
+        "reader_role_trusts_only_the_owner_user": trust is not None and without_layout(trust[1]) == READER_TRUST,
         "no_attachment_or_managed_policy": attachments == [],
         "one_role_reaches_the_reader_policy": roles == ["athena_reader"],
         "stack_iam_blocks_are_the_known_four_and_the_other_policies_keep_their_roles": sorted(
@@ -921,7 +994,7 @@ def case_reader_access_is_one_role_for_one_user() -> Check:
             for argument, values in arguments.items()
         )
         and writer_roles is not None
-        and re.sub(r"\s", "", writer_roles[1]) == WRITER_ROLES,
+        and without_layout(writer_roles[1]) == WRITER_ROLES,
         "no_resource_policy_or_public_path": not any(
             re.fullmatch(r"aws_glue_resource_policy|aws_s3_bucket_policy|aws_s3_bucket_public_access_block|aws_lakeformation_\w+", kind)
             for kind, _ in RESOURCE_HEADER.findall(stack)
