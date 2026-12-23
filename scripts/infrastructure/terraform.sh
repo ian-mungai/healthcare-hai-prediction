@@ -20,6 +20,9 @@ keep_launch_hold=false
 continue_token=""
 jobs_inputs=""
 jobs_sha256=""
+data_key_services=()
+dropped_data_key_services=()
+data_volume_snapshot_id=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -98,6 +101,21 @@ while [[ $# -gt 0 ]]; do
       preparation_sha256="$2"
       shift 2
       ;;
+    --data-key-service)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Supply one service name after --data-key-service.\n' >&2; exit 2; }
+      data_key_services+=("$2")
+      shift 2
+      ;;
+    --drop-data-key-service)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Supply one service name after --drop-data-key-service.\n' >&2; exit 2; }
+      dropped_data_key_services+=("$2")
+      shift 2
+      ;;
+    --data-volume-snapshot-id)
+      [[ -z "$data_volume_snapshot_id" && $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Supply one snapshot ID after --data-volume-snapshot-id.\n' >&2; exit 2; }
+      data_volume_snapshot_id="$2"
+      shift 2
+      ;;
     --admin-profile) admin_profile="${2:?Supply the approved administrator profile}"; shift 2 ;;
     *) break ;;
   esac
@@ -131,6 +149,16 @@ if [[ "$disable_state_protection" == true ]]; then
 fi
 if [[ -n "$preparation_inputs" || -n "$preparation_sha256" ]]; then
   [[ "$stack" == jobs || "$stack" == services ]] || { printf 'Preparation inputs are allowed only with --jobs or --services.\n' >&2; exit 2; }
+fi
+if [[ ${#data_key_services[@]} -gt 0 || ${#dropped_data_key_services[@]} -gt 0 || -n "$data_volume_snapshot_id" ]]; then
+  [[ "$stack" == platform ]] || { printf -- '--data-key-service, --drop-data-key-service and --data-volume-snapshot-id are allowed only with --platform.\n' >&2; exit 2; }
+fi
+if [[ -n "$data_volume_snapshot_id" ]]; then
+  has_volumes=false
+  for service in ${data_key_services[@]+"${data_key_services[@]}"}; do
+    if [[ "$service" == volumes ]]; then has_volumes=true; fi
+  done
+  [[ "$has_volumes" == true ]] || { printf -- '--data-volume-snapshot-id requires --data-key-service volumes.\n' >&2; exit 2; }
 fi
 if [[ ( -n "$preparation_inputs" && -z "$preparation_sha256" ) || ( -z "$preparation_inputs" && -n "$preparation_sha256" ) ]]; then
   printf 'Supply both --preparation-inputs and --preparation-sha256.\n' >&2
@@ -197,6 +225,8 @@ for argument in "$@"; do
   case "$argument" in
     # Terraform reads -flag and --flag alike, so both spellings of a variable or a working directory are refused.
     -var*|--var*|-chdir*|--chdir*) printf 'Set project inputs only in .env.\n' >&2; exit 2 ;;
+    # The renderer reads the state of the stack before the plan, so Terraform must plan and apply on that same state.
+    -state*|--state*|-backup*|--backup*) printf 'Terraform reads and writes only the state of the stack: remove the state and backup options.\n' >&2; exit 2 ;;
   esac
 done
 
@@ -243,6 +273,21 @@ if [[ "$stack" == platform || "$stack" == services || "$stack" == alerts ]]; the
   render_args=(--stack "$stack")
   if [[ -n "$preparation_inputs" ]]; then
     render_args+=(--preparation-inputs "$preparation_inputs" --preparation-sha256 "$preparation_sha256")
+  fi
+  if [[ "$stack" == platform ]]; then
+    for service in ${data_key_services[@]+"${data_key_services[@]}"}; do
+      render_args+=(--data-key-service "$service")
+    done
+    if [[ -n "$data_volume_snapshot_id" ]]; then
+      render_args+=(--data-volume-snapshot-id "$data_volume_snapshot_id")
+    fi
+    if [[ "$action" != validate ]]; then
+      # Every service that the applied state holds on the data key stays selected. Only --drop-data-key-service takes one off. A validate reads no state.
+      for service in ${dropped_data_key_services[@]+"${dropped_data_key_services[@]}"}; do
+        render_args+=(--drop-data-key-service "$service")
+      done
+      render_args+=(--keep-applied-data-key-services)
+    fi
   fi
 fi
 if [[ "$stack" == jobs ]]; then

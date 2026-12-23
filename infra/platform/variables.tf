@@ -147,3 +147,37 @@ variable "allow_destructive_teardown" {
   default     = false
   nullable    = false
 }
+
+variable "data_key_services" {
+  description = "Select services for the recorded project KMS key (volumes enables KMS encryption on the host data and scratch volumes; other values wait for their cards)."
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for service in var.data_key_services : contains(["volumes", "registry", "logs", "alerts"], service)])
+    error_message = "Select only supported services for the data key."
+  }
+}
+
+variable "data_key_arn" {
+  description = "ARN of the project KMS key, from the storage stack output data_key_arn. Required while data_key_services is nonempty; null while every service stays off the key."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.data_key_arn == null || can(regex("^arn:aws:kms:${var.aws_region}:${var.expected_account_id}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", coalesce(var.data_key_arn, "-")))
+    error_message = "Use the ARN of a key in the project account and region, as arn:aws:kms:REGION:ACCOUNT:key/KEY_ID. An alias ARN does not name a key."
+  }
+}
+
+variable "data_volume_snapshot_id" {
+  description = "EBS snapshot ID used when creating the KMS-encrypted host data volume during the attended swap. Null on a fresh deployment or while volumes is off."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.data_volume_snapshot_id == null || can(regex("^snap-[0-9a-f]{8,17}$", coalesce(var.data_volume_snapshot_id, "-")))
+    error_message = "Use an EBS snapshot ID such as snap-0123456789abcdef0."
+  }
+}

@@ -7,7 +7,8 @@ The commands of the script ``code_checkout.sh`` run through the parser of their 
 (``scripts.infrastructure.owner_commands``), so a typo, a missing argument or a wrong option fails here and not on the owner's first run. The reviewed
 services file that the script describes passes the real renderer through the real wrapper. Each script is checked as delivered: bash and zsh parse it, no
 placeholder is left, every shell variable a command reads was set for good by an earlier command, and the steps the script must have are all there. The alert
-email steps also run against stand-in tools (``alert_email_block_cases``). Nothing calls AWS or Docker.
+email steps and the data volume swap also run against stand-in tools (``alert_email_block_cases``, ``data_volume_swap_cases``). Nothing calls AWS or
+Docker.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure import alert_email_block_cases, owner_commands, services_code_inputs, state_reader_cases
+from scripts.infrastructure import alert_email_block_cases, data_volume_swap_cases, owner_commands, services_code_inputs, state_reader_cases
 from scripts.infrastructure.run_activation_inputs_e2e import ADMIN, ROOT, Workspace
 from scripts.process import run_command
 
@@ -52,7 +53,8 @@ ALERT_FILES = (
 STATE_PREFIX = "state_prefix_apply.sh"
 STATE_PROJECT = "state_migration.sh"
 STATE_FILES = (STATE_PREFIX, STATE_PROJECT)
-EXPECTED_SCRIPTS = frozenset({CODE, RESOLVE, STAGING, *ALERT_FILES, *STATE_FILES})
+VOLUME_FILES = (data_volume_swap_cases.SWAP, data_volume_swap_cases.ROLLBACK)
+EXPECTED_SCRIPTS = frozenset({CODE, RESOLVE, STAGING, *ALERT_FILES, *STATE_FILES, *VOLUME_FILES})
 CODE_STEPS = tuple(range(7))
 IAM_FLAGS = {"host_code_fetch_prepared": True}
 STACK_OPTIONS = ("--iam", "--platform", "--services", "--jobs", "--alerts")
@@ -884,6 +886,71 @@ def state_sheet_checks(folder: Path) -> dict[str, bool]:
     return checks
 
 
+def option_parser(folder: Path) -> Any:
+    """The committed wrapper with an inert renderer and Terraform: its own option parsing accepts or refuses the arguments, and nothing is rendered."""
+    script = folder / "scripts/infrastructure/terraform.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(WRAPPER.read_text(encoding="utf-8"), encoding="utf-8")
+    (folder / "bin").mkdir(exist_ok=True)
+    for name in ("python", "terraform"):
+        (folder / "bin" / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (folder / "bin" / name).chmod(0o755)
+    environment = {"PATH": f"{folder / 'bin'}:/usr/bin:/bin", "PYTHON_BIN": str(folder / "bin/python")}
+
+    def run(arguments: list[str]) -> tuple[int, str]:
+        (folder / "call_wrapper.sh").write_text(f"exec bash {shlex.join(['scripts/infrastructure/terraform.sh', *arguments])}\n", encoding="utf-8")
+        result = run_command("bash", ["call_wrapper.sh"], cwd=folder, env=environment, timeout=60)
+        return result.returncode, result.stderr + result.stdout
+
+    return run
+
+
+def unprefixed_wrapper_calls(text: str) -> list[str]:
+    """The command lines that name the wrapper, which has no execute bit, without ``bash`` before it."""
+    lines = [line.strip() for line in text.splitlines() if not line.lstrip().startswith("#")]
+    return [line for line in lines if line.count("scripts/infrastructure/terraform.sh") != line.count("bash scripts/infrastructure/terraform.sh")]
+
+
+def volume_swap_checks(folder: Path) -> dict[str, bool]:
+    """The swap of the host data volume and its rollback: each script as delivered and the single cases."""
+    checks: dict[str, bool] = {}
+    for name in VOLUME_FILES:
+        text = script_text(name)
+        (folder / name).mkdir(parents=True, exist_ok=True)
+        checks.update(pasteable_checks(name, text, folder / name))
+        checks[f"{name}: its steps are numbered from 0 in order"] = step_numbers(text) == list(range(9))
+        bare = unprefixed_wrapper_calls(text)
+        checks[f"{name}: every wrapper call starts with bash ({bare})"] = text.count("bash scripts/infrastructure/terraform.sh") >= 2 and not bare
+        planted = unprefixed_wrapper_calls(text.replace("bash scripts/infrastructure/terraform.sh", "scripts/infrastructure/terraform.sh", 1))
+        checks[f"{name}: a wrapper call without bash is found"] = len(planted) == 1
+        checks[f"{name}: it prints the deletion of a volume or a snapshot and never runs one"] = not re.search(r"(?m)^\s*aws ec2 delete-", text)
+    results, calls = data_volume_swap_cases.cases()
+    return checks | results | swap_call_checks(calls, folder)
+
+
+def generated_swap_checks(folder: Path) -> dict[str, bool]:
+    """Both swap scripts stopped at every step and run on under every wrong search answer, state attribute and volume."""
+    results, calls = data_volume_swap_cases.generated()
+    return results | swap_call_checks(calls, folder)
+
+
+def swap_call_checks(calls: list[str], folder: Path) -> dict[str, bool]:
+    """Every command that the swap scripts ran, given to its real parser."""
+    checks: dict[str, bool] = {}
+    wrapper = option_parser(folder / "option_parser")
+    (folder / "calls").mkdir(parents=True, exist_ok=True)
+    checks[f"the swap scripts ran commands against the stand-ins ({len(calls)})"] = len(calls) >= 25
+    for line in calls:
+        tool, _, rest = line.partition(" ")
+        printed = {"wrapper": "bash scripts/infrastructure/terraform.sh", "python": ".venv/bin/python"}.get(tool, tool) + " " + rest
+        problems = owner_commands.check_line(printed, folder / "calls", wrapper)
+        label = re.sub(r"/\S+\.tfplan", "<saved plan>", printed)
+        checks[f"the real parser accepts the swap command: {label[:140]}" + (f" -> {problems[0][:150]}" if problems else "")] = not problems
+    mistyped = owner_commands.check_line("bash scripts/infrastructure/terraform.sh --platform --data-key-services volumes plan", folder / "calls", wrapper)
+    checks["the wrapper's own option parsing refuses a mistyped option"] = bool(mistyped)
+    return checks
+
+
 def run(output: Path) -> dict[str, dict[str, bool]]:
     code, resolve = script_text(CODE), script_text(RESOLVE)
     block_checks, block_calls = alert_email_block_cases.cases()
@@ -897,6 +964,8 @@ def run(output: Path) -> dict[str, dict[str, bool]]:
             "mutants": mutant_checks(code, resolve, Path(folder)) | alert_mutant_checks(Path(folder)),
             "state_move": state_sheet_checks(Path(folder)),
             "state_readers": state_reader_cases.run(),
+            "volume_swap": volume_swap_checks(Path(folder) / "volume_swap") | data_volume_swap_cases.mutant_checks(),
+            "volume_swap_generated": generated_swap_checks(Path(folder) / "volume_swap_generated"),
         }
     output.mkdir(parents=True)
     (output / "report.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")

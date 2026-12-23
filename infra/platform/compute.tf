@@ -19,17 +19,23 @@ resource "aws_eip" "host" {
   }
 }
 
+locals {
+  volumes_keyed = contains(var.data_key_services, "volumes")
+}
+
 # The data volume outlives the instance: a resize or a replaced instance attaches the same volume at boot, which finds it
-# by its Name and Project tags. It uses the AWS-managed EBS key; a customer-managed key adds cost and key-policy grants for
-# the Auto Scaling service role. No final snapshot: the project profile has no permission to create one, so a destroy would
-# fail on it. The daily snapshots of the schedule below and the catalog backups in S3 are the recovery path.
-#trivy:ignore:AWS-0027
+# by its Name and Project tags. While volumes is in data_key_services, new creates encrypt with the project KMS key (from
+# data_volume_snapshot_id during the attended swap, or empty on a fresh deployment); prevent_destroy blocks in-place
+# replacement so the old volume stays intact until the swapped volume passes live checks. No final snapshot: the project
+# profile has no permission to create one, so a destroy would fail on it. The daily snapshots of the schedule below and
+# the catalog backups in S3 are the recovery path.
 resource "aws_ebs_volume" "data" {
-  #checkov:skip=CKV_AWS_189:Encrypted with the AWS-managed EBS key; a customer-managed key adds cost the budget does not cover.
   availability_zone = data.aws_subnet.public["0"].availability_zone
   type              = "gp3"
   size              = var.data_volume_gb
   encrypted         = true
+  kms_key_id        = local.volumes_keyed ? var.data_key_arn : null
+  snapshot_id       = local.volumes_keyed ? var.data_volume_snapshot_id : null
   final_snapshot    = false
 
   # The tags are explicit, not only default tags, so they appear in the create call itself: the project profile may create
@@ -37,6 +43,21 @@ resource "aws_ebs_volume" "data" {
   tags = merge(local.tags, {
     Name = format(local.name, "host_data")
   })
+
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [snapshot_id]
+
+    precondition {
+      condition     = !local.volumes_keyed || var.data_key_arn != null
+      error_message = "Selecting volumes in data_key_services requires data_key_arn."
+    }
+
+    precondition {
+      condition     = var.data_volume_snapshot_id == null || local.volumes_keyed
+      error_message = "Supply data_volume_snapshot_id only when volumes is selected in data_key_services."
+    }
+  }
 }
 
 # The scratch volume holds the job work folders, mounted under the data mount. Its Name differs from the data volume's, so the
@@ -50,13 +71,16 @@ resource "terraform_data" "scratch_size" {
   input = var.scratch_volume_gb
 }
 
-#trivy:ignore:AWS-0027
+resource "terraform_data" "scratch_key" {
+  input = local.volumes_keyed ? var.data_key_arn : null
+}
+
 resource "aws_ebs_volume" "scratch" {
-  #checkov:skip=CKV_AWS_189:Encrypted with the AWS-managed EBS key; a customer-managed key adds cost the budget does not cover.
   availability_zone = data.aws_subnet.public["0"].availability_zone
   type              = "gp3"
   size              = var.scratch_volume_gb
   encrypted         = true
+  kms_key_id        = local.volumes_keyed ? var.data_key_arn : null
   final_snapshot    = false
 
   tags = merge(local.tags, {
@@ -64,7 +88,12 @@ resource "aws_ebs_volume" "scratch" {
   })
 
   lifecycle {
-    replace_triggered_by = [terraform_data.scratch_size.output]
+    replace_triggered_by = [terraform_data.scratch_size.output, terraform_data.scratch_key.output]
+
+    precondition {
+      condition     = !local.volumes_keyed || var.data_key_arn != null
+      error_message = "Selecting volumes in data_key_services requires data_key_arn."
+    }
   }
 }
 

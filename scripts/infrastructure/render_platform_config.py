@@ -6,8 +6,9 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +16,12 @@ from jsonschema import Draft202012Validator
 
 from scripts.infrastructure.capture_reader import CaptureError, read_capture_with_digest
 from scripts.infrastructure.render_project_config import (
+    DATA_KEY_REFUSAL,
     REPO_ROOT,
     ConfigurationError,
     load_alert_email,
     load_configuration,
+    require_service_key,
     storage_before_data_key,
     storage_data_key_arn,
     verify_project_identity,
@@ -33,6 +36,19 @@ PREPARATION_SCHEMAS = {
 }
 TERRAFORM_SECONDS = 120
 PLATFORM_KEYS = ("aws_profile", "aws_region", "environment", "expected_account_id", "project_name")
+# Each service of data_key_services: the resource type that carries the data key and the path of the attribute that names it.
+PLATFORM_KEYED_BY: dict[str, tuple[str, tuple[str | int, ...]]] = {
+    "volumes": ("aws_ebs_volume", ("kms_key_id",)),
+    "registry": ("aws_ecr_repository", ("encryption_configuration", 0, "kms_key")),
+    "logs": ("aws_cloudwatch_log_group", ("kms_key_id",)),
+    "alerts": ("aws_sns_topic", ("kms_master_key_id",)),
+}
+PLATFORM_DATA_KEY_SERVICES = tuple(PLATFORM_KEYED_BY)
+DATA_VOLUME_MISSING = (
+    "The platform state holds the host but no data volume, so this plan would create an empty data volume. During the move to the project key, give "
+    "--data-volume-snapshot-id with the snapshot of the old volume. After a rollback step, import the old volume first. No Terraform action was run."
+)
+SNAPSHOT_ID = re.compile(r"snap-[0-9a-f]{8,17}")
 SERVICES_PLATFORM_KEYS = (
     "project_tag",
     "cluster_name",
@@ -64,6 +80,112 @@ FEATURE_REGISTRY_KEY = "lakehouse/feast/registry.pb"
 def platform_values(storage: dict[str, str]) -> dict[str, str]:
     """Return the .env-derived inputs the platform stack declares; the data bucket belongs to other stacks."""
     return {key: storage[key] for key in PLATFORM_KEYS}
+
+
+def platform_data_key_values(
+    storage: Mapping[str, str],
+    services: list[str],
+    snapshot_id: str | None = None,
+    *,
+    root: Path = REPO_ROOT,
+    data_key: Callable[[Mapping[str, str]], str] | None = None,
+) -> dict[str, Any]:
+    """Return the optional platform KMS service inputs after verifying the recorded services-named stage and key."""
+    if snapshot_id is not None and not SNAPSHOT_ID.fullmatch(snapshot_id):
+        raise ConfigurationError("Set --data-volume-snapshot-id to an EBS snapshot ID such as snap-0123456789abcdef0.")
+    if snapshot_id is not None and "volumes" not in services:
+        raise ConfigurationError("Supply --data-volume-snapshot-id only with --data-key-service volumes.")
+    if not services:
+        return {}
+    read_key = data_key or (lambda settings: storage_data_key_arn(settings, root / "infra"))
+    try:
+        key: str | None = read_key(storage)
+    except ConfigurationError:
+        key = None
+    require_service_key(root, services, key, PLATFORM_DATA_KEY_SERVICES)
+    if key is None:
+        raise ConfigurationError(DATA_KEY_REFUSAL)
+    values: dict[str, Any] = {"data_key_arn": key, "data_key_services": sorted(services)}
+    if snapshot_id is not None:
+        values["data_volume_snapshot_id"] = snapshot_id
+    return values
+
+
+def attribute_at(attributes: Any, path: tuple[str | int, ...]) -> Any:
+    """The value at ``path`` in the attributes of a state instance, or None when a step of the path is absent."""
+    for step in path:
+        try:
+            attributes = attributes[step]
+        except (KeyError, IndexError, TypeError):
+            return None
+    return attributes
+
+
+def root_instances(state: Mapping[str, Any], kind: str, name: str | None = None) -> list[dict[str, Any]]:
+    """The instances of the managed root resources of one type, and of one name when it is given."""
+    resources = [item for item in state.get("resources") or [] if item.get("mode") == "managed" and "module" not in item and item.get("type") == kind]
+    return [instance for item in resources if name in (None, item.get("name")) for instance in item.get("instances") or []]
+
+
+def applied_data_key_services(state: Mapping[str, Any] | None, key: str | None) -> list[str]:
+    """The services that the applied platform state holds on the data key: at least one of the service's resources names it."""
+    if state is None or key is None:
+        return []
+    return [
+        service
+        for service, (kind, path) in PLATFORM_KEYED_BY.items()
+        if any(attribute_at(instance.get("attributes"), path) == key for instance in root_instances(state, kind))
+    ]
+
+
+def platform_selection(given: list[str], dropped: list[str], applied: list[str]) -> list[str]:
+    """The services of this render: the applied ones and the given ones without the dropped ones. A dropped name must be applied and not given."""
+    both = sorted(set(given) & set(dropped))
+    if both:
+        raise ConfigurationError(f"Services both given and dropped: {', '.join(both)}. Name each one in only one of the two options.")
+    unknown = sorted(set(dropped) - set(applied))
+    if unknown:
+        raise ConfigurationError(f"--drop-data-key-service names services that the platform state does not hold on the data key: {', '.join(unknown)}.")
+    return sorted((set(given) | set(applied)) - set(dropped))
+
+
+def platform_state(storage: dict[str, str]) -> dict[str, Any] | None:
+    """The applied platform state, or None for a fresh deployment. A state that cannot be read is a refusal, never an absent state."""
+    if not state_exists(PLATFORM_DIRECTORY, storage, TERRAFORM_SECONDS):
+        return None
+    return terraform_document(PLATFORM_DIRECTORY, ["state", "pull"], storage, "The platform state could not be read. No Terraform action was run.")
+
+
+def data_volume_missing(state: Mapping[str, Any] | None) -> bool:
+    """Whether the state lost its data volume: its output still names one and no data volume is in it. A first deployment that failed before it created the
+    volume has no such output and may continue."""
+    if state is None:
+        return False
+    return bool(attribute_at(state, ("outputs", "data_volume_id", "value"))) and not root_instances(state, "aws_ebs_volume", "data")
+
+
+def applied_data_key(storage: dict[str, str]) -> str | None:
+    """The data key for the comparison with the applied state, or None while the storage stack has no key yet. Any other unreadable key is a refusal, because
+    an applied service would be dropped without notice."""
+    try:
+        return storage_data_key_arn(storage, INFRA)
+    except ConfigurationError as error:
+        try:
+            storage_before_data_key(storage, INFRA)
+        except ConfigurationError:
+            raise error from None
+        return None
+
+
+def kept_platform_services(storage: dict[str, str], given: list[str], dropped: list[str], snapshot_id: str | None) -> tuple[list[str], str]:
+    """The services of a plan or an apply, kept from the applied state, and the line that names them."""
+    state = platform_state(storage)
+    if snapshot_id is None and data_volume_missing(state):
+        raise ConfigurationError(DATA_VOLUME_MISSING)
+    applied = [] if state is None else applied_data_key_services(state, applied_data_key(storage))
+    selected = platform_selection(given, dropped, applied)
+    parts = {"data_key_services": selected, "kept_from_state": sorted(set(applied) - set(dropped)), "given": sorted(given), "dropped": sorted(dropped)}
+    return selected, " ".join(f"{name}={','.join(services) or 'none'}" for name, services in parts.items())
 
 
 def project_environment(storage: dict[str, str]) -> dict[str, str]:
@@ -242,6 +364,8 @@ def verify_platform_plan(plan: dict, expected: Mapping[str, object], stack: str 
     actual = {name: item.get("value") for name, item in plan.get("variables", {}).items()}
     if set(actual) != set(declared) or not set(expected) <= set(actual):
         raise ConfigurationError(f"Saved plan variables differ from the {stack} stack's declared variables; create and review a fresh plan.")
+    if stack == "platform" and "data_key_services" in actual and actual["data_key_services"] != expected.get("data_key_services", []):
+        raise ConfigurationError("Saved plan data_key_services differ from the rendered platform services. Create and review a fresh plan.")
     for name, value in actual.items():
         if name not in expected and "default" not in declared[name]:
             source = ".env" if stack == "platform" else "its input sources"
@@ -266,12 +390,29 @@ def main() -> None:
         help="a named, ignored file of one-off nonsecret overrides of the services stack, never committed to main",
     )
     parser.add_argument("--preparation-sha256", help="the SHA-256 of the overrides file")
+    parser.add_argument("--data-key-service", action="append", default=[], help="platform only: select a service for the recorded project KMS key")
+    parser.add_argument(
+        "--keep-applied-data-key-services", action="store_true", help="platform only: keep every service that the applied state holds on the key"
+    )
+    parser.add_argument(
+        "--drop-data-key-service",
+        action="append",
+        default=[],
+        help="platform only: take an applied service off the key (needs --keep-applied-data-key-services)",
+    )
+    parser.add_argument("--data-volume-snapshot-id", help="platform only: EBS snapshot ID for creating the KMS-encrypted host data volume")
     parser.add_argument("--check-plan", type=Path)
     parser.add_argument("--verify-identity", action="store_true", help="Verify that the project profile authenticates as the derived policy user.")
     arguments = parser.parse_args()
     stack = arguments.stack
     directory = REPO_ROOT / "infra" / stack
+    keep, dropped = arguments.keep_applied_data_key_services, arguments.drop_data_key_service
+    selection = ""
     try:
+        if stack != "platform" and (arguments.data_key_service or arguments.data_volume_snapshot_id is not None or keep or dropped):
+            raise ConfigurationError("The data key service options and --data-volume-snapshot-id belong to the platform stack: select --stack platform.")
+        if dropped and not keep:
+            raise ConfigurationError("--drop-data-key-service needs --keep-applied-data-key-services.")
         storage, _ = load_configuration(arguments.env_file)
         # The alert address is an input of the alerts root only: no CI plan may hold it, so the platform and services stacks never receive it.
         if stack == "services":
@@ -279,7 +420,10 @@ def main() -> None:
         elif stack == "alerts":
             values = alerts_values(storage, arguments.env_file)
         else:
-            values = platform_values(storage)
+            services, snapshot_id = arguments.data_key_service, arguments.data_volume_snapshot_id
+            if keep:
+                services, selection = kept_platform_services(storage, services, dropped, snapshot_id)
+            values = {**platform_values(storage), **platform_data_key_values(storage, services, snapshot_id, root=REPO_ROOT)}
         values.update(stack_preparation(arguments.preparation_inputs, arguments.preparation_sha256, stack))
         if arguments.check_plan:
             if stack == "platform":
@@ -313,6 +457,8 @@ def main() -> None:
     try:
         if arguments.verify_identity:
             logger.info("Verified that the project profile authenticates as the derived policy user in the configured account.")
+        if selection:
+            logger.info(selection)
         if arguments.check:
             logger.info("Verified .env-derived %s inputs.", stack)
         else:

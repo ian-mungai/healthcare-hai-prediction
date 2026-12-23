@@ -118,6 +118,7 @@ resource "aws_launch_template" "host" {
       volume_type           = "gp3"
       volume_size           = local.host_root_volume_gb
       encrypted             = true
+      kms_key_id            = contains(var.data_key_services, "host_root") ? var.data_bucket_kms_key_arn : null
       delete_on_termination = true
     }
   }
@@ -150,6 +151,13 @@ resource "aws_launch_template" "host" {
   }
 
   tags = local.instance_tags
+
+  lifecycle {
+    precondition {
+      condition     = !contains(var.data_key_services, "host_root") || var.data_bucket_kms_key_arn != null
+      error_message = "Selecting host_root in data_key_services requires data_bucket_kms_key_arn."
+    }
+  }
 }
 
 # The host starts off. The data volume and the Elastic IP belong to the platform stack, which applies after this one, so a

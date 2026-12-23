@@ -15,7 +15,7 @@ from pathlib import Path
 
 from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
 
-SETTINGS = ("aws_profile", "aws_region")
+SETTINGS = ("aws_profile", "aws_region", "environment", "project_name")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -156,7 +156,7 @@ run "the_host_root_needs_the_data_key" {
     data_key_services       = ["host_root"]
   }
 
-  expect_failures = [output.data_key_gaps]
+  expect_failures = [aws_launch_template.host, output.data_key_gaps]
 }
 
 run "the_budget_alerts_need_the_data_key" {

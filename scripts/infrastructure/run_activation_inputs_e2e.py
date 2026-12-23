@@ -842,7 +842,9 @@ def platform_cases(workspace: Workspace) -> dict[str, bool]:
             and not workspace.called()
         )
     defaults = {"monitoring_enabled": True, "serving_enabled": True, "scratch_volume_gb": 60}
-    directory = f"-chdir={workspace.root / STACKS[stack]}"
+    directory, storage = f"-chdir={workspace.root / STACKS[stack]}", f"-chdir={workspace.root / 'infra'}"
+    # The wrapper keeps the services that the applied platform state holds on the data key, so it reads that state and the key before the saved plan.
+    reads = [[directory, "state", "list"], [directory, "state", "pull"], [storage, "output", "-json", "data_key_arn"]]
     for override, accepted in (({}, True), ({"serving_enabled": False}, False), ({"scratch_volume_gb": 120}, False)):
         workspace.clear(stack)
         workspace.run(stack, None)
@@ -855,7 +857,7 @@ def platform_cases(workspace: Workspace) -> dict[str, bool]:
         workspace.calls.unlink(missing_ok=True)
         result = workspace.wrapper(stack, None, "apply", str(workspace.plan))
         show = [directory, "show", "-json", str(workspace.plan)]
-        expected = [show, [directory, "apply", "-input=false", str(workspace.plan)]] if accepted else [show]
+        expected = [*reads, show, *([[directory, "apply", "-input=false", str(workspace.plan)]] if accepted else [])]
         checks[f"{label}: the wrapper {'applies' if accepted else 'stops before apply for'} it"] = (
             result.returncode == (0 if accepted else 2) and workspace.called() == expected
         )
