@@ -1,12 +1,16 @@
+locals {
+  budget_alerts_keyed = contains(var.data_key_services, "budget_alerts")
+}
+
 # The budget only reports: the owner tracks spend and acts on the alerts by hand, and no action stops spending. The budget has
 # its own topic. The project user's SNS policy names this topic and its subscriptions by exact ARN and gives sns:* on them (the project user has full
 # permissions on every alert topic the project's Terraform creates), so the alerts root subscribes the owner's address with the project profile.
-# AWS Budgets cannot publish to a topic encrypted with the AWS-managed SNS key, and a customer-managed key adds cost.
-# Alerts carry spend figures, not data.
-#trivy:ignore:AWS-0095
+# AWS Budgets cannot publish to a topic encrypted with the AWS-managed SNS key; while budget_alerts is in data_key_services, the topic uses the project KMS
+# key whose key policy grants budgets.amazonaws.com kms:GenerateDataKey* and kms:Decrypt limited by aws:SourceAccount and aws:SourceArn.
 resource "aws_sns_topic" "budget_alerts" {
-  #checkov:skip=CKV_AWS_26:AWS Budgets cannot publish to a topic encrypted with the AWS-managed key; alerts hold no data.
   name = format(local.platform_name, "budget_alerts")
+
+  kms_master_key_id = local.budget_alerts_keyed ? var.data_bucket_kms_key_arn : null
 }
 
 resource "aws_sns_topic_policy" "budget_alerts" {
