@@ -128,12 +128,13 @@ def terraform(arguments: list[str], cwd: Path) -> tuple[int, str]:
 
 
 def prepare(work: Path, plugin_directory: Path | None, planted: bool, without_dependency: bool = False) -> Path:
-    """The IAM stack with the offline provider and inputs, beside the config folders it reads, initialized. ``planted`` changes the policy description and
-    ``without_dependency`` takes out the line that makes the launch role's jobs policy wait for the old lineage policy's deletion."""
+    """The IAM stack with the offline provider and inputs, beside the config folders and the key role table it reads, initialized. ``planted`` changes the
+    policy description and ``without_dependency`` takes out the line that makes the launch role's jobs policy wait for the old lineage policy's deletion."""
     stack = work / "infra" / "iam"
     shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "ci.tfvars.json"))
     for folder in ("config", "data_contracts"):
         (work / folder).symlink_to(ROOT / folder, target_is_directory=True)
+    (work / "infra" / "kms_key_roles.json").symlink_to(ROOT / "infra" / "kms_key_roles.json")
     (stack / "provider_override.tf").write_text(OFFLINE_PROVIDER, encoding="utf-8")
     (stack / "inputs.auto.tfvars.json").write_text(json.dumps(VARIABLES, indent=2) + "\n", encoding="utf-8")
     if planted:

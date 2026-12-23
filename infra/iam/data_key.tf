@@ -113,6 +113,21 @@ locals {
   data_key_statement_reaches = {
     for id, document in local.data_key_documents : id => [
       for statement in document.statements : {
+        volume_role = (
+          try(statement.Effect, "") == "Allow" &&
+          anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || startswith(resource, "arn:aws:ec2:${var.aws_region}:${var.expected_account_id}:volume/")]) &&
+          anytrue([for action in flatten([try(statement.Action, [])]) : anytrue([for target in ["ec2:AttachVolume", "ec2:CreateSnapshot", "ec2:CreateSnapshots"] : can(regex("(?i)^${replace(action, "*", ".*")}$", target))])])
+        )
+        log_role = (
+          try(statement.Effect, "") == "Allow" &&
+          anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || startswith(resource, "arn:aws:logs:${var.aws_region}:${var.expected_account_id}:log-group:${var.project_name}_")]) &&
+          anytrue([for action in flatten([try(statement.Action, [])]) : anytrue([for target in ["logs:GetLogEvents", "logs:FilterLogEvents", "logs:PutLogEvents"] : can(regex("(?i)^${replace(action, "*", ".*")}$", target))])])
+        )
+        alert_publisher_role = (
+          try(statement.Effect, "") == "Allow" && var.alerts_topic_arn != null &&
+          anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || resource == var.alerts_topic_arn]) &&
+          anytrue([for action in flatten([try(statement.Action, [])]) : can(regex("(?i)^${replace(action, "*", ".*")}$", "sns:Publish"))])
+        )
         read = (
           try(statement.Effect, "") == "Allow" &&
           anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || startswith(resource, local.data_bucket_arn)]) &&
@@ -126,6 +141,18 @@ locals {
       }
     ]
   }
+
+  data_key_role_table = jsondecode(file("${path.module}/../kms_key_roles.json"))
+  data_key_service_roles = {
+    for kind in ["volume_role", "log_role", "alert_publisher_role"] : kind => sort(distinct([
+      for id, reaches in local.data_key_statement_reaches : local.data_key_documents[id].role if anytrue([for reach in reaches : reach[kind]])
+    ]))
+  }
+  data_key_service_gaps = flatten([
+    for kind, names in local.data_key_service_roles : [
+      for name in names : "${name}: missing from ${kind}" if !contains([for suffix in local.data_key_role_table[kind] : format(local.platform_name, suffix)], name)
+    ]
+  ])
 
   data_key_roles = distinct([for id, document in local.data_key_documents : document.role])
 
@@ -201,10 +228,11 @@ locals {
   # The planned grant of each role that has one, by role name.
   data_key_grant_of = { for policy in aws_iam_role_policy.data_key : policy.role => jsondecode(policy.policy).Statement[0] }
 
-  # One entry per fault. A role with data bucket access has no key grant, a role with a key grant has no data bucket access, a reader or writer's grant lacks an
-  # action it needs, a grant holds an action the role does not need, a grant names another resource, or the policies of a role with the grant are over the 10240
-  # character quota.
-  data_key_gaps = var.data_bucket_kms_key_arn == null ? [] : concat(
+  # One entry per fault. A service is selected while the stack holds no data key, a role with data bucket access has no key grant, a role with a key grant has no
+  # data bucket access, a reader or writer's grant lacks an action it needs, a grant holds an action the role does not need, a grant names another resource, or
+  # the policies of a role with the grant are over the 10240 character quota.
+  data_key_gaps = var.data_bucket_kms_key_arn == null ? [for service in var.data_key_services : "${service}: selected in data_key_services without data_bucket_kms_key_arn"] : concat(
+    local.data_key_service_gaps,
     [
       for role in keys(local.data_key_grant_of) : "${role}: has a key grant and no data bucket access"
       if !try(local.data_key_needs[role].read || local.data_key_needs[role].write, false)
@@ -225,16 +253,22 @@ locals {
 }
 
 output "data_key_gaps" {
-  description = "Faults of the data bucket key grants, one line each. Must be empty: the output fails the plan while it is not."
+  description = "Faults of the data key grants and of the selected services, one line each. Must be empty: the output fails the plan while it is not."
   value       = local.data_key_gaps
 
   precondition {
     condition     = length(local.data_key_gaps) == 0
-    error_message = "A role's key grant does not match its use of the data bucket. The data_key_gaps output names each fault."
+    error_message = "A role's key grant does not match its use of the data bucket or a selected service has no data key. The data_key_gaps output names each fault."
   }
 }
 
 output "data_key_roles" {
   description = "Every role with data bucket access and its use of the key, for the storage stack's key policy. Empty until data_bucket_kms_key_arn is set."
   value       = { for role, grant in local.data_key_grant_of : role => contains(flatten([grant.Action]), "kms:GenerateDataKey") ? "write" : "read" }
+}
+
+
+output "data_key_service_roles" {
+  description = "Roles with volume, log or alert access, derived from their IAM statements."
+  value       = local.data_key_service_roles
 }

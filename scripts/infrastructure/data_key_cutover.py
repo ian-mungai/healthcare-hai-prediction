@@ -14,9 +14,11 @@ that cannot be read refuses, and so does a cache without the bucket's record. Th
   recorded about the writers: a writer that names no key is refused by S3 once the denies are on, and the attended run after that step proves each of them
   (the guide gives the run and the rollback).
 
+- ``services-named``: the live policy also names the service roles, Auto Scaling, Logs and Budgets. Service selection may begin.
+
 With no record, no migrated backend is initialized and no state is copied. Run from the repository root:
 
-    .venv/bin/python -m scripts.infrastructure.data_key_cutover record pre-key|key|roles-named
+    .venv/bin/python -m scripts.infrastructure.data_key_cutover record pre-key|key|roles-named|services-named
     .venv/bin/python -m scripts.infrastructure.data_key_cutover check-apply [--access-logging role/NAME] PLAN
     .venv/bin/python -m scripts.infrastructure.data_key_cutover check-key-plan --admin-profile ADMIN PLAN
     .venv/bin/python -m scripts.infrastructure.data_key_cutover apply-key --admin-profile ADMIN PLAN
@@ -24,10 +26,10 @@ With no record, no migrated backend is initialized and no state is copied. Run f
     .venv/bin/python -m scripts.infrastructure.data_key_cutover apply-key-policy PLAN
 
 ``record key`` takes the key from the storage output ``data_key_arn`` and records it only after the project profile read the key back (``DescribeKey`` and
-``GetKeyPolicy``). ``record roles-named`` follows only ``key`` and records only when the live key policy and the key policy of the storage state are each the
-key policy that this checkout renders for the stage roles-named, whole, and the IAM state holds the roles that it names (``iam_role_sets``: its output
-``data_key_roles`` is those roles with their uses, and it holds each of them by its committed ARN). A stage never goes back and a recorded key is never
-replaced.
+``GetKeyPolicy``). Either named stage follows a recorded key and records only when the live key policy and the key policy of the storage state are each the
+key policy that this checkout renders for the requested stage, whole, and the IAM state holds the roles that it names (``iam_role_sets``: its output
+``data_key_roles`` lists bucket access and ``data_key_service_roles`` lists service access at the newest stage).
+A stage never goes back and a recorded key is never replaced.
 
 Every key policy that the checks admit is the one that the checkout running this guard renders (``scripts/infrastructure/data_key_policy.py``) from its key
 policy table (``infra/kms_key_policy.json``), its project role table (``infra/kms_key_roles.json``, the lakehouse reader and writer and the committed
@@ -41,7 +43,7 @@ plan's variables. It judges every saved plan of a storage apply by its content, 
 - a plan that creates or moves the data key, or changes any of it, its key policy included, is refused: the key and its key policy each have their own entry
   point;
 - a plan that changes the access logging needs the reader and passes the guard of the logging migration;
-- a plan that turns the write denies on needs the stage ``roles-named``, names the recorded key and adds exactly the two denies to a policy that holds
+- a plan that turns the write denies on needs at least the stage ``roles-named``, names the recorded key and adds exactly the two denies to a policy that holds
   neither: any other change of a resource, an output or the policy is refused.
 
 ``check-key-plan`` and ``apply-key`` (the wrapper's ``review-key`` and ``apply-key``, with ``--admin-profile``) run every check themselves, so a direct call
@@ -56,10 +58,10 @@ and then records the SHA-256 of the file. ``apply-key`` applies only the bytes w
 
 ``check-key-policy-plan`` and ``apply-key-policy`` (the wrapper's ``review-key-policy`` and ``apply-key-policy``, data key cutover step 3.1) are built the same
 way for the one key policy update that names the project roles, signed by the project profile: a plan of the key only (``-target=aws_kms_key.data``), so a
-pending access logging migration stays out of it and each guard admits only its own change. They check the stage ``key`` or later, the deployment and the
+pending access logging migration stays out of it and each guard admits only its own change. They check for ``key`` or ``roles-named``, the deployment and the
 identity of the project profile, the saved plan's variables (the write denies off, the roles named, no administrator profile and the approved principals), no
 Terraform argument from the environment, and the whole plan: an in-place update of the recorded key (its ARN and key ID) that changes only its key policy from
-the key policy that this checkout renders for the stage key to the one that it renders for the stage roles-named, each whole, and an IAM state that holds the
+the key policy that this checkout renders for the recorded stage to the one that it renders for the newest stage, each whole, and an IAM state that holds the
 roles that it names. The review prints the key policy and records the SHA-256 of the file (``plans/state_migration/data_key_policy_plan.json``); the apply
 applies only those bytes. Exit code 0 is done, 2 is a refusal (the reason is on stderr), 1 is a failed apply.
 """
@@ -104,9 +106,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RECORD = Path("plans/state_migration/data_key_cutover.json")
 RECORD_KEY = "audit/terraform_state/data_key_cutover.json"
 PRE_KEY, KEY, ROLES_NAMED = "pre-key", "key", "roles-named"
-STAGES = (PRE_KEY, KEY, ROLES_NAMED)
+SERVICES_NAMED = data_key_policy.SERVICES_NAMED
+STAGES = (PRE_KEY, *data_key_policy.STAGES)
 # The stages from which the key exists: a backend names it and the access logging migration may run.
-KEYED = (KEY, ROLES_NAMED)
+KEYED = data_key_policy.STAGES
+NAMED = KEYED[1:]
 FIELDS = frozenset({"data_key_arn", "deployment", "stage"})
 POLICY = "aws_s3_bucket_policy.tls"
 LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.data"
@@ -249,7 +253,8 @@ def keep(root: Path, target: Deployment, held: Record, tag: str | None) -> None:
 
 def record(root: Path, stage: str) -> None:
     """Record ``stage``: ``pre-key`` for a storage state that reads back with no data key, ``key`` for the key that the storage output names
-    once the project profile read it back, ``roles-named`` once the live key policy names the roles. Recording the stage already held changes nothing."""
+    once the project profile read it back, then the stage that matches the live and stored key policies and the IAM roles.
+    Recording the stage already held changes nothing."""
     target = load_deployment(root)
     try:
         storage, _ = load_configuration(root / ".env", None)
@@ -261,8 +266,8 @@ def record(root: Path, stage: str) -> None:
     held, tag = found if found is not None else (None, None)
     if held is not None and STAGES.index(stage) < STAGES.index(held.stage):
         raise Refused(f"the data key cutover is at the stage {held.stage}; a stage does not go back")
-    if stage == ROLES_NAMED and (held is None or held.stage not in KEYED):
-        raise Refused(f"the stage roles-named follows the recorded stage key, and the recorded stage is {held.stage if held else 'none'}")
+    if stage in NAMED and (held is None or held.stage not in KEYED):
+        raise Refused(f"the stage {stage} follows the recorded stage key, and the recorded stage is {held.stage if held else 'none'}")
     try:
         if stage == PRE_KEY:
             if held is None:
@@ -274,8 +279,8 @@ def record(root: Path, stage: str) -> None:
         raise Refused(str(error)) from None
     if stage == KEY:
         read_key_back(target, wanted.data_key_arn)
-    elif stage == ROLES_NAMED:
-        require_roles_named(root, target, wanted.data_key_arn, storage)
+    elif stage in NAMED:
+        require_roles_named(root, target, wanted.data_key_arn, storage, stage)
     if held is not None and held.data_key_arn not in ("", wanted.data_key_arn):
         raise Refused(f"the data key cutover record names another key than the storage output data_key_arn ({RECORD_KEY}); a recorded key is not replaced")
     if held == wanted:
@@ -388,11 +393,13 @@ def state_resources(root: Path, folder: str, kind: str, document: dict[str, Any]
     return found
 
 
-def iam_role_sets(root: Path, account: str, committed: Mapping[str, str]) -> None:
+def iam_role_sets(root: Path, account: str, tables: data_key_policy.Tables, storage: Mapping[str, str], stage: str) -> None:
     """The IAM state holds the roles that the reader and the writer statement name, because KMS refuses a key policy that names a role that does not exist:
     its output ``data_key_roles`` (every role with data bucket access by name, with its use of the key) is exactly ``committed`` (the roles of the committed
     role table with their uses, ``data_key_policy.role_uses``), and the state holds each of them once, by its ARN in the project account. An output that is
     empty or of another form, an output other than the committed roles and a committed role that the state does not hold once by that ARN are refusals."""
+    project, environment = storage["project_name"], storage["environment"]
+    committed = data_key_policy.role_uses(tables, project, environment)
     document = state_document(root, "infra/iam")
     outputs = document.get("outputs")
     output = outputs.get("data_key_roles") if isinstance(outputs, dict) else None
@@ -409,21 +416,28 @@ def iam_role_sets(root: Path, account: str, committed: Mapping[str, str]) -> Non
             f"{len(set(uses) - set(committed))} more, {len(set(committed) - set(uses))} missing, {other} with another use. Apply the "
             "IAM stack of this checkout first, then plan again"
         )
+    names = set(committed)
+    if stage == SERVICES_NAMED:
+        services = data_key_policy.service_roles(tables, project, environment)
+        output = outputs.get("data_key_service_roles") if isinstance(outputs, dict) else None
+        if not isinstance(output, dict) or output.get("value") != services:
+            raise Refused("the IAM state output data_key_service_roles differs from the committed service roles")
+        names.update(name for group in services.values() for name in group)
     found: dict[str, list[object]] = {}
     for attributes in state_resources(root, "infra/iam", "aws_iam_role", document):
         found.setdefault(str(attributes.get("name")), []).append(attributes.get("arn"))
-    arns = {name: f"arn:aws:iam::{account}:role/{name}" for name in committed}
+    arns = {name: f"arn:aws:iam::{account}:role/{name}" for name in names}
     if missing := sorted(name for name, arn in arns.items() if found.get(name) != [arn]):
         raise Refused(
-            f"the IAM state's output data_key_roles names {len(missing)} role(s) that the IAM state does not hold once, by name and by the ARN of the "
+            f"the IAM state does not hold once {len(missing)} role(s) of the committed lists, by name and by the ARN of the "
             "committed role table in the project account (no path), and KMS refuses a key policy that names a role that does not exist: apply the IAM "
             "stack of this checkout first, then plan again"
         )
 
 
-def require_roles_named(root: Path, target: Deployment, key: str, storage: Mapping[str, str]) -> None:
-    """The stage roles-named: the live key policy, read with the project profile, and the key policy of the storage state are each the key policy that this
-    checkout renders for the stage roles-named, whole (``expected_policy``), and the IAM state holds the roles that it names (``iam_role_sets``). The
+def require_roles_named(root: Path, target: Deployment, key: str, storage: Mapping[str, str], stage: str) -> None:
+    """The requested stage: the live key policy, read with the project profile, and the key policy of the storage state are each the key policy that this
+    checkout renders for the requested stage, whole (``expected_policy``), and the IAM state holds the roles that it names (``iam_role_sets``). The
     administrator is none of the project roles of the committed role table (every delivery role, whatever its switch, and the lakehouse reader and writer),
     whatever the IAM state names."""
     keys = [attributes for attributes in state_resources(root, "infra", KEY_RESOURCE.split(".")[0]) if attributes.get("arn") == key]
@@ -431,8 +445,8 @@ def require_roles_named(root: Path, target: Deployment, key: str, storage: Mappi
         raise Refused("the storage state holds no data key with the recorded ARN")
     live = live_key_policy(target, key)
     tables = key_tables()
-    expected = expected_policy(tables, storage, resolve_state_administrator(root, None), ROLES_NAMED)
-    iam_role_sets(root, target.account, data_key_policy.role_uses(tables, storage["project_name"], storage["environment"]))
+    expected = expected_policy(tables, storage, resolve_state_administrator(root, None), stage)
+    iam_role_sets(root, target.account, tables, storage, stage)
     if problems := policy_refusal(live, expected, "live") + policy_refusal(keys[0].get("policy"), expected, "storage state's"):
         raise Refused(
             f"the live key policy and the key policy of the storage state name the reader and writer roles as this checkout renders them: {problems}. Apply "
@@ -719,14 +733,14 @@ def enforcement_problems(plan: dict[str, Any], bucket: str, key: str) -> list[st
 
 
 def check_enforcement(root: Path, plan: dict[str, Any]) -> None:
-    """Refuse the write denies outside the recorded stage ``roles-named``, denies that are not known to name the recorded key, and a plan that changes
+    """Refuse the write denies before the roles are named, denies that are not known to name the recorded key, and a plan that changes
     anything else."""
     target = load_deployment(root)
     held, key = load(root, target), enforcement(plan)[1]
-    if held is None or held.stage != ROLES_NAMED:
+    if held is None or held.stage not in NAMED:
         raise Refused(
             "the saved plan turns on the write denies of the data key, which is the last step of the data key cutover: the recorded stage is "
-            f"{held.stage if held else 'none'}, and the step needs roles-named. Plan with --data-key-cutover, or finish the earlier steps and record the "
+            f"{held.stage if held else 'none'}, and the step needs roles-named or services-named. Plan with --data-key-cutover, or record the "
             "stage (docs/terraform_state_migration.md, data key cutover)"
         )
     if key is None:
@@ -747,7 +761,7 @@ def check_enforcement(root: Path, plan: dict[str, Any]) -> None:
 def key_policy_update_problems(plan: dict[str, Any], key_arn: str, before: tuple[PolicyStatement, ...], after: tuple[PolicyStatement, ...]) -> list[str]:
     """Why a saved plan is more or less than the one key policy update. The update is a plan whose one change is the in-place update of the
     recorded key (``key_arn``, its ARN and key ID on both sides), its policy only (``changes_the_key_itself``), from the key policy that this checkout
-    renders for the stage key (``before``) to the one that it renders for the stage roles-named (``after``), each compared whole in the closed form.
+    renders for the recorded stage (``before``) to the one that it renders for the newest stage (``after``), each compared whole in the closed form.
     The plan is the targeted plan of the key (``-target=aws_kms_key.data``), so it is not complete; ``verify_plan_variables`` refuses one that errored."""
     problems = [f"output.{name} {' '.join(actions)}" for name, (actions, _) in output_actions(plan).items() if actions not in UNCHANGED]
     changed = [entry for entry in entries(plan) if not entry.quiet]
@@ -767,21 +781,21 @@ def key_policy_update_problems(plan: dict[str, Any], key_arn: str, before: tuple
 
 def require_key_policy_plan(root: Path, copy: Path) -> str:
     """Every check of the targeted plan of the key policy update (data key cutover step 3.1), for the review and again for the apply, whoever calls them: no
-    Terraform argument from the environment, the recorded stage key or later, the deployment of ``.env`` and the identity of the project profile, the inputs of
+    Terraform argument from the environment, stage key or roles-named, the deployment of ``.env`` and the identity of the project profile, the inputs of
     the saved plan (the write denies off, the roles named, no administrator profile, the approved state administrator and logging reader and every other input
-    at the default that the saved plan declares) and the whole of its changes: only the key policy of the recorded key, with reader and writer statements that
+    at the default that the saved plan declares) and the whole of its changes: only the key policy of the recorded key, with bucket and service statements that
     name exactly the roles of the committed role table, which the IAM state holds (``iam_role_sets``, KMS refuses a policy that names a role that does not
-    exist): the key policy before and after are the ones that this checkout renders for the stages key and roles-named, whole. The administrator is none of the
+    exist): the key policy before and after are the ones that this checkout renders for both stages, whole. The administrator is none of the
     committed project roles, whatever the plan or the IAM state names. Returns the key policy of the plan that passed."""
     from scripts.infrastructure import access_logging
 
     refuse_terraform_environment()
     target = load_deployment(root)
     held = load(root, target)
-    if held is None or held.stage not in KEYED:
+    if held is None or held.stage not in KEYED[:-1]:
         raise Refused(
             "the key policy update that names the project roles follows the administrator's key apply: the recorded stage is "
-            f"{held.stage if held else 'none'}, and the update needs key (docs/terraform_state_migration.md, data key cutover)"
+            f"{held.stage if held else 'none'}, and the update needs key or roles-named (docs/terraform_state_migration.md, data key cutover)"
         )
     try:
         storage, _ = load_configuration(root / ".env", None)
@@ -797,10 +811,12 @@ def require_key_policy_plan(root: Path, copy: Path) -> str:
     except (AttributeError, TypeError):
         raise Refused("the saved plan holds no readable inputs") from None
     tables = key_tables()
-    before, after = (expected_policy(tables, storage, administrator, stage) for stage in (KEY, ROLES_NAMED))
-    iam_role_sets(root, target.account, data_key_policy.role_uses(tables, storage["project_name"], storage["environment"]))
+    before, after = (expected_policy(tables, storage, administrator, stage) for stage in (held.stage, KEYED[-1]))
+    iam_role_sets(root, target.account, tables, storage, KEYED[-1])
     if problems := key_policy_update_problems(plan, held.data_key_arn, before, after):
-        raise Refused(f"the key policy update adds the reader and writer statements and changes nothing else, and the saved plan does more: {sorted(problems)}")
+        raise Refused(
+            f"the key policy update adds the reader, writer and service statements and changes nothing else, and the saved plan does more: {sorted(problems)}"
+        )
     return next(policy for entry in entries(plan) if entry.address == KEY_ADDRESS and (policy := key_policy(entry)))
 
 

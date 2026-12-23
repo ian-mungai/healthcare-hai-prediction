@@ -13,10 +13,11 @@ import re
 import shutil
 import sys
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
+from resource import RLIMIT_FSIZE, getrlimit, setrlimit
 from typing import Any
 
 import pytest
@@ -33,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "example_project"
 ACCOUNT = "111111111111"
 DATA_KEY_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+SERVICE_KEY = f"arn:aws:kms:eu-west-1:{ACCOUNT}:key/{DATA_KEY_ID}"
 # A fake account ID of another owner (twelve 2s), built at run time like run_checks_e2e.py's fake IDs; ACCOUNT is the exempt synthetic ID.
 FOREIGN_ACCOUNT = "2" * 12
 USER = f"{PROJECT}_dev"
@@ -348,7 +350,7 @@ def env_file(tmp_path: Path) -> Path:
 def arguments(
     env_file: Path, action: str, admin: str = "example_administrator", policies: list[str] | None = None, digest: str | None = None
 ) -> argparse.Namespace:
-    return argparse.Namespace(action=action, admin_profile=admin, env_file=env_file, policies=policies, digest=digest)
+    return argparse.Namespace(data_key_arn=SERVICE_KEY, action=action, admin_profile=admin, env_file=env_file, policies=policies, digest=digest)
 
 
 CONFIRMED = {manage_policies.CONFIRMATION_VARIABLE: manage_policies.CONFIRMATION}
@@ -377,7 +379,7 @@ def test_renderer_fills_every_placeholder_and_keeps_policy_variables() -> None:
     values = render_policy.placeholder_values(
         {"aws_region": "eu-west-1", "expected_account_id": ACCOUNT, "project_name": PROJECT, "environment": "dev", "data_bucket_name": "example-data"}
     )
-    documents = render_policy.load_documents(values)
+    documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY})
     text = json.dumps(documents)
     check("${" not in text.replace("${aws:username}", ""), "an unresolved placeholder remains")
     check("${aws:username}" in text, "the session policy variable was replaced")
@@ -420,7 +422,7 @@ def test_the_five_shared_secret_names_have_one_length_limit_that_every_policy_an
 def test_the_env_secret_names_replace_the_variable_defaults_in_every_grant() -> None:
     values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
     overrides = {"bls_secret_name": "team/bls_key", "dhi_token_secret_name": "team/docker_read_token"}
-    documents = render_policy.load_documents(values, overrides=overrides)
+    documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY}, overrides=overrides)
     prefix = f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:"
     check(
         statement_resources(documents, "secretsmanager", "ReadSharedApiKeys")
@@ -448,7 +450,7 @@ def test_the_env_secret_names_replace_the_variable_defaults_in_every_grant() -> 
 def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() -> None:
     values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
     prefix = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter"
-    documents = render_policy.load_documents(values)
+    documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY})
     declared = render_policy.terraform_names()
     check(
         statement_resources(documents, "ssm", "ManageProjectParameters") == [f"{prefix}{declared['PARAMETER_FOLDER_NAME']}/*"],
@@ -519,8 +521,8 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         "PARAMETER_FOLDER_NAME": "/only_folder",
     }
     with pytest.raises(render_policy.PolicyRenderError):
-        render_policy.load_documents(values, names={**injected, "LAKEHOUSE_READER_ROLE_NAME": ["a", "b"]})
-    documents = render_policy.load_documents(values, names={**injected, "LAKEHOUSE_READER_ROLE_NAME": "only_role"})
+        render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY}, names={**injected, "LAKEHOUSE_READER_ROLE_NAME": ["a", "b"]})
+    documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY}, names={**injected, "LAKEHOUSE_READER_ROLE_NAME": "only_role"})
     check(
         f"arn:aws:iam::{ACCOUNT}:role/only_role" in statement_resources(documents, "sts", "AssumeLakehouseRolesOnly"),
         "an injected single name must replace the role default",
@@ -1088,7 +1090,9 @@ def test_the_exporter_replaces_deployment_values_with_placeholders() -> None:
 
 def export(env_file: Path, iam: FakeIam, output: Path, admin: str = "example_administrator") -> int:
     """The export command, as the owner runs it: no confirmation word and no digest."""
-    namespace = argparse.Namespace(action="export", admin_profile=admin, env_file=env_file, output_directory=output, policies=None, digest=None)
+    namespace = argparse.Namespace(
+        data_key_arn=SERVICE_KEY, action="export", admin_profile=admin, env_file=env_file, output_directory=output, policies=None, digest=None
+    )
     return manage_policies.run(namespace, {}, FakeSession(iam))
 
 
@@ -1235,7 +1239,7 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
     check("Credentials" not in refused.stderr and "botocore" not in refused.stderr, "the refusal must come before any AWS client")
     undigested = run_cli("infra.iam.scripts.manage_policies", env_file, "apply", "--admin-profile", "example_administrator")
     check(undigested.returncode == 2 and "--digest" in undigested.stderr, f"the command line must require the digest for apply: {undigested.stderr}")
-    rendered = run_cli("infra.iam.scripts.render_policy", env_file, "--output-directory", str(tmp_path / "rendered"))
+    rendered = run_cli("infra.iam.scripts.render_policy", env_file, "--data-key-arn", SERVICE_KEY, "--output-directory", str(tmp_path / "rendered"))
     files = sorted((tmp_path / "rendered").glob("*.json"))
     check(rendered.returncode == 0 and len(files) == POLICY_COUNT, f"the offline render must write {POLICY_COUNT} files: {rendered.stderr}")
     check(all(oct(path.stat().st_mode & 0o777) == "0o600" for path in files), "rendered files must be owner-only")
@@ -1906,7 +1910,7 @@ def test_a_scoped_refusal_exits_with_its_own_code_and_names_the_full_plan(
     changed_sns(iam)
     iam.policies[S3]["document"] = OLD_S3_DOCUMENT
     monkeypatch.setattr(manage_policies.boto3, "Session", FakeSession(iam))
-    command = ["manage_policies", "plan", "--admin-profile", "example_administrator", "--env-file", str(env_file)]
+    command = ["manage_policies", "plan", "--data-key-arn", SERVICE_KEY, "--admin-profile", "example_administrator", "--env-file", str(env_file)]
     monkeypatch.setattr(sys, "argv", [*command, "--policy", "sns"])
     capsys.readouterr()
     with pytest.raises(SystemExit) as scoped:
@@ -3001,7 +3005,13 @@ def test_export_reads_each_default_version_with_the_checked_reader(env_file: Pat
     with pytest.raises(RuntimeError) as error:
         manage_policies.run(
             argparse.Namespace(
-                action="export", admin_profile="example_administrator", env_file=env_file, output_directory=tmp_path, policies=None, digest=None
+                data_key_arn=SERVICE_KEY,
+                action="export",
+                admin_profile="example_administrator",
+                env_file=env_file,
+                output_directory=tmp_path,
+                policies=None,
+                digest=None,
             ),
             {},
             FakeSession(iam),
@@ -3208,7 +3218,9 @@ def test_a_read_that_fails_before_the_first_write_is_named_by_its_code_without_t
     iam = applied_iam(env_file)
     fault(iam)
     monkeypatch.setattr(manage_policies.boto3, "Session", FakeSession(iam))
-    monkeypatch.setattr(sys, "argv", ["manage_policies", "plan", "--admin-profile", "example_administrator", "--env-file", str(env_file)])
+    monkeypatch.setattr(
+        sys, "argv", ["manage_policies", "plan", "--data-key-arn", SERVICE_KEY, "--admin-profile", "example_administrator", "--env-file", str(env_file)]
+    )
     capsys.readouterr()
     with pytest.raises(SystemExit) as stopped:
         manage_policies.main()
@@ -3322,7 +3334,7 @@ def test_every_intermediate_state_of_a_plan_allows_nothing_that_both_ends_refuse
     for seed in range(90):
         iam, documents = property_case(env_file, seed)
         try:
-            plan = manage_policies.make_plan(iam, NAMES, documents, None)
+            plan = manage_policies.make_plan(iam, NAMES, documents, None, data_key=SERVICE_KEY)
         except RuntimeError as error:
             check("Legacy" in str(error) or "retiring" in str(error), f"seed {seed}: only a retirement that drops a statement may refuse: {error}")
             continue
@@ -3364,7 +3376,7 @@ def test_a_narrowed_version_holds_the_shared_allows_and_every_deny_and_renames_a
 def test_every_plan_narrows_grants_removes_and_then_writes_the_rendered_documents(env_file: Path) -> None:
     # Seed 5 is scenario 2: sns changes and reaches the user only at the end, and a retired policy is held at the start.
     iam, documents = property_case(env_file, 5)
-    steps = manage_policies.make_plan(iam, NAMES, documents, None).steps
+    steps = manage_policies.make_plan(iam, NAMES, documents, None, data_key=SERVICE_KEY).steps
     narrowed = {step.name for step in steps if step.narrowed}
     text = [step.text() for step in steps]
 
@@ -3413,7 +3425,7 @@ def test_a_condition_with_many_value_lists_is_planned_without_expanding_its_valu
     statement = {"Sid": "ManyLists", "Effect": "Allow", "Action": "sns:Publish", "Resource": PROPERTY_TOPICS[0], "Condition": condition}
     documents[SNS] = {"Version": "2012-10-17", "Statement": [*documents[SNS]["Statement"], statement]}
     started = datetime.now(UTC)
-    plan = manage_policies.make_plan(iam, NAMES, documents, None)
+    plan = manage_policies.make_plan(iam, NAMES, documents, None, data_key=SERVICE_KEY)
     check(datetime.now(UTC) - started < timedelta(seconds=5), "the plan must not expand the condition values")
     check([step.kind for step in plan.steps if step.name == SNS] == ["update_policy"], f"adding an allow needs no narrowed version: {plan.steps}")
 
@@ -3525,12 +3537,14 @@ def wrapper_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[s
         check(program == ".venv/bin/python" and args[:2] == ["-m", "infra.iam.scripts.manage_policies"], f"the wrapper must run the policy tool: {args}")
         action, rest = args[2], args[3:]
         check(rest[:2] == ["--admin-profile", "example_administrator"] and rest[-2:] == ["--policy", "sns"], f"the wrapper must scope to sns: {args}")
-        digest = rest[rest.index("--digest") + 1] if "--digest" in rest else None
+        parsed = manage_policies.build_parser().parse_args([action, *rest, "--env-file", str(dotenv)])
+        check(parsed.data_key_arn == SERVICE_KEY, "the wrapper must pass the key from storage")
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
-            code = manage_policies.run(arguments(dotenv, action, policies=["sns"], digest=digest), env or {}, FakeSession(iam))
+            code = manage_policies.run(parsed, env or {}, FakeSession(iam))
         return argparse.Namespace(returncode=code, stdout=printed.getvalue(), stderr="")
 
+    monkeypatch.setattr(alert_email, "storage_data_key_arn", lambda settings, directory: SERVICE_KEY)
     monkeypatch.setattr(alert_email, "attempt", policy_tool)
     capsys.readouterr()
     code = alert_email.main([command, "--admin-profile", "example_administrator"])
@@ -3794,14 +3808,14 @@ def test_the_boundary_render_refuses_a_configured_arn_outside_the_project_accoun
 
 
 # Long names that bring the role family boundary near the managed policy limit in production (the reviewer's near-limit case of the size precondition).
-# The catalog and host families hold these names too, with the data key statement of about 310 characters: longer names put one of them over the limit before
-# the registry key brings the role family to it.
+# The catalog and host families hold these names too, with the data key statement of about 310 characters, and the host family holds the service grants: longer
+# names put one of them over the limit before the registry key brings the role family to exactly 6,144 characters and then one beyond it.
 NEAR_LIMIT_NAMES = {
     "model_api_manifest_prefix": "m" * 127,
     "airflow_launch_record_prefix": "l" * 180 + "/",
-    "aws_polaris_reader_client_id_name": "/" + "a" * 406 + "/reader_id",
-    "aws_polaris_reader_client_secret_name": "/" + "b" * 402 + "/reader_secret",
-    "polaris_root_secret_name": "/" + "c" * 404 + "/root_secret",
+    "aws_polaris_reader_client_id_name": "/" + "a" * 199 + "/reader_id",
+    "aws_polaris_reader_client_secret_name": "/" + "b" * 199 + "/reader_secret",
+    "polaris_root_secret_name": "/" + "c" * 199 + "/root_secret",
 }
 ROLE_BOUNDARY = REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_role_boundary_policy.json"
 
@@ -3814,7 +3828,7 @@ def administrator_role_size(values: dict[str, str], names: dict[str, Any], regis
 def test_the_plan_sizes_each_boundary_as_the_administrator_renders_it(iam_stack: Path) -> None:
     """Terraform's size precondition measures the document the administrator applies: a role boundary of exactly 6,144 characters plans and renders, and
     one character more is refused by both."""
-    values = {**BOUNDARY_VALUES, "ENVIRONMENT": "prod"}
+    values = {**BOUNDARY_VALUES, "ENVIRONMENT": "prod", "DATA_BUCKET_NAME": "example-production-data-bucket"}
     names = render_policy.boundary_names(values, iam_stack, overrides={**NEAR_LIMIT_NAMES, "model_api_registry_key": "r"})
     short, longer = administrator_role_size(values, names, "r"), administrator_role_size(values, names, "rr")
     length = 1 + (render_policy.MAX_POLICY_CHARACTERS - short) // (longer - short)
@@ -3895,3 +3909,133 @@ def test_a_model_api_name_that_reaches_a_boundary_is_checked_even_while_the_mode
     )
     with pytest.raises(terraform_eval.TerraformError, match=f"var.{name}"):
         terraform_eval.console_json(stack, "local.project_boundary_size", {**base, name: value})
+
+
+@pytest.mark.parametrize(
+    "key", [None, SERVICE_KEY, SERVICE_KEY.replace(ACCOUNT, FOREIGN_ACCOUNT), SERVICE_KEY.replace("eu-west-1", "us-east-1"), "${DATA_KEY_ARN}"]
+)
+def test_service_policy_key(env_file: Path, key: str | None) -> None:
+    args = manage_policies.build_parser().parse_args(
+        ["plan", "--env-file", str(env_file), "--admin-profile", "example_administrator", *([] if key is None else ["--data-key-arn", key])]
+    )
+    if key == SERVICE_KEY:
+        check(manage_policies.run(args, {}, FakeSession(FakeIam())) == 0, "valid service key")
+    else:
+        session = FakeSession(FakeIam())
+        with pytest.raises((ConfigurationError, render_policy.PolicyRenderError), match="--data-key-arn" if key is None else None):
+            manage_policies.run(args, {}, session)
+        check(not session.profiles, "invalid keys stop before the first client")
+
+
+@pytest.mark.parametrize("key", [None, SERVICE_KEY, SERVICE_KEY[:-1] + "5"])
+def test_service_export(env_file: Path, tmp_path: Path, key: str | None) -> None:
+    iam = FakeIam()
+    plan_and_apply(env_file, iam)
+    output = tmp_path / "exported"
+    args = argparse.Namespace(action="export", env_file=env_file, admin_profile="example_administrator", data_key_arn=key, output_directory=output)
+    if key == SERVICE_KEY:
+        manage_policies.run(args, {}, FakeSession(iam))
+        text = (output / f"{render_policy.TEMPLATE_PREFIX}kms_policy.json").read_text(encoding="utf-8")
+        check("${DATA_KEY_ARN}" in text and DATA_KEY_ID not in text, "export uses the exact key placeholder")
+    else:
+        with pytest.raises((ConfigurationError, render_policy.PolicyRenderError), match="--data-key-arn"):
+            manage_policies.run(args, {}, FakeSession(iam))
+        check(not list(output.glob("*.json")), "no partial export of a different key")
+
+
+OTHER_SERVICE_KEY = SERVICE_KEY[:-1] + "5"
+ANOTHER_KEY = "The live policy names a key other than --data-key-arn from the storage output data_key_arn."
+
+
+def with_key(key: str, action: str, env_file: Path, digest: str | None = None) -> argparse.Namespace:
+    given = arguments(env_file, action, digest=digest)
+    given.data_key_arn = key
+    return given
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["the-kms-policy-alone", "beside-another-change"])
+def test_a_key_other_than_the_live_kms_policy_names_is_refused_before_any_step(
+    env_file: Path, capsys: pytest.CaptureFixture[str], action: str, elsewhere: bool
+) -> None:
+    iam = applied_iam(env_file)
+    if elsewhere:
+        changed_sns(iam)
+    before = copy.deepcopy(iam.policies)
+    iam.calls.clear()
+    capsys.readouterr()
+    with pytest.raises(render_policy.PolicyRenderError) as refusal:
+        manage_policies.run(with_key(OTHER_SERVICE_KEY, action, env_file, UNMATCHED_DIGEST), CONFIRMED, FakeSession(iam))
+    check(str(refusal.value) == ANOTHER_KEY, f"the refusal is the one that export gives: {refusal.value}")
+    check(capsys.readouterr().out == "" and iam.writes() == [] and iam.policies == before, f"nothing is printed or written: {iam.writes()}")
+
+
+@pytest.mark.parametrize("live", ["no-key", "no-policy", "the-same-key"])
+def test_a_live_kms_policy_with_no_other_key_takes_the_project_key(env_file: Path, live: str) -> None:
+    iam = applied_iam(env_file)
+    kms = f"{PROJECT}_kms_policy"
+    if live == "no-key":
+        iam.policies[kms]["document"] = {
+            **iam.policies[kms]["document"],
+            "Statement": [row for row in iam.policies[kms]["document"]["Statement"] if row["Sid"] != "RetireRepositoryGrants"],
+        }
+        check("key/" not in json.dumps(iam.policies[kms]["document"]), "the live policy before this change names no key")
+    if live == "no-policy":
+        del iam.policies[kms]
+        for attached in iam.groups.values():
+            attached.discard(kms)
+    iam.calls.clear()
+    check(plan_and_apply(env_file, iam) == 0, f"{live}: the project key is applied")
+    check(SERVICE_KEY in json.dumps(iam.policies[kms]["document"]), f"{live}: the kms policy names the project key")
+    check((iam.writes() == []) is (live == "the-same-key"), f"{live}: {iam.writes()}")
+
+
+@contextlib.contextmanager
+def files_of_at_most(size: int) -> Iterator[None]:
+    """The operating system refuses a write beyond ``size`` bytes of a file, as a full disk refuses it part way through an export."""
+    soft, hard = getrlimit(RLIMIT_FSIZE)
+    setrlimit(RLIMIT_FSIZE, (size, hard))
+    try:
+        yield
+    finally:
+        setrlimit(RLIMIT_FSIZE, (soft, hard))
+
+
+def test_an_export_that_fails_part_way_leaves_every_template_as_it_was(env_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    iam = applied_iam(env_file)
+    output = tmp_path / "exported"
+    check(export(env_file, iam, output) == 0, "the export passes without the fault")
+    sizes = {path.name: path.stat().st_size for path in sorted(output.iterdir())}
+    largest = max(sizes, key=lambda name: sizes[name])
+    check(list(sizes).index(largest) > 0, f"files are written before the one that fails: {sizes}")
+    earlier = {name: f"the earlier {name}" for name in list(sizes)[::2]}
+    for path in output.iterdir():
+        path.unlink()
+    for name, text in earlier.items():
+        (output / name).write_text(text, encoding="utf-8")
+    capsys.readouterr()
+    with files_of_at_most(sizes[largest] - 1), pytest.raises(OSError, match="File too large"):
+        export(env_file, iam, output)
+    left = {path.name: path.read_text(encoding="utf-8") if path.is_file() else "a folder" for path in output.iterdir()}
+    check(left == earlier, f"the folder holds the earlier files and nothing else: {sorted(left)}")
+    check("Exported" not in capsys.readouterr().out, "no file is named as exported")
+    check(export(env_file, iam, output) == 0 and {path.name: path.stat().st_size for path in sorted(output.iterdir())} == sizes, "the next export is complete")
+
+
+@pytest.mark.parametrize("kind", ["folder", "link", "broken-link"])
+def test_an_export_refuses_a_target_that_is_no_regular_file_before_any_write(env_file: Path, tmp_path: Path, kind: str) -> None:
+    iam = applied_iam(env_file)
+    output = tmp_path / "exported"
+    output.mkdir()
+    last = output / f"{render_policy.TEMPLATE_PREFIX}sts_policy.json"
+    linked = tmp_path / "linked.json"
+    if kind == "folder":
+        last.mkdir()
+    else:
+        last.symlink_to(linked)
+    if kind == "link":
+        linked.write_text("kept", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=f"{last.name}.*not a regular file"):
+        export(env_file, iam, output)
+    check(list(output.iterdir()) == [last] and (last.is_symlink() or last.is_dir()), f"nothing is written: {sorted(output.iterdir())}")
+    check(linked.exists() is (kind == "link") and (kind != "link" or linked.read_text(encoding="utf-8") == "kept"), "the linked file is kept")

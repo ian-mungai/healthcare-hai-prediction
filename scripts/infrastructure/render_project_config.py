@@ -63,8 +63,8 @@ DATA_KEY_ARN = "arn:aws:kms:{region}:{account}:key/[0-9a-f]{{8}}-[0-9a-f]{{4}}-[
 # Text inputs that may be left out. The IAM user name the Athena reader role trusts and the alerts topic ARN hold .env values, so the tracked file sets their
 # derived flags instead and no tracked file holds a value; the literals stay valid for a local file.
 OPTIONAL_PREPARATION_TEXT = ("athena_owner_user", "model_api_registry_key", "model_api_manifest_prefix", "airflow_launch_record_prefix", "alerts_topic_arn")
-# Lists that may be left out: the job families the Airflow launch role may start.
-OPTIONAL_PREPARATION_LISTS = ("airflow_launch_families",)
+# Optional lists of Airflow job families and IAM services that use the data key.
+OPTIONAL_PREPARATION_LISTS = ("airflow_launch_families", "data_key_services")
 HOST_JOB_FAMILIES = ("train", "bronze", "silver", "gold", "features", "drift", "promote", "serve", "metadata")
 # The families the Airflow launch role may start: the host job families, the stage and inventory jobs and the Run 3 publisher (infra/iam/airflow_launch.tf).
 LAUNCH_FAMILIES = (*HOST_JOB_FAMILIES, "bronze_stage", "source_objects", "publisher")
@@ -444,6 +444,22 @@ def storage_before_data_key(iam: Mapping[str, str], directory: Path) -> None:
     project_data_key_absent(result.stdout if result.returncode == 0 else None, iam)
 
 
+def require_service_key(root: Path, services: object, key: object, allowed: tuple[str, ...] = ("host_root", "budget_alerts")) -> None:
+    """Check service selections against the durable cutover record before writing inputs or checking a plan."""
+    from scripts.infrastructure import data_key_cutover as cutover
+
+    if not isinstance(services, list) or any(name not in allowed for name in services) or len(set(services)) != len(services):
+        raise ConfigurationError(f"Choose each data_key_services value once among {', '.join(allowed)}.")
+    if not services:
+        return
+    try:
+        held = cutover.load(root, cutover.load_deployment(root))
+    except cutover.Refused as error:
+        raise ConfigurationError(str(error)) from None
+    if held is None or held.stage != cutover.SERVICES_NAMED or held.data_key_arn != key:
+        raise ConfigurationError("The selected data_key_services need the recorded services-named stage and its key.")
+
+
 def derive_environment_inputs(
     preparation: Mapping[str, object], iam: Mapping[str, str], data_key: Callable[[Mapping[str, str]], str | None] | None = None
 ) -> dict[str, object]:
@@ -479,6 +495,11 @@ def derive_environment_inputs(
         if data_key is None:
             raise ConfigurationError(DATA_KEY_REFUSAL)
         inputs["data_bucket_kms_key_arn"] = data_key(iam)
+    if "data_key_services" in inputs:
+        require_service_key(REPO_ROOT, inputs["data_key_services"], inputs.get("data_bucket_kms_key_arn"))
+        services = inputs["data_key_services"]
+        if isinstance(services, list):
+            inputs["data_key_services"] = sorted(services)
     return inputs
 
 
@@ -556,14 +577,15 @@ def write_text_or_check(path: Path, content: str, check: bool = False) -> None:
 def verify_plan_variables(
     plan: dict[str, Any], expected: Mapping[str, object], preparation: Mapping[str, object] | None = None, targeted: bool = False
 ) -> None:
-    """Reject incomplete saved plans (a ``targeted`` plan is never complete), any mismatch in the written inputs or IAM preparation inputs and any other input
-    that is not its committed default."""
+    """Only targeted plans may be incomplete. Reject errors. Check supplied inputs and compare the rest with the defaults declared in the plan."""
     if plan.get("errored") or not (plan.get("complete") or targeted):
         raise ConfigurationError("Only a complete, successful saved plan may be applied.")
     actual = {name: item.get("value") for name, item in plan.get("variables", {}).items()}
     if {name: value for name, value in actual.items() if name in expected} != expected:
         raise ConfigurationError("Saved plan inputs differ from .env or the selected profile; create and review a fresh plan.")
     wanted = preparation or {}
+    if actual.get("data_key_services", []) != wanted.get("data_key_services", []):
+        raise ConfigurationError("Saved plan data_key_services differ from the reviewed IAM preparation. Create and review a fresh plan.")
     if {name: value for name, value in actual.items() if name in wanted} != wanted:
         raise ConfigurationError("Saved plan IAM preparation inputs differ from config/aws/iam_preparation.json; create and review a fresh plan.")
     declared = plan.get("configuration", {}).get("root_module", {}).get("variables", {})
@@ -573,7 +595,7 @@ def verify_plan_variables(
 
 
 def parameter_name(node: dict[str, Any]) -> str | None:
-    """The parameter name a plan node declares: its read values, its configuration expression or the planned change, whichever the section has."""
+    """Return the first string name in values, the constant expression or the planned change."""
     candidates = (
         (node.get("values") or {}).get("name"),
         ((node.get("expressions") or {}).get("name") or {}).get("constant_value"),

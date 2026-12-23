@@ -1,14 +1,11 @@
 """The one key policy of the data key that a checkout approves: ``render`` writes it from the two committed tables and the deployment facts.
 
 The key policy table (``infra/kms_key_policy.json``) holds the statements of the key policy in the order that ``infra/kms.tf`` writes them: each with its Sid,
-the kinds of principal that it names (the account root, the administrator, the project user, a reader role and a writer role), its kms actions, its condition
-(``none``, the use through S3, or the use through S3 by the project account) and the stage from which it is in the key policy (``key``: the administrator's
-first key policy, ``roles-named``: the one update that names the project roles). The project role table (``infra/kms_key_roles.json``) names the project
-roles: the name suffixes of the readers and the writers, each delivery role with the IAM switches that create it, the committed value of each switch and the
-lakehouse reader and writer. Both tables are read in a closed shape: anything else is refused (``PolicyRefused``).
+its principal kinds, actions, condition and first stage. Each stage extends the previous one. The role table lists bucket and service roles,
+delivery switches and lakehouse names. Both tables have closed shapes.
 
 ``render`` takes the tables and the deployment facts (account, region, project, environment, project user, approved administrators) and the stage, and no
-plan, state or live value. It names every principal by its exact ARN, leaves out a statement that names no principal (the lifecycle statement while there is
+plan, state or live value. It names exact ARNs and service principals, leaves out a statement that names no principal (the lifecycle statement while there is
 no administrator) and refuses two principals of one IAM identity (kind and name, whatever the path; every delivery role counts, whatever its switch). The
 cutover guard (``data_key_cutover.py``) admits a key policy only when it equals this rendering whole. ``infra/kms.tf`` renders the same document from the same
 tables with one loop, and the Terraform tests compare its result with the golden files that ``golden --write`` writes:
@@ -36,7 +33,8 @@ POLICY_TABLE = Path("infra/kms_key_policy.json")
 ROLE_TABLE = Path("infra/kms_key_roles.json")
 KEY, ROLES_NAMED = "key", "roles-named"
 # The stages in order: a statement is in the key policy from its stage on.
-STAGES = (KEY, ROLES_NAMED)
+SERVICES_NAMED = "services-named"
+STAGES = (KEY, ROLES_NAMED, SERVICES_NAMED)
 # The kinds of principal of the key policy, with their display names.
 KINDS = {
     "account_root": "the account root",
@@ -44,10 +42,38 @@ KINDS = {
     "project_user": "the project user",
     "reader_role": "a reader role",
     "writer_role": "a writer role",
+    "volume_role": "a volume role",
+    "log_role": "a log role",
+    "alert_publisher_role": "an alert publisher",
+    "autoscaling_service_role": "the Auto Scaling role",
+    "logs_service": "CloudWatch Logs",
+    "budgets_service": "Budgets",
 }
-CONDITIONS = ("none", "through_s3", "through_s3_in_the_account")
+SERVICE_ROLES = ("volume_role", "log_role", "alert_publisher_role")
+SERVICE_PRINCIPALS = ("logs_service", "budgets_service")
+VOLUME_CONDITIONS = ("through_ec2_in_the_account", "grant_through_ec2_in_the_account")
+CONDITIONS = {
+    "account_root": ("none",),
+    "administrator": ("none", "through_s3_in_the_account"),
+    "project_user": (
+        "none",
+        "through_s3_in_the_account",
+        *VOLUME_CONDITIONS,
+        "through_ecr_in_the_account",
+        "through_logs_in_the_account",
+        "through_sns_in_the_account",
+    ),
+    "reader_role": ("through_s3",),
+    "writer_role": ("through_s3",),
+    "volume_role": VOLUME_CONDITIONS,
+    "log_role": ("through_logs_in_the_account",),
+    "alert_publisher_role": ("through_sns_in_the_account",),
+    "autoscaling_service_role": ("none", "grant_for_an_aws_resource"),
+    "logs_service": ("for_the_project_log_groups",),
+    "budgets_service": ("from_the_account_budgets",),
+}
 STATEMENT_FIELDS = frozenset({"sid", "principal", "action", "condition", "from_stage"})
-ROLE_FIELDS = frozenset({"reader_role", "writer_role", "delivery_writer_role", "lakehouse_role", "delivery_switch"})
+ROLE_FIELDS = frozenset({*SERVICE_ROLES, "reader_role", "writer_role", "delivery_writer_role", "lakehouse_role", "delivery_switch"})
 LAKEHOUSE_KINDS = frozenset({"reader_role", "writer_role"})
 SUFFIX = re.compile(r"[A-Za-z0-9_]+")
 SWITCH = re.compile(r"[a-z0-9_]+")
@@ -55,8 +81,9 @@ IAM_NAME = re.compile(r"[A-Za-z0-9+=,.@_-]{1,64}")
 ADMINISTRATOR = re.compile(r"(user|role)/([A-Za-z0-9_+=,.@-]+/)*([A-Za-z0-9_+=,.@-]+)")
 POLICY_TABLE_REFUSAL = (
     f"the key policy table {POLICY_TABLE} cannot be read as a nonempty list of statements, each with exactly the fields {sorted(STATEMENT_FIELDS)}: an "
-    f"alphanumeric Sid written once, a nonempty list of distinct principal kinds of {sorted(KINDS)}, a nonempty list of distinct kms actions, a condition of "
-    f"{list(CONDITIONS)} and a stage of {list(STAGES)}"
+    f"alphanumeric Sid written once, a nonempty list of distinct principal kinds of {sorted(KINDS)}, a nonempty list of distinct kms actions, "
+    "a condition allowed for its principal kinds "
+    f"and stages in order from {list(STAGES)}"
 )
 ROLE_TABLE_REFUSAL = (
     f"the project role table {ROLE_TABLE} cannot be read as exactly {sorted(ROLE_FIELDS)}: the role name suffixes of the reader_role and the writer_role, "
@@ -78,6 +105,8 @@ GOLDEN_FILES = (
     "infra/tests/data_key_policy_key.golden.json",
     "infra/tests/data_key_policy_roles_named.golden.json",
     "infra/iam/tests/data_key_roles.golden.json",
+    "infra/tests/data_key_policy_services_named.golden.json",
+    "infra/iam/tests/data_key_service_roles.golden.json",
 )
 
 
@@ -105,6 +134,7 @@ class Tables:
     writers: tuple[str, ...]
     delivery: Mapping[str, tuple[str, ...]]
     switches: Mapping[str, bool]
+    services: Mapping[str, tuple[str, ...]]
     lakehouse: Mapping[str, str]
 
 
@@ -123,7 +153,7 @@ class Facts:
 
 @dataclass(frozen=True)
 class ProjectRoles:
-    """The project roles of a deployment by name: those that the reader and the writer statements name (``named``, by kind, the delivery roles whose
+    """The project roles of a deployment by name: those that bucket and service statements name (``named``, by kind, the delivery roles whose
     committed switches are on included) and every project role (``every``, every delivery role included, whatever its switch)."""
 
     named: Mapping[str, tuple[str, ...]]
@@ -153,7 +183,14 @@ def statement_of(item: object) -> Statement:
     sid, condition, stage = item["sid"], item["condition"], item["from_stage"]
     principal = distinct_strings(item["principal"], re.compile("|".join(KINDS)))
     action = distinct_strings(item["action"], ACTION)
-    if not (isinstance(sid, str) and SID.fullmatch(sid)) or principal is None or action is None or condition not in CONDITIONS or stage not in STAGES:
+    if (
+        not (isinstance(sid, str) and SID.fullmatch(sid))
+        or principal is None
+        or action is None
+        or any(condition not in CONDITIONS[kind] for kind in principal)
+        or (len(principal) > 1 and any(kind in SERVICE_PRINCIPALS for kind in principal))
+        or stage not in STAGES
+    ):
         raise PolicyRefused(POLICY_TABLE_REFUSAL)
     return Statement(sid, principal, action, condition, stage)
 
@@ -165,6 +202,9 @@ def load(root: Path) -> Tables:
         raise PolicyRefused(POLICY_TABLE_REFUSAL)
     statements = tuple(statement_of(item) for item in statements_table)
     if len({statement.sid for statement in statements}) != len(statements):
+        raise PolicyRefused(POLICY_TABLE_REFUSAL)
+    order = [STAGES.index(row.from_stage) for row in statements]
+    if order != sorted(order):
         raise PolicyRefused(POLICY_TABLE_REFUSAL)
     roles = read_table(root, ROLE_TABLE, ROLE_TABLE_REFUSAL)
     if not isinstance(roles, dict) or set(roles) != ROLE_FIELDS:
@@ -185,7 +225,13 @@ def load(root: Path) -> Tables:
         or not all(isinstance(name, str) and IAM_NAME.fullmatch(name) for name in lakehouse.values())
     ):
         raise PolicyRefused(ROLE_TABLE_REFUSAL)
-    return Tables(statements, readers, writers, {suffix: tuple(names or ()) for suffix, names in needs.items()}, dict(switches), dict(lakehouse))
+    services = {}
+    for kind in SERVICE_ROLES:
+        suffixes = distinct_strings(roles[kind], SUFFIX)
+        if not suffixes:
+            raise PolicyRefused(ROLE_TABLE_REFUSAL)
+        services[kind] = suffixes
+    return Tables(statements, readers, writers, {suffix: tuple(names or ()) for suffix, names in needs.items()}, dict(switches), services, dict(lakehouse))
 
 
 def project_roles(tables: Tables, project: str, environment: str) -> ProjectRoles:
@@ -202,51 +248,86 @@ def project_roles(tables: Tables, project: str, environment: str) -> ProjectRole
         "reader_role": (tables.lakehouse["reader_role"], *names(tables.readers)),
         "writer_role": (tables.lakehouse["writer_role"], *names(tables.writers), *names(active)),
     }
-    every = (tables.lakehouse["reader_role"], tables.lakehouse["writer_role"], *names([*tables.readers, *tables.writers, *delivery]))
+    named.update({kind: names(suffixes) for kind, suffixes in tables.services.items()})
+    suffixes_all = dict.fromkeys([*tables.readers, *tables.writers, *delivery, *(suffix for group in tables.services.values() for suffix in group)])
+    every = (tables.lakehouse["reader_role"], tables.lakehouse["writer_role"], *names(tuple(suffixes_all)))
     if len(set(every)) != len(every):
         raise PolicyRefused(ROLE_TABLE_REFUSAL)
     return ProjectRoles(named, every)
 
 
-def principals(tables: Tables, facts: Facts) -> dict[str, tuple[str, ...]]:
+def principals(tables: Tables, facts: Facts) -> dict[str, tuple[str, tuple[str, ...]]]:
     """The principals of each kind by exact ARN. The administrators, the project user and every project role are separate identities: two of one kind and
     name, whatever the path, are refused."""
     if not all(ADMINISTRATOR.fullmatch(name) for name in facts.administrators):
         raise PolicyRefused("an approved administrator is not role/NAME or user/NAME")
     roles = project_roles(tables, facts.project, facts.environment)
     identities = [f"{name.split('/', 1)[0]}/{name.rsplit('/', 1)[1]}" for name in facts.administrators]
-    identities += [f"user/{facts.project_user}", *(f"role/{name}" for name in roles.every)]
+    identities += ["role/AWSServiceRoleForAutoScaling", f"user/{facts.project_user}", *(f"role/{name}" for name in roles.every)]
     if len(set(identities)) != len(identities):
         raise PolicyRefused(IDENTITY_REFUSAL)
     arn = f"arn:aws:iam::{facts.account}:"
     return {
-        "account_root": (f"{arn}root",),
-        "administrator": tuple(f"{arn}{name}" for name in facts.administrators),
-        "project_user": (f"{arn}user/{facts.project_user}",),
-        "reader_role": tuple(f"{arn}role/{name}" for name in roles.named["reader_role"]),
-        "writer_role": tuple(f"{arn}role/{name}" for name in roles.named["writer_role"]),
+        "account_root": ("AWS", (f"{arn}root",)),
+        "administrator": ("AWS", tuple(f"{arn}{name}" for name in facts.administrators)),
+        "project_user": ("AWS", (f"{arn}user/{facts.project_user}",)),
+        "autoscaling_service_role": ("AWS", (f"{arn}role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",)),
+        "logs_service": ("Service", (f"logs.{facts.region}.amazonaws.com",)),
+        "budgets_service": ("Service", ("budgets.amazonaws.com",)),
+        **{kind: ("AWS", tuple(f"{arn}role/{name}" for name in names)) for kind, names in roles.named.items()},
+    }
+
+
+def conditions_for(facts: Facts) -> dict[str, Any]:
+    grant = {"Bool": {"kms:GrantIsForAWSResource": "true"}}
+    via = {
+        service: {"StringEquals": {"kms:ViaService": f"{service}.{facts.region}.amazonaws.com", "kms:CallerAccount": facts.account}}
+        for service in ("s3", "ec2", "logs", "sns", "ecr")
+    }
+    return {
+        "through_s3": {"StringEquals": {"kms:ViaService": f"s3.{facts.region}.amazonaws.com"}},
+        **{f"through_{service}_in_the_account": condition for service, condition in via.items()},
+        "grant_for_an_aws_resource": grant,
+        "grant_through_ec2_in_the_account": {**via["ec2"], **grant},
+        "for_the_project_log_groups": {
+            "ArnLike": {"kms:EncryptionContext:aws:logs:arn": f"arn:aws:logs:{facts.region}:{facts.account}:log-group:{facts.project}_*_{facts.environment}"}
+        },
+        "from_the_account_budgets": {"StringEquals": {"aws:SourceAccount": facts.account}, "ArnLike": {"aws:SourceArn": f"arn:aws:budgets::{facts.account}:*"}},
     }
 
 
 def render(tables: Tables, facts: Facts, stage: str) -> dict[str, Any]:
     """The key policy that the tables approve for the deployment ``facts`` at ``stage``: every statement of the table from its stage on, in the table's
-    order, an Allow of its actions on the key (``Resource`` ``*``) to the principals of its kinds by ARN, with its condition. A statement that names no
+    order, an Allow of its actions on the key (``Resource`` ``*``) to its AWS or service principals, with its condition. A statement that names no
     principal is left out."""
     if stage not in STAGES:
         raise PolicyRefused(f"no stage {stage!r}: the stages are {list(STAGES)}")
     named = principals(tables, facts)
-    through_s3 = {"kms:ViaService": f"s3.{facts.region}.amazonaws.com"}
-    conditions = {"through_s3": {"StringEquals": through_s3}, "through_s3_in_the_account": {"StringEquals": {**through_s3, "kms:CallerAccount": facts.account}}}
+    conditions = conditions_for(facts)
     statements = []
     for statement in tables.statements:
-        arns = [arn for kind in statement.principal for arn in named[kind]]
+        arns = [arn for kind in statement.principal for arn in named[kind][1]]
         if STAGES.index(statement.from_stage) > STAGES.index(stage) or not arns:
             continue
-        rendered: dict[str, Any] = {"Sid": statement.sid, "Effect": "Allow", "Principal": {"AWS": arns}, "Action": list(statement.action), "Resource": "*"}
+        rendered: dict[str, Any] = {
+            "Sid": statement.sid,
+            "Effect": "Allow",
+            "Principal": {named[statement.principal[0]][0]: arns},
+            "Action": list(statement.action),
+            "Resource": "*",
+        }
         if statement.condition != "none":
             rendered["Condition"] = conditions[statement.condition]
         statements.append(rendered)
-    return {"Version": "2012-10-17", "Statement": statements}
+    document = {"Version": "2012-10-17", "Statement": statements}
+    if len(json.dumps(document, separators=(",", ":"))) > 32768:
+        raise PolicyRefused("the rendered key policy exceeds 32768 characters")
+    return document
+
+
+def service_roles(tables: Tables, project: str, environment: str) -> dict[str, list[str]]:
+    named = project_roles(tables, project, environment).named
+    return {kind: sorted(named[kind]) for kind in SERVICE_ROLES}
 
 
 def role_uses(tables: Tables, project: str, environment: str) -> dict[str, str]:
@@ -267,8 +348,14 @@ def golden(root: Path) -> dict[Path, bytes]:
         stage: {case: render(tables, Facts(**GOLDEN_STORAGE, administrators=administrators), stage) for case, administrators in GOLDEN_ADMINISTRATORS.items()}
         for stage in STAGES
     }
-    key_file, named_file, roles_file = (Path(name) for name in GOLDEN_FILES)
-    return {key_file: encoded(policies[KEY]), named_file: encoded(policies[ROLES_NAMED]), roles_file: encoded(role_uses(tables, **GOLDEN_IAM))}
+    key_file, named_file, roles_file, services_file, service_roles_file = (Path(name) for name in GOLDEN_FILES)
+    return {
+        services_file: encoded(policies[SERVICES_NAMED]),
+        service_roles_file: encoded(service_roles(tables, **GOLDEN_IAM)),
+        key_file: encoded(policies[KEY]),
+        named_file: encoded(policies[ROLES_NAMED]),
+        roles_file: encoded(role_uses(tables, **GOLDEN_IAM)),
+    }
 
 
 def main(arguments: list[str]) -> int:

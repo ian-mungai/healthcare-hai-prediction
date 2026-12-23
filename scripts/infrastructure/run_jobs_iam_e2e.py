@@ -13,11 +13,13 @@ from typing import Any
 
 from infra.iam.scripts.render_policy import load_documents, non_whitespace_length, render_template, terraform_names
 from scripts.infrastructure import dvc_policy_cases, evidently_ui_policy_cases, job_writer_policy_cases, layer_writer_policy_cases, training_policy_cases
+from scripts.infrastructure.policy_cases import DATA_KEY
 from scripts.infrastructure.policy_evaluator import Request, decide
 from scripts.infrastructure.secret_store import terraform_variables
 
 REPO = Path(__file__).resolve().parents[2]
 VALUES = {
+    "DATA_KEY_ARN": DATA_KEY,
     "AWS_REGION": "eu-west-1",
     "AWS_ACCOUNT_ID": "111111111111",
     "PROJECT_NAME": "example_project",

@@ -35,10 +35,13 @@ printf '%s %s %s %s %s\n' "$RECORD_DIR" "$PROJECT_PROFILE" "$REGION" "$DATA_BUCK
 # the account, the topic ARN and the secret ARNs are built from .env when the inputs are rendered. The plan must add the role host_code_fetch_task and its one policy
 # code_archive_read, which allows s3:GetObject on lakehouse/run_stage/*/inputs/code.tar.gz and nothing else. Stop on any other change. The services apply of step 5 registers the code
 # one-shot task definition with this role, which the project user passes to ECS tasks.
-.venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" | tee "$RECORD_DIR/policy_plan.txt"
+# Every write to the bucket names the data key (the bucket policy denies one that does not), so the key ARN comes from the storage stack's output first.
+DATA_KEY_ARN="$(terraform -chdir=infra output -raw data_key_arn)"
+grep -Eq '^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$' <<< "$DATA_KEY_ARN" || { printf 'The storage stack names no data key (output data_key_arn): apply its key first.\n' >&2; exit 1; }
+.venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" | tee "$RECORD_DIR/policy_plan.txt"
 confirm "Apply exactly the policy plan above, with the Plan digest it printed?"
 PLAN_DIGEST="$(sed -n 's/^Plan digest: //p' "$RECORD_DIR/policy_plan.txt")"
-CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --digest "$PLAN_DIGEST"
+CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" --digest "$PLAN_DIGEST"
 IAM_PLAN="$PWD/$RECORD_DIR/iam.tfplan"
 bash scripts/infrastructure/terraform.sh --iam plan -out "$IAM_PLAN"
 confirm "Apply exactly the IAM plan above?"
@@ -59,9 +62,6 @@ terraform -chdir=infra/platform output -json ecr_repository_urls > "$RECORD_DIR/
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
 CODE_DIR="/tmp/code_$RUN_ID"
 .venv/bin/python -m scripts.lakehouse.code_archive build --output "$CODE_DIR"
-# Every write to the bucket names the data key (the bucket policy denies one that does not), so the key ARN comes from the storage stack's output first.
-DATA_KEY_ARN="$(terraform -chdir=infra output -raw data_key_arn)"
-grep -Eq '^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$' <<< "$DATA_KEY_ARN" || { printf 'The storage stack names no data key (output data_key_arn): apply its key first.\n' >&2; exit 1; }
 aws s3 cp "$CODE_DIR/code.tar.gz" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.tar.gz" --profile "$PROJECT_PROFILE" --region "$REGION" --sse aws:kms --sse-kms-key-id "$DATA_KEY_ARN"
 aws s3 cp "$CODE_DIR/code.sha256" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.sha256" --profile "$PROJECT_PROFILE" --region "$REGION" --sse aws:kms --sse-kms-key-id "$DATA_KEY_ARN"
 CODE_SHA256="$(cat "$CODE_DIR/code.sha256")"

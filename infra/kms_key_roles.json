@@ -43,5 +43,20 @@
   "delivery_switch": {
     "github_oidc_enabled": true,
     "github_oidc_plan_role_enabled": false
-  }
+  },
+  "volume_role": [
+    "ecs_host",
+    "snapshots"
+  ],
+  "log_role": [
+    "airflow_launch_task",
+    "job_execution",
+    "serving_execution",
+    "task_execution"
+  ],
+  "alert_publisher_role": [
+    "control_plane_task",
+    "job_train_task",
+    "job_write_bronze_task"
+  ]
 }

@@ -416,16 +416,16 @@ def load_all() -> dict[str, dict[str, Any]]:
     """The project user policies by template stem, the policies the IAM stack renders, as ``owner_<name>``, the role boundary, the delivery
     boundary, every role policy as ``role/<role>/<policy>`` and every delivery role policy as ``delivery/<role>/<policy>``."""
     documents = load_policies(POLICY_DIRECTORY, policy_cases.VALUES, names=project_names())
-    # The boundaries that carry the data key statement (the five family boundaries and the two delivery boundaries that need it) take the key ARN.
-    keyed = {**policy_cases.VALUES, "DATA_KEY_ARN": policy_cases.DATA_KEY}
-    documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
+    documents[policy_cases.BOUNDARY] = render_template((BOUNDARY_DIRECTORY / BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
     for key, file in FAMILY_BOUNDARY_FILES.items():
-        documents[key] = render_template((BOUNDARY_DIRECTORY / file).read_text(encoding="utf-8"), keyed)
+        documents[key] = render_template((BOUNDARY_DIRECTORY / file).read_text(encoding="utf-8"), policy_cases.VALUES)
     documents["owner_snapshots"] = render_template((OWNER_DIRECTORY / "snapshots.json").read_text(encoding="utf-8"), policy_cases.VALUES)
     documents[TASK_EXECUTION] = render_task_execution(OWNER_DIRECTORY)
-    documents[policy_cases.DELIVERY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DELIVERY_BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
+    documents[policy_cases.DELIVERY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DELIVERY_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
     documents[policy_cases.DEPLOY_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / DEPLOY_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES)
-    documents[policy_cases.CODE_STAGING_BOUNDARY] = render_template((BOUNDARY_DIRECTORY / CODE_STAGING_BOUNDARY_FILE).read_text(encoding="utf-8"), keyed)
+    documents[policy_cases.CODE_STAGING_BOUNDARY] = render_template(
+        (BOUNDARY_DIRECTORY / CODE_STAGING_BOUNDARY_FILE).read_text(encoding="utf-8"), policy_cases.VALUES
+    )
     documents["owner_serving_execution"] = render_template((OWNER_DIRECTORY / "serving_execution.json").read_text(encoding="utf-8"), policy_cases.VALUES)
     return {**documents, **load_roles(), **load_delivery(documents)}
 

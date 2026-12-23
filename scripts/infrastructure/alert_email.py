@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from scripts.infrastructure.render_platform_config import NO_STATE_TEXT, made_up_empty_state
-from scripts.infrastructure.render_project_config import ConfigurationError, load_alert_email, load_configuration
+from scripts.infrastructure.render_project_config import ConfigurationError, load_alert_email, load_configuration, storage_data_key_arn
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
 
 RECORD = Path("plans/alert_email")
@@ -158,6 +158,7 @@ class Settings:
     user: str
     platform_group: str
     region: str
+    account: str
     address: str
     alerts_topic: str
     budget_topic: str
@@ -177,6 +178,7 @@ def settings() -> Settings:
         user=f"{storage['project_name']}_{storage['environment']}",
         platform_group=f"{storage['project_name']}_platform_{storage['environment']}",
         region=storage["aws_region"],
+        account=storage["expected_account_id"],
         address=address,
         alerts_topic=f"{prefix}_alerts_{storage['environment']}",
         budget_topic=f"{prefix}_budget_alerts_{storage['environment']}",
@@ -327,10 +329,14 @@ def stack_subject(stack: str) -> Subject:
     return Subject.PLATFORM if stack == "platform" else Subject.ALERTS
 
 
-def policy_command(args: list[str], *, env: dict[str, str] | None = None) -> str:
+def policy_command(config: Settings, args: list[str], *, env: dict[str, str] | None = None) -> str:
     """Run the policy tool and return its standard output. A scoped run whose full plan changes another policy gets its own status: the owner runs the full
     IAM plan; any other failure stops with the usual status."""
-    result = attempt(Subject.POLICY, ".venv/bin/python", ["-m", "infra.iam.scripts.manage_policies", *args, "--policy", "sns"], env=env)
+    try:
+        key = storage_data_key_arn({"aws_region": config.region, "expected_account_id": config.account}, Path("infra"))
+    except ConfigurationError:
+        raise Stop(Subject.POLICY, Status.FAILED) from None
+    result = attempt(Subject.POLICY, ".venv/bin/python", ["-m", "infra.iam.scripts.manage_policies", *args, "--data-key-arn", key, "--policy", "sns"], env=env)
     if result.returncode == EXIT_FULL_PLAN:
         raise Stop(Subject.POLICY, Status.FULL_PLAN)
     if result.returncode != 0:
@@ -357,7 +363,7 @@ def command_policy_plan(arguments: argparse.Namespace) -> int:
     config = settings()
     if profile == config.profile:
         raise Stop(Subject.ADMIN, Status.UNEXPECTED)
-    output = policy_command(["plan", "--admin-profile", profile])
+    output = policy_command(config, ["plan", "--admin-profile", profile])
     digests = DIGEST_LINE.findall(output)
     steps = [line for line in output.splitlines() if STEP_WORDS.match(line)]
     if len(digests) != 1:
@@ -374,7 +380,8 @@ def command_policy_plan(arguments: argparse.Namespace) -> int:
 
 def command_policy_apply(arguments: argparse.Namespace) -> int:
     profile = admin_profile(arguments.admin_profile)
-    if profile == settings().profile:
+    config = settings()
+    if profile == config.profile:
         raise Stop(Subject.ADMIN, Status.UNEXPECTED)
     if not DIGEST_FILE.is_file():
         raise Stop(Subject.DIGEST, Status.MISSING)
@@ -382,7 +389,7 @@ def command_policy_apply(arguments: argparse.Namespace) -> int:
     if not re.fullmatch(r"[0-9a-f]{64}\n?", saved):
         raise Stop(Subject.DIGEST, Status.UNEXPECTED)
     environment = {"CONFIRM_IAM_POLICIES": "apply-healthcare-hai-prediction-policies"}
-    output = policy_command(["apply", "--admin-profile", profile, "--digest", saved.strip()], env=environment)
+    output = policy_command(config, ["apply", "--admin-profile", profile, "--digest", saved.strip()], env=environment)
     if len(APPLIED_LINE.findall(output)) != 1:
         raise Stop(Subject.POLICY, Status.UNEXPECTED)
     say(Subject.POLICY, Status.APPLIED)

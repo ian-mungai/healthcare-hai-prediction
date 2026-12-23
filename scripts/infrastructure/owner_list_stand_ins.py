@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 ACCOUNT = "111111111111"
+DATA_KEY_ARN = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 TOPIC_PREFIX = f"arn:aws:sns:us-west-2:{ACCOUNT}:example_project"
 ALERTS_TOPIC = f"{TOPIC_PREFIX}_alerts_dev"
 BUDGET_TOPIC = f"{TOPIC_PREFIX}_budget_alerts_dev"
@@ -127,6 +128,9 @@ def show(path: str, state: dict[str, Any]) -> int:
 def terraform(arguments: list[str], state: dict[str, Any]) -> int:
     directory = next((item.removeprefix("-chdir=") for item in arguments if item.startswith("-chdir=")), "")
     rest = [item for item in arguments if not item.startswith("-chdir=")]
+    if directory == "infra" and rest == ["output", "-json", "data_key_arn"]:
+        sys.stdout.write(json.dumps(DATA_KEY_ARN))
+        return 0
     if directory == "infra/platform" and rest == ["output", "-raw", "alerts_topic_arn"]:
         sys.stdout.write(ALERTS_TOPIC if state.get("alerts_output") is None else state["alerts_output"])
         return 0
@@ -220,6 +224,8 @@ def wrapper(arguments: list[str], state: dict[str, Any]) -> int:
 def python_module(arguments: list[str], state: dict[str, Any]) -> int:
     module, rest = arguments[1], arguments[2:]
     if module == "infra.iam.scripts.manage_policies":
+        if option(rest, "--data-key-arn") != DATA_KEY_ARN:
+            return fail("the reviewed key ARN is required", 2)
         if option(rest, "--admin-profile") is None:
             return fail("--admin-profile is required", 2)
         digest = state.get("digest", DIGEST)

@@ -8,6 +8,7 @@ Terraform file: the cases that read Terraform files are in tests/test_data_key_t
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -66,7 +67,7 @@ def test_the_golden_key_policies_and_role_map_are_current(capsys: pytest.Capture
     from scripts.infrastructure import data_key_policy
 
     files = data_key_policy.golden(ROOT)
-    check(set(files) == {Path(name) for name in data_key_policy.GOLDEN_FILES}, f"the three golden files: {sorted(map(str, files))}")
+    check(set(files) == {Path(name) for name in data_key_policy.GOLDEN_FILES}, f"the five golden files: {sorted(map(str, files))}")
     stale = sorted(str(name) for name, data in files.items() if not (ROOT / name).is_file() or (ROOT / name).read_bytes() != data)
     check(not stale, f"golden files that the renderer writes otherwise: {stale}. Run .venv/bin/python -m scripts.infrastructure.data_key_policy golden --write")
     code = data_key_policy.main(["--root", str(ROOT), "golden"])
@@ -551,3 +552,99 @@ def test_an_image_that_copies_a_writer_also_copies_the_shared_helper() -> None:
         if importers and "scripts/data_key.py" not in copied:
             missing.append(f"{dockerfile} copies {', '.join(importers)} without scripts/data_key.py")
     check(not missing, "; ".join(missing))
+
+
+@pytest.mark.parametrize(
+    "digest,stage",
+    [
+        ("eb83bd1ad275b66d01fc28f51d702df2a21a9a56caa0af8ef70b1ed8cf2bb0a7", "key"),
+        ("702e2de7fccab2722793ba4ff8e1ae11198d53a17213cbe52a4ea39ad567eb5f", "roles_named"),
+    ],
+)
+def test_service_prefix(digest: str, stage: str) -> None:
+    check(hashlib.sha256((ROOT / f"infra/tests/data_key_policy_{stage}.golden.json").read_bytes()).hexdigest() == digest, stage)
+
+
+@pytest.mark.parametrize("family,service", [("host", "ec2"), ("role", "logs"), ("role", "sns"), ("launch", "logs"), ("catalog", "sns")])
+def test_service_boundary(family: str, service: str) -> None:
+    from scripts.infrastructure import policy_cases, run_policy_e2e
+    from scripts.infrastructure.policy_evaluator import build_request, decide
+
+    document = run_policy_e2e.load_all()[family + "_boundary"]
+    actions = {
+        "ec2": ["Decrypt", "DescribeKey", "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom", "ReEncryptTo", "CreateGrant"],
+        "logs": ["Encrypt", "Decrypt", "ReEncryptTo", "GenerateDataKey", "DescribeKey"],
+        "sns": ["GenerateDataKey", "Decrypt"],
+    }
+    via = {"kms:ViaService": f"{service}.{policy_cases.R}.amazonaws.com"}
+    for action in actions[service]:
+        if action == "CreateGrant":
+            check(not decide([document], build_request("kms:CreateGrant", policy_cases.DATA_KEY, extra=via)).allowed, "unconditional grant")
+            via["kms:GrantIsForAWSResource"] = "true"
+        check(decide([document], build_request("kms:" + action, policy_cases.DATA_KEY, extra=via)).allowed, action)
+
+
+def test_service_user_key() -> None:
+    from scripts.infrastructure import policy_cases, run_policy_e2e
+    from scripts.infrastructure.policy_evaluator import build_request, decide
+
+    policies = list(run_policy_e2e.load_all().values())
+    for key, allowed in [(policy_cases.DATA_KEY, True), (policy_cases.DATA_KEY + "1", False)]:
+        check(decide(policies, build_request("kms:RetireGrant", key)).allowed is allowed, "RetireGrant must name only the project key")
+
+
+def test_the_project_user_publishes_to_the_alert_topics_with_the_key_only_through_sns() -> None:
+    """The project user holds sns:* on both alert topics, so a publish to a topic that the key encrypts needs the key too: through SNS of the project region
+    and account, from the stage services-named on, and through nothing else."""
+    from scripts.infrastructure import data_key_policy, policy_cases, run_policy_e2e
+    from scripts.infrastructure.policy_evaluator import build_request, decide
+
+    facts = data_key_policy.Facts(**data_key_policy.GOLDEN_STORAGE, administrators=("role/example_admin",))
+    user, key = (
+        f"arn:aws:iam::{facts.account}:user/{facts.project_user}",
+        f"arn:aws:kms:{facts.region}:{facts.account}:key/00000000-0000-0000-0000-000000000000",
+    )
+    tables = data_key_policy.load(ROOT)
+
+    def user_statements(stage: str) -> dict[str, object]:
+        rows = data_key_policy.render(tables, facts, stage)["Statement"]
+        return {"Statement": [{field: row[field] for field in row if field != "Principal"} for row in rows if user in row["Principal"].get("AWS", [])]}
+
+    services, roles = user_statements(data_key_policy.SERVICES_NAMED), user_statements(data_key_policy.ROLES_NAMED)
+    through_sns = {"kms:ViaService": f"sns.{facts.region}.amazonaws.com", "kms:CallerAccount": facts.account}
+    refused = {
+        "another service": {**through_sns, "kms:ViaService": f"sqs.{facts.region}.amazonaws.com"},
+        "another region": {**through_sns, "kms:ViaService": "sns.us-east-1.amazonaws.com"},
+        "another account": {**through_sns, "kms:CallerAccount": "2" * 12},
+        "a direct call": {"kms:CallerAccount": facts.account},
+    }
+    for action in ("kms:GenerateDataKey", "kms:Decrypt"):
+        decision = decide([services], build_request(action, key, extra=through_sns))
+        check(decision.allowed and decision.statements == ("AlertPublishersUseTheKeyThroughSns",), f"{action} through SNS: {decision}")
+        for name, context in refused.items():
+            check(not decide([services], build_request(action, key, extra=context)).allowed, f"the project user may call {action} from {name}")
+        check(not decide([roles], build_request(action, key, extra=through_sns)).allowed, f"{action} through SNS before the services are named")
+    sns = run_policy_e2e.load_all()["healthcare_hai_prediction_sns_policy"]
+    for topic in (policy_cases.TOPIC, policy_cases.BUDGET_TOPIC):
+        check(decide([sns], build_request("sns:Publish", topic)).allowed, f"the project user publishes to {topic}")
+
+
+def test_service_user_needs_key() -> None:
+    from infra.iam.scripts import render_policy
+    from scripts.infrastructure import policy_cases
+
+    values = {name: value for name, value in policy_cases.VALUES.items() if name != "DATA_KEY_ARN"}
+    with pytest.raises(render_policy.PolicyRenderError, match="DATA_KEY_ARN"):
+        render_policy.load_documents(values, {"kms"})
+
+
+@pytest.mark.parametrize("source", ["jobs", "preflight"])
+def test_service_offline_render(source: str) -> None:
+    from infra.iam.scripts import render_policy
+    from scripts.infrastructure import iam_preflight_policies, run_jobs_iam_e2e
+
+    values = run_jobs_iam_e2e.VALUES if source == "jobs" else iam_preflight_policies.OFFLINE_VALUES
+    with pytest.raises(render_policy.PolicyRenderError, match="DATA_KEY_ARN"):
+        render_policy.load_documents({k: v for k, v in values.items() if k != "DATA_KEY_ARN"}, {"kms"})
+    docs = render_policy.load_documents(values, {"kms"})
+    check(values["DATA_KEY_ARN"] in json.dumps(docs), "the offline policy names the synthetic key")

@@ -26,6 +26,8 @@
       "Sid": "ManageProjectLogGroups",
       "Effect": "Allow",
       "Action": [
+        "logs:AssociateKmsKey",
+        "logs:DisassociateKmsKey",
         "logs:DeleteLogGroup",
         "logs:PutRetentionPolicy",
         "logs:DeleteRetentionPolicy",

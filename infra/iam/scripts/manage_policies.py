@@ -81,6 +81,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -92,7 +93,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from infra.iam.scripts.render_policy import POLICIES_DIRECTORY, TEMPLATE_PREFIX, PolicyRenderError, load_documents, placeholder_values, render_policy_document
 from scripts.infrastructure.policy_evaluator import as_list
-from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration, project_data_key
 
 CONFIRMATION = "apply-healthcare-hai-prediction-policies"
 CONFIRMATION_VARIABLE = "CONFIRM_IAM_POLICIES"
@@ -1226,12 +1227,19 @@ def sequence_problems(names: Names, documents: Mapping[str, Mapping[str, Any]], 
 
 
 def make_plan(
-    iam: Any, names: Names, documents: Mapping[str, Mapping[str, Any]], selected: set[str] | None, recorded: Mapping[str, Mapping[str, Any]] | None = None
+    iam: Any,
+    names: Names,
+    documents: Mapping[str, Mapping[str, Any]],
+    selected: set[str] | None,
+    recorded: Mapping[str, Mapping[str, Any]] | None = None,
+    data_key: str | None = None,
 ) -> Plan:
     """Take the snapshot and build the full plan: the fixed plan of the merge while a policy that it deletes exists, otherwise the plan of the one builder
     with every state it passes through checked. ``recorded`` holds the documents of the merge's start. With ``--policy`` the full plan stands only when
-    every change of it belongs to the selected policies. Every refusal of the full plan is a refusal of a scoped plan. Read-only."""
+    every change of it belongs to the selected policies. Every refusal of the full plan is a refusal of a scoped plan. A live kms policy that names a key other
+    than ``data_key`` is refused: the project key is never replaced. Read-only."""
     state = read_state(iam, names)
+    refuse_another_key(state[POLICIES].get(names.policy("kms")), data_key)
     merge = bool(set(merged_policies(names)) & state[POLICIES].keys())
     if merge:
         differences = merge_start_problems(names, state, documents, recorded or {})
@@ -1350,8 +1358,22 @@ def end_problems(names: Names, plan: Plan, final: State) -> list[str]:
     return statement_problems([plan.end, final], SAME)
 
 
+def refuse_another_key(value: Any, data_key: str | None) -> None:
+    """Stop when a live policy names a KMS key other than ``data_key``, the project key that the run was given. A policy that names no key passes."""
+    if isinstance(value, Mapping):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            refuse_another_key(item, data_key)
+    elif isinstance(value, str) and value != data_key and re.search(r"arn:[^:]+:kms:[^:]*:[^:]*:key/", value):
+        raise PolicyRenderError("The live policy names a key other than --data-key-arn from the storage output data_key_arn.")
+
+
 def sanitize_string(value: str, values: Mapping[str, str]) -> str:
     """Replace the deployment values in one string with their placeholders, longest and most specific first."""
+    refuse_another_key(value, values.get("DATA_KEY_ARN"))
+    if value == values.get("DATA_KEY_ARN"):
+        return "${DATA_KEY_ARN}"
     for name in ("DATA_BUCKET_NAME", "AWS_ACCOUNT_ID", "AWS_REGION", "PROJECT_NAME"):
         value = value.replace(values[name], f"${{{name}}}")
     return re.sub(rf"(?<=[_}}])({re.escape(values['ENVIRONMENT'])})(?![A-Za-z0-9])", "${ENVIRONMENT}", value)
@@ -1368,18 +1390,26 @@ def sanitize(value: Any, values: Mapping[str, str]) -> Any:
 
 
 def export_templates(iam: Any, names: Names, values: Mapping[str, str], output: Path) -> list[Path]:
-    """Write one template per service from the live default versions, each read with the checked reader; a missing policy stops the export. Read-only
-    against IAM."""
+    """Write one template per service from the live default versions, each read with the checked reader; a missing policy stops the export. The
+    files are written to a temporary folder beside the targets and then renamed, so a failed read or write leaves every target as it was. Read-only against
+    IAM."""
     existing = local_policies(iam, names)
-    written = []
+    templates = {}
     for service in sorted(service for services in GROUP_SERVICES.values() for service in services):
         name = names.policy(service)
         if name not in existing:
             raise RuntimeError(f"IAM holds no customer-managed policy named {name}")
         target = output / f"{TEMPLATE_PREFIX}{service}_policy.json"
-        target.write_text(json.dumps(sanitize(checked_policy(iam, existing[name])[1], values), indent=2) + "\n", encoding="utf-8")
-        written.append(target)
-    return written
+        templates[target] = json.dumps(sanitize(checked_policy(iam, existing[name])[1], values), indent=2) + "\n"
+    for target in templates:
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise RuntimeError(f"{target.name} exists in the output directory and is not a regular file; nothing was written")
+    with tempfile.TemporaryDirectory(prefix=".export_", dir=output) as folder:
+        for target, text in templates.items():
+            (Path(folder) / target.name).write_text(text, encoding="utf-8")
+        for target in templates:
+            (Path(folder) / target.name).replace(target)
+    return list(templates)
 
 
 def connect(session_factory: SessionFactory, admin_profile: str, region: str, account: str, names: Names) -> tuple[Any, Any]:
@@ -1423,13 +1453,17 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
     if arguments.action == "apply" and not DIGEST_PATTERN.fullmatch(arguments.digest or ""):
         raise ConfigurationError("Pass --digest with the 64-character digest that the reviewed plan printed; nothing was read or changed.")
     names = Names(storage["project_name"], storage["environment"])
+    if arguments.data_key_arn is None:
+        raise PolicyRenderError("The kms policy needs --data-key-arn from the storage output data_key_arn. No policy was changed.")
+    values = placeholder_values(storage)
+    values["DATA_KEY_ARN"] = project_data_key(json.dumps(arguments.data_key_arn), storage)
     if arguments.action == "export":
         iam, _ = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
         arguments.output_directory.mkdir(parents=True, exist_ok=True)
-        for path in export_templates(iam, names, placeholder_values(storage), arguments.output_directory):
+        for path in export_templates(iam, names, values, arguments.output_directory):
             sys.stdout.write(f"Exported {path.name}\n")
         return 0
-    rendered = load_documents(placeholder_values(storage), None, POLICIES_DIRECTORY, overrides=secret_overrides)
+    rendered = load_documents(values, None, POLICIES_DIRECTORY, overrides=secret_overrides)
     selected = set(arguments.policies) if arguments.policies else None
     if selected and selected - rendered.keys():
         raise PolicyRenderError(f"unknown policy templates: {', '.join(sorted(selected - rendered.keys()))}")
@@ -1437,7 +1471,7 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
     for service in rendered:
         group_of(names, service)
     iam, _ = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
-    plan = make_plan(iam, names, documents, selected, start_documents(names, placeholder_values(storage)))
+    plan = make_plan(iam, names, documents, selected, start_documents(names, placeholder_values(storage)), values["DATA_KEY_ARN"])
     for note in user_other_grants(names, plan.state):
         sys.stdout.write(f"NOTE {note}\n")
     for step in plan.steps:
@@ -1472,6 +1506,7 @@ def build_parser() -> argparse.ArgumentParser:
     profile = argparse.ArgumentParser(add_help=False)
     profile.add_argument("--admin-profile", required=True, help="The administrator AWS profile; it is never read from .env.")
     profile.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
+    profile.add_argument("--data-key-arn", help="The project key ARN from the storage output data_key_arn for the kms policy.")
     common = argparse.ArgumentParser(add_help=False, parents=[profile])
     common.add_argument(
         "--policy",

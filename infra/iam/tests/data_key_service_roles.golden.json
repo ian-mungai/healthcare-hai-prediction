@@ -1,0 +1,17 @@
+{
+  "volume_role": [
+    "healthcare_hai_prediction_ecs_host_dev",
+    "healthcare_hai_prediction_snapshots_dev"
+  ],
+  "log_role": [
+    "healthcare_hai_prediction_airflow_launch_task_dev",
+    "healthcare_hai_prediction_job_execution_dev",
+    "healthcare_hai_prediction_serving_execution_dev",
+    "healthcare_hai_prediction_task_execution_dev"
+  ],
+  "alert_publisher_role": [
+    "healthcare_hai_prediction_control_plane_task_dev",
+    "healthcare_hai_prediction_job_train_task_dev",
+    "healthcare_hai_prediction_job_write_bronze_task_dev"
+  ]
+}

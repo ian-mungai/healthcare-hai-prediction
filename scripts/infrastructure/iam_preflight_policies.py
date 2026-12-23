@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from infra.iam.scripts.render_policy import PolicyRenderError, load_documents, render_template, terraform_names
+from scripts.infrastructure.policy_cases import DATA_KEY
 from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide, statement_matches
 from scripts.infrastructure.render_project_config import REPO_ROOT
 
@@ -32,6 +33,7 @@ PUBLISH_CONTRACTS = {
 }
 # The values of the offline run. The project name is the real one because the parameter name defaults start with it.
 OFFLINE_VALUES = {
+    "DATA_KEY_ARN": DATA_KEY.replace("eu-west-1", "us-west-2"),
     "AWS_REGION": "us-west-2",
     "AWS_ACCOUNT_ID": "111111111111",
     "PROJECT_NAME": "healthcare_hai_prediction",

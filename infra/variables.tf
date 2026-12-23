@@ -139,7 +139,7 @@ variable "data_key_enabled" {
 }
 
 variable "data_key_roles_named" {
-  description = "Name the project roles in the key policy (its reader and writer statements). On by default. Off only for the first key apply, which the administrator makes before any project role exists (terraform.sh --admin-profile with --data-key-cutover, docs/terraform_state_migration.md): KMS refuses a key policy that names a role that does not exist."
+  description = "Name the bucket roles, service roles and services in the key policy. On by default. Off only for the first key apply, which the administrator makes before any project role exists (terraform.sh --admin-profile with --data-key-cutover, docs/terraform_state_migration.md): KMS refuses a key policy that names a role that does not exist."
   type        = bool
   default     = true
   nullable    = false

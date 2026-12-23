@@ -683,3 +683,35 @@ run "covered_grants_stay_accepted" {
     error_message = "Grants that the boundary covers must stay accepted: ${jsonencode(output.grants_outside_boundary)}, unsupported ${jsonencode(output.unsupported)}"
   }
 }
+
+run "bool_grant" {
+  command = plan
+  module {
+    source = "./tests/boundary_requests"
+  }
+  variables {
+    role_policies = []
+    boundaries    = { planted_boundary = jsonencode({ Version = "2012-10-17", Statement = [{ Sid = "Grant", Effect = "Allow", Action = "kms:CreateGrant", Resource = "*", Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } } }] }) }
+    requests      = [for value in ["true", "false", "missing"] : { label = value, role = "planted_role", action = "kms:CreateGrant", resource = "*", context = value == "missing" ? {} : { "kms:GrantIsForAWSResource" = [value] }, allowed = value == "true" }]
+  }
+  assert {
+    condition     = length(output.wrong_requests) == 0 && length(output.unsupported) == 0
+    error_message = "Only an explicit true value permits a resource grant. Refuse malformed Boolean conditions."
+  }
+}
+
+run "bool_invalid" {
+  command = plan
+  module {
+    source = "./tests/boundary_requests"
+  }
+  variables {
+    role_policies = []
+    boundaries    = { planted_boundary = jsonencode({ Version = "2012-10-17", Statement = [{ Sid = "Grant", Effect = "Allow", Action = "kms:CreateGrant", Resource = "*", Condition = { Bool = { "kms:GrantIsForAWSResource" = "yes" } } }] }) }
+    requests      = [for value in ["true", "false", "missing"] : { label = value, role = "planted_role", action = "kms:CreateGrant", resource = "*", context = value == "missing" ? {} : { "kms:GrantIsForAWSResource" = [value] }, allowed = value == "true" }]
+  }
+  assert {
+    condition     = length(output.unsupported) == 1 && strcontains(output.unsupported[0], "invalid Bool")
+    error_message = "Only an explicit true value permits a resource grant. Refuse malformed Boolean conditions."
+  }
+}

@@ -1,16 +1,16 @@
 # The customer managed key of the data bucket (owner decision, Dec 9 2026; one bucket, owner decision B, Dec 15 2026). Every write to the bucket names it
 # (SSE-KMS with this key, S3 Bucket Keys requested), and the bucket policy of main.tf denies a write that does not; the bucket default stays SSE-S3, because
 # server access logs are delivered only to a bucket with that default. Object versions that already exist stay SSE-S3 and stay readable (they are not copied, so no
-# version ID changes). The key policy names only the project roles, each by its exact ARN, which the IAM stack finds from the S3 statements of every role policy
+# version ID changes). The key policy names services and the exact ARNs of the roles that the IAM stack finds from the statements of each role policy
 # (infra/iam/data_key.tf), and gives each role the least it needs. A role's permissions boundary still limits what this policy allows it. The account root is named
 # only to administer the key (owner decision C), never to use it, so an IAM policy alone cannot use the key. The project user (state and saved plans) and the
 # administrator (the IAM state) are named, because they read and write objects of the bucket too.
 # Key-first bootstrap (design 3, owner, Dec 17 2026): the administrator creates the key and its alias before any project role exists, with
 # data_key_roles_named off, so the first key policy names only the account root, the project user and the administrator. Once the IAM stack created the
-# roles, one in-place update of the key policy by the project profile adds the reader and writer statements.
+# roles, one in-place update of the key policy by the project profile adds the bucket and service statements.
 # Design 4 (owner, Dec 19 2026): the key policy table (infra/kms_key_policy.json) holds the statements of the key policy, in this order: each Sid with the
-# kinds of principal that it names (the account root, the administrator, the project user, a reader role and a writer role), its kms actions, its condition
-# by name and the stage from which it is in the key policy. This file renders them with one loop and holds no Sid, action or condition of its own. The
+# kinds of principal that it names (the account root, the administrator, the project user, bucket roles and services), its kms actions, its condition
+# by name and the stage from which it is in the key policy. This file renders them with one loop and uses the Sids, actions and condition names from the table. The
 # cutover guard (scripts/infrastructure/data_key_cutover.py) renders the same key policy from the same tables (scripts/infrastructure/data_key_policy.py)
 # and admits a key policy only when it equals that rendering whole. infra/tests/storage.tftest.hcl compares the key policy of this file with the golden
 # files that the renderer writes: after a table edit, run .venv/bin/python -m scripts.infrastructure.data_key_policy golden --write.
@@ -23,7 +23,7 @@ locals {
   # The roles that read the bucket and the roles that write it, as the IAM stack derives them under its committed inputs (output data_key_roles of infra/iam,
   # which infra/iam/tests/data_key.tftest.hcl compares with the golden role map). Each is a principal by its exact ARN, so KMS refuses the key policy while a
   # named role does not exist: the first key policy leaves them out (data_key_roles_named false, the stage key), and the key policy update names them after
-  # the IAM apply (the stage roles-named, docs/terraform_state_migration.md, data key cutover step 3.1). The project role table (infra/kms_key_roles.json) is
+  # the IAM apply (the stage services-named, docs/terraform_state_migration.md, data key cutover step 3.1). The project role table (infra/kms_key_roles.json) is
   # the one list of their name suffixes, of the names of the lakehouse reader and writer and of the committed values of the IAM switches that create the
   # delivery roles (delivery_switch, the IAM stack's defaults). No input renames or switches a role of the key policy.
   data_key_roles           = jsondecode(file("${path.module}/kms_key_roles.json"))
@@ -46,52 +46,62 @@ locals {
 
   # The principals of each kind of the key policy table, by exact ARN: the project user and the named administrators run Terraform for the state and the
   # saved plans, which sit in the bucket.
-  data_key_principals = {
-    account_root  = ["arn:aws:iam::${var.expected_account_id}:root"]
-    administrator = local.state_admin_arns
-    project_user  = [local.state_project_user]
-    reader_role   = local.data_key_reader_arns
-    writer_role   = local.data_key_writer_arns
+  data_key_service_suffixes = {
+    for kind in ["volume_role", "log_role", "alert_publisher_role"] : kind => local.data_key_roles[kind]
   }
-  # The conditions of the key policy table by name: the use of the key only through S3 of the project region, by the project account too.
-  data_key_via_s3 = { "kms:ViaService" = "s3.${var.aws_region}.amazonaws.com" }
-  data_key_conditions = {
-    through_s3                = { StringEquals = local.data_key_via_s3 }
-    through_s3_in_the_account = { StringEquals = merge(local.data_key_via_s3, { "kms:CallerAccount" = var.expected_account_id }) }
-  }
+  data_key_principals = merge({
+    account_root             = { AWS = ["arn:aws:iam::${var.expected_account_id}:root"], Service = [] }
+    administrator            = { AWS = local.state_admin_arns, Service = [] }
+    project_user             = { AWS = [local.state_project_user], Service = [] }
+    reader_role              = { AWS = local.data_key_reader_arns, Service = [] }
+    writer_role              = { AWS = local.data_key_writer_arns, Service = [] }
+    autoscaling_service_role = { AWS = ["arn:aws:iam::${var.expected_account_id}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"], Service = [] }
+    logs_service             = { AWS = [], Service = ["logs.${var.aws_region}.amazonaws.com"] }
+    budgets_service          = { AWS = [], Service = ["budgets.amazonaws.com"] }
+  }, { for kind, suffixes in local.data_key_service_suffixes : kind => { AWS = [for suffix in suffixes : format(local.data_key_role, suffix)], Service = [] } })
+  data_key_via   = { for service in ["s3", "ec2", "ecr", "logs", "sns"] : service => { StringEquals = { "kms:ViaService" = "${service}.${var.aws_region}.amazonaws.com", "kms:CallerAccount" = var.expected_account_id } } }
+  data_key_grant = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
+  data_key_conditions = merge({ for service, condition in local.data_key_via : "through_${service}_in_the_account" => condition }, {
+    through_s3                       = { StringEquals = { "kms:ViaService" = "s3.${var.aws_region}.amazonaws.com" } }
+    grant_for_an_aws_resource        = local.data_key_grant
+    grant_through_ec2_in_the_account = merge(local.data_key_via.ec2, local.data_key_grant)
+    for_the_project_log_groups       = { ArnLike = { "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${var.aws_region}:${var.expected_account_id}:log-group:${var.project_name}_*_${var.environment}" } }
+    from_the_account_budgets         = { StringEquals = { "aws:SourceAccount" = var.expected_account_id }, ArnLike = { "aws:SourceArn" = "arn:aws:budgets::${var.expected_account_id}:*" } }
+  })
   # The statements of the stage: each statement of the table from its stage on, an Allow of its actions on the key to the principals of its kinds, with its
   # condition. A statement that names no principal (the lifecycle statement while no administrator is approved) is left out.
-  data_key_stages    = ["key", "roles-named"]
-  data_key_stage     = var.data_key_roles_named ? "roles-named" : "key"
+  data_key_stages    = ["key", "roles-named", "services-named"]
+  data_key_stage     = var.data_key_roles_named ? local.data_key_stages[length(local.data_key_stages) - 1] : "key"
   data_key_statement = jsondecode(file("${path.module}/kms_key_policy.json"))
+  data_key_statement_principals = {
+    for statement in local.data_key_statement : statement.sid => {
+      for field in ["AWS", "Service"] : field => flatten([for kind in statement.principal : local.data_key_principals[kind][field]])
+      if anytrue([for kind in statement.principal : length(local.data_key_principals[kind][field]) > 0])
+    }
+  }
   data_key_policy_statements = [
     for statement in local.data_key_statement : merge(
       {
         Sid       = statement.sid
         Effect    = "Allow"
-        Principal = { AWS = flatten([for kind in statement.principal : local.data_key_principals[kind]]) }
+        Principal = local.data_key_statement_principals[statement.sid]
         Action    = statement.action
         Resource  = "*"
       },
       statement.condition == "none" ? {} : { Condition = local.data_key_conditions[statement.condition] }
     )
     if index(local.data_key_stages, statement.from_stage) <= index(local.data_key_stages, local.data_key_stage)
-    && length(flatten([for kind in statement.principal : local.data_key_principals[kind]])) > 0
+    && length(local.data_key_statement_principals[statement.sid]) > 0
   ]
 
-  # Separate identities: each administrator, the project user, each reader role and each writer role (every delivery role, whatever its switch) as kind/name.
+  # Separate identities: each administrator, the project user, each bucket or service role and each delivery role, whatever its switch.
   # IAM names are unique in their kind whatever the path, so an administrator under a path is the identity of that name. No identity may be named twice, so
   # no input gives the project user or a project role the actions of the administrator, or a reader the actions of a writer (infra/kms_key_policy.json).
   data_key_identities = concat(
     [for name in var.terraform_state_admin_principals : "${split("/", name)[0]}/${reverse(split("/", name))[0]}"],
-    ["user/${var.aws_profile}"],
-    [for name in concat([local.data_key_lakehouse.reader_role], [for suffix in local.data_key_reader_suffixes : "${var.project_name}_${suffix}_${var.environment}"]) : "role/${name}"],
-    [
-      for name in concat(
-        [local.data_key_lakehouse.writer_role],
-        [for suffix in concat(local.data_key_writer_suffixes, keys(local.data_key_delivery_writers)) : "${var.project_name}_${suffix}_${var.environment}"]
-      ) : "role/${name}"
-    ]
+    ["user/${var.aws_profile}", "role/AWSServiceRoleForAutoScaling"],
+    [for name in values(local.data_key_lakehouse) : "role/${name}"],
+    [for suffix in distinct(concat(local.data_key_reader_suffixes, local.data_key_writer_suffixes, keys(local.data_key_delivery_writers), flatten(values(local.data_key_service_suffixes)))) : "role/${var.project_name}_${suffix}_${var.environment}"]
   )
   data_key_identities_separate = length(local.data_key_identities) == length(distinct(local.data_key_identities))
   data_key_identities_refusal  = "The administrator principals (terraform_state_admin_principals), the project user (aws_profile) and the project roles are separate IAM identities: name each once, and name no administrator that is the project user or a project role (compared by kind and name, whatever the path)."

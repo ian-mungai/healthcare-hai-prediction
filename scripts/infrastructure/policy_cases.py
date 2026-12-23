@@ -17,7 +17,6 @@ from typing import Any
 from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as_list, build_request
 
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
-VALUES = {"AWS_REGION": R, "AWS_ACCOUNT_ID": A, "PROJECT_NAME": P, "ENVIRONMENT": E, "DATA_BUCKET_NAME": B}
 TAG = {"Project": P}
 # The policy files of the project user, by the service part of their name.
 # The iam policy also holds the delegated IAM administrator grants (owner A, Dec 9 2026): the project profile creates and changes project roles, instance
@@ -107,6 +106,7 @@ ALERT_TOPICS = {"the alerts topic": TOPIC, "the budget alerts topic": BUDGET_TOP
 ALARM = arn("cloudwatch", f"alarm:{P}_run_failed_{E}")
 SCHEDULE = arn("dlm", "policy/policy-0123456789abcdef0")
 DATA_KEY = arn("kms", "key/00000000-0000-0000-0000-000000000000")
+VALUES = {"AWS_REGION": R, "AWS_ACCOUNT_ID": A, "PROJECT_NAME": P, "ENVIRONMENT": E, "DATA_BUCKET_NAME": B, "DATA_KEY_ARN": DATA_KEY}
 DATA_KEY_ALIAS = arn("kms", f"alias/{P}_data_{E}")
 VOLUME = arn("ec2", "volume/vol-0123456789abcdef0")
 ADDRESS = arn("ec2", "elastic-ip/eipalloc-0123456789abcdef0")
@@ -365,6 +365,10 @@ def approved_requests() -> dict[str, list[Request]]:
     for simulated in (role("job_execution"), READER, WRITER, f"arn:aws:iam::{A}:user/{USER}"):
         add("iam", "SimulatePrincipalPolicy", simulated, region=None, extra={"aws:username": USER})
     add("kms", "ListAliases", "*")
+    # KMS services design section 4 item 5. Retire repository grants on the data key and change the key association of project log groups.
+    add("kms", "RetireGrant", DATA_KEY, region=None)
+    add("logs", "AssociateKmsKey", LOG_GROUP, region=None)
+    add("logs", "DisassociateKmsKey", LOG_GROUP, region=None)
     add("logs", "CreateLogGroup", LOG_GROUP, region=None, **tagged)
     for action in (
         "DeleteLogGroup",
@@ -787,8 +791,8 @@ CREATES: tuple[tuple[str, str, dict[str, Any]], ...] = (
 
 
 def kms_cases() -> Iterator[Case]:
-    """The administrator creates the data key, tags it and names its alias (design 3, key-first bootstrap). The project user's IAM policy only lists the
-    aliases of the project region: it creates, tags or names no key, never uses the key and never changes the key policy (the key policy names the user)."""
+    """The administrator creates the data key, tags it and names its alias (design 3, key-first bootstrap). The user's IAM policy lists regional aliases
+    and retires grants on the data key. It grants no key creation, tagging, alias management, data use or policy changes."""
     yield Case("kms: create the data key alias", request("kms:CreateAlias", DATA_KEY_ALIAS, region=None), False)
     yield Case("kms: no kms:CreateKey through the project user's IAM policy", request("kms:CreateKey", "*", tags=TAG), False)
     yield Case("kms: no kms:CreateKey without tags", request("kms:CreateKey", "*"), False)
@@ -2269,7 +2273,6 @@ FORBIDDEN = {
         "DeleteLogStream",
         "PutMetricFilter",
         "PutSubscriptionFilter",
-        "AssociateKmsKey",
         "StartQuery",
         "CreateExportTask",
         "PutDestination",
@@ -2696,9 +2699,8 @@ DELIVERY_WIDE_POLICY = {
 
 
 def data_key_boundary_cases() -> Iterator[Case]:
-    """Every boundary that carries the data key statement lets its wide role use the data key through S3 only: Decrypt and GenerateDataKey on that key with
-    the S3 service of the project region as the caller. Every other use of KMS stays refused: the key outside S3 or through another service or region,
-    another key, and every other action. The deploy boundary carries no key statement, so its wide role gets no key use at all."""
+    """Check the S3 grants on the project key. Refuse direct requests, a different key or region, and requests through SSM, Secrets Manager
+    or Athena. The deploy boundary grants no key use."""
     through_s3 = {"kms:ViaService": f"s3.{R}.amazonaws.com"}
     other_key = DATA_KEY[:-1] + "1"
     carriers = {

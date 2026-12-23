@@ -96,5 +96,126 @@
     ],
     "condition": "through_s3",
     "from_stage": "roles-named"
+  },
+  {
+    "sid": "AutoScalingUsesTheKeyForHostVolumes",
+    "principal": [
+      "autoscaling_service_role"
+    ],
+    "action": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:DescribeKey"
+    ],
+    "condition": "none",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "AutoScalingGrantsForHostVolumes",
+    "principal": [
+      "autoscaling_service_role"
+    ],
+    "action": [
+      "kms:CreateGrant"
+    ],
+    "condition": "grant_for_an_aws_resource",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "VolumeUsersUseTheKeyThroughEc2",
+    "principal": [
+      "project_user",
+      "volume_role"
+    ],
+    "action": [
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncrypt*"
+    ],
+    "condition": "through_ec2_in_the_account",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "VolumeUsersGrantThroughEc2",
+    "principal": [
+      "project_user",
+      "volume_role"
+    ],
+    "action": [
+      "kms:CreateGrant"
+    ],
+    "condition": "grant_through_ec2_in_the_account",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "ProjectUserGrantsThroughEcr",
+    "principal": [
+      "project_user"
+    ],
+    "action": [
+      "kms:CreateGrant",
+      "kms:DescribeKey"
+    ],
+    "condition": "through_ecr_in_the_account",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "LogsServiceUsesTheKeyForProjectLogGroups",
+    "principal": [
+      "logs_service"
+    ],
+    "action": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:Describe*"
+    ],
+    "condition": "for_the_project_log_groups",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "LogUsersUseTheKeyThroughLogs",
+    "principal": [
+      "project_user",
+      "log_role"
+    ],
+    "action": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:Describe*"
+    ],
+    "condition": "through_logs_in_the_account",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "AlertPublishersUseTheKeyThroughSns",
+    "principal": [
+      "project_user",
+      "alert_publisher_role"
+    ],
+    "action": [
+      "kms:GenerateDataKey*",
+      "kms:Decrypt"
+    ],
+    "condition": "through_sns_in_the_account",
+    "from_stage": "services-named"
+  },
+  {
+    "sid": "BudgetsUsesTheKeyForBudgetAlerts",
+    "principal": [
+      "budgets_service"
+    ],
+    "action": [
+      "kms:GenerateDataKey*",
+      "kms:Decrypt"
+    ],
+    "condition": "from_the_account_budgets",
+    "from_stage": "services-named"
   }
 ]

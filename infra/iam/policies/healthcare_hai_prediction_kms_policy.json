@@ -13,6 +13,14 @@
           "aws:RequestedRegion": "${AWS_REGION}"
         }
       }
+    },
+    {
+      "Sid": "RetireRepositoryGrants",
+      "Effect": "Allow",
+      "Action": [
+        "kms:RetireGrant"
+      ],
+      "Resource": "${DATA_KEY_ARN}"
     }
   ]
 }

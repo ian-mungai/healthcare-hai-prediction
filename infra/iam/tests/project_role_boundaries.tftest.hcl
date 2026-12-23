@@ -174,6 +174,13 @@ variables {
           Resource  = "arn:aws:iam::111111111111:role/example_project_*"
         },
         {
+          Sid       = "UseTheKeyThroughProjectServices"
+          Effect    = "Allow"
+          Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = ["sns.us-west-2.amazonaws.com"] } }
+        },
+        {
           Sid         = "DenyIamOutsideProjectRoles"
           Effect      = "Deny"
           Action      = "iam:*"
@@ -345,6 +352,23 @@ variables {
           Effect   = "Deny"
           Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
           Resource = "*"
+        },
+        {
+          Sid       = "UseTheKeyThroughProjectServices"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncrypt*"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = ["ec2.us-west-2.amazonaws.com"] } }
+        },
+        {
+          Sid      = "GrantForHostVolumes"
+          Effect   = "Allow"
+          Action   = ["kms:CreateGrant"]
+          Resource = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = {
+            StringEquals = { "kms:ViaService" = ["ec2.us-west-2.amazonaws.com"] }
+            Bool         = { "kms:GrantIsForAWSResource" = "true" }
+          }
         },
         {
           Sid         = "DenyAssumeRoleOutsideProject"
@@ -526,6 +550,13 @@ variables {
           Resource  = "arn:aws:iam::111111111111:role/example_project_*"
         },
         {
+          Sid       = "UseTheKeyThroughProjectServices"
+          Effect    = "Allow"
+          Action    = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com"] } }
+        },
+        {
           Sid         = "DenyIamOutsideProjectRoles"
           Effect      = "Deny"
           Action      = "iam:*"
@@ -670,6 +701,13 @@ variables {
           Effect   = "Deny"
           Action   = ["iam:*", "organizations:*", "account:*", "budgets:*"]
           Resource = "*"
+        },
+        {
+          Sid       = "UseTheKeyThroughProjectServices"
+          Effect    = "Allow"
+          Action    = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com", "sns.us-west-2.amazonaws.com"] } }
         },
         {
           Sid         = "DenyAssumeRoleOutsideProject"

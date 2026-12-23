@@ -665,3 +665,15 @@ variable "monitoring_enabled" {
   default     = false
   nullable    = false
 }
+
+variable "data_key_services" {
+  description = "Select the host root volume and budget topic only after the service key policy is recorded."
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for service in var.data_key_services : contains(["host_root", "budget_alerts"], service)])
+    error_message = "Select only supported services for the data key."
+  }
+}

@@ -32,6 +32,7 @@ TEST_SECONDS = 900.0
 SKIPPED_FOLDERS = (".terraform", "*.tfstate*", "*.tfplan", "*.tfvars", "*.tfvars.json", "__pycache__")
 # The files that a stack or its plan tests read above their own folder (scripts/ci/groups/terraform_checks.sh copies the same list for the CI stacks).
 FILES_READ_ABOVE_STACKS = (
+    "infra/kms_key_roles.json",
     "config/aws/iam_preparation.json",
     "config/iam/activation_cases.json",
     "config/lakehouse/bronze_tables.json",

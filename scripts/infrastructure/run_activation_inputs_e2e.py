@@ -979,7 +979,14 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
         )
     (workspace.root / "scripts/infrastructure/services_apply.py").write_text(PROCEDURE_STUB)
     (workspace.root / ".env").write_text(workspace.environment_file.read_text())
-    environment_base = {"PY": sys.executable, "TF": literals["TF"], "TOKEN": PROCEDURE_LOCK, "ADMIN_PROFILE": ADMIN, "DIGEST": "0" * 64}
+    environment_base = {
+        "DATA_KEY_ARN": DATA_KEY_ARN,
+        "PY": sys.executable,
+        "TF": literals["TF"],
+        "TOKEN": PROCEDURE_LOCK,
+        "ADMIN_PROFILE": ADMIN,
+        "DIGEST": "0" * 64,
+    }
     for label, cap in (("default cap", None), ("reviewed cap 22528", 22528)):
         variables: dict[str, Any] = {} if cap is None else {"host_job_cap_mib": cap}
         for stack, key in (("services", "SERVICES_INPUTS"), ("jobs", "JOBS_INPUTS")):
@@ -1064,7 +1071,12 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
         for line in kinds["policies"]:
             try:
                 parsed = policies.build_parser().parse_args(procedure_arguments(line, "infra.iam.scripts.manage_policies", environment))
-                ok = parsed.action in {"plan", "apply"} and parsed.admin_profile == ADMIN and (parsed.action != "apply" or parsed.digest == "0" * 64)
+                ok = (
+                    parsed.action in {"plan", "apply"}
+                    and parsed.admin_profile == ADMIN
+                    and parsed.data_key_arn == DATA_KEY_ARN
+                    and (parsed.action != "apply" or parsed.digest == "0" * 64)
+                )
             except SystemExit:
                 ok = False
             checks[f"{label}: parsed by manage_policies: {line[:90]}"] = ok

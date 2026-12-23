@@ -147,6 +147,42 @@ run "no_key_no_grants" {
   }
 }
 
+# A selected service encrypts with the data key, so no plan may select one while the stack holds no key: each selected service is a fault on its own.
+run "the_host_root_needs_the_data_key" {
+  command = plan
+
+  variables {
+    data_bucket_kms_key_arn = null
+    data_key_services       = ["host_root"]
+  }
+
+  expect_failures = [output.data_key_gaps]
+}
+
+run "the_budget_alerts_need_the_data_key" {
+  command = plan
+
+  variables {
+    data_bucket_kms_key_arn = null
+    data_key_services       = ["budget_alerts"]
+  }
+
+  expect_failures = [output.data_key_gaps]
+}
+
+run "the_selected_services_plan_with_the_data_key" {
+  command = plan
+
+  variables {
+    data_key_services = ["budget_alerts", "host_root"]
+  }
+
+  assert {
+    condition     = length(output.data_key_gaps) == 0
+    error_message = "With the data key set, a selected service is no fault."
+  }
+}
+
 run "the_key_arn_must_be_a_key_in_the_project_account_and_region" {
   command = plan
 
@@ -201,8 +237,9 @@ run "every_prepared_role_with_bucket_access_has_its_grant" {
   command = plan
 
   variables {
-    project_name = "healthcare_hai_prediction"
-    aws_profile  = "healthcare_hai_prediction_dev"
+    project_name     = "healthcare_hai_prediction"
+    aws_profile      = "healthcare_hai_prediction_dev"
+    alerts_topic_arn = "arn:aws:sns:eu-west-1:111111111111:healthcare_hai_prediction_alerts_dev"
     publisher_secret_arns = {
       census_api_key = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:census_api_key-??????"
       bls_api_key    = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:bls_api_key-??????"
@@ -244,6 +281,11 @@ run "every_prepared_role_with_bucket_access_has_its_grant" {
     serve_prepared                   = jsondecode(file("../../config/aws/iam_preparation.json")).serve_prepared
     source_raw_root_enabled          = jsondecode(file("../../config/aws/iam_preparation.json")).source_raw_root_enabled
     training_prepared                = jsondecode(file("../../config/aws/iam_preparation.json")).training_prepared
+  }
+
+  assert {
+    condition     = jsonencode(output.data_key_service_roles) == jsonencode(jsondecode(file("tests/data_key_service_roles.golden.json")))
+    error_message = "Every service role must match the committed service lists."
   }
 
   assert {

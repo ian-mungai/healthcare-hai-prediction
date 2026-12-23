@@ -508,6 +508,7 @@ case "$2" in
   scripts.infrastructure.project_setting)
     if [ "$3" = aws_profile ]; then echo example_project_dev; else echo us-west-2; fi ;;
   infra.iam.scripts.manage_policies)
+    case " $* " in *" --data-key-arn arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d "*) ;; *) exit 2 ;; esac
     if [ "$3" = plan ]; then echo "Plan digest: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; fi ;;
   scripts.infrastructure.push_images)
     if [ "$3" = require ] && [ ! -f "$SEQUENCE_STATE/training_recorded" ]; then
@@ -619,6 +620,7 @@ def sequence_checks(folder: Path) -> dict[str, bool]:
             )
     checks["the missing run prints the image commands"] = "docker push" in runs["missing"][1]
     code, text, calls = runs["present"]
+    checks["one storage key lookup serves both policy commands and the uploads"] = sum("output -raw data_key_arn" in call for call in calls) == 1
     order = [
         position(calls, "manage_policies", "apply"),
         position(calls, "wrapper --iam", "apply"),

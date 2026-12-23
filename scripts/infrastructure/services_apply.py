@@ -70,9 +70,11 @@ Run every command from the repository root in one shell.
    Only the policy manager runs as the administrator. The project profile plans and applies the IAM stack itself, inside the permissions boundary.
 
     : "${ADMIN_PROFILE:?export ADMIN_PROFILE, the administrator AWS profile name, first}"
-    DIGEST="$("$PY" -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" | sed -n 's/^Plan digest: //p')"
+    KEY_READER='from scripts.infrastructure import render_project_config as c'
+    DATA_KEY_ARN="$("$PY" -c "$KEY_READER; print(c.storage_data_key_arn(c.load_configuration(c.REPO_ROOT / '.env')[0], c.REPO_ROOT / 'infra'))")"
+    DIGEST="$("$PY" -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" | sed -n 's/^Plan digest: //p')"
     export CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies
-    "$PY" -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --digest "$DIGEST"
+    "$PY" -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" --digest "$DIGEST"
     bash "$TF" --iam plan -out=host_job_cap.tfplan
     bash "$TF" --iam apply host_job_cap.tfplan
 

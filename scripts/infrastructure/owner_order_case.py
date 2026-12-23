@@ -802,7 +802,8 @@ def key_policy_principals(problems: list[str]) -> None:
             if missing({"AWS": [*good, arn]}) != {arn}:
                 problems.append(f"key policy principals: {label} passes: {arn}")
         for label, principal in (
-            ("a service", {"AWS": good, "Service": "logs.amazonaws.com"}),
+            ("a service beside AWS", {"AWS": good, "Service": "logs.amazonaws.com"}),
+            ("a service before the key update", {"Service": "logs.us-west-2.amazonaws.com"}),
             ("anyone", "*"),
             ("nobody", None),
             ("an empty AWS list", {"AWS": []}),

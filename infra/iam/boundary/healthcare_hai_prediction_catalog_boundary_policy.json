@@ -190,6 +190,22 @@
       "Effect": "Deny",
       "Action": "sts:AssumeRole",
       "NotResource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
+    },
+    {
+      "Sid": "UseTheKeyThroughProjectServices",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey*",
+        "kms:Decrypt"
+      ],
+      "Resource": "${DATA_KEY_ARN}",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "sns.${AWS_REGION}.amazonaws.com"
+          ]
+        }
+      }
     }
   ]
 }

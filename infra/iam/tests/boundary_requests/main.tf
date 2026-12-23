@@ -1,6 +1,6 @@
 # Decides requests against the permissions boundary each project role carries, the way IAM evaluates one policy: an explicit Deny wins, else an
 # Allow whose action, resource and conditions all match, else an implicit deny. It models Action and NotAction, Resource and NotResource, the
-# wildcards * and ? and the condition operators StringEquals, StringLike, ArnEquals, ArnLike and Null.
+# wildcards * and ? and the condition operators StringEquals, StringLike, ArnEquals, ArnLike, Bool and Null.
 #
 # A role grant is a pattern, not one request, so the evaluator fails closed: it accepts a grant only when it proves that every request the grant
 # allows is allowed by one boundary Allow and refused by no boundary Deny.
@@ -24,7 +24,7 @@
 #   wildcard crossing ':' or on an ARN without six components, so it is listed in unsupported whatever the grant's or request's outcome.
 # A boundary statement with another operator and a role statement with NotAction or NotResource are listed in unsupported as well.
 locals {
-  supported_operators = ["StringEquals", "StringLike", "ArnEquals", "ArnLike", "Null"]
+  supported_operators = ["StringEquals", "StringLike", "ArnEquals", "ArnLike", "Bool", "Null"]
   pattern_operators   = ["StringLike", "ArnEquals", "ArnLike"]
   own_arn_services    = ["ecs", "autoscaling"]
 
@@ -150,7 +150,7 @@ locals {
           for key, values in entries : {
             label  = "${document.role} ${try(statement.Sid, "")}: condition operator ${operator} on ${lower(key)}"
             tested = contains(lookup(local.boundary_keys, lookup(var.role_boundaries, document.role, ""), []), lower(key))
-            modeled = contains(local.supported_operators, operator) && (
+            modeled = contains(local.supported_operators, operator) && (operator != "Bool" || values == "true" || values == "false") && (
               operator != "Null" || contains(["true", "false"], try(lower(tostring(one(flatten([values])))), ""))
             )
           }
@@ -160,6 +160,20 @@ locals {
   ])
 
   unsupported = concat(
+    flatten([
+      for arn, statements in local.boundary_documents : [
+        for statement in statements : [
+          for key, value in try(statement.Condition.Bool, {}) : "${arn} ${try(statement.Sid, "")}: invalid Bool on ${key}"
+          if !try(value == "true" || value == "false", false)
+        ]
+      ]
+    ]),
+    flatten([
+      for request in local.probe_requests : [
+        for key, values in request.context : "${request.label}: invalid Bool on ${key}"
+        if anytrue([for statement in lookup(local.boundary_statements, request.boundary, []) : anytrue([for condition in statement.conditions : condition.operator == "Bool" && condition.key == key])]) && !contains(["true", "false"], try(one(values), ""))
+      ]
+    ]),
     flatten([
       for arn, statements in local.boundary_statements : [
         for statement in statements : [
@@ -337,8 +351,8 @@ locals {
                   for given in grant.conditions : given.key == condition.key && given.operator == "Null" && try(lower(given.values[0]), "") == "true"
                 ])
               ) :
-              condition.operator == "StringEquals" ? anytrue([
-                for given in grant.conditions : given.key == condition.key && given.operator == "StringEquals" &&
+              contains(["StringEquals", "Bool"], condition.operator) ? anytrue([
+                for given in grant.conditions : given.key == condition.key && given.operator == condition.operator &&
                 length(given.values) > 0 && alltrue([for value in given.values : contains(condition.values, value)])
               ]) :
               contains(local.pattern_operators, condition.operator) ? anytrue([
@@ -413,7 +427,7 @@ locals {
         conditions_hold = alltrue([
           for condition in statement.conditions : (
             condition.operator == "Null" ? contains(keys(request.context), condition.key) == (lower(condition.values[0]) == "false") :
-            condition.operator == "StringEquals" ? length(lookup(request.context, condition.key, [])) > 0 && alltrue([for value in lookup(request.context, condition.key, []) : contains(condition.values, value)]) :
+            contains(["StringEquals", "Bool"], condition.operator) ? length(lookup(request.context, condition.key, [])) > 0 && alltrue([for value in lookup(request.context, condition.key, []) : contains(condition.values, value)]) :
             contains(local.pattern_operators, condition.operator) ? length(lookup(request.context_values, condition.key, [])) > 0 && alltrue([
               for value in lookup(request.context_values, condition.key, []) : anytrue([
                 for pattern in condition.globs : can(regex(pattern.re, value.text)) && (
@@ -429,7 +443,7 @@ locals {
         conditions_deny = alltrue([
           for condition in statement.conditions : (
             condition.operator == "Null" ? contains(keys(request.context), condition.key) == (lower(condition.values[0]) == "false") :
-            condition.operator == "StringEquals" ? length(lookup(request.context, condition.key, [])) > 0 && alltrue([for value in lookup(request.context, condition.key, []) : contains(condition.values, value)]) :
+            contains(["StringEquals", "Bool"], condition.operator) ? length(lookup(request.context, condition.key, [])) > 0 && alltrue([for value in lookup(request.context, condition.key, []) : contains(condition.values, value)]) :
             contains(local.pattern_operators, condition.operator) ? length(lookup(request.context_values, condition.key, [])) > 0 && alltrue([
               for value in lookup(request.context_values, condition.key, []) : anytrue([
                 for pattern in condition.globs : can(regex(pattern.re, value.text)) && (
