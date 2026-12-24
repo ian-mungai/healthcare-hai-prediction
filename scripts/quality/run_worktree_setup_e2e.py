@@ -10,12 +10,16 @@ interruptions and recovery. Results go to ``data/e2e/worktree_setup/<UTC>/report
 
 from __future__ import annotations
 
+import base64
 import errno
+import fcntl
+import hashlib
 import io
 import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
@@ -39,7 +43,25 @@ JOBS_PROVIDER = f"infra/jobs/.terraform/{PROVIDER_FOLDER}/{PROVIDER_FILE}"
 BINARY = bytes(range(256)) * 1200 + b"\0tail"
 GITIGNORE = ".env\n*.tfvars.json\n.terraform/\n/data/\n/.worktrees/\n/services/orchestration/constraints-3.13.txt\n"
 INFO_EXCLUDE = "/.venv\n/.tools\n"
-LOCK = 'provider "registry.terraform.io/hashicorp/aws" {\n  version     = "6.66.0"\n  constraints = "~> 6.0"\n}\n'
+LOG_TO_PHYSICAL = 49  # F_LOG2PHYS of macOS: the place on the disk of a file's first block.
+
+
+def package_files(stack: str) -> dict[str, bytes]:
+    """The provider package that the main checkout's copy of the stack holds; each stack's differs, so a mixed-up copy shows."""
+    return {PROVIDER_FILE: BINARY + stack.encode(), "LICENSE.txt": f"license of {stack}\n".encode()}
+
+
+def package_h1(files: dict[str, bytes]) -> str:
+    """Terraform's ``h1:`` hash of a package: SHA-256 over the sorted lines ``<sha256>  <name>``."""
+    lines = "".join(f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files))
+    return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
+
+
+LOCK = (
+    'provider "registry.terraform.io/hashicorp/aws" {\n  version     = "6.66.0"\n  constraints = "~> 6.0"\n  hashes = [\n'
+    + "".join(f'    "{package_h1(package_files(stack))}",\n' for stack in ("infra", "infra/platform"))
+    + '    "zh:156fe7164a3d26ef6b35734c43e99fb198df90575ed897d1182b8e930b8cd523",\n  ]\n}\n'
+)
 TERRAFORM = r"""#!/usr/bin/env python3
 import json
 import os
@@ -188,7 +210,8 @@ class Scene:
         git(self.main, "config", "user.name", "case")
         write(self.main / ".gitignore", ignore)
         write(self.main / "README.md", "tracked\n")
-        write(self.main / "infra/jobs/.terraform.lock.hcl", LOCK)
+        for stack in ("infra", "infra/jobs"):
+            write(self.main / stack / ".terraform.lock.hcl", LOCK)
         write(self.main / "infra/jobs/main.tf", 'module "flow" {\n  source = "../services/tests/flow"\n}\n')
         write(self.main / "infra/services/tests/flow/main.tf", "# flow\n")
         git(self.main, "add", ".gitignore", "README.md", "infra")
@@ -203,8 +226,8 @@ class Scene:
         for stack in STACKS:
             write(self.main / stack / ".terraform/terraform.tfstate", "backend marker that holds state\n")
         for stack in ("infra", "infra/platform"):
-            write(self.main / stack / ".terraform" / PROVIDER_FOLDER / PROVIDER_FILE, BINARY + stack.encode(), 0o755)
-            write(self.main / stack / ".terraform" / PROVIDER_FOLDER / "LICENSE.txt", f"license of {stack}\n")
+            for name, data in package_files(stack).items():
+                write(self.main / stack / ".terraform" / PROVIDER_FOLDER / name, data, 0o755 if name == PROVIDER_FILE else 0o644)
         for stack in ("infra/iam", "infra/services"):
             link = self.main / stack / ".terraform" / PROVIDER_FOLDER
             link.parent.mkdir(parents=True)
@@ -512,7 +535,7 @@ def link_in_a_destination_parent_refused(scene: Scene) -> list[str]:
     problems: list[str] = []
     (scene.worktree / "infra/iam").symlink_to(scene.victim)
     shutil.rmtree(scene.main / "infra/iam/.terraform")
-    write(scene.main / "infra/iam/.terraform/providers/x.bin", "x\n")
+    write(scene.main / "infra/iam/.terraform/modules/x.bin", "x\n")
     code, output = scene.run()
     expect(problems, code == 1 and "infra/iam" in output, f"exit {code}: {output}")
     expect(problems, files_below(scene.victim) == [], f"a write went through the link: {files_below(scene.victim)}")
@@ -1078,6 +1101,279 @@ def terraform_arguments_are_checked(scene: Scene) -> list[str]:
     return problems
 
 
+def first_block(path: Path) -> int:
+    """The place on the disk of the file's first block (macOS)."""
+    with path.open("rb") as handle:
+        os.fsync(handle.fileno())
+        return int(struct.unpack("=Iqq", fcntl.fcntl(handle.fileno(), LOG_TO_PHYSICAL, struct.pack("=Iqq", 0, 0, 0)))[2])
+
+
+def provider_files_share_their_disk_space(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    source = scene.main / "infra/.terraform" / PROVIDER_FOLDER / PROVIDER_FILE
+    if sys.platform != "darwin":
+        raise Skipped("the place of a file on the disk is read with a macOS call")
+    probe = scene.top / "probe"
+    run_command("/bin/cp", ["-c", str(source), str(probe)], timeout=60, check=True)
+    if first_block(probe) != first_block(source):
+        raise Skipped("this volume has no copy-on-write copies")
+    code, output = scene.run()
+    expect(problems, code == 0, f"exit {code}: {output}")
+    for stack in ("infra", "infra/platform"):
+        relative = Path(stack) / ".terraform" / PROVIDER_FOLDER / PROVIDER_FILE
+        source, copy = scene.main / relative, scene.worktree / relative
+        expect(problems, first_block(copy) == first_block(source), f"{relative} takes its own disk space")
+        own = not copy.is_symlink() and copy.stat().st_ino != source.stat().st_ino and copy.stat().st_nlink == 1
+        expect(problems, own, f"{relative} is the main checkout's file under another name, not a file of its own")
+    return problems
+
+
+def damage_in_one_worktree_stays_there(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    other = scene.main / ".worktrees" / "feat-other"
+    git(scene.main, "worktree", "add", "--quiet", "-b", "feat/other", str(other))
+    for path in (scene.worktree, other):
+        code, output = scene.run(path=path)
+        expect(problems, code == 0, f"{path.name}: exit {code}: {output}")
+    before = {folder: snapshot(folder / "infra") for folder in (scene.main, other)}
+    with (scene.worktree / "infra/platform/.terraform" / PROVIDER_FOLDER / PROVIDER_FILE).open("r+b") as handle:
+        handle.write(b"written in place")
+    package = scene.worktree / "infra/.terraform" / PROVIDER_FOLDER
+    shutil.rmtree(package)
+    write(package / PROVIDER_FILE, "filled again\n")
+    for folder, held in before.items():
+        expect(problems, snapshot(folder / "infra") == held, f"a write in one worktree changed the files of {folder.name}")
+    return problems
+
+
+def changed_provider_binary_refused(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    package = Path("infra/.terraform") / PROVIDER_FOLDER
+    with (scene.main / package / PROVIDER_FILE).open("r+b") as handle:
+        handle.write(b"planted")
+    code, output = scene.run()
+    expect(problems, code == 1 and package.as_posix() in output and "lock file" in output, f"exit {code}: {output}")
+    expect(problems, files_below(scene.worktree / package) == [], "a file of the changed package was copied")
+    expect(problems, "verified infra/.terraform" not in output, f"a cache with no provider was called verified: {output}")
+    expect(problems, (scene.worktree / "infra/platform/.terraform" / PROVIDER_FOLDER / PROVIDER_FILE).is_file(), "the verified package was not copied")
+    expect(problems, (scene.worktree / PIN_FILE).is_file() and (scene.worktree / ".env").is_file(), "the other items were not done")
+    return problems
+
+
+def provider_changed_after_its_check_refused(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    relative = Path("infra/.terraform") / PROVIDER_FOLDER / PROVIDER_FILE
+    fired = {"count": 0}
+
+    def change(name: str) -> None:
+        if name == "LICENSE.txt" and not fired["count"]:
+            fired["count"] += 1
+            write(scene.main / relative, "half a provider", 0o755)
+
+    code, output = scene.run(around=before_publish(change))
+    expect(problems, fired["count"] == 1, "the change did not happen, so the case proved nothing")
+    expect(problems, code == 1 and relative.as_posix() in output, f"exit {code}: {output}")
+    expect(problems, not (scene.worktree / relative).exists(), "a provider file that changed after its check was published")
+    expect(problems, not list(scene.scratch().rglob("*.part")), "a staging file was left behind")
+    return problems
+
+
+def unpinned_provider_left_out(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    unpinned = Path("infra/.terraform") / PROVIDER_FOLDER.replace("6.66.0", "6.69.1")
+    write(scene.main / unpinned / "terraform-provider-aws_v6.69.1_x5", BINARY, 0o755)
+    link = scene.main / "infra/iam/.terraform" / PROVIDER_FOLDER.replace("6.66.0", "6.69.1")
+    link.parent.mkdir(parents=True)
+    link.symlink_to(scene.main / unpinned)
+    code, output = scene.run()
+    expect(problems, code == 0 and "6.69.1" in output, f"the version that no lock file pins is not reported: exit {code}: {output}")
+    expect(problems, not list((scene.worktree / "infra").rglob("*6.69.1*")), "a version that no lock file pins was copied")
+    return problems
+
+
+def pinned_provider_missing_from_main_named(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    write(scene.worktree / "infra/iam/.terraform.lock.hcl", LOCK.replace("6.66.0", "6.70.0"))
+    code, output = scene.run()
+    expect(problems, code == 1 and "infra/iam/.terraform" in output and "6.70.0" in output, f"exit {code}: {output}")
+    return problems
+
+
+def extra_file_in_a_provider_package_named(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    scene.run()
+    extra = scene.worktree / "infra/platform/.terraform" / PROVIDER_FOLDER / "extra.bin"
+    write(extra, "not in the package\n")
+    code, output = scene.run()
+    expect(problems, code == 1 and extra.parent.relative_to(scene.worktree).as_posix() in output, f"exit {code}: {output}")
+    expect(problems, extra.read_text() == "not in the package\n", "the extra file was removed")
+    return problems
+
+
+def provider_link_to_another_folder_refused(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    payload = scene.main / "infra/.terraform/modules/payload"
+    write(payload / PROVIDER_FILE, "not a provider\n", 0o755)
+    relative = Path("infra/iam/.terraform") / PROVIDER_FOLDER
+    (scene.main / relative).unlink()
+    (scene.main / relative).symlink_to(payload)
+    code, output = scene.run()
+    expect(problems, code == 1 and relative.as_posix() in output and "same package" in output, f"exit {code}: {output}")
+    expect(problems, not os.path.lexists(scene.worktree / relative), "a link to an unchecked folder was copied as a provider")
+    return problems
+
+
+def provider_hash_that_does_not_count_refused(scene: Scene) -> list[str]:
+    """A hash that only another stack's lock file holds, while the stack pins the version itself, vouches for no package."""
+    problems: list[str] = []
+    package = Path("infra/.terraform") / PROVIDER_FOLDER
+    write(scene.worktree / "infra/.terraform.lock.hcl", LOCK.replace(f'    "{package_h1(package_files("infra"))}",\n', ""))
+    code, output = scene.run()
+    expect(problems, code == 1 and package.as_posix() in output and "match no h1 hash" in output, f"exit {code}: {output}")
+    expect(problems, files_below(scene.worktree / package) == [], "the package was copied")
+    return problems
+
+
+def provider_hash_beside_a_comment_refused(scene: Scene) -> list[str]:
+    """The only hash of the package is where Terraform reads a comment, also behind a character that Python takes for the end of a line and Terraform does not.
+    A lock file that Terraform did not write is refused, never guessed at."""
+    problems: list[str] = []
+    wanted = f'"{package_h1(package_files("infra"))}",'
+    package = Path("infra/.terraform") / PROVIDER_FOLDER
+    start, without = "  hashes = [\n", LOCK.replace(f"    {wanted}\n", "")
+    texts = [without.replace(start, f"  hashes = [ // {wanted}\n")]
+    texts += [without.replace(start, f"{start}    {text}\n") for text in (f"// {wanted}", f"# {wanted}", f"/* {wanted} */")]
+    texts += [without.replace(start, f"{start}    # note{end}    {wanted}\n") for end in ("\r", "\v", "\f", "\x1c", "\x85", "\u2028", "\u2029")]
+    for text in texts:
+        (scene.worktree / "infra/.terraform.lock.hcl").write_bytes(text.encode())
+        code, output = scene.run()
+        expect(problems, code == 1 and "infra/.terraform.lock.hcl" in output and "terraform init writes" in output, f"exit {code}: {output}")
+        expect(problems, files_below(scene.worktree / package) == [], f"the package was copied for {text!r}")
+    return problems
+
+
+def lock_file_with_another_registry_read(scene: Scene) -> list[str]:
+    """Terraform also writes a registry with a port, a version with a prerelease part and a block with no constraints. The setup
+    reads such a block and names the provider, which the main checkout does not have."""
+    problems: list[str] = []
+    other = LOCK.replace("registry.terraform.io/hashicorp/aws", "registry.example.org:8443/example/other").replace('"6.66.0"', '"1.2.3-beta1+build.4"')
+    header = '# This file is maintained automatically by "terraform init".\n# Manual edits may be lost in future updates.\n\n'
+    write(scene.worktree / "infra/.terraform.lock.hcl", header + LOCK + "\n" + other.replace('  constraints = "~> 6.0"\n', ""))
+    code, output = scene.run()
+    named = "no copy of the provider registry.example.org:8443/example/other 1.2.3-beta1+build.4"
+    expect(problems, code == 1 and named in output and "terraform init writes" not in output, f"exit {code}: {output}")
+    return problems
+
+
+def lock_file_that_names_another_folder_refused(scene: Scene) -> list[str]:
+    """The address and the version of a provider block are the folders of its package. One that is no address or no version is refused before any folder is
+    read."""
+    problems: list[str] = []
+    addresses = ("../example:8443/other", "registry.example.org/../other", "registry.example.org:8443/example/other/extra", "registry.example.org//other")
+    texts = [
+        LOCK.replace("registry.terraform.io/hashicorp/aws", address) for address in (*addresses, "example/other", "registry.example.org:port/example/other")
+    ]
+    texts += [LOCK.replace('"6.66.0"', f'"{version}"') for version in ("../../../other", "..", "6.66.0/..")]
+    for text in texts:
+        write(scene.worktree / "infra/jobs/.terraform.lock.hcl", text)
+        code, output = scene.run()
+        expect(problems, code == 1 and "infra/jobs/.terraform.lock.hcl" in output and "terraform init writes" in output, f"exit {code}: {output}")
+    return problems
+
+
+def linked_provider_checked_against_its_own_lock(scene: Scene) -> list[str]:
+    """The iam stack reads the package of infra through a link, and the lock file of iam holds another hash than the one of infra."""
+    problems: list[str] = []
+    write(scene.worktree / "infra/iam/.terraform.lock.hcl", LOCK.replace(f'    "{package_h1(package_files("infra"))}",\n', ""))
+    code, output = scene.run()
+    named = (Path("infra/iam/.terraform") / PROVIDER_FOLDER).as_posix()
+    expect(problems, code == 1 and named in output and "h1 hash" in output, f"exit {code}: {output}")
+    return problems
+
+
+def provider_folder_link_between_stacks_accepted(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    write(scene.worktree / "infra/iam/.terraform.lock.hcl", LOCK)
+    shutil.rmtree(scene.main / "infra/iam/.terraform/providers")
+    (scene.main / "infra/iam/.terraform/providers").symlink_to(scene.main / "infra/.terraform/providers")
+    for turn in ("first", "second"):
+        code, output = scene.run()
+        expect(problems, code == 0, f"{turn} run: exit {code}: {output}")
+    copy = scene.worktree / "infra/iam/.terraform" / PROVIDER_FOLDER / PROVIDER_FILE
+    expect(problems, copy.resolve() == (scene.worktree / "infra/.terraform" / PROVIDER_FOLDER / PROVIDER_FILE).resolve(), "iam does not read infra's copy")
+    return problems
+
+
+def other_platform_gets_every_check(scene: Scene) -> list[str]:
+    """A package of a second platform that only the worktree holds has the right bytes, and it is a hard link, cannot run or leads to the main checkout."""
+    problems: list[str] = []
+    scene.run()
+    package = (Path("infra/.terraform") / PROVIDER_FOLDER).parent / "plan9_mips"
+    source = scene.main / "infra/.terraform" / PROVIDER_FOLDER
+    for name in ("sound", "hard link", "mode", "link"):
+        place = scene.worktree / package
+        if name == "link":
+            place.symlink_to(source)
+        else:
+            for file, data in package_files("infra").items():
+                write(place / file, data, 0o755 if file == PROVIDER_FILE and name != "mode" else 0o644)
+        if name == "hard link":
+            (place / PROVIDER_FILE).unlink()
+            os.link(source / PROVIDER_FILE, place / PROVIDER_FILE)
+        code, output = scene.run()
+        expect(problems, code == (0 if name == "sound" else 1), f"{name}: exit {code}: {output}")
+        expect(problems, name == "sound" or package.as_posix() in output, f"{name}: the package is not named: {output}")
+        place.unlink() if name == "link" else shutil.rmtree(place)
+    return problems
+
+
+def executable_license_does_not_hide_the_provider(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    package = Path("infra/platform/.terraform") / PROVIDER_FOLDER
+    (scene.main / package / PROVIDER_FILE).chmod(0o644)
+    (scene.main / package / "LICENSE.txt").chmod(0o755)
+    code, output = scene.run()
+    expect(problems, code == 1 and package.as_posix() in output and "cannot run" in output, f"exit {code}: {output}")
+    expect(problems, files_below(scene.worktree / package) == [], "a provider that cannot run was copied")
+    return problems
+
+
+def provider_hard_link_refused(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    relative = Path("infra/.terraform") / PROVIDER_FOLDER / PROVIDER_FILE
+    (scene.worktree / relative).parent.mkdir(parents=True)
+    os.link(scene.main / relative, scene.worktree / relative)
+    code, output = scene.run()
+    named = relative.parent.as_posix() in output and f"hard link ({PROVIDER_FILE})" in output
+    expect(problems, code == 1 and named, f"exit {code}: {output}")
+    return problems
+
+
+def unchecked_provider_platform_named(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    scene.run()
+    package = (Path("infra/platform/.terraform") / PROVIDER_FOLDER).parent / "plan9_mips"
+    write(scene.worktree / package / PROVIDER_FILE, "not a provider\n", 0o755)
+    code, output = scene.run()
+    expect(problems, code == 1 and package.as_posix() in output, f"exit {code}: {output}")
+    expect(problems, (scene.worktree / package / PROVIDER_FILE).is_file(), "the package was removed")
+    return problems
+
+
+def provider_that_cannot_run_refused(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    relative = Path("infra/platform/.terraform") / PROVIDER_FOLDER / PROVIDER_FILE
+    scene.run()
+    for name, folder in {"the worktree's file": scene.worktree, "the main checkout's file": scene.main}.items():
+        (folder / relative).chmod(0o644)
+        code, output = scene.run()
+        expect(problems, code == 1 and relative.parent.as_posix() in output and "cannot run" in output, f"{name}: exit {code}: {output}")
+        (folder / relative).chmod(0o755)
+    code, output = scene.run()
+    expect(problems, code == 0, f"exit {code}: {output}")
+    return problems
+
+
 CASES: dict[str, tuple[Case, dict[str, Any]]] = {
     "fresh_worktree_gets_every_ignored_input": (fresh_setup, {}),
     "second_run_changes_nothing": (second_run_changes_nothing, {}),
@@ -1129,6 +1425,25 @@ CASES: dict[str, tuple[Case, dict[str, Any]]] = {
     "native_a_chain_of_eleven_local_modules_is_checked_to_the_end": (native_chain_of_eleven_local_modules, {}),
     "a_write_error_is_named_and_leaves_nothing_partial": (write_error_is_named_and_leaves_nothing_partial, {}),
     "the_terraform_stand_in_checks_the_whole_vector": (terraform_arguments_are_checked, {}),
+    "provider_files_share_their_disk_space_with_the_main_checkout": (provider_files_share_their_disk_space, {}),
+    "damage_to_the_providers_of_one_worktree_stays_there": (damage_in_one_worktree_stays_there, {}),
+    "a_changed_provider_binary_is_refused": (changed_provider_binary_refused, {}),
+    "a_provider_changed_after_its_check_is_refused": (provider_changed_after_its_check_refused, {}),
+    "a_provider_version_no_lock_file_pins_is_left_out": (unpinned_provider_left_out, {}),
+    "a_pinned_provider_the_main_checkout_lacks_is_named": (pinned_provider_missing_from_main_named, {}),
+    "an_extra_file_in_a_provider_package_is_named": (extra_file_in_a_provider_package_named, {}),
+    "a_provider_link_to_another_folder_is_refused": (provider_link_to_another_folder_refused, {}),
+    "a_provider_hash_that_does_not_count_is_refused": (provider_hash_that_does_not_count_refused, {}),
+    "a_lock_file_with_another_registry_is_read": (lock_file_with_another_registry_read, {}),
+    "a_lock_file_that_names_another_folder_is_refused": (lock_file_that_names_another_folder_refused, {}),
+    "a_provider_hash_beside_a_comment_is_refused": (provider_hash_beside_a_comment_refused, {}),
+    "a_linked_provider_is_checked_against_its_own_lock_file": (linked_provider_checked_against_its_own_lock, {}),
+    "a_link_of_a_whole_providers_folder_is_accepted": (provider_folder_link_between_stacks_accepted, {}),
+    "a_provider_of_another_platform_gets_every_check": (other_platform_gets_every_check, {}),
+    "an_executable_license_does_not_hide_a_provider_that_cannot_run": (executable_license_does_not_hide_the_provider, {}),
+    "a_provider_hard_link_is_refused": (provider_hard_link_refused, {}),
+    "a_provider_platform_no_lock_file_vouches_for_is_named": (unchecked_provider_platform_named, {}),
+    "a_provider_that_cannot_run_is_refused": (provider_that_cannot_run_refused, {}),
 }
 
 

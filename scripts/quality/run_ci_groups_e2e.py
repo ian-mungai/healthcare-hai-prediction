@@ -219,6 +219,7 @@ COPIED = (
     "scripts/acquisition/run_checks_ci_e2e.sh",
     "scripts/quality/typecheck.py",
     "scripts/run_ci.sh",
+    "scripts/quality/worktree_setup.py",
     *BODY_FILES,
     "scripts/quality/ci_group_files.py",
     "scripts/quality/timing.sh",

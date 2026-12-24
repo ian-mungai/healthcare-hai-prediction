@@ -850,8 +850,8 @@ if [[ "${CI_ADMISSION_ONLY:-0}" == "1" ]]; then
 fi
 # Fill a cold or h1-mismatched shared Terraform provider cache once serially in local runs before the scheduler admits any worker that runs terraform init:
 # Terraform does not lock TF_PLUGIN_CACHE_DIR, so concurrent inits into an empty or partial cache can race or leave a partly written provider. Reuses
-# TERRAFORM_DEADLINE from scripts/quality/worktree_setup.py, terraform_eval.environment/first_lines and scripts/process.py (bounded session stop).
-terraform_cache_fill_step='import base64, hashlib, os, platform, re, shutil, stat, sys
+# TERRAFORM_DEADLINE and the lock file and package hash functions from scripts/quality/worktree_setup.py, terraform_eval.environment/first_lines and scripts/process.py (bounded session stop).
+terraform_cache_fill_step='import platform, shutil, sys
 from pathlib import Path
 
 repo = Path(sys.argv[1])
@@ -861,12 +861,7 @@ marker = Path(sys.argv[4])
 sys.path.insert(0, str(repo))
 from scripts.infrastructure.terraform_eval import environment, first_lines
 from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, TimeoutExpired, UNCONFIRMED_EXIT_STATUS, run_command
-from scripts.quality.worktree_setup import TERRAFORM_DEADLINE
-
-LOCK_BLOCK = re.compile(r"provider\s+\"([^\"]+)\"\s*\{([^}]*)\}")
-LOCK_VERSION = re.compile(r"\bversion\s*=\s*\"([^\"]+)\"")
-LOCK_HASHES = re.compile(r"\bhashes\s*=\s*\[([^\]]*)\]", re.DOTALL)
-LOCK_H1 = re.compile(r"\"(h1:[^\"]+)\"")
+from scripts.quality.worktree_setup import TERRAFORM_DEADLINE, locked_packages, package_digests, package_h1
 
 limit = float(sys.argv[5]) if sys.argv[5] else float(TERRAFORM_DEADLINE)
 locks = [path for path in [repo / "infra/.terraform.lock.hcl", *sorted((repo / "infra").glob("*/.terraform.lock.hcl"))] if path.is_file()]
@@ -879,15 +874,11 @@ arch_name = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "
 plat = f"{os_name}_{arch_name}"
 
 def parse_lock(lock_path):
-    text = "\n".join(line for line in lock_path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#"))
-    entries = []
-    for provider, body in LOCK_BLOCK.findall(text):
-        ver = LOCK_VERSION.search(body)
-        hashes_match = LOCK_HASHES.search(body)
-        if not ver or not hashes_match:
-            sys.stderr.write(f"Local CI: Terraform provider cache fill found an incomplete provider block for {provider} in {lock_path.relative_to(repo)}.\n")
-            sys.exit(1)
-        entries.append((provider, ver.group(1), frozenset(LOCK_H1.findall(hashes_match.group(1)))))
+    try:
+        entries = locked_packages(lock_path)
+    except ValueError as error:
+        sys.stderr.write(f"Local CI: Terraform provider cache fill found {error} in {lock_path.relative_to(repo)}.\n")
+        sys.exit(1)
     if not entries:
         sys.stderr.write(f"Local CI: Terraform provider cache fill found no locked provider in {lock_path.relative_to(repo)}.\n")
         sys.exit(1)
@@ -910,35 +901,11 @@ def provider_folder(provider, version):
         sys.exit(1)
     return folder
 
-def dirhash_h1(folder):
-    if not folder.is_dir():
-        return None
-    entries = []
-    for current, dirs, files in os.walk(folder, followlinks=False):
-        dirs.sort()
-        if any((Path(current) / name).is_symlink() for name in dirs):
-            return None
-        for name in sorted(files):
-            entry = Path(current) / name
-            st = entry.lstat()
-            if not stat.S_ISREG(st.st_mode):
-                return None
-            digest = hashlib.sha256()
-            with entry.open("rb") as handle:
-                while chunk := handle.read(1 << 20):
-                    digest.update(chunk)
-            entries.append((entry.relative_to(folder).as_posix(), digest.hexdigest()))
-    if not entries:
-        return None
-    entries.sort(key=lambda item: item[0])
-    summary = "".join(f"{digest}  {rel}\n" for rel, digest in entries).encode("utf-8")
-    return "h1:" + base64.b64encode(hashlib.sha256(summary).digest()).decode("ascii")
-
 def missing(lock_path):
     need = []
     for provider, version, h1_hashes in parse_lock(lock_path):
-        digest = dirhash_h1(provider_folder(provider, version))
-        if not digest or digest not in h1_hashes:
+        digests = package_digests(provider_folder(provider, version))
+        if not digests or package_h1(digests) not in h1_hashes:
             need.append((provider, version))
     return need
 

@@ -9,7 +9,8 @@ It makes or verifies, in this order, each item that Git ignores:
 1. ``.venv`` and ``.tools`` as links to the folders of the main checkout. These two are the only links the command makes at the worktree's top, and a
    link inside a copied folder is made only for a link of the main checkout's folder that points into a copied folder, and then to the worktree's own copy.
 2. The dbt ``dbt_packages`` and ``package_archive`` folders and the ``.terraform`` folder of the stacks ``infra``, ``infra/iam``, ``infra/services`` and
-   ``infra/platform``, copied from the main checkout (no state file is ever copied).
+   ``infra/platform``, copied from the main checkout (no state file is ever copied). A Terraform provider package is copied only when a lock file of the
+   worktree pins its version and its files match an ``h1:`` hash there. A version that no lock file pins is left out and named.
 3. ``.env`` and ``infra/deployment.auto.tfvars.json``, copied only when absent, in mode 0600. They hold the account, bucket and profile names and no credential.
 4. The ``.terraform`` folder of ``infra/jobs``, made by ``terraform init -backend=false`` from the copied providers (the main checkout may hold none to copy).
    An existing folder is accepted only when the providers of the lock file are all there and ``terraform modules -json`` succeeds, which it does only when
@@ -31,6 +32,12 @@ Safety design, in the order the checks run for each destination:
 - **Exclusive publication.** A file is written to a staging name in a private folder of the worktree's Git directory (``worktree_setup/stage``), flushed,
   read back and compared with its source by SHA-256, and only then published with ``link``, which fails when the destination exists. A destination is never
   replaced, and a run that stops leaves no partial file at a destination.
+- **Provider files.** A provider file is a copy-on-write copy (``cp -c``, or ``cp --reflink=auto`` outside macOS): it takes no disk space of its own until one
+  side is written, and ``cp`` makes a plain copy on a volume that has no such copies. It is still a file of the worktree alone, so a run that deletes, refills
+  or damages its providers never reaches the main checkout or another worktree, and no two worktrees write to one place. ``df`` shows the real use and ``du``
+  counts the shared blocks in every worktree. After the copy, one check reads every package that Terraform finds in the worktree's folder, also one that was
+  there before or that a link leads to. The staged copy must have the SHA-256 that was checked against the lock file, so a package that changes in the
+  main checkout during the copy is refused.
 - **Completion marker.** ``.env`` and the tfvars file get an entry in ``worktree_setup/published.json`` after their publication. A file without an entry
   that is empty or a cut-short prefix of its source is an earlier run that stopped (the old command wrote in place): it is reported, not called ready, and
   not overwritten. A file edited since its entry is the owner's and is kept.
@@ -50,6 +57,7 @@ in the private folder only.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import errno
 import hashlib
@@ -59,7 +67,7 @@ import re
 import secrets
 import stat
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -69,10 +77,12 @@ from scripts.quality import lock_env
 
 LINKS = (".venv", ".tools")
 STACKS = ("infra", "infra/iam", "infra/services", "infra/platform")
-TREES = ("data/analytics/dbt/dbt_packages", "data/analytics/dbt/package_archive", *(f"{stack}/.terraform" for stack in STACKS))
+CACHES = tuple(f"{stack}/.terraform" for stack in STACKS)
+TREES = ("data/analytics/dbt/dbt_packages", "data/analytics/dbt/package_archive", *CACHES)
 COPIED_FILES = (".env", "infra/deployment.auto.tfvars.json")
 JOBS = "infra/jobs"
-JOBS_LOCK = f"{JOBS}/.terraform.lock.hcl"
+LOCK_FILE = ".terraform.lock.hcl"
+JOBS_LOCK = f"{JOBS}/{LOCK_FILE}"
 PROVIDERS = "infra/.terraform/providers"
 SKIPPED_NAMES = (".DS_Store",)
 STATE_MARKER = ".tfstate"
@@ -80,13 +90,21 @@ SCRATCH = "worktree_setup"
 MARKER_FILE = "published.json"
 GIT_DEADLINE = 60
 TERRAFORM_DEADLINE = 600
+COPY_DEADLINE = 600
+SHARED_COPY = "-c" if sys.platform == "darwin" else "--reflink=auto"
 CHUNK = 1 << 20
 MAX_JUDGED = 1 << 20  # A copied small file larger than this is the owner's own, whatever its start.
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 EXISTING_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC  # Non-blocking, so a pipe swapped in after the check cannot hold the run.
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
-LOCK_PROVIDER = re.compile(r'provider\s+"([^"]+)"\s*\{\s*version\s*=\s*"([^"]+)"')
+# The address is a host with an optional port, a namespace and a name, so no part of it or of the version can lead out of the package folder.
+LOCK_BLOCK = re.compile(
+    rb'provider "([a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]+)?/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)" \{\n'
+    rb'  version += "([0-9]+\.[0-9]+\.[0-9]+(?:[+-][A-Za-z0-9.+-]+)?)"\n(?:  constraints = "[ -!#-\[\]-~]*"\n)?  hashes = \[\n'
+    rb'((?:    "(?:h1|zh):[A-Za-z0-9+/=]+",\n)+)  \]\n\}\n'
+)
+LOCK_FORM = re.compile(rb"(?:#[ -~]*\n|\n|" + LOCK_BLOCK.pattern + rb")*")
 
 
 class SetupRefused(ValueError):
@@ -126,16 +144,49 @@ class Node:
 
 @dataclass
 class Entry:
-    """One file or link of a source folder, with its path relative to the folder."""
+    """One file or link of a source folder, with its path relative to the folder; ``sha256`` is set when a lock file vouches for the file."""
 
     parts: tuple[str, ...]
     path: Path
     link: str | None = None
+    sha256: str | None = None
 
 
 def terraform_environment() -> dict[str, str]:
     """The caller's environment with Terraform's Checkpoint update check turned off, so setup never reaches the network."""
     return {**os.environ, "CHECKPOINT_DISABLE": "1"}
+
+
+def locked_packages(lock: Path) -> list[tuple[str, str, frozenset[str]]]:
+    """The provider, version and ``h1:`` hashes of every provider block of a Terraform lock file. ValueError when a byte of the file is not in the form that
+    ``terraform init`` writes: a file that this reads and Terraform reads in another way could name a hash that Terraform does not check."""
+    text = lock.read_bytes()
+    if not LOCK_FORM.fullmatch(text):
+        raise ValueError("text that is not in the form terraform init writes")
+    return [
+        (provider.decode(), version.decode(), frozenset(value.decode() for value in re.findall(rb'"(h1:[^"]+)"', hashes)))
+        for provider, version, hashes in LOCK_BLOCK.findall(text)
+    ]
+
+
+def package_digests(folder: Path) -> dict[str, str] | None:
+    """SHA-256 of every file below a provider package folder; None when the folder is absent or empty or holds a link or another special file."""
+    found: dict[str, str] = {}
+    for current, folders, files in os.walk(folder, followlinks=False):
+        if any((Path(current) / name).is_symlink() for name in folders):
+            return None
+        for name in files:
+            path = Path(current) / name
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return None
+            found[path.relative_to(folder).as_posix()] = source_digest(path)[0]
+    return found or None
+
+
+def package_h1(digests: Mapping[str, str]) -> str:
+    """Terraform's ``h1:`` hash of a package from the SHA-256 of each of its files."""
+    lines = "".join(f"{digests[name]}  {name}\n" for name in sorted(digests))
+    return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode("ascii")
 
 
 def generated_files(root: Path) -> dict[str, str]:
@@ -193,6 +244,7 @@ class Scratch:
             self.fds.append(base)
             self.fd = self.sub(base, SCRATCH)
             self.stage = self.sub(self.fd, "stage")
+            self.stage_path = git_directory / SCRATCH / "stage"
             self.probe = self.sub(self.fd, "probe")
             if os.fstat(self.fd).st_dev != top_device:
                 raise Refusal(f"the Git directory {git_directory} is on another filesystem than the worktree, so no file can be published from it")
@@ -408,28 +460,48 @@ class Setup:
         self.report.problem(relative, f"{gap}, so nothing is written there")
         return True
 
-    def publish(self, parent: int, name: str, source: Path | bytes, mode: int, mtime: int | None = None) -> str:
-        """Write a file to a staging name, verify it against its source, then publish it under ``name`` without replacing anything. Returns its SHA-256."""
-        staging = f"{secrets.token_hex(8)}.part"
-        descriptor = os.open(staging, NEW_FILE, 0o600, dir_fd=self.scratch.stage)
+    def write_staged(self, staging: str, source: Path | bytes) -> str:
+        """Write the bytes of the source to a new staging file. Returns their SHA-256."""
+        digest = hashlib.sha256()
+        with os.fdopen(os.open(staging, NEW_FILE, 0o600, dir_fd=self.scratch.stage), "wb") as handle:
+            if isinstance(source, bytes):
+                digest.update(source)
+                handle.write(source)
+            else:
+                with source.open("rb") as reader:
+                    while chunk := reader.read(CHUNK):
+                        digest.update(chunk)
+                        handle.write(chunk)
+        return digest.hexdigest()
+
+    def share_staged(self, staging: str, source: Path) -> None:
+        """Make the staging file a copy-on-write copy of the source; ``cp`` makes a plain copy where the volume has none."""
         try:
-            digest = hashlib.sha256()
-            with os.fdopen(descriptor, "wb") as handle:
-                if isinstance(source, bytes):
-                    digest.update(source)
-                    handle.write(source)
-                else:
-                    with source.open("rb") as reader:
-                        while chunk := reader.read(CHUNK):
-                            digest.update(chunk)
-                            handle.write(chunk)
-                handle.flush()
+            result = run_command("/bin/cp", [SHARED_COPY, str(source), str(self.scratch.stage_path / staging)], timeout=COPY_DEADLINE)
+        except SubprocessError as error:
+            raise Refusal(f"cp could not copy it ({type(error).__name__})") from error
+        if result.returncode:
+            raise Refusal(f"cp could not copy it ({result.returncode}): {result.stderr.strip()[-300:]}")
+
+    def publish(self, parent: int, name: str, source: Path | bytes, mode: int, mtime: int | None = None, sha256: str | None = None) -> str:
+        """Write a file to a staging name, verify it against its source, then publish it under ``name`` without replacing anything. Returns its SHA-256.
+
+        A source file whose SHA-256 is given shares its disk space with the copy, and the copy must have that SHA-256.
+        """
+        staging = f"{secrets.token_hex(8)}.part"
+        try:
+            if sha256 is not None and isinstance(source, Path):
+                self.share_staged(staging, source)
+                wanted = sha256
+            else:
+                wanted = self.write_staged(staging, source)
+            with open_existing(self.scratch.stage, staging) as handle:
                 os.fchmod(handle.fileno(), mode)
                 if mtime is not None:
                     os.utime(handle.fileno(), ns=(mtime, mtime))
                 os.fsync(handle.fileno())
             written, _ = digest_of(self.scratch.stage, staging)
-            if written != digest.hexdigest():
+            if written != wanted:
                 raise Refusal(f"the staged copy of {name} does not match its source")
             try:
                 os.link(staging, name, src_dir_fd=self.scratch.stage, dst_dir_fd=parent, follow_symlinks=False)
@@ -577,13 +649,117 @@ def copy_entry(setup: Setup, folders: Folders, entry: Entry) -> str:
         raise Refusal("differs from the main checkout's link or is a dangling link; it was not replaced")
     stats = entry.path.stat()
     if found is None:
-        setup.publish(parent, name, entry.path, stat.S_IMODE(stats.st_mode), stats.st_mtime_ns)
+        setup.publish(parent, name, entry.path, stat.S_IMODE(stats.st_mode), stats.st_mtime_ns, entry.sha256)
         return "copied"
     if not stat.S_ISREG(found.st_mode):
         raise Refusal("is a link or not a file; it was left as it is")
-    if found.st_size == stats.st_size and digest_of(parent, name) == source_digest(entry.path):
+    if found.st_size == stats.st_size and digest_of(parent, name)[0] == (entry.sha256 or source_digest(entry.path)[0]):
         return "verified"
     raise Refusal("differs from the main checkout's file; it was not overwritten")
+
+
+def pinned_packages(setup: Setup) -> dict[str, dict[tuple[str, ...], frozenset[str]]]:
+    """The provider packages of each lock file of the worktree's stacks: ``<host>, <namespace>, <name>, <version>`` to its ``h1:`` hashes."""
+    infra = setup.worktree / "infra"
+    found = {}
+    for lock in (infra / LOCK_FILE, *sorted(infra.glob(f"*/{LOCK_FILE}"))):
+        if lock.is_file():
+            stack = lock.parent.relative_to(setup.worktree).as_posix()
+            try:
+                found[stack] = {(*provider.split("/"), version): hashes for provider, version, hashes in locked_packages(lock)}
+            except ValueError as error:
+                raise Refusal(f"{stack}/{LOCK_FILE} holds {error}, so no provider can be checked") from error
+    return found
+
+
+def allowed_packages(pinned: Mapping[str, Mapping[tuple[str, ...], frozenset[str]]], relative: str) -> dict[tuple[str, ...], frozenset[str]]:
+    """The packages that the lock files pin and the hashes that count in one ``.terraform`` folder: its own stack's, or every stack's when it pins none."""
+    allowed: dict[tuple[str, ...], frozenset[str]] = {}
+    for packages in pinned.values():
+        for package, hashes in packages.items():
+            allowed[package] = allowed.get(package, frozenset()) | hashes
+    return {**allowed, **pinned.get(relative.removesuffix("/.terraform"), {})}
+
+
+def package_problem(digests: Mapping[str, str] | None, folder: Path, hashes: frozenset[str]) -> str | None:
+    """Why the provider package in the folder may not be used, or None: its files match no ``h1:`` hash that counts, or its provider cannot run."""
+    if digests is None or package_h1(digests) not in hashes:
+        return "match no h1 hash of the worktree's lock files"
+    providers = [folder / name for name in digests if name.startswith("terraform-provider-")]
+    if not providers or not all(os.access(path, os.X_OK) for path in providers):
+        return "cannot run (no provider file with an execute permission)"
+    return None
+
+
+def check_packages(setup: Setup, relative: str) -> None:
+    """Check every package of a pinned version that Terraform finds through the worktree's ``.terraform``, however it came there, and name each problem.
+
+    A package is a folder of the worktree's own, reached directly or through a link to the same package of another stack. Its files have no second name
+    elsewhere and match a hash that counts for this stack, and its provider can run.
+    """
+    allowed = allowed_packages(pinned_packages(setup), relative)
+    base, top = setup.worktree / relative, setup.worktree.resolve()
+    for path in sorted((base / "providers").glob("*/*/*/*/*")):
+        folder = path.relative_to(base).as_posix()
+        hashes = allowed.get(tuple(folder.split("/")[1:5]))
+        if hashes is None:
+            continue
+        found = path.resolve()
+        digests = package_digests(found) if found in {top / cache / folder for cache in CACHES} else None
+        problem = package_problem(digests, found, hashes)
+        linked = [name for name in digests or () if (found / name).stat().st_nlink > 1]
+        if problem is None and linked:
+            problem = f"hold a hard link ({', '.join(linked)}), so a write here would change another file"
+        if problem is not None:
+            setup.report.problem(f"{relative}/{folder}", f"the files {problem}; the package was left as it is")
+
+
+def locked_entries(setup: Setup, relative: str, entries: Sequence[Entry]) -> list[Entry]:
+    """The entries of a stack's ``.terraform`` that may be copied; each file of a provider package carries the SHA-256 that was checked.
+
+    A provider package is kept only when a lock file pins its version and its files match an ``h1:`` hash there: a hash of the stack's own lock file when that
+    pins the version. A link is kept only when it leads to the same package in the folder of another stack, where the package is checked.
+    """
+    report, pinned = setup.report, pinned_packages(setup)
+    allowed = allowed_packages(pinned, relative)
+    kept: list[Entry] = []
+    checked: dict[str, dict[str, str]] = {}
+    refused: set[str] = set()
+    for entry in entries:
+        package = entry.parts[1:5]
+        if entry.parts[0] != "providers":
+            kept.append(entry)
+            continue
+        folder = "/".join(entry.parts[:6])
+        if folder in refused:
+            continue
+        if package not in allowed and (entry.link is None or len(package) == 4):
+            refused.add(folder)
+            report.note(f"left out {relative}/{folder} (no lock file of the worktree pins it)")
+            continue
+        if entry.link is not None and len(entry.parts) <= 6:
+            target = os.path.normpath(entry.path.parent / entry.link)
+            if target in {str(setup.main / cache / folder) for cache in CACHES if cache != relative}:
+                kept.append(entry)
+            else:
+                report.problem(f"{relative}/{folder}", f"is a link to {entry.link}, not to the same package of another stack, so it was not copied")
+            continue
+        if folder not in checked:
+            source = setup.main / relative / folder
+            digests = package_digests(source)
+            problem = package_problem(digests, source, allowed[package])
+            if digests is None or problem is not None:
+                refused.add(folder)
+                report.problem(f"{relative}/{folder}", f"the main checkout's files {problem}, so the package was not copied")
+                continue
+            checked[folder] = digests
+        entry.sha256 = checked[folder].get("/".join(entry.parts[6:]), "")
+        kept.append(entry)
+    held = {path.parts[-5:-1] for path in (setup.main / relative / "providers").glob("*/*/*/*/*")}
+    for package in pinned.get(relative.removesuffix("/.terraform"), {}):
+        if package not in held:
+            report.problem(relative, f"the main checkout has no copy of the provider {'/'.join(package[:3])} {package[3]}, which the stack's lock file pins")
+    return kept
 
 
 def copy_tree(setup: Setup, relative: str) -> None:
@@ -598,6 +774,8 @@ def copy_tree(setup: Setup, relative: str) -> None:
     copied = verified = 0
     blocked: set[tuple[str, ...]] = set()
     try:
+        if relative in CACHES:
+            entries = locked_entries(setup, relative, entries)
         with directory(setup.root, relative.split("/"), create=True) as base:
             folders = Folders(base)
             try:
@@ -617,10 +795,13 @@ def copy_tree(setup: Setup, relative: str) -> None:
                     verified += outcome == "verified"
             finally:
                 folders.close()
+        if relative in CACHES:
+            check_packages(setup, relative)
     except Refusal as error:
         report.problem(relative, str(error))
         return
-    report.note(f"copied {relative} ({copied} files added, {verified} already there)" if copied else f"verified {relative} ({verified} files)")
+    if copied or verified:
+        report.note(f"copied {relative} ({copied} files added, {verified} already there)" if copied else f"verified {relative} ({verified} files)")
 
 
 def copy_file(setup: Setup, relative: str) -> None:
@@ -704,10 +885,12 @@ def jobs_cache_gap(setup: Setup) -> str | None:
     """Why the jobs stack's ``.terraform`` is not a complete cache: None when every lock file provider is there and terraform finds every module installed."""
     cache = setup.worktree / JOBS / ".terraform"
     try:
-        lock = (setup.worktree / JOBS_LOCK).read_text(encoding="utf-8")
+        locked = locked_packages(setup.worktree / JOBS_LOCK)
     except OSError:
-        lock = ""
-    for provider, version in LOCK_PROVIDER.findall(lock):
+        locked = []
+    except ValueError as error:
+        return f"{JOBS_LOCK} holds {error}"
+    for provider, version, _ in locked:
         host, namespace, name = provider.split("/")
         folder = cache / "providers" / host / namespace / name / version
         prefix = f"terraform-provider-{name}_v{version}"
