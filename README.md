@@ -10,7 +10,7 @@ Supported hosts: macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and W
 
 Proven on: <!-- The lead fills this line after the host proofs: each host, the date and what ran. --> not recorded yet.
 
-Prerequisites: Python 3.13, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later and Docker (Docker Desktop on macOS).
+Prerequisites: Python 3.13, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later with npm and Docker (Docker Desktop on macOS). To commit, you also need Go 1.27.3: two commit hooks run `gofmt` and `go vet` with exactly this version. The install script does not check it.
 
 On Windows, work inside a WSL 2 Linux distribution. Clone the repository inside the WSL file system, for example under your Linux home folder and not under `/mnt/c`. Install the prerequisites in that distribution, make sure that the Docker daemon is reachable from it and follow the same steps as on Linux. Native Windows is not supported.
 
@@ -18,7 +18,7 @@ The project's images are for linux/arm64. The steps below do not cover container
 
 The install script builds every environment with one Python 3.13 interpreter, the builder. `config/python_builder.txt` names the default builder, which is Homebrew's path on Apple silicon (`/opt/homebrew/opt/python@3.13/bin/python3.13`). On every other host or for another interpreter, set the environment variable `HAI_PYTHON_BUILDER` to the absolute path of a Python 3.13 interpreter before you run the script.
 
-1. Install everything from the repository root:
+1. Run `git lfs install` once on the host, before you clone. In a clone that you made without it, run it and then `git lfs pull`. Then install everything from the repository root:
 
    ```sh
    bash scripts/install.sh
@@ -32,7 +32,7 @@ The install script builds every environment with one Python 3.13 interpreter, th
    bash scripts/install.sh --native-only
    ```
 
-2. Fill every value in `.env`. Git ignores the file. `.env.example` lists the settings:
+2. Fill every value in `.env`. Git ignores the file. Do it before your first commit: the privacy scan reports example values that are still in `.env`. `.env.example` lists the settings:
 
    | Setting | Value |
    | --- | --- |

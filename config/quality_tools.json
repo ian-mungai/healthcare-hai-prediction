@@ -33,7 +33,7 @@
         "aws": {
           "version": "0.50.0",
           "source": "github.com/terraform-linters/tflint-ruleset-aws",
-          "install": "tflint --init, run by hand once; the hook refuses to run without the plugin"
+          "install": "tflint --init, run by scripts/install.sh; the hook refuses to run without the plugin"
         }
       },
       "releases": {

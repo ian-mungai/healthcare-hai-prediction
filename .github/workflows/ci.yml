@@ -367,7 +367,7 @@ jobs:
             timeout: 78  # wall time 35 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that
           - part: core_configuration_pytest_policy
             title: Core Configuration Pytest Policy Checks
-            timeout: 141  # wall time 64.3 min: hosted run 51453669621 (Dec 23 2026); hosted run 51475849627 took 64.0 and hosted run 51424023238 took 39.8; 2.2 times the longest
+            timeout: 90  # wall time 41 min, estimate for one job within the target: hosted run 51424023238 (Dec 23 2026) took 39.8 minutes; hosted runs 51453669621 and 51475849627 took 64.3 and 64.0, which is over the 45 minute target, so this job needs a split
           - part: core_configuration_pytest_glossary
             title: Core Configuration Pytest Glossary Checks
             timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that

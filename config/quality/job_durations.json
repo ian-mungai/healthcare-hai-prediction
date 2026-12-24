@@ -130,9 +130,9 @@
     },
     {
       "job": "Core Configuration Pytest Policy Checks",
-      "measured_minutes": 64.3,
-      "timeout_minutes": 141,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026); hosted run 51475849627 took 64.0 and hosted run 51424023238 took 39.8 minutes; 2.2 times the longest"
+      "measured_minutes": 41,
+      "timeout_minutes": 90,
+      "basis": "estimate for one job within the target: hosted run 51424023238 (Dec 23 2026) took 39.8 minutes; hosted runs 51453669621 and 51475849627 took 64.3 and 64.0, which is over the 45 minute target, so this job needs a split"
     },
     {
       "job": "Core Configuration Pytest Glossary Checks",

@@ -67,6 +67,7 @@ if [ "$1 $2" = "-m venv" ]; then
   printf "VIRTUAL_ENV='%s'\nexport VIRTUAL_ENV\n" "$(printf '%s' "$3" | sed "s/'/'\\\\''/g")" > "$3/bin/activate"
 fi
 if [ "$1 $2 $3" = "-m scripts.quality.lock_env export" ]; then mkdir -p "$6" && printf '%s\n' "$LOCK_TEXT" > "$6/requirements.txt"; fi
+if [ "$1" = "scripts/quality/install_tools.py" ]; then mkdir -p .tools/bin && cp "$STAND_IN_PYTHON" .tools/bin/tflint && chmod 755 .tools/bin/tflint; fi
 exit 0
 """
 )
@@ -113,6 +114,7 @@ EXPECTED_STEPS = (
     "-m scripts.quality.install_sqlfluff",
     "-m scripts.quality.install_dvc",
     "-m scripts.quality.install_lint_tools",
+    "--init --config .tflint.hcl",
     "-m scripts.lakehouse.dbt_package_archive verify",
     "-m pre_commit install",
     "-m scripts.quality.pre_push install-shim",
@@ -270,6 +272,7 @@ def test_a_failed_step_stops_the_script_and_is_named(tmp_path: Path) -> None:
     for step, marker, later in (
         ("install_sqlfluff", "scripts.quality.install_sqlfluff", "scripts.quality.install_dvc"),
         ("pip install", "-m pip install", "-m pip check"),
+        ("TFLint AWS ruleset", "--init --config .tflint.hcl", "scripts.lakehouse.dbt_package_archive"),
         ("install-shim", "install-shim", ""),
     ):
         folder = tmp_path / re.sub(r"\W", "_", step)
@@ -370,6 +373,20 @@ def test_several_prerequisite_problems_are_all_named_at_once(tmp_path: Path) -> 
         check(named in output, f"{named!r} must be named in one message: {output!r}")
 
 
+def test_a_lock_file_that_git_lfs_did_not_fetch_is_named_with_its_fix_before_any_step(tmp_path: Path) -> None:
+    """Git LFS can be installed and not set up: the clone then holds a pointer file in place of ``uv.lock``."""
+    checkout = Checkout(tmp_path)
+    lock = checkout.root / "uv.lock"
+    lock.write_text(f"version https://git-lfs.github.com/spec/v1\noid sha256:{'0' * 64}\nsize 1\n")
+    result = checkout.run()
+    output = result.stdout + result.stderr
+    check(result.returncode == 1 and "missing prerequisites" in output, f"a pointer file must stop the install: {result.returncode} {output!r}")
+    check("git lfs install" in output and "git lfs pull" in output, f"the message must name the two commands: {output!r}")
+    check(checkout.calls() == [] and not (checkout.root / ".env").exists(), f"no step may run: {checkout.calls()}")
+    lock.write_text("version = 1\nrevision = 5\n")
+    check(checkout.run().returncode == 0, "the fetched lock file must install")
+
+
 def test_only_a_macos_host_needs_the_docker_desktop_folder(tmp_path: Path) -> None:
     for system in ("Linux", "Darwin"):
         folder = tmp_path / system
@@ -445,7 +462,7 @@ def test_the_dbt_archive_is_fetched_only_when_its_verification_fails(tmp_path: P
     result = checkout.run(fail_on="dbt_package_archive")
     output = result.stdout + result.stderr
     check(result.returncode == 1, f"a failed verification and a failed fetch must exit 1: {result.returncode}")
-    check("FAILED at step 11 of 14 (dbt package archive)" in output, f"the failure must name the archive step: {output}")
+    check("FAILED at step 12 of 15 (dbt package archive)" in output, f"the failure must name the archive step: {output}")
     calls = checkout.calls()
     check(any("dbt_package_archive fetch" in call for call in calls), f"the fetch must have run: {calls}")
     check(not any("pre_commit" in call or "install-shim" in call for call in calls), f"no later step may run: {calls}")
@@ -648,7 +665,7 @@ def test_a_new_environment_that_does_not_run_the_project_python_stops_before_any
     output = result.stdout + result.stderr
     calls = checkout.calls()
     check(result.returncode == 1, f"an environment of another Python must stop the install: {result.returncode} {output}")
-    check("FAILED at step 3 of 14 (virtual environment)" in output, f"the environment step must be named: {output}")
+    check("FAILED at step 3 of 15 (virtual environment)" in output, f"the environment step must be named: {output}")
     check(f"the new .venv runs Python {OTHER}, not Python {python_version.version()}" in output, f"the version found must be named: {output}")
     check(not any("-m pip" in call for call in calls) and not environments(checkout), f"no install may run on it and it is removed: {calls}")
 
@@ -742,7 +759,7 @@ def test_a_failure_after_the_switch_puts_the_old_link_back_and_removes_only_the_
     removes only the unconfirmed new folder, so the next whole run succeeds and builds beside the old folder."""
     checkout, old, new, result = old_and_new_after(tmp_path, fail_on="scripts.quality.install_lint_tools")
     output = result.stdout + result.stderr
-    check(result.returncode == 1 and "FAILED at step 10 of 14 (install_lint_tools)" in output, f"the later step must fail: {output}")
+    check(result.returncode == 1 and "FAILED at step 10 of 15 (install_lint_tools)" in output, f"the later step must fail: {output}")
     check(
         new == old and (old / "bin/python").exists() and environments(checkout) == [old.name],
         f"the old link is back and only the unconfirmed new folder is removed: {environments(checkout)}",
@@ -842,8 +859,8 @@ def test_a_linked_worktree_builds_switches_and_removes_nothing_and_uses_the_owne
     result = wt.run()
     output = result.stdout + result.stderr
     check(result.returncode == 0, f"a current environment is used from a worktree: {result.returncode} {output}")
-    forbidden = ("-m venv", "pip install", "install_tools.py", "install_markdownlint", "export host")
-    check(not any(marker in call for call in wt.calls() for marker in forbidden[:4]), f"nothing may be built or installed from a worktree: {wt.calls()}")
+    forbidden = ("-m venv", "pip install", "install_tools.py", "install_markdownlint", "--init")
+    check(not any(marker in call for call in wt.calls() for marker in forbidden), f"nothing may be built or installed from a worktree: {wt.calls()}")
     check(owner_state(owner) == before and len(owner.calls()) == calls, "the owner's .venv, .venvs and .tools must not change")
     stale = wt.run(lock="lock B")
     output = stale.stdout + stale.stderr
@@ -1002,7 +1019,7 @@ def test_a_new_environment_on_an_interpreter_inside_an_environment_folder_is_nev
     before = state(checkout)
     result = checkout.run(lock="lock B", home=str(linked(checkout) / "bin"))
     output = result.stdout + result.stderr
-    check(result.returncode == 1 and "FAILED at step 3 of 14 (virtual environment)" in output and "outside .venv" in output, output)
+    check(result.returncode == 1 and "FAILED at step 3 of 15 (virtual environment)" in output and "outside .venv" in output, output)
     check(state(checkout) == before, f"the old link and folder must stay byte for byte: {sorted(state(checkout))}")
 
 
@@ -1041,7 +1058,7 @@ def test_the_switch_checks_the_new_environment_again_after_its_install(tmp_path:
     before = state(checkout)
     result = checkout.run(lock="lock B", break_on="-m pip check")
     output = result.stdout + result.stderr
-    check(result.returncode == 1 and "FAILED at step 6 of 14 (switch .venv to the new environment)" in output, f"{result.returncode} {output}")
+    check(result.returncode == 1 and "FAILED at step 6 of 15 (switch .venv to the new environment)" in output, f"{result.returncode} {output}")
     check(state(checkout) == before, f"the old link and folder must stay byte for byte: {sorted(state(checkout))}")
 
 
@@ -1265,7 +1282,7 @@ def test_a_failed_install_restores_every_link_and_does_not_block_the_next_run(tm
 
     failed = checkout.run(lock="lock B", fail_on="-m scripts.quality.install_lint_tools")
     output = failed.stdout + failed.stderr
-    check(failed.returncode == 1 and "FAILED at step 10 of 14" in output, output)
+    check(failed.returncode == 1 and "FAILED at step 10 of 15" in output, output)
     check(os.readlink(checkout.root / ".venv") == prior and os.readlink(tool) == text and tool.is_dir(), f"every link is back: {output}")
     check(journals(checkout) == [] and environments(checkout) == [Path(prior).name] and not (checkout.root / ".tools/dvc-new").exists(), output)
 

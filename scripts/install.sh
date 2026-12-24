@@ -238,6 +238,11 @@ else
   printf 'install: Docker is not checked on this host. Container runs need a Docker daemon that this shell can reach.\n'
 fi
 
+# Git LFS can be installed and not set up. The clone then holds a small pointer file in place of each LFS file, and uv.lock is the first one that is read.
+if [[ -f uv.lock ]] && grep -q -m 1 '^version https://git-lfs' uv.lock; then
+  missing+=("the Git LFS files (uv.lock is a pointer file; run git lfs install, then git lfs pull)")
+fi
+
 if ((${#missing[@]})); then
   printf 'install: missing prerequisites:\n' >&2
   printf '  %s\n' "${missing[@]}" >&2
@@ -278,7 +283,7 @@ leave() {
 }
 trap leave EXIT
 trap 'exit 130' INT TERM
-total=14
+total=15
 number=0
 
 # step <name> <command...>: run one command, name it first, and stop the script with its name when it fails. Bash ignores errexit inside a command
@@ -414,6 +419,14 @@ install_markdownlint() {
   fi
   "$python" -m scripts.quality.install_markdownlint
 }
+# TFLint keeps its rulesets in the home folder, so the hooks of a linked worktree find the one that the owner checkout installed.
+install_tflint_ruleset() {
+  if [[ "$worktree" == true ]]; then
+    printf 'install: a linked worktree uses the owner checkout'"'"'s .tools, so nothing is installed here\n'
+    return 0
+  fi
+  .tools/bin/tflint --init --config .tflint.hcl
+}
 fetch_dbt_archive() {
   "$python" -m scripts.lakehouse.dbt_package_archive verify > /dev/null 2>&1 || "$python" -m scripts.lakehouse.dbt_package_archive fetch
 }
@@ -447,6 +460,7 @@ step "install_markdownlint" install_markdownlint
 step "install_sqlfluff" "$python" -m scripts.quality.install_sqlfluff
 step "install_dvc" "$python" -m scripts.quality.install_dvc
 step "install_lint_tools" "$python" -m scripts.quality.install_lint_tools
+step "TFLint AWS ruleset" install_tflint_ruleset
 step "dbt package archive" fetch_dbt_archive
 step "pre-commit hooks" install_hooks
 step ".env file" make_env_file
