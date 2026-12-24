@@ -5,8 +5,8 @@ Every setting arrives through the environment. A missing or malformed one stops 
 from the secret store through the task definition. Redis calls, the manifest read and the prediction append each have a deadline.
 
 The web server starts before any model is loaded: a thread waits until the server listens (uvicorn sets ``started``), then loads the stable and the canary
-model of every served type (about 80 s each) while /v1/live answers 200 and /v1/health answers 503, and it retries until every stable model is loaded
-(service.py).
+model of every served type (about 80 s each) while /v1/live answers 200 and /v1/health answers 503. The same thread then reads the deployments again
+``MODEL_API_REFRESH_SECONDS`` after each pass, until the stop, so a new deployment is loaded and served without a request (service.py).
 """
 
 from __future__ import annotations
@@ -126,7 +126,6 @@ def build(environ: Mapping[str, str], settings: Settings) -> tuple[service.Model
         clock=time.monotonic,
         new_id=lambda: uuid.uuid4().hex,
         hai_types=settings.hai_types,
-        refresh_seconds=settings.refresh_seconds,
         failure_limit=3,
         defer_first_load=True,
     )
@@ -162,7 +161,7 @@ def main() -> int:
     )
 
     def load_models() -> None:
-        """Wait until the server listens, then load every served model and, until every stable model is loaded, retry each refresh interval."""
+        """Wait until the server listens, load every served model, and refresh again after each interval until the stop."""
         end = time.monotonic() + SERVER_START_SECONDS
         while not server.started and time.monotonic() < end and not stop.wait(0.05):
             pass
@@ -170,7 +169,7 @@ def main() -> int:
             LOG.error("the web server did not start within %g s, so no model is loaded", SERVER_START_SECONDS)
             return
         api.refresh()
-        while not api.ready() and not stop.wait(settings.refresh_seconds):
+        while not stop.wait(settings.refresh_seconds):
             api.refresh()
 
     loader_thread = threading.Thread(target=load_models, name="model_load", daemon=True)
@@ -179,6 +178,7 @@ def main() -> int:
         server.run()
     finally:
         stop.set()
+        api.stop()
         thread.join(timeout=5)
         loader_thread.join(timeout=5)
         api.buffer.flush()

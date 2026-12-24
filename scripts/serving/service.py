@@ -5,16 +5,19 @@ back. One process holds, for each HAI type, the stable model and at most one can
 load or keeps failing affects only itself. A canary that fails three requests in a row is ejected until the next deployment. Its requests fall back to
 the stable model, and the row records both versions.
 
+No request reads a deployment record or loads a model: the caller runs ``refresh`` in a thread of its own, again and again while the process serves
+(main.py), so a new deployment is taken without traffic. A pass loads one model at a time while the last good deployment answers. The new deployment replaces
+it when the loads ended, also when one failed: that version is ``failed`` and the next pass tries it again. A request and a pass share no lock, so no request
+waits for a load.
+
 The first load of every version (the stable and the canary model of every served type) can run after the web server started: ``defer_first_load``
-leaves the constructor without a load, and the caller runs ``refresh`` and runs it again until ``ready`` (every stable model is loaded). That caller is
-then the only one that refreshes before the first readiness. Until the service was ready once, /v1/live answers 200, /v1/health answers 503, and every
-prediction is refused at once with ``starting``, without the refresh lock, for every type and between the passes as well, so that no request is under way
-when a pass starts and none waits for its model loads. /v1/live fails (503) in three cases only, all before the first readiness, so that the container is
-replaced: a refresh pass that outlives ``first_load_seconds``; a stable model that did not load, when a pass ended; and a deployment record that cannot be
-read or parsed for longer than ``dependency_seconds``, also while a pass loads the model of another type (one failed read is retried, and the error type
-is in /v1/health). A service with no deployment record stays live and not ready, as it waits for the first deployment, and a service that was ready once
-never fails liveness. The first readiness logs one "model API ready" line with the stable version of every type, because the container health check sees only
-/v1/live.
+leaves the constructor without a load. Until the service was ready once (every stable model is loaded), /v1/live answers 200, /v1/health answers 503, and
+every prediction is refused at once with ``starting``, for every type and between the passes as well. /v1/live fails (503) in three cases only, so that the
+container is replaced: at any time, a refresh pass that outlives ``first_load_seconds``; and before the first readiness, a stable model that did not load,
+when a pass ended, and a deployment record that cannot be read or parsed for longer than ``dependency_seconds``, also while a pass loads the model of
+another type (one failed read is retried, and the error type is in /v1/health). A service with no deployment record stays live and not ready, as it waits
+for the first deployment. The first readiness logs one "model API ready" line with the stable version of every type, because the
+container health check sees only /v1/live.
 """
 
 from __future__ import annotations
@@ -113,7 +116,6 @@ class ModelService:
         clock: Callable[[], float],
         new_id: Callable[[], str],
         hai_types: Sequence[str],
-        refresh_seconds: float,
         failure_limit: int,
         metrics: Metrics | None = None,
         wall: Callable[[], float] = time.time,
@@ -127,10 +129,11 @@ class ModelService:
         self._read_marker, self._read_features, self._set_readers = read_marker, read_features, set_readers
         self._manifests, self._loader, self._clock, self._new_id = manifests, loader, clock, new_id
         self._wall = wall  # the epoch clock a canary's expiry is read against; ``clock`` is monotonic and has no date
-        self._hai_types, self._refresh_seconds, self._failure_limit = tuple(hai_types), refresh_seconds, failure_limit
+        self._hai_types, self._failure_limit = tuple(hai_types), failure_limit
         self._active: dict[str, Active] = {}
-        self._lock = threading.Lock()
-        self._next_refresh = 0.0
+        self._refresh_lock = threading.Lock()  # one pass, and so one model load, at a time
+        self._failures_lock = threading.Lock()
+        self._stopped = threading.Event()
         self._first_load_seconds, self._dependency_seconds, self._created = first_load_seconds, dependency_seconds, clock()
         self._deferred = defer_first_load
         self._first_pass_done, self._ever_ready, self._refreshing, self._pass_started = False, False, False, clock()
@@ -141,16 +144,21 @@ class ModelService:
     def deployment(self, hai_type: str) -> canary.Deployment:
         return self._active[hai_type].deployment
 
+    def stop(self) -> None:
+        """End the refresh passes: the load that runs ends, no other begins and a deployment whose models are not all loaded is not taken."""
+        self._stopped.set()
+
     def refresh(self) -> None:
         """Read each active deployment and load or release models to match. A record that cannot be read or parsed leaves the last good deployment serving.
 
         A pass is not the first readiness: ``ready`` and the liveness route tell the result."""
-        with self._lock:
+        with self._refresh_lock:
             self._pass_started = self._clock()
             self._refreshing = True
-            self._next_refresh = self._clock() + self._refresh_seconds
             try:
                 for hai_type in self._hai_types:
+                    if self._stopped.is_set():
+                        break
                     try:
                         self._refresh_one(hai_type)
                         self._record_errors.pop(hai_type, None)
@@ -163,7 +171,6 @@ class ModelService:
                 if not self._ever_ready and self._stables_loaded():
                     self._ever_ready = True
                     LOG.info("model API ready: %s", ", ".join(f"{hai_type}={self._active[hai_type].stable.version}" for hai_type in self._hai_types))
-                self._next_refresh = self._clock() + self._refresh_seconds
 
     def ready(self) -> bool:
         """True once the first pass ended and every served type has its stable model loaded."""
@@ -186,8 +193,11 @@ class ModelService:
         held = {} if before is None else {slot.version: slot for slot in (before.stable, before.candidate) if slot is not None}
 
         def slot_for(version: str) -> Slot:
+            """A slot of the new deployment's own, so that a failure counted for the one it replaces, while the pass still loads, never reaches it."""
             if version in held and held[version].state == "loaded":
-                return held[version]
+                return Slot(version, held[version].model, "loaded")
+            if self._stopped.is_set():
+                return Slot(version, None, "failed", reason="stopped")
             try:
                 return Slot(version, self._loader.load(hai_type, version), "loaded")
             except Exception as error:
@@ -196,6 +206,8 @@ class ModelService:
 
         stable = slot_for(deployment.stable_version)
         candidate = None if deployment.candidate_version is None else slot_for(deployment.candidate_version)
+        if self._stopped.is_set():
+            return
         self._active[hai_type] = Active(deployment, stored.token, stable, candidate)
         kept = {slot.version for slot in (stable, candidate) if slot is not None}
         for version, slot in held.items():
@@ -205,7 +217,7 @@ class ModelService:
     def _retry_failed(self, hai_type: str, active: Active) -> None:
         """Load again each model that failed to load, once per refresh. A loaded model stays, and an ejected one stays out until the next deployment."""
         for slot in (active.stable, active.candidate):
-            if slot is None or slot.state != "failed":
+            if slot is None or slot.state != "failed" or self._stopped.is_set():
                 continue
             try:
                 slot.model = self._loader.load(hai_type, slot.version)
@@ -221,9 +233,10 @@ class ModelService:
     def live(self) -> Reply:
         """Answer 200 while the process serves, whatever the models. The container health check asks this route; /v1/health stays the readiness signal.
 
-        It answers 503 in three cases only, all before the service was ever ready: a pass that outlived its deadline, a pass that ended with a stable model that
-        did not load (the process would serve nothing, and the container is better replaced: a release whose models cannot load then rolls back), and a
-        deployment record that stayed unreadable for longer than its bound. A service with no deployment record, or one that was ready once, stays live."""
+        It answers 503 in three cases only: a pass that outlived its deadline (no other pass can begin, so only a new container takes the next deployment) and,
+        before the service was ever ready, a pass that ended with a stable model that did not load (the process would serve nothing, and the container is better
+        replaced: a release whose models cannot load then rolls back) and a deployment record that stayed unreadable for longer than its bound. A service with
+        no deployment record stays live."""
         started = self._clock()
         failure = self._live_failure()
         reply = Reply(200, {"status": "alive"}) if failure is None else Reply(503, {"status": failure})
@@ -231,12 +244,12 @@ class ModelService:
         return reply
 
     def _live_failure(self) -> str | None:
-        if self._ever_ready:
-            return None
         now = self._clock()
         began = self._pass_started if self._refreshing else (None if self._first_pass_done else self._created)
         if began is not None and now - began > self._first_load_seconds:
             return "load_timeout"
+        if self._ever_ready:
+            return None
         expired = any(now - since > self._dependency_seconds for _, since in list(self._record_errors.values()))
         if self._refreshing or not self._first_pass_done:
             return "dependency_failed" if expired else None
@@ -327,11 +340,8 @@ class ModelService:
     def _serve(self, key_id: str, request_id: str | None, hai_type: str, ccn: str, window_year: int) -> tuple[Reply, dict[str, Any] | None]:
         """Route, read the features and predict. The row is returned with a 200 reply and is None for every other reply."""
         rid = request_id if request_id is not None and SAFE_REQUEST_ID.fullmatch(request_id) else self._new_id()
-        before_readiness = self._deferred and not self._ever_ready
-        if before_readiness:
+        if self._deferred and not self._ever_ready:
             return refusal(503, "starting", request_id=rid), None
-        if self._clock() >= self._next_refresh and not before_readiness:
-            self.refresh()
         active = self._active.get(hai_type)
         if active is None:
             return refusal(503, "no_deployment", request_id=rid), None
@@ -343,10 +353,10 @@ class ModelService:
             else:
                 fallback = True
         try:
-            answered = self._answer(slot, ccn, window_year)
+            answered = self._answer(active, slot, ccn, window_year)
             if answered is None and routed == "canary" and slot is not active.stable:
                 slot, fallback = active.stable, True
-                answered = self._answer(slot, ccn, window_year)
+                answered = self._answer(active, slot, ccn, window_year)
         except contract.NotFound:
             self.metrics.refusal("hospital_window_not_found")
             return refusal(404, "hospital_window_not_found", request_id=rid), None
@@ -391,7 +401,7 @@ class ModelService:
         }
         return Reply(200, body, {"X-Request-ID": rid}), row
 
-    def _answer(self, slot: Slot, ccn: str, window_year: int) -> tuple[float, contract.Served] | None:
+    def _answer(self, active: Active, slot: Slot, ccn: str, window_year: int) -> tuple[float, contract.Served] | None:
         """Read the features for the slot's model and predict. None when the slot cannot predict.
 
         Store errors propagate as serving errors. A feature error that belongs to a canary model counts as that model's failure.
@@ -411,8 +421,8 @@ class ModelService:
                 feature_set=feature_set,
             )
         except contract.ModelMismatch as error:
-            self._failed(slot, error)
-            if self._is_stable(slot):
+            self._failed(active, slot, error)
+            if slot is active.stable:
                 raise
             return None
         try:
@@ -420,9 +430,9 @@ class ModelService:
             if not math.isfinite(value):
                 raise ValueError("the model returned a number that is not finite")
         except Exception as error:
-            self._failed(slot, error)
+            self._failed(active, slot, error)
             return None
-        with self._lock:
+        with self._failures_lock:
             slot.failures = 0
         return value, served
 
@@ -458,16 +468,13 @@ class ModelService:
         except Exception:
             return
 
-    def _failed(self, slot: Slot, error: Exception) -> None:
-        with self._lock:
+    def _failed(self, active: Active, slot: Slot, error: Exception) -> None:
+        with self._failures_lock:
             slot.failures += 1
             kind = f"{type(error).__name__}, {error.reason}" if isinstance(error, contract.ServingError) else type(error).__name__
             LOG.warning("model version %s failed a prediction (%s), %d in a row", slot.version, kind, slot.failures)
-            if slot.failures >= self._failure_limit and not self._is_stable(slot):
+            if slot.failures >= self._failure_limit and slot is not active.stable:
                 slot.state = "ejected"
-
-    def _is_stable(self, slot: Slot) -> bool:
-        return any(slot is active.stable for active in self._active.values())
 
     def _parse(self, payload: Any) -> tuple[str, str, int] | Reply:
         if not isinstance(payload, dict) or set(payload) != FIELDS:

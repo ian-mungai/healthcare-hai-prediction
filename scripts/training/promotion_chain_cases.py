@@ -157,11 +157,7 @@ def served_core(record: dict[str, Any], hospitals: int, before: Callable[[int, A
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
 
-        def sleep(seconds: float) -> None:
-            w.clock.now += seconds
-            w.wall.now += seconds
-
-        clock: Any = SimpleNamespace(monotonic=w.clock, sleep=sleep, clients=aws_run.model_api_clients)
+        clock: Any = SimpleNamespace(monotonic=w.clock, sleep=w.pause, clients=aws_run.model_api_clients)
         try:
             yield clock, f"http://127.0.0.1:{server.server_address[1]}", SimpleNamespace(world=w, statuses=statuses, key=serving_cases.KEY_A)
         finally:
@@ -445,8 +441,7 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
                     result = result_of(world, MODEL_API_KEY=core.key)
             if reason is None:
                 require(result["decision"] == "promote" and result["counts"]["requests"] == 600, f"the core's replay did not pass: {result}")
-                probes = len(core.statuses) - 600
-                require(core.statuses[probes:] == [200] * 600 and probes == 2, f"{probes} probes, statuses {sorted(set(core.statuses))}")
+                require(core.statuses == [200] * 600, f"{len(core.statuses)} requests, statuses {sorted(set(core.statuses))}")
             else:
                 require(result["failed"] == ["replay_incomplete"] and result["stopped"] == reason and 429 in core.statuses, f"a met limit passed: {result}")
 

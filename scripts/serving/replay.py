@@ -52,8 +52,6 @@ PACE_SECONDS = 1.1  # one request each 1.1 s stays below the API's 60 requests a
 AUTOMATIC_SECONDS = 1500.0
 SERVED_SECONDS = 600.0  # how long the replay waits for the API to serve the canary
 HEALTH_SECONDS = 5.0
-PROBE_SECONDS = 35.0  # longer than the 30 s after which a request makes the API read its deployment again
-PROBE = ("000000", 1990)  # a hospital-window that no store holds: the answer is 404 and leaves no prediction row
 TRANSPORT_ERRORS = (OSError, http.client.HTTPException, ValueError, RecursionError)  # RecursionError: JSON nested too deeply to read
 SCHEMA = 2  # the form of the automatic report, the only one that a promotion reads
 OTHER = "other"  # what the automatic report holds in place of a version or a deployment that is not one of its own
@@ -247,17 +245,17 @@ def automatic(
 ) -> dict[str, Any]:
     """Replay the offline rows of a challenger against its canary and return the report; ``stopped`` names why it ended early, or is None.
 
-    The replay first waits until the API serves ``deployment_id`` with both versions loaded. The API reads its deployment only when a request arrives, so a
-    probe for a hospital-window that no store holds goes first and again every ``PROBE_SECONDS``. After ``SERVED_SECONDS`` the replay stops as
-    ``canary_not_served``. It then sends each row once, ``PACE_SECONDS`` apart. The first request without a usable 200 answer to it stops the replay as
-    ``request_failed``: the error is kept as status 0 with its type, never its text (``answer_fault`` names the answers that are refused). An answer from the
-    wrong side or version stops nothing: its row says so and the judgment holds the canary. The report holds no text of the API: a version or a deployment
-    that is not one of the replay's own is kept as ``other``. The last answer must arrive within ``AUTOMATIC_SECONDS`` (``deadline``). A deployment that is
-    another one afterwards, or that cannot be read, ends it as ``deployment_changed``. With no offline row no request is sent and only the deployment is read.
+    The replay first waits until /v1/health names ``deployment_id`` with both versions loaded. The API takes a new deployment by itself, so no request goes
+    first. After ``SERVED_SECONDS`` the replay stops as ``canary_not_served``. It then sends each row once, ``PACE_SECONDS`` apart. The first request without
+    a usable 200 answer to it stops the replay as ``request_failed``: the error is kept as status 0 with its type, never its text (``answer_fault`` names the
+    answers that are refused). An answer from the wrong side or version stops nothing: its row says so and the judgment holds the canary. The report holds no
+    text of the API: a version or a deployment that is not one of the replay's own is kept as ``other``. The last answer must arrive within
+    ``AUTOMATIC_SECONDS`` (``deadline``). A deployment that is another one afterwards, or that cannot be read, ends it as ``deployment_changed``. With no
+    offline row no request is sent and only the deployment is read.
     """
     corpus = automatic_corpus(offline, research_run, hai_type, deployment_id)
     stopped: str | None = None
-    probe: dict[str, Any] = {"attempts": 0, "last_status": None, "waited_seconds": 0.0}
+    began = clock()
     statuses: Counter[str] = Counter()
     rows: list[dict[str, Any]] = []
     unanswered: list[dict[str, Any]] = []
@@ -276,25 +274,18 @@ def automatic(
         return {"status": status, "seconds": clock() - started}, body
 
     def canary_served() -> bool:
-        began = next_probe = clock()
         end = began + SERVED_SECONDS
         wanted = {"deployment_id": deployment_id, "stable": stable_version, "candidate": candidate_version}
-        while clock() < end:
-            if clock() >= next_probe:
-                next_probe = clock() + PROBE_SECONDS
-                attempt, _ = exchange(*PROBE, min(REQUEST_SECONDS, end - clock()))
-                probe["attempts"] += 1
-                probe["last_status"] = attempt["status"]
-            left = end - clock()
-            found = served(health, hai_type, min(REQUEST_SECONDS, left)) if left > 0 else {}
-            probe["waited_seconds"] = clock() - began
+        while (left := end - clock()) > 0:
+            found = served(health, hai_type, min(REQUEST_SECONDS, left))
             if wanted.items() <= found.items() and clock() <= end:
                 return True
             sleep(max(0.0, min(HEALTH_SECONDS, end - clock())))
-        probe["waited_seconds"] = clock() - began
         return False
 
-    if corpus and not canary_served():
+    ready = not corpus or canary_served()
+    waited = clock() - began
+    if not ready:
         stopped = "canary_not_served"
     else:
         deadline = clock() + AUTOMATIC_SECONDS
@@ -332,7 +323,7 @@ def automatic(
         "deployment_id_after": after,
         "corpus": {"offline_rows": len(offline), "selected": len(corpus), "order": "sha256(<research run>|<type>|<row key>), lowest bucket last"},
         "pace_seconds": PACE_SECONDS,
-        "probe": probe,
+        "waited_seconds": waited,
         "stopped": stopped,
         **summary(hai_type, statuses, statuses, rows, unanswered),
     }

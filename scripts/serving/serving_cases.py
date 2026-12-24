@@ -167,6 +167,15 @@ class World:
     reads: list[str] = field(default_factory=list)
     logs: io.StringIO = field(default_factory=io.StringIO)
     wall: Clock = field(default_factory=Clock)
+    refresh_at: float = 0.0
+
+    def pause(self, seconds: float) -> None:
+        """Let both clocks run for ``seconds`` and then run the refresh pass that the thread of main() has done by then: one each 30 seconds."""
+        self.clock.now += seconds
+        self.wall.now += seconds
+        if self.clock.now >= self.refresh_at:
+            self.api.refresh()
+            self.refresh_at = self.clock.now + 30.0
 
 
 def hospital_keys(count: int) -> list[str]:
@@ -224,17 +233,22 @@ def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool =
             wall=wall,
             new_id=iter(f"req{number:04d}" for number in range(10_000)).__next__,
             hai_types=(HAI,),
-            refresh_seconds=30.0,
             failure_limit=3,
         )
         loader.clock = clock
-        world_ = World(server, registry, store, loader, sink, clock, api, counted, wall=wall)
+        world_ = World(server, registry, store, loader, sink, clock, api, counted, wall=wall, refresh_at=clock.now + 30.0)
         yield world_
 
 
 def ask(w: World, key: str = online_cases.KEYS[0], presented: str | None = KEY_A, **body: Any) -> service.Reply:
     ccn, _, year = key.partition(":")
     return w.api.predict(presented, None, {"hai_type": HAI, "ccn": ccn, "window_year": int(year)} | body)
+
+
+def refreshed(w: World, seconds: float = 31.0) -> None:
+    """Let ``seconds`` pass and run the refresh pass that the thread of main() runs by then, with no request."""
+    w.clock.now += seconds
+    w.api.refresh()
 
 
 @contextlib.contextmanager
@@ -469,14 +483,12 @@ def case_recovered_model(c: Checker) -> None:
         w.loader.unloadable.discard(CANDIDATE)
         w.clock.now += 5.0
         ask(w, keys_[0])
-        c.check("no retry inside the refresh interval", w.loader.attempts.count(CANDIDATE) == 1 and w.api.health().body[HAI]["candidate"] == "failed")
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        c.check("a request retries no load", w.loader.attempts.count(CANDIDATE) == 1 and w.api.health().body[HAI]["candidate"] == "failed")
+        refreshed(w)
         c.check("the next refresh loads the recovered canary", w.api.health().body[HAI]["candidate"] == CANDIDATE)
         c.check("and the canary then serves its share", "canary" in {ask(w, key).body["served_by"] for key in keys_})
         attempts = len(w.loader.attempts)
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check("a loaded model is not loaded again by a later refresh", len(w.loader.attempts) == attempts)
         w.loader.unloadable.add(CANDIDATE)
         w.loader.unloadable.add("5")
@@ -492,12 +504,10 @@ def case_recovered_model(c: Checker) -> None:
             now=NOW,
             deployment_id=RUN_2,
         )
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check("a new candidate that cannot load is failed while the stable model serves", w.api.health().body[HAI]["candidate"] == "failed")
-        w.clock.now += 31.0
-        ask(w, keys_[0])
-        c.check("a failing load is tried once per refresh interval", w.loader.attempts.count("5") == 2)
+        refreshed(w)
+        c.check("a failing load is tried once per refresh", w.loader.attempts.count("5") == 2)
     with world(count=40, percent=50, deployment=False) as w:
         w.loader.unloadable.add(PRODUCTION)
         deploy.run(
@@ -515,8 +525,7 @@ def case_recovered_model(c: Checker) -> None:
         w.api.refresh()
         c.check("a stable model that cannot load makes the service unready", w.api.health().status == 503)
         w.loader.unloadable.discard(PRODUCTION)
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check("the recovered stable model makes the service ready", w.api.health().status == 200 and w.api.health().body[HAI]["stable"] == PRODUCTION)
     with world(count=40, percent=50, deployment=False) as w:
         w.loader.unloadable.add(CANDIDATE)
@@ -546,8 +555,7 @@ def case_recovered_model(c: Checker) -> None:
             now=NOW,
             deployment_id=RUN_2,
         )
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check("a new deployment of the same failed version loads it", w.api.health().body[HAI]["candidate"] == CANDIDATE)
     with world(count=40, percent=50) as w:
         canary_keys = [key for key in keys_ if canary.route(w.api.deployment(HAI), key.split(":")[0], 2022, NOW) == "canary"]
@@ -557,8 +565,7 @@ def case_recovered_model(c: Checker) -> None:
         c.check("three failed predictions eject the canary", w.api.health().body[HAI]["candidate"] == "ejected")
         w.loader.broken.discard(CANDIDATE)
         attempts = w.loader.attempts.count(CANDIDATE)
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check(
             "an ejected canary is not loaded again by a refresh",
             w.api.health().body[HAI]["candidate"] == "ejected" and w.loader.attempts.count(CANDIDATE) == attempts,
@@ -575,8 +582,7 @@ def case_recovered_model(c: Checker) -> None:
             now=NOW,
             deployment_id=RUN_2,
         )
-        w.clock.now += 31.0
-        ask(w, keys_[0])
+        refreshed(w)
         c.check("the next deployment gives the ejected canary a fresh load", w.api.health().body[HAI]["candidate"] == CANDIDATE)
 
 
@@ -587,13 +593,13 @@ def case_rollback(c: Checker) -> None:
         outcome = deploy.run(registry=w.registry, manifests=w.store, hai_type=HAI, candidate_version=None, percent=0, mode="stable", deployment_id=RUN_2)
         c.check("the rollback writes a deployment with no candidate", outcome.status == "written" and outcome.deployment.candidate_version is None)
         c.check(
-            "a request before the refresh time still sees the old deployment",
+            "a request before the next refresh still sees the old deployment",
             {ask(w, key).body["served_by"] for key in hospital_keys(40)} == {"stable", "canary"},
         )
-        w.clock.now += 31
+        refreshed(w)
         replies = [ask(w, key) for key in hospital_keys(40)]
         c.check(
-            "after the refresh time every request is served by the stable model",
+            "after the refresh every request is served by the stable model",
             all(r.status == 200 and r.body["served_by"] == "stable" and r.body["model_version"] == PRODUCTION for r in replies),
         )
         c.check("the canary model was released", w.loader.released == [CANDIDATE] and w.api.health().body[HAI]["candidate"] is None)
@@ -602,7 +608,7 @@ def case_rollback(c: Checker) -> None:
     with world() as w:
         current = w.store.read_active(HAI)
         w.store.replace_active(HAI, b"{ not json", None if current is None else current.token)
-        w.clock.now += 31
+        refreshed(w)
         c.check("an unreadable deployment keeps the last good one", ask(w).status == 200 and w.api.health().body[HAI]["deployment_id"] == RUN_1)
 
 
@@ -946,7 +952,7 @@ def active_body(store: Any) -> bytes:
 
 def traffic_of(w: World, count: int = 200) -> dict[str, int]:
     """How many of the first ``count`` hospital-windows each model version answers, after the API refreshed."""
-    w.clock.now += 31
+    refreshed(w)
     counts: dict[str, int] = {}
     for key in hospital_keys(count):
         version = str(ask(w, key).body.get("model_version"))
@@ -1456,14 +1462,13 @@ def case_chain_rollout(c: Checker) -> None:
     keys_ = hospital_keys(200)
 
     def health(w: World) -> tuple[Any, ...]:
-        w.clock.now += 31
-        ask(w)
+        refreshed(w)
         body = w.api.health().body[HAI]
         return (body["stable"], body["candidate"])
 
     def traffic(w: World) -> set[Any]:
         """The model versions that answer 200 hospital-windows, after the API refreshed."""
-        w.clock.now += 31
+        refreshed(w)
         return {ask(w, key).body.get("model_version") for key in keys_}
 
     def recorder_for(research: str, challenger: dict[str, Any], decision: str | None = "promote") -> Any:
@@ -2385,7 +2390,7 @@ def case_previous_record_format(c: Checker) -> None:
     with world(deployment=False) as w:
         w.store.put_history(HAI, RUN_1, old)
         w.store.replace_active(HAI, old, None)
-        w.clock.now += 31.0
+        refreshed(w)
         reply = ask(w)
         c.check("a fresh service serves from a previous-format active record", reply.status == 200 and w.api.health().status == 200)
         later = deploy.run(registry=w.registry, manifests=w.store, hai_type=HAI, candidate_version=None, percent=0, mode="stable", deployment_id=RUN_2)
@@ -2658,28 +2663,18 @@ class ReplayCalls:
     w: World
     seconds: float = 0.05
     sent: list[tuple[str, float, int]] = field(default_factory=list)
-    probes: list[float] = field(default_factory=list)
     timeouts: list[float] = field(default_factory=list)
     before: Callable[[int], tuple[int, dict[str, str], Any] | None] = lambda number: None
     alter: Callable[[int, dict[str, Any]], Any] = lambda number, body: body
     health_body: Callable[[dict[str, Any]], Any] = lambda body: body
 
-    def pause(self, seconds: float) -> None:
-        self.w.clock.now += seconds
-        self.w.wall.now += seconds
-
     def send(self, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
         self.timeouts.append(timeout)
         key, started = f"{payload['ccn']}:{payload['window_year']}", self.w.clock.now
-        if payload["ccn"] == replay.PROBE[0]:
-            self.probes.append(started)
-            reply = replay_send(self.w, payload, timeout)
-            self.pause(self.seconds)
-            return reply
         answer = self.before(len(self.sent))
         found = replay_send(self.w, payload, timeout) if answer is None else answer
         found = (found[0], found[1], self.alter(len(self.sent), found[2]))
-        self.pause(self.seconds)
+        self.w.pause(self.seconds)
         self.sent.append((key, started, found[0]))
         return found
 
@@ -2698,7 +2693,7 @@ def automatic(calls: ReplayCalls, offline: Mapping[str, float], **changes: Any) 
         "deployment_id": REPLAY_DEPLOYMENT,
         "offline": offline,
         "clock": calls.w.clock,
-        "sleep": calls.pause,
+        "sleep": calls.w.pause,
     }
     return replay.automatic(calls.send, calls.health, **{**values, **changes})
 
@@ -2733,9 +2728,11 @@ def case_automatic_replay(c: Checker) -> None:
             [report[name] for name in ("schema", "research_run", "hai_type", "candidate_version", "stable_version", "deployment_id", "deployment_id_after")]
             == [2, RESEARCH, HAI, CANDIDATE, PRODUCTION, REPLAY_DEPLOYMENT, REPLAY_DEPLOYMENT],
         )
-        c.check("the probe that loaded the canary came 35 seconds after the first", len(calls.probes) == 2 and abs(calls.probes[1] - calls.probes[0] - 35) < 5)
-        c.check("the report counts the probes and the wait", report["probe"]["attempts"] == 2 and report["probe"]["waited_seconds"] >= 30)
-        c.check("a probe leaves no prediction row", len(rows_of(w)) == 600)
+        c.check(
+            f"the API takes the canary within its refresh time and the replay sends nothing before ({report['waited_seconds']} s)",
+            30 <= report["waited_seconds"] <= 35 and starts[0] == 1000.0 + report["waited_seconds"],
+        )
+        c.check("each row leaves one prediction row and nothing else does", len(rows_of(w)) == 600)
         c.check("no request may take longer than 5 seconds", max(calls.timeouts) <= 5.0)
         c.check("the report holds no key", KEY_A not in json.dumps(report))
     few = dict(list(offline.items())[:40])
@@ -2745,7 +2742,9 @@ def case_automatic_replay(c: Checker) -> None:
     with replay_world(deployed=False) as w:
         calls = ReplayCalls(w)
         report = automatic(calls, {})
-        c.check("no offline row means no request and no wait", not calls.sent and not calls.probes and report["requests"] == 0 and report["rows"] == [])
+        c.check(
+            "no offline row means no request and no wait", not calls.sent and report["waited_seconds"] == 0 and report["requests"] == 0 and report["rows"] == []
+        )
     c.check(
         "a row key of another form is refused",
         all(rejected(partial(automatic, ReplayCalls(w)), {bad: 1.0}) for bad in ("", "AAA001:2022\n", "AAA001", "A:2022")),
@@ -2764,7 +2763,7 @@ def case_automatic_replay_waits(c: Checker) -> None:
             waited = w.clock.now - began
             c.check(f"{name}: the replay ends as not served and sends no row", report["stopped"] == "canary_not_served" and not calls.sent)
             c.check(f"{name}: it gives up at ten minutes (waited {waited:.1f} s)", 595 <= waited <= 605)
-            c.check(f"{name}: it probes about every 35 seconds", 16 <= len(calls.probes) <= 19 and report["probe"]["attempts"] == len(calls.probes))
+            c.check(f"{name}: the report holds the wait", abs(report["waited_seconds"] - waited) < 1e-6)
 
     def refuses(body: Any) -> Any:
         raise ConnectionRefusedError("synthetic")
@@ -2783,35 +2782,13 @@ def case_automatic_replay_waits(c: Checker) -> None:
     never("the deployment of another run serves", lambda w: deploy_replay_canary(w, RUN_2, "research_ccccccc1"))
     with replay_world(count=40) as w:
         calls = ReplayCalls(w)
-
-        def slow(payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
-            found = calls.send(payload, timeout)
-            if payload["ccn"] == replay.PROBE[0]:
-                raise TimeoutError("synthetic")
-            return found
-
-        report = replay.automatic(
-            slow,
-            calls.health,
-            research_run=RESEARCH,
-            hai_type=HAI,
-            candidate_version=CANDIDATE,
-            stable_version=PRODUCTION,
-            deployment_id=REPLAY_DEPLOYMENT,
-            offline=offline,
-            clock=w.clock,
-            sleep=calls.pause,
-        )
-        c.check("a reload that outlives the probe is still found", report["stopped"] is None and report["requests"] == 40)
-    with replay_world(count=40) as w:
-        calls = ReplayCalls(w)
         late: list[str] = []
 
         def slow_when_served(body: dict[str, Any]) -> dict[str, Any]:
             """The answer that shows the canary takes 700 s to arrive."""
             if body.get(HAI, {}).get("candidate") == CANDIDATE:
                 late.append(body[HAI]["deployment_id"])
-                calls.pause(700.0)
+                w.pause(700.0)
             return body
 
         calls.health_body = slow_when_served
@@ -2979,14 +2956,9 @@ def case_automatic_replay_unreadable_answer(c: Checker) -> None:
     try:
         send = replay.http_send(f"http://127.0.0.1:{server.server_address[1]}", KEY_A)
         with replay_world(count=40) as w:
-            calls = ReplayCalls(w)
-
-            def first_probe_only(payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, str], dict[str, Any]]:
-                return calls.send(payload, timeout) if payload["ccn"] == replay.PROBE[0] else send(payload, 5.0)
-
             report = replay.automatic(
-                first_probe_only,
-                calls.health,
+                lambda payload, timeout: send(payload, 5.0),
+                ReplayCalls(w).health,
                 research_run=RESEARCH,
                 hai_type=HAI,
                 candidate_version=CANDIDATE,
@@ -2994,7 +2966,7 @@ def case_automatic_replay_unreadable_answer(c: Checker) -> None:
                 deployment_id=REPLAY_DEPLOYMENT,
                 offline=replay_offline(40),
                 clock=w.clock,
-                sleep=calls.pause,
+                sleep=w.pause,
             )
         with tempfile.TemporaryDirectory() as folder:
             corpus = Path(folder) / "corpus.csv"
@@ -3210,7 +3182,6 @@ def startup_world(
             wall=wall,
             new_id=iter(f"req{number:04d}" for number in range(10_000)).__next__,
             hai_types=tuple(types),
-            refresh_seconds=30.0,
             failure_limit=3,
             **options,
         )
@@ -3326,6 +3297,18 @@ def case_startup_failed_load(c: Checker) -> None:
         loader.gate.set()
         worker.join(START_DEADLINE)
         c.check("the late load makes the service live and ready", not worker.is_alive() and s.api.live().status == 200 and s.api.health().status == 200)
+        loader.gate.clear()
+        loader.started.clear()
+        publish(s, HAI, stable="5", deployment_id=RUN_2)
+        worker = in_thread(s.api.refresh, "later_pass_deadline")
+        c.check("the load of a later version starts", loader.started.wait(START_DEADLINE))
+        s.clock.now += 599.0
+        c.check("a later pass inside the deadline is live", s.api.live().status == 200)
+        s.clock.now += 2.0
+        c.check("a later pass past its deadline fails the liveness route too", s.api.live().body == {"status": "load_timeout"})
+        loader.gate.set()
+        worker.join(START_DEADLINE)
+        c.check("the service is live again when that pass ends", not worker.is_alive() and s.api.live().status == 200)
 
 
 def case_startup_ceiling_and_fetch_deadlines_compose(c: Checker) -> None:
@@ -3749,30 +3732,41 @@ class FakeUvicorn:
         self.Config, self.Server = Config, Server
 
 
+def main_environment(*types: str) -> dict[str, str]:
+    """The settings that main() needs, for the HAI types it serves."""
+    return {
+        "MODEL_API_KEY_HASHES": json.dumps({"ops": keys.hash_key(KEY_A)}),
+        "MODEL_API_HAI_TYPES": ",".join(types),
+        "MODEL_API_MANIFEST_URI": "file:///unused",
+        "MODEL_API_BIND": "127.0.0.1",
+    }
+
+
+def run_main(s: SimpleNamespace, fake: FakeUvicorn, environment: Mapping[str, str], stop: threading.Event | None = None) -> int:
+    """Run the real main() over the service of ``s`` and the stand-in web server, with ``stop`` as its stop signal when it is given. ``s.sink_closed`` keeps
+    each close of the prediction sink."""
+    from scripts.serving import main as model_main
+
+    s.sink_closed = []
+    sink = SimpleNamespace(close=lambda seconds: s.sink_closed.append(True) or True)
+    fake_api = SimpleNamespace(create_app=lambda api: api)
+    signals = SimpleNamespace(Event=threading.Event if stop is None else lambda: stop, Thread=threading.Thread)
+    with (
+        mock.patch.dict(os.environ, environment),
+        mock.patch.object(model_main, "build", return_value=(s.api, sink)),
+        mock.patch.object(model_main, "threading", signals),
+        mock.patch.dict(sys.modules, {"scripts.serving.api": fake_api, "uvicorn": SimpleNamespace(Config=fake.Config, Server=fake.Server)}),
+    ):
+        return model_main.main()
+
+
 def case_main_binds_before_the_load(c: Checker) -> None:
     """main() starts no model load until the web server listens (an HTTP answer of /v1/live comes first), and the load then runs in the background. A failed
     first load is retried in the background until it succeeds."""
     from scripts.serving import main as model_main
 
-    environment = {
-        "MODEL_API_KEY_HASHES": json.dumps({"ops": keys.hash_key(KEY_A)}),
-        "MODEL_API_HAI_TYPES": ",".join(SIX_TYPES),
-        "MODEL_API_MANIFEST_URI": "file:///unused",
-        "MODEL_API_BIND": "127.0.0.1",
-        "MODEL_API_REFRESH_SECONDS": "5",
-    }
+    environment = main_environment(*SIX_TYPES) | {"MODEL_API_REFRESH_SECONDS": "5"}
     seen: dict[str, Any] = {}
-
-    def run_main(s: SimpleNamespace, fake: FakeUvicorn) -> None:
-        sink = SimpleNamespace(close=lambda seconds: True)
-        fake_api = SimpleNamespace(create_app=lambda api: api)
-        with (
-            mock.patch.dict(os.environ, environment),
-            mock.patch.object(model_main, "build", return_value=(s.api, sink)),
-            mock.patch.dict(sys.modules, {"scripts.serving.api": fake_api, "uvicorn": SimpleNamespace(Config=fake.Config, Server=fake.Server)}),
-        ):
-            seen["exit"] = model_main.main()
-
     loader = BlockingLoader()
     with startup_world(SIX_TYPES, loader, defer_first_load=True) as s:
 
@@ -3784,7 +3778,7 @@ def case_main_binds_before_the_load(c: Checker) -> None:
             seen["ready_later"] = wait_until(lambda: s.api.health().status == 200)
 
         fake = FakeUvicorn(serve_while_loading, loader.started.is_set)
-        run_main(s, fake)
+        seen["exit"] = run_main(s, fake, environment)
         c.check(
             "main answered /v1/live over HTTP before any model load entered",
             fake.seen.get("live_status") == 200 and fake.seen.get("entered_before_started") is False,
@@ -3807,7 +3801,7 @@ def case_main_binds_before_the_load(c: Checker) -> None:
             seen["recovered"] = wait_until(lambda: s.api.live().status == 200 and s.api.health().status == 200)
 
         environment["MODEL_API_HAI_TYPES"] = HAI
-        run_main(s, FakeUvicorn(serve_with_a_failed_load, lambda: bool(failing.attempts)))
+        run_main(s, FakeUvicorn(serve_with_a_failed_load, lambda: bool(failing.attempts)), environment)
         c.check("a failed first load fails the liveness route", seen.get("failed") is True)
         c.check("the background retry loads the model once it can and the service recovers", seen.get("recovered") is True)
     with startup_world((HAI,), BlockingLoader(), defer_first_load=True) as s:
@@ -3821,6 +3815,228 @@ def case_main_binds_before_the_load(c: Checker) -> None:
         ):
             model_main.main()
         c.check("a server that never starts loads no model", s.loader.attempts == [] and not s.loader.started.is_set())
+
+
+class ClockEvent(threading.Event):
+    """The stop signal of main() on the clock of a case: a wait of a second or more ends when that clock passed it or the signal is set."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__()
+        self.clock = clock
+        self.refresh_waits = 0  # how many waits between two refresh passes have begun
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if timeout is None or timeout < 1:
+            return super().wait(timeout)
+        end = self.clock.now + timeout
+        if threading.current_thread().name == "model_load":
+            self.refresh_waits += 1
+        while not self.is_set() and self.clock.now < end:
+            time.sleep(0.005)
+        return self.is_set()
+
+
+class VersionLoader(BlockingLoader):
+    """A stand-in loader that holds the loads of the versions in ``held`` until the gate opens."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: set[str] = set()
+
+    def load(self, hai_type: str, version: str) -> service.LoadedModel:
+        return super().load(hai_type, version) if version in self.held else Loader.load(self, hai_type, version)
+
+
+@dataclass
+class Running:
+    """The API as main() runs it, while its server serves."""
+
+    s: SimpleNamespace
+    loader: VersionLoader
+    stop: ClockEvent
+
+    def pass_ends(self, seconds: float = 30.0) -> bool:
+        """Move the clock by ``seconds`` and wait until the refresh pass that is then due has ended."""
+        before = self.stop.refresh_waits
+        self.s.clock.now += seconds
+        return wait_until(lambda: self.stop.refresh_waits > before, 5)
+
+    def deploy(self, deployment_id: str, stable: str = PRODUCTION, candidate: str | None = None) -> None:
+        deploy.run(
+            registry=Registry(production=stable),
+            manifests=self.s.store,
+            hai_type=HAI,
+            candidate_version=candidate,
+            percent=50 if candidate else 0,
+            mode="canary" if candidate else "stable",
+            canary_ttl_hours=TTL_HOURS if candidate else None,
+            research_run=RESEARCH if candidate else None,
+            now=NOW if candidate else None,
+            deployment_id=deployment_id,
+        )
+
+    def serves(self) -> tuple[Any, Any, Any]:
+        """The deployment, the stable version and the canary version that /v1/health names."""
+        body = self.s.api.health().body[HAI]
+        return body["deployment_id"], body["stable"], body["candidate"]
+
+    def answers(self, count: int = 40) -> list[service.Reply]:
+        """The replies to ``count`` hospital-windows. A request that waits for a model load leaves the list short after five seconds."""
+        found: list[service.Reply] = []
+
+        def ask_all() -> None:
+            for key in hospital_keys(count):
+                found.append(self.s.api.predict(KEY_A, None, {"hai_type": HAI, "ccn": key[:6], "window_year": 2022}))
+
+        in_thread(ask_all, "running_api_requests").join(5)
+        return list(found)
+
+
+def running_api(serve: Callable[[Running], None]) -> dict[str, Any]:
+    """Run the real main() over a service with one stable deployment (``RUN_1``) at the default refresh time, call ``serve`` once that model is loaded, let the
+    server end when ``serve`` returns, and tell how main() ended."""
+    loader = VersionLoader()
+    seen: dict[str, Any] = {}
+    with world(count=40) as w:
+        read_marker, read_features = online_cases.markers(w.server), online_cases.reader(w.server)
+        with startup_world((HAI,), loader, canary=False, read_marker=read_marker, read_features=read_features, defer_first_load=True) as s:
+            running = Running(s, loader, ClockEvent(s.clock))
+
+            def hook(_server: SimpleNamespace) -> None:
+                if not wait_until(lambda: running.stop.refresh_waits > 0 or s.api.ready(), 5):
+                    raise AssertionError("the first load did not end")
+                serve(running)
+                seen["served_until"] = time.monotonic()
+
+            seen["exit"] = run_main(s, FakeUvicorn(hook, lambda: bool(loader.attempts)), main_environment(HAI), running.stop)
+            seen["seconds_to_end"] = time.monotonic() - seen["served_until"]
+            seen["rows"] = list(s.sink.rows)
+            seen["sink_closed"] = s.sink_closed
+            attempts = len(loader.attempts)
+            loader.gate.set()
+            seen["thread_ended"] = wait_until(lambda: not any(thread.name == "model_load" for thread in threading.enumerate()), 10)
+            seen["loads_after_the_end"] = len(loader.attempts) - attempts
+            seen["serves_after_the_end"] = running.serves()
+    return seen
+
+
+def case_background_refresh_without_traffic(c: Checker) -> None:
+    """An API that gets no request serves a new deployment within the refresh time plus the load time, whether it comes after a pass or after many."""
+
+    def serve(running: Running) -> None:
+        running.pass_ends()
+        running.deploy(RUN_2, candidate=CANDIDATE)
+        running.loader.held = {CANDIDATE}
+        running.s.clock.now += 29.0
+        time.sleep(0.1)
+        c.check("29 seconds after a pass no load began", running.loader.attempts == [PRODUCTION] and not running.loader.started.is_set())
+        running.s.clock.now += 1.0
+        c.check("30 seconds after the pass the load of the new version begins", running.loader.started.wait(5))
+        c.check("the old deployment serves until the load ends", running.serves() == (RUN_1, PRODUCTION, None))
+        running.loader.gate.set()
+        c.check("the new deployment serves when its load ends", wait_until(lambda: running.serves() == (RUN_2, PRODUCTION, CANDIDATE), 5))
+        running.pass_ends()
+        c.check("a pass over an unchanged deployment loads nothing", running.loader.attempts == [PRODUCTION, CANDIDATE])
+        running.deploy(RUN_3, stable=CANDIDATE)
+        running.pass_ends()
+        c.check("a promotion is served too and releases the old model", running.serves() == (RUN_3, CANDIDATE, None))
+        c.check("the old stable model is released", running.loader.released == [PRODUCTION])
+        _, samples = scrape(running.s.api.metrics.render())
+        c.check("no prediction was requested", series(samples, "hai_api_requests_total", route="/v1/predict") == [])
+
+    c.check("main ends with 0", running_api(serve)["exit"] == 0)
+
+
+def case_background_refresh_never_holds_a_request(c: Checker) -> None:
+    """No request waits for a model load, also a request whose own model fails, and a canary that is ejected during the load of the next deployment does not
+    take that deployment down."""
+
+    def serve(running: Running) -> None:
+        running.deploy(RUN_2, candidate=CANDIDATE)
+        running.pass_ends()
+        c.check("the canary deployment serves", running.serves() == (RUN_2, PRODUCTION, CANDIDATE))
+        running.loader.held = {"5"}
+        running.deploy(RUN_3, stable=CANDIDATE, candidate="5")
+        running.s.clock.now += 30.0
+        c.check("the load of the next canary begins", running.loader.started.wait(5))
+        during = running.answers()
+        c.check("40 requests end while the load runs, all with 200", [reply.status for reply in during] == [200] * 40)
+        c.check("the last good deployment answers them", {reply.body.get("model_version") for reply in during} == {PRODUCTION, CANDIDATE})
+        running.loader.broken = {CANDIDATE}
+        failing = running.answers()
+        c.check("requests whose canary fails end too and fall back", [reply.body.get("model_version") for reply in failing] == [PRODUCTION] * 40)
+        c.check("the failing canary is ejected during the load", running.serves() == (RUN_2, PRODUCTION, "ejected"))
+        c.check("the load still runs", running.loader.attempts == [PRODUCTION, CANDIDATE])
+        running.loader.broken = set()
+        running.loader.gate.set()
+        c.check("the next deployment serves both of its models", wait_until(lambda: running.serves() == (RUN_3, CANDIDATE, "5"), 5))
+        c.check("and answers with them", {reply.body.get("model_version") for reply in running.answers()} == {CANDIDATE, "5"})
+
+    c.check("main ends with 0", running_api(serve)["exit"] == 0)
+
+
+def case_background_refresh_that_fails(c: Checker) -> None:
+    """A record that cannot be read keeps the last good deployment, a canary that cannot load leaves the stable model serving, and both recover with no
+    request."""
+
+    def serve(running: Running) -> None:
+        good = running.s.store.read_active(HAI)
+        running.s.store.replace_active(HAI, b"{ not json", good.token)
+        c.check("a pass ends over a record that cannot be read", running.pass_ends())
+        c.check("the last good deployment still serves", running.serves() == (RUN_1, PRODUCTION, None) and running.answers(1)[0].status == 200)
+        running.s.store.replace_active(HAI, good.body, running.s.store.read_active(HAI).token)
+        running.loader.unloadable.add(CANDIDATE)
+        running.deploy(RUN_2, candidate=CANDIDATE)
+        running.pass_ends()
+        c.check("a canary that cannot load is named as failed", running.serves() == (RUN_2, PRODUCTION, "failed"))
+        c.check("the stable model answers every request", {reply.body.get("model_version") for reply in running.answers()} == {PRODUCTION})
+        running.loader.unloadable.clear()
+        running.pass_ends()
+        c.check("the next pass loads it", running.serves() == (RUN_2, PRODUCTION, CANDIDATE))
+
+    c.check("main ends with 0", running_api(serve)["exit"] == 0)
+
+
+def case_background_refresh_stopped_during_a_load(c: Checker) -> None:
+    """A stop while the first of two new models loads ends main() with 0 in a few seconds: the buffered prediction rows are written, the sink is closed, the
+    second model never loads and the new deployment never replaces the old one."""
+
+    def serve(running: Running) -> None:
+        running.loader.held = {"5"}
+        running.deploy(RUN_2, stable="5", candidate=CANDIDATE)
+        running.s.clock.now += 30.0
+        c.check("a load runs when the server ends", running.loader.started.wait(5))
+        c.check("requests are answered until the end", [reply.status for reply in running.answers(7)] == [200] * 7)
+
+    ended = running_api(serve)
+    c.check("main ends with 0", ended["exit"] == 0)
+    c.check(f"it does not wait for the load ({ended['seconds_to_end']:.1f} s)", ended["seconds_to_end"] < 10)
+    c.check("the rows of the answered requests are written and the sink is closed", len(ended["rows"]) == 7 and ended["sink_closed"] == [True])
+    c.check("the load thread ends with its load and starts no other", ended["thread_ended"] and ended["loads_after_the_end"] == 1)
+    c.check("the deployment of the stopped pass is not taken", ended["serves_after_the_end"] == (RUN_1, PRODUCTION, None))
+
+
+def case_background_refresh_stopped_during_a_record_read(c: Checker) -> None:
+    """A stop while the pass reads the record of a new deployment starts no load at all, and the deployment is not taken."""
+
+    def serve(running: Running) -> None:
+        running.deploy(RUN_2, stable="5", candidate=CANDIDATE)
+        store, reading = running.s.store, threading.Event()
+        read = store.read_active
+
+        def slow_read(hai_type: str) -> Any:
+            reading.set()
+            running.loader.gate.wait(10)  # the harness opens the gate after main() ended
+            return read(hai_type)
+
+        store.read_active = slow_read
+        running.s.clock.now += 30.0
+        c.check("a pass reads the record when the server ends", reading.wait(5))
+
+    ended = running_api(serve)
+    c.check("main ends with 0", ended["exit"] == 0)
+    c.check("the refresh thread ends and starts no load", ended["thread_ended"] and ended["loads_after_the_end"] == 0)
+    c.check("the deployment of the stopped pass is not taken", ended["serves_after_the_end"] == (RUN_1, PRODUCTION, None))
 
 
 def case_marker_metrics(c: Checker) -> None:
@@ -4048,6 +4264,11 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "startup_ceiling_and_fetch_deadlines_compose": (case_startup_ceiling_and_fetch_deadlines_compose, "api startup mlflow loader"),
     "startup_failed_load": (case_startup_failed_load, "api startup"),
     "main_binds_before_the_load": (case_main_binds_before_the_load, "api startup"),
+    "background_refresh_without_traffic": (case_background_refresh_without_traffic, "api refresh"),
+    "background_refresh_never_holds_a_request": (case_background_refresh_never_holds_a_request, "api refresh"),
+    "background_refresh_that_fails": (case_background_refresh_that_fails, "api refresh"),
+    "background_refresh_stopped_during_a_load": (case_background_refresh_stopped_during_a_load, "api refresh"),
+    "background_refresh_stopped_during_a_record_read": (case_background_refresh_stopped_during_a_record_read, "api refresh"),
     "startup_lifecycle": (case_startup_lifecycle, "api startup"),
     "startup_manifest_errors": (case_startup_manifest_errors, "api startup"),
     "startup_admitted_prediction_never_waits": (case_startup_admitted_prediction_never_waits, "api startup"),
