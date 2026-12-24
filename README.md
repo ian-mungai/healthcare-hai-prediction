@@ -8,7 +8,7 @@ Predicts hospital healthcare-associated infection (HAI) rates on Amazon Web Serv
 
 Supported hosts: macOS (Apple silicon and Intel), Linux (x86_64 and arm64) and Windows through WSL 2.
 
-Proven on: <!-- The lead fills this line after the host proofs: each host, the date and what ran. --> not recorded yet.
+Proven on: Linux arm64 (Debian 13 in a container) and macOS 26.7 on Intel, both on December 24, 2026. On each host a clean clone was installed and installed again with no change. Every commit hook, the pinned tool checks and the model API checks passed. macOS on Apple silicon is the development host. Hosted CI runs on Linux x86_64.
 
 Prerequisites: Python 3.13, Git 2.54 or later with Git Large File Storage (Git LFS, it holds `uv.lock`), Terraform 1.16.1 or a later 1.16 release, the AWS Command Line Interface version 2 (AWS CLI v2), the Session Manager plugin of the AWS CLI (the plugin opens the web interfaces), Node.js 22 or later with npm and Docker (Docker Desktop on macOS). To commit, you also need Go 1.27.3: two commit hooks run `gofmt` and `go vet` with exactly this version. The install script does not check it.
 
