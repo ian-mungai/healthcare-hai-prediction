@@ -70,10 +70,10 @@ def snapshot_of_run(folder: Path, run_id: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def snapshot_identity(workspace: Path, name: str, run_id: str) -> tuple[bool, str | None]:
-    """Whether the project ``name`` holds a snapshot of ``run_id`` and the inputs identity that snapshot carries."""
-    folder = project_folders(workspace).get(name)
-    return (False, None) if folder is None else snapshot_of_run(folder, run_id)
+def snapshot_identities(workspace: Path, run_id: str) -> dict[str, str | None]:
+    """The inputs identity that each snapshot of ``run_id`` carries, by the name of the project that holds the snapshot."""
+    found = {name: snapshot_of_run(folder, run_id) for name, folder in project_folders(workspace).items()}
+    return {name: identity for name, (held, identity) in found.items() if held}
 
 
 def export_run_files(workspace: Path, name: str, run_id: str) -> tuple[bytes, bytes]:

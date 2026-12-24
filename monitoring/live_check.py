@@ -11,7 +11,8 @@ record ``drift_<HAI type>.json`` (its ``triggered`` flag is always false: nothin
 
 A run ID is bound to its inputs (model, type, matrix, manifest, feature list, drift configuration and ``--production-version``) when it is first written. The
 workspace keeps the first record and report under ``.live_runs/<run ID>/``. A rerun with the same inputs, in any job, copies those bytes to ``--out`` and
-computes nothing, so a completed run is a no-op; a rerun with other inputs is refused as ``run_inputs_changed``, before any file or snapshot changes. Snapshot
+computes nothing, so a completed run is a no-op; a rerun with other inputs is refused as ``run_inputs_changed``, before any file or snapshot changes. Each
+snapshot carries the identity of its inputs, so a run that ``monitoring.live_restore`` brought back without its ``.live_runs`` folder stays bound. Snapshot
 files are written atomically, and a snapshot file that an interrupted write left incomplete is set aside under ``.incomplete``.
 
 A feature with no value in any reference row is not compared: the record lists it under ``excluded_features`` and the snapshot's metadata names it. A check
@@ -42,7 +43,7 @@ import duckdb
 
 from monitoring import drift_check, drift_config
 from monitoring.drift_check import YEAR, CheckError, deadline
-from monitoring.live_workspace import export_run_files, place_snapshot, set_aside_incomplete_snapshots, snapshot_identity, write_bytes
+from monitoring.live_workspace import export_run_files, place_snapshot, set_aside_incomplete_snapshots, snapshot_identities, write_bytes
 from orchestration.training_contract import HAI_LABELS, MODEL_LABELS, MODELS, RUN_ID
 
 RecordSink = Callable[[dict[str, Any]], None]
@@ -262,8 +263,13 @@ def run(arguments: Namespace, *, record_sinks: Sequence[RecordSink] = ()) -> Pat
     name = project_name(arguments.model, hai_type)
     names = [f"drift_{hai_type}.json", f"report_{hai_type}.html", f"snapshot_{hai_type}.json", f"project_{hai_type}.json"]
     binding = read_binding(arguments.workspace, arguments.run_id)
-    snapshot = snapshot_identity(arguments.workspace, name, arguments.run_id)
-    for known in (binding["inputs_sha256"] if binding else None, snapshot[1]):
+    snapshots = snapshot_identities(arguments.workspace, arguments.run_id)
+    if binding is None and None in snapshots.values():
+        raise CheckError(
+            "run_inputs_unknown",
+            f"run {arguments.run_id} has a snapshot that does not name its inputs, so they cannot be compared. A check needs a new run ID",
+        )
+    for known in (binding["inputs_sha256"] if binding else None, *snapshots.values()):
         if known not in (None, identity):
             raise CheckError(
                 "run_inputs_changed",
@@ -273,7 +279,7 @@ def run(arguments: Namespace, *, record_sinks: Sequence[RecordSink] = ()) -> Pat
     target = arguments.out / names[0]
     recorded = recorded_outputs(arguments.workspace, arguments.run_id, names) if binding else None
     if recorded:
-        if not snapshot[0]:
+        if name not in snapshots:
             place_snapshot(arguments.workspace, recorded[names[3]], recorded[names[2]])
         for file, body in recorded.items():
             write_bytes(arguments.out / file, body)

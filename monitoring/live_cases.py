@@ -551,6 +551,61 @@ def restore_rerun_is_a_noop(folder: Path) -> Problems:
     return problems + ([] if file_state(target) == before else ["the second restore changed a file or added one"])
 
 
+def a_restored_run_keeps_its_binding(folder: Path) -> Problems:
+    """A run ID that was restored into an empty workspace is still bound to its inputs: a check of another HAI type or of another matrix under the same ID is
+    refused before a file changes. A rerun of the first inputs keeps the one snapshot and publishes the same record, snapshot and project files."""
+    s3, source, target = aws_cases.MemoryS3(), folder / "source", folder / "restored"
+    problems = published(folder, s3, source)
+    if problems:
+        return problems
+    shutil.rmtree(source)
+    if statuses(restore(s3, target)) != {RUN: "restored"}:
+        return ["the published run was not restored"]
+    evidently, before = drift_cases.need_evidently(), file_state(target)
+    others = {
+        "HAI type": baseline_in(folder, "type", shifted=NUMERIC[:2], hai_type="HAI_2"),
+        "baseline matrix": baseline_in(folder, "matrix"),
+    }
+    for name, paths in others.items():
+        code, text, out, _ = run_live(folder, paths, evidently=evidently, out=folder / f"out_{name.replace(' ', '_')}", workspace=target)
+        if code != 2 or "run_inputs_changed" not in text or RUN not in text:
+            problems.append(f"{name}: expected exit 2 naming run_inputs_changed and the run, got {code}: {text[:240]}")
+        if recorded(out) or file_state(target) != before:
+            problems.append(f"{name}: a refused check wrote {sorted(recorded(out))} or changed the workspace: {projects_of(target)}")
+    code, text, out, _ = run_live(folder, baseline_in(folder, "a", shifted=NUMERIC[:2]), evidently=evidently, out=folder / "rerun", workspace=target)
+    if code != 0 or projects_of(target) != {"m2 Elastic Net HAI_1 CLABSI": [RUN]}:
+        problems.append(f"a rerun of the first inputs exited {code} with {projects_of(target)}: {text[:240]}")
+    differing = [name for name in OUTPUTS if not name.startswith("report_") and recorded(out).get(name) != s3.objects[(BUCKET, f"drift_demo/{RUN}/{name}")]]
+    return problems + ([f"the rerun's {differing} differ from the published files"] if differing else [])
+
+
+def a_restored_snapshot_without_an_identity_is_refused(folder: Path) -> Problems:
+    """A restored snapshot that names no inputs cannot vouch for a run, so every check under its run ID is refused before a file changes."""
+    problems: Problems = []
+    evidently, key = drift_cases.need_evidently(), (BUCKET, f"drift_demo/{RUN}/snapshot_HAI_1.json")
+    marker_key = (BUCKET, f"drift_demo/{RUN}/_complete.json")
+    s3 = aws_cases.MemoryS3()
+    if found := published(folder, s3, folder / "source"):
+        return found
+    snapshot, marker = json.loads(s3.objects[key]), json.loads(s3.objects[marker_key])
+    other = baseline_in(folder, "type", shifted=NUMERIC[:2], hai_type="HAI_2")
+    for name, change in {"absent": {}, "empty": {"inputs_sha256": ""}}.items():
+        metadata = {field: value for field, value in snapshot["metadata"].items() if field != "inputs_sha256"} | change
+        s3.objects[key] = json.dumps(snapshot | {"metadata": metadata}).encode()
+        s3.objects[marker_key] = json.dumps(
+            marker | {"files": marker["files"] | {key[1].rsplit("/", 1)[1]: hashlib.sha256(s3.objects[key]).hexdigest()}}
+        ).encode()
+        target = folder / f"restored_{name}"
+        if statuses(restore(s3, target)) != {RUN: "restored"}:
+            problems.append(f"{name}: the run was not restored")
+            continue
+        before = file_state(target)
+        code, text, out, _ = run_live(folder, other, evidently=evidently, out=folder / f"out_{name}", workspace=target)
+        if code != 2 or "run_inputs_unknown" not in text or recorded(out) or file_state(target) != before:
+            problems.append(f"{name}: expected exit 2 naming run_inputs_unknown and no change, got {code}: {text[:240]}")
+    return problems
+
+
 def restore_skips_and_reports_an_incomplete_run(folder: Path) -> Problems:
     """A run with no completion marker, and a run whose snapshot object is missing, are skipped and named; the complete run is still restored."""
     s3, source, target = aws_cases.MemoryS3(), folder / "source", folder / "restored"
@@ -1243,6 +1298,8 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("live_passes_the_record_to_each_sink_once", passes_the_record_to_each_sink_once),
         ("live_restore_rebuilds_an_empty_workspace", restore_rebuilds_an_empty_workspace),
         ("live_restore_rerun_is_a_noop", restore_rerun_is_a_noop),
+        ("live_restored_run_keeps_its_binding", a_restored_run_keeps_its_binding),
+        ("live_restored_snapshot_without_an_identity_is_refused", a_restored_snapshot_without_an_identity_is_refused),
         ("live_restore_skips_and_reports_an_incomplete_run", restore_skips_and_reports_an_incomplete_run),
         ("live_restore_refuses_a_mismatched_hash", restore_refuses_a_mismatched_hash),
         ("live_restore_skips_a_marker_that_cannot_be_trusted", restore_skips_a_marker_that_cannot_be_trusted),
