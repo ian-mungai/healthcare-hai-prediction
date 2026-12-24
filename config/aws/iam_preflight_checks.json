@@ -1336,6 +1336,24 @@
     {
       "role": "write_silver",
       "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/silver_carry.json",
+      "scope": "silver"
+    },
+    {
+      "role": "write_silver",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/previous_head.json",
+      "scope": "silver"
+    },
+    {
+      "role": "write_silver",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/lineage_times.json",
+      "scope": "silver"
+    },
+    {
+      "role": "write_silver",
+      "action": "s3:PutObject",
       "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/silver_snapshot.json",
       "scope": "silver"
     },
@@ -1403,6 +1421,24 @@
       "role": "project_user",
       "action": "s3:GetObject",
       "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/publish/commit.json",
+      "scope": "silver"
+    },
+    {
+      "role": "project_user",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/silver_carry.json",
+      "scope": "silver"
+    },
+    {
+      "role": "project_user",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/previous_head.json",
+      "scope": "silver"
+    },
+    {
+      "role": "project_user",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/silver/example_run/lineage_times.json",
       "scope": "silver"
     },
     {

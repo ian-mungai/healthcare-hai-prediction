@@ -41,6 +41,8 @@ locals {
     code_bronze_dispatch      = "scripts/lakehouse/bronze_dispatch.py"
     code_layer_report         = "orchestration/layer_report.py"
     code_layer_acceptance     = "scripts/lakehouse/layer_acceptance.py"
+    code_silver_carry         = "scripts/lakehouse/silver_carry.py"
+    code_publish_record       = "scripts/lakehouse/gold_publish_record.py"
     code_lakehouse_pins       = "scripts/lakehouse/pins.py"
     code_version_listing      = "scripts/lakehouse/version_listing.py"
     code_process              = "scripts/process.py"

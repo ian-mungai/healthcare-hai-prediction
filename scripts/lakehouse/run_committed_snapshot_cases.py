@@ -409,17 +409,25 @@ def case_the_stores_create_an_object_only_once() -> dict[str, bool]:
     }
 
 
+# The steps that get the backup store in each publish module: silver's carry step backs up and commits too.
+STORE_STEPS = {
+    "scripts/lakehouse/gold_publish.py": ("backup", "commit"),
+    "scripts/lakehouse/silver_publish.py": ("backup", "commit", "carry"),
+    "scripts/features/features_publish.py": ("backup", "commit"),
+}
+
+
 def case_the_commit_step_gets_a_backup_store_in_all_three_publish_modules() -> dict[str, bool]:
     checks = {}
-    for path in ("scripts/lakehouse/gold_publish.py", "scripts/lakehouse/silver_publish.py", "scripts/features/features_publish.py"):
+    for path, steps in STORE_STEPS.items():
         tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
         calls = [
             node
             for node in ast.walk(tree)
             if isinstance(node, ast.IfExp) and isinstance(node.body, ast.Call) and getattr(node.body.func, "id", "") == "build_store"
         ]
-        checks[f"{path}: the store is built for backup and commit"] = bool(calls) and all(
-            isinstance(call.test, ast.Compare) and isinstance(call.test.ops[0], ast.In) and ast.literal_eval(call.test.comparators[0]) == ("backup", "commit")
+        checks[f"{path}: the store is built for {', '.join(steps)}"] = bool(calls) and all(
+            isinstance(call.test, ast.Compare) and isinstance(call.test.ops[0], ast.In) and ast.literal_eval(call.test.comparators[0]) == steps
             for call in calls
         )
     return checks

@@ -32,7 +32,8 @@ from unittest import mock
 from orchestration import run_manifest
 from scripts.features.publication_reads import Publication
 from scripts.lakehouse import layer_acceptance as acceptance
-from scripts.lakehouse import layer_run, manifest_source, pins
+from scripts.lakehouse import layer_run, manifest_source, pins, silver_carry
+from scripts.lakehouse.run_silver_carry_cases import CARRIED_REAL_ONLY, STRAY_PLANTS, plant_file
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1287,6 +1288,84 @@ def good_cases(work: Path) -> dict[str, bool]:
     return checks
 
 
+def carry_shape(env: Env, source: Env) -> None:
+    """Turn a built silver run folder into the one a carried run uploads (``silver_publish carry``): no candidates, reconcile, export or consumer result;
+    its carry record names the source's set and the run's own inputs; the backup follows the carry record and the commit the backup."""
+    item, folder = env.spec, env.evidence
+    for name in ("publish/candidates.json", "publish/reconcile.json", "publish/export/manifest.json", "publish/consumer_result.json"):
+        (folder / name).unlink()
+    (folder / "publish/export").rmdir()
+    carried_set = json.loads((source.evidence / "publish/commit.json").read_text())["snapshot_set"]
+    inputs = silver_carry.Inputs(item.revision, h(item.tag, "source"), silver_carry.pins_digest((folder / "pins.json").read_bytes()), "real", "silver")
+    decision = silver_carry.Carried(source.spec.run, carried_set)
+    carry = write(folder / silver_carry.RECORD, silver_carry.carry_record(item.run, decision, inputs))
+    backup = {"schema": 1, "run_id": item.run, "carry_sha256": carry, "name": f"catalog_backup_{item.run}.json", "backup_sha256": h(item.tag, "backup")}
+    backed = write(folder / "publish/backup.json", backup | {"read_back": True})
+    write(folder / "publish/commit.json", {"schema": 1, "run_id": item.run, "backup_sha256": backed, "snapshot_set": carried_set, "state": "committed"})
+    write(folder / "silver_snapshot.json", {"schema": 1, "run_id": item.run, "mode": "real", "namespace": "silver", "snapshot_set": carried_set})
+
+
+def carried_case(work: Path, name: str, source: Env, change: Callable[[Env], None] | None = None) -> list[str]:
+    """A carried silver run on the good run's set, with one change, and the checks its report failed."""
+    env = Env(work / name, spec("silver", OTHER_SILVER_RUN, "b"))
+    build_records(env)
+    carry_shape(env, source)
+    if change is not None:
+        change(env)
+    code, failed, printed = accept(env)
+    return failed if failed or code == 0 else [printed[-300:]]
+
+
+def carried_cases(work: Path) -> dict[str, bool]:
+    """The acceptance passes a carried rerun's uploaded records and refuses a mixed folder, a commit of another set or stale inputs."""
+    source = make(work, "carried_source", spec("silver", SILVER_RUN, "a"))
+    stray = "the carried run folder holds only the paths a carried run writes (silver_carry.CARRIED_PATHS)"
+
+    def refused_stray(entry: str) -> bool:
+        """Refused by the one check, and the failure message and the report both name the path (``silver_carry.refused_paths``)."""
+        env = Env(work / ("carried_stray_" + re.sub("[^a-z]+", "_", entry)), spec("silver", OTHER_SILVER_RUN, "b"))
+        build_records(env)
+        carry_shape(env, source)
+        plant_file(env.evidence, STRAY_PLANTS.get(entry, entry))
+        out = env.root / "qualification.json"
+        code, _, error = run_cli(report_arguments(env, out))
+        document = json.loads(out.read_text()) if out.is_file() else {}
+        failed = sorted(name for name, ok in document.get("checks", {}).items() if not ok)
+        named = silver_carry.refused_paths([entry])
+        return code == 1 and failed == [stray] and named in error and document.get("refused_paths") == named
+
+    def launched(env: Env) -> None:
+        for relative in CARRIED_REAL_ONLY:
+            plant_file(env.evidence, relative)
+
+    def other_set(env: Env) -> None:
+        edit(env.evidence / "publish/commit.json", lambda d: d["snapshot_set"].update({sorted(d["snapshot_set"])[0]: 1}))
+
+    def other_pins(env: Env) -> None:
+        edit(env.evidence / "pins.json", lambda d: d.update({sorted(d)[0]: "1"}))
+
+    def without_record(env: Env) -> None:
+        (env.evidence / silver_carry.RECORD).unlink()
+
+    return {
+        "a carried silver run's uploaded records pass": carried_case(work, "carried_good", source) == [],
+        "a carried folder with the paths a launched carried run writes passes": carried_case(work, "carried_launched", source, launched) == [],
+        **{
+            f"a carried folder that also holds {entry} is refused and the refusal names it": refused_stray(entry)
+            for entry in [*STRAY_PLANTS, "publish/reconcile.json.extra.tmp"]
+        },
+        "a carried commit of another set than the carried one is refused": "the commit names the carried snapshot set"
+        in carried_case(work, "carried_other_set", source, other_set),
+        "a carried run whose pins differ from its carry record's inputs is refused": (
+            "the carry record is this run's and its inputs are the run's own code, pins, mode and namespace"
+        )
+        in carried_case(work, "carried_other_pins", source, other_pins),
+        "a carried folder without its carry record is held to the built checks and refused": bool(
+            carried_case(work, "carried_no_record", source, without_record)
+        ),
+    }
+
+
 def edit_task(path: Path, change: Callable[[dict[str, Any]], object]) -> None:
     """Change the one task of a saved describe output."""
     edit(path, lambda document: change(document["tasks"][0]))
@@ -1472,6 +1551,7 @@ def main() -> int:
         with mock.patch.object(acceptance, "ignored", lambda path: str(path).startswith(str(work))):
             results["good"] = group("good", good_cases, work)
             results["passed dependencies"] = group("passed dependencies", passed_dependency_cases, work)
+            results["carried silver"] = group("carried silver", carried_cases, work)
             for layer in acceptance.LAYERS:
                 results[f"defects {layer}"] = group(f"defects {layer}", cases, work, layer)
             results["inputs"] = group("inputs", input_cases, work)

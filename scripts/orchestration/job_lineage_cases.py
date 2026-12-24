@@ -31,6 +31,7 @@ from unittest import mock
 from botocore.exceptions import ClientError
 
 from orchestration import ecs_lineage, job_lineage, run_manifest, snapshots
+from scripts import data_key
 from scripts.lakehouse import layer_run, manifest_source
 from scripts.orchestration import ecs_lineage_cases as base
 from scripts.orchestration.ecs_launch_cases import BUCKET, refuses, require
@@ -1176,6 +1177,91 @@ def the_job_skips_and_says_why_when_its_own_records_fail() -> None:
         )
 
 
+class CopyClient:
+    """The write-once puts and the reads of the dbt copies that a layer job's upload makes, over the stand-in project bucket."""
+
+    def __init__(self, bucket: Any) -> None:
+        self.bucket = bucket
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes, IfNoneMatch: str = "", **encryption: Any) -> dict[str, Any]:
+        require(encryption == data_key.put_arguments(), f"a put does not name the data key: {Key}")
+        require(Bucket == BUCKET and IfNoneMatch == "*" and Key.startswith("metadata/dbt/silver/"), f"a dbt copy is a write-once put: {Key}")
+        if Key in self.bucket.objects:
+            raise ClientError({"Error": {"Code": "PreconditionFailed", "Message": "stand-in"}}, "PutObject")
+        self.bucket.objects[Key] = Body
+        return {}
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        if Key not in self.bucket.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "stand-in"}}, "GetObject")
+        return {"Body": io.BytesIO(self.bucket.objects[Key])}
+
+
+def rebuilt_dictionaries(declared: dict[str, Any]) -> dict[str, tuple[str, str, bool]]:
+    """Two dictionaries that a silver publish rebuilt: each describes its table at the run's snapshot and has a new snapshot of its own."""
+    published = base.tables_of(declared["outputs"])
+    return {name: (str(published[name]), str(published[name] + 1000), False) for name in sorted(published)[:2]}
+
+
+def carried_upload(run: base.SilverRun, source_run: str) -> None:
+    """What the upload phase of a carried silver run puts under ``metadata/dbt/silver/<run>/`` (``layer_run.upload_carried_dbt_copies``), in place of the
+    built run's record of the fixture. A tree without the carried upload puts nothing."""
+    from scripts.lakehouse import silver_carry
+
+    run.bucket.objects.pop(f"metadata/dbt/silver/{base.RUN_OF['silver']}/table_inputs.json")
+    upload = getattr(layer_run, "upload_carried_dbt_copies", None)
+    if upload is not None:
+        job = layer_run.Job("silver", base.RUN_OF["silver"], "real", base.ROOT / "code")
+        with contextlib.redirect_stderr(io.StringIO()):
+            upload(job, BUCKET, CopyClient(run.bucket), silver_carry.Carried(source_run, base.tables_of(run.declared["outputs"])))
+
+
+def a_carried_silver_run_replays_its_dictionaries_only() -> None:
+    """The upload of a carried silver run writes its own record of no table, so its replay gives the task's START
+    and COMPLETE and a START and COMPLETE per rebuilt dictionary, no silver table event, the same bytes twice. A built run without the record is still
+    refused by its key."""
+    carried = base.SilverRun()
+    rebuilt = rebuilt_dictionaries(carried.declared)
+    base.put_dictionaries(carried.bucket, "silver", rebuilt)
+    carried_upload(carried, "silver_0b1c2d3e")
+    first, second = carried.replay(), carried.replay()
+    require(first == second, "two replays of a carried run give the same bytes")
+    require(len(first) == 2 + 2 * len(rebuilt), f"{len(first)} events for a carried run with {len(rebuilt)} rebuilt dictionaries")
+    outputs = {item["name"] for line in first for item in json.loads(line)["outputs"]}
+    require(outputs == {base.glue("silver_dictionary", name)["name"] for name in rebuilt}, f"a carried run claims no silver table: {sorted(outputs)}")
+    task = [json.loads(line) for line in first[:2]]
+    require([event["eventType"] for event in task] == ["START", "COMPLETE"] and all(not event["outputs"] for event in task), "the task's own events")
+    require(task[1]["run"]["facets"]["haiLaunch"]["snapshotState"] == "complete", task[1]["run"]["facets"]["haiLaunch"])
+    built = base.SilverRun()
+    built.bucket.objects.pop(f"metadata/dbt/silver/{base.RUN_OF['silver']}/table_inputs.json")
+    error = refuses(ecs_lineage.LineageRefused, built.replay)
+    require("table_inputs.json" in str(error), f"a built run without its record is refused by its key: {error}")
+
+
+def a_carried_job_sends_its_dictionaries_from_its_own_record() -> None:
+    """The upload phase of a carried silver run builds its events from its record of no table, never from a manifest (it
+    built none), so it sends a START and a COMPLETE per rebuilt dictionary and says nothing of a missing record."""
+    from scripts.lakehouse import silver_carry
+
+    declared = base.declared_today("silver")
+    rebuilt = rebuilt_dictionaries(declared)
+    found = silver_carry.Carried("silver_0b1c2d3e", base.tables_of(declared["outputs"]))
+    with workspace("silver") as ws, base.receiving(catalogue=base.catalogue_of_the_mirror()) as receiver:
+        base.put_dictionaries(ws.bucket, "silver", rebuilt)
+        record = ws.folder / "publish" / "dictionary.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_bytes(ws.bucket.objects[base.dictionary_key("silver")])
+        phase = Phase("silver", "upload", receiver.url, ws=ws, inputs_error=AssertionError("a carried run reads no manifest"))
+        with mock.patch.object(layer_run, "carried", lambda job: found):
+            code = phase.run()
+        sent = [json.loads(item["body"]) for item in receiver.requests]
+    said = phase.err.getvalue()
+    require(code == 0 and "not sent" not in said and "missing" not in said, f"exit {code}: {said!r}")
+    outputs = {item["name"] for event in sent for item in event["outputs"]}
+    require(len(sent) == 2 * len(rebuilt), f"{len(sent)} events for {len(rebuilt)} rebuilt dictionaries")
+    require(outputs == {base.glue("silver_dictionary", name)["name"] for name in rebuilt}, f"a carried job claims no silver table: {sorted(outputs)}")
+
+
 CASES: dict[str, Callable[[], None]] = {
     "job_events_equal_the_airflow_side_events": job_events_equal_the_airflow_side_events,
     "job_events_resolve_in_the_stand_in_receiver": job_events_resolve_in_the_stand_in_receiver,
@@ -1202,4 +1288,6 @@ CASES: dict[str, Callable[[], None]] = {
     "the_cancellation_orders_its_checks_with_the_stop": the_cancellation_orders_its_checks_with_the_stop,
     "only_a_missing_times_record_is_absent": only_a_missing_times_record_is_absent,
     "the_job_skips_and_says_why_when_its_own_records_fail": the_job_skips_and_says_why_when_its_own_records_fail,
+    "a_carried_silver_run_replays_its_dictionaries_only": a_carried_silver_run_replays_its_dictionaries_only,
+    "a_carried_job_sends_its_dictionaries_from_its_own_record": a_carried_job_sends_its_dictionaries_from_its_own_record,
 }

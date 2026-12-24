@@ -18,4 +18,6 @@ lakehouse_silver() {
   timed "lakehouse_silver: DuckDB spill cases" "$repo_root/.tools/sqlfluff/bin/python" -m scripts.lakehouse.run_duckdb_spill_cases
   # A real silver layer build, with the selection that the build step passes, must keep its build marker: validation reads it first.
   timed "lakehouse_silver: build marker cases" "$repo_root/.tools/sqlfluff/bin/python" -m scripts.lakehouse.run_build_marker_cases
+  # Whole-layer silver carry: the carry decision and its records, the carry step of silver_publish on a stand-in catalog, and gold's pin of a carried run.
+  timed "lakehouse_silver: silver carry cases" "$python_bin" -m scripts.lakehouse.run_silver_carry_cases
 }

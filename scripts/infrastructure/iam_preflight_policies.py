@@ -60,6 +60,7 @@ EVIDENCE_SOURCES = (
     "pipeline_build.py",
     "pipeline_quality.py",
     "pins.py",
+    "silver_carry.py",
 )
 SCOPES = ("silver", "features")
 KINDS = ("role", "user")
@@ -443,7 +444,11 @@ RUN_FILES = {
     "consumer_result.json": "publish/consumer_result.json",
     "dictionary.json": "publish/dictionary.json",
     "export/manifest.json": "publish/export/manifest.json",
+    "silver_carry.json": "silver_carry.json",
+    "previous_head.json": "previous_head.json",
+    "lineage_times.json": "lineage_times.json",
 }
+SILVER_ONLY = ("pins.json", "silver_snapshot.json", "silver_carry.json")  # the silver records layer_acceptance reads that a features run does not write
 NOT_UPLOADED = {
     "publish/dry_run_plan.json": "a dry run uploads nothing",
     "publish/catalog_state.json": "a dry run uploads nothing",
@@ -484,15 +489,16 @@ def string_constants(tree: ast.AST) -> dict[str, int]:
 
 
 def acceptance_reads(path: Path) -> set[str]:
-    """The run files that ``layer_acceptance`` reads for a silver run: its evidence list, its pin file and every file it loads by name."""
+    """The run files that ``layer_acceptance`` reads for a silver run: its evidence lists of a built and a carried run, its pin file and every file it loads
+    by name."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names = {node.targets[0].id: node.value for node in tree.body if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
     text = {key: value.value for key, value in names.items() if isinstance(value, ast.Constant) and isinstance(value.value, str)}
     reads: set[str] = set()
-    evidence, pins = names["EVIDENCE_FILES"], names["PIN_FILE"]
-    if not isinstance(evidence, ast.Tuple) or not isinstance(pins, ast.Dict):
-        raise KeyError("EVIDENCE_FILES or PIN_FILE has another form")
-    for item in evidence.elts:
+    evidence, carried, pins = names["EVIDENCE_FILES"], names["CARRY_EVIDENCE_FILES"], names["PIN_FILE"]
+    if not isinstance(evidence, ast.Tuple) or not isinstance(carried, ast.Tuple) or not isinstance(pins, ast.Dict):
+        raise KeyError("EVIDENCE_FILES, CARRY_EVIDENCE_FILES or PIN_FILE has another form")
+    for item in [*evidence.elts, *carried.elts]:
         reads.add(str(item.value if isinstance(item, ast.Constant) else text[item.id if isinstance(item, ast.Name) else ""]))
     for key, value in zip(pins.keys, pins.values, strict=True):
         if isinstance(key, ast.Constant) and key.value == "silver" and isinstance(value, ast.Constant):
@@ -524,7 +530,7 @@ def evidence_problems(table: Mapping[str, Any], lakehouse: Path = LAKEHOUSE) -> 
     uploaded = set(RUN_FILES.values())
     found += [f"layer_acceptance reads {name}, which no writer in RUN_FILES produces" for name in sorted(reads - uploaded)]
     bucket = "arn:aws:s3:::${DATA_BUCKET_NAME}/"
-    features = {*(path for path in reads if path not in {"pins.json", "silver_snapshot.json"}), *FEATURES_RUN_FILES}
+    features = {*(path for path in reads if path not in SILVER_ONLY), *FEATURES_RUN_FILES}
     for scope, writer, prefix, files in (
         ("silver", "write_silver", RUN_PREFIX, uploaded | reads),
         ("features", "write_features", FEATURES_RUN_PREFIX, features),

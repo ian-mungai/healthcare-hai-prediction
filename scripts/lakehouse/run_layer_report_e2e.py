@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 from orchestration import airflow_steps, layer_report, run_manifest
 from orchestration.ecs_adapter import FamilyNames, end_reason
@@ -81,8 +81,13 @@ class FakeS3:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.entries: list[dict[str, Any]] = []
+        self.reads: list[str] = []
+        self.refuse: dict[str, Exception] = {}  # a key whose read fails with this error
 
     def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self.reads.append(Key)
+        if Key in self.refuse:
+            raise self.refuse[Key]
         if Bucket != BUCKET or Key not in self.objects:
             raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "absent"}}, "GetObject")
         data = self.objects[Key]
@@ -293,6 +298,63 @@ def good_cases(work: Path) -> dict[str, bool]:
     gold = make(work, "good_gold", "gold", silver)
     kind, found = flow(box, gold)
     checks["gold: the evidence task reads the passed silver report and passes"] = kind == "ok" and found["passed"] is True
+    return checks
+
+
+CARRIED_LIST = {"layer_run.json", "silver_carry.json", "publish/backup.json", "publish/commit.json", "pins.json", "silver_snapshot.json"}
+
+
+def downloaded(box: Box, env: fixtures.Env) -> set[str]:
+    """The run records that the evidence task read by name below the run's prefix."""
+    prefix = f"lakehouse/layer_runs/{env.spec.layer}/{env.spec.run}/"
+    return {key.removeprefix(prefix) for key in box.s3.reads if key.startswith(prefix)}
+
+
+def built_record(env: fixtures.Env) -> None:
+    """The ``silver_carry.json`` that the pin of a built silver run writes."""
+    item, folder = env.spec, env.evidence
+    inputs = fixtures.silver_carry.Inputs(
+        item.revision, fixtures.h(item.tag, "source"), fixtures.silver_carry.pins_digest((folder / "pins.json").read_bytes()), "real", "silver"
+    )
+    decision = fixtures.silver_carry.Built("no earlier committed silver run")
+    fixtures.write(folder / fixtures.silver_carry.RECORD, fixtures.silver_carry.carry_record(item.run, decision, inputs))
+
+
+def carried_report_cases(work: Path) -> dict[str, bool]:
+    """The evidence task downloads a silver run's records by its shape, as ``layer_acceptance.evidence_names`` lists
+    them. A carried run takes the carried list and passes; a built run with its record also takes the record; a run whose record is absent (NoSuchKey) or
+    denied (AccessDenied) takes today's list; a read of the record that times out fails the task by name."""
+    checks: dict[str, bool] = {}
+    box = sandbox(work, "carried")
+    source = make(work, "carried_source", "silver")
+    built_record(source)
+    box.s3.reads.clear()
+    kind, found = flow(box, source)
+    built_names = {*fixtures.acceptance.EVIDENCE_FILES, "silver_carry.json", "pins.json", "silver_snapshot.json"}
+    checks["a built silver run with its record passes and its record is downloaded"] = kind == "ok" and downloaded(box, source) == built_names
+    carried = make(work, "carried_run", "silver", run=fixtures.OTHER_SILVER_RUN, tag="b")
+    fixtures.carry_shape(carried, source)
+    box.s3.reads.clear()
+    kind, found = flow(box, carried)
+    checks["a carried silver run downloads the carried list and its report passes"] = kind == "ok" and found["passed"] is True
+    checks["the carried download reads no file of a built run"] = downloaded(box, carried) == CARRIED_LIST
+    for code in ("NoSuchKey", "AccessDenied"):
+        other = sandbox(work, f"no_record_{code}")
+        env = make(work, f"no_record_{code}_run", "silver")
+        built_record(env)
+        key = f"lakehouse/layer_runs/silver/{env.spec.run}/silver_carry.json"
+        other.s3.refuse[key] = ClientError({"Error": {"Code": code, "Message": "stand-in"}}, "GetObject")
+        kind, found = flow(other, env)
+        today = {*fixtures.acceptance.EVIDENCE_FILES, "pins.json", "silver_snapshot.json"}
+        checks[f"a silver run whose record answers {code} takes today's list and passes"] = (
+            kind == "ok" and downloaded(other, env) - {"silver_carry.json"} == today
+        )
+    timed = sandbox(work, "timed_out_record")
+    env = make(work, "timed_out_record_run", "silver")
+    built_record(env)
+    timed.s3.refuse[f"lakehouse/layer_runs/silver/{env.spec.run}/silver_carry.json"] = ReadTimeoutError(endpoint_url="https://s3.example")
+    kind, found = flow(timed, env)
+    checks["a read of the carry record that times out fails the task by name"] = kind == "error" and "silver_carry.json" in str(found)
     return checks
 
 
@@ -1189,6 +1251,7 @@ def main() -> int:
     try:
         for name, function in (
             ("good", good_cases),
+            ("carried", carried_report_cases),
             ("end_record", end_record_cases),
             ("window", window_cases),
             ("later", later_job_cases),

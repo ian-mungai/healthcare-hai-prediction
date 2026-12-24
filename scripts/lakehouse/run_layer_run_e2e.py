@@ -37,12 +37,14 @@ from typing import Any
 from unittest import mock
 
 import duckdb
+from botocore.exceptions import ClientError as BotoClientError
 
 from orchestration.training_contract import MODEL_NAMES
 from scripts import data_key
 from scripts.features import feature_sets, features_input, features_publish
-from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, manifest_source
+from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, manifest_source, provenance, silver_carry
 from scripts.lakehouse.layer_run import Job, StepError
+from scripts.lakehouse.run_silver_carry_cases import CARRIED_REAL_ONLY, STRAY_PLANTS, plant_file, plant_stray, unplant
 from scripts.process import run_command
 
 DRY_PLAN_PREFIX = layer_run.PLAN_PREFIX
@@ -137,7 +139,7 @@ def read_json(path: Path) -> dict[str, Any]:
 
 # Options a step never reads although the parser gives them a /workspace default: the pin step pins the input layer and touches no publish folder, and
 # the four publish steps write their records into the publish folder, not to --record.
-UNUSED_DEFAULTS = {("silver_publish", "pin"): {"publish_dir"}} | {
+UNUSED_DEFAULTS = {("silver_publish", "pin"): {"publish_dir"}, ("silver_publish", "head"): {"publish_dir"}} | {
     (module, step): {"record"} for module in ("silver_publish", "gold_publish", "features_publish") for step in ("candidates", "reconcile", "backup", "commit")
 }
 
@@ -240,6 +242,8 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
         "reconcile",
         "backup",
         "commit",
+        "head",
+        "carry",
     ):
         layer_step(job, module, name, step, arguments)
     elif name in ("silver_input",):
@@ -452,12 +456,88 @@ def layer_step(job: Job, module: str, name: str, step: str, arguments: Sequence[
         (folder / job.input_name / "manifest.json").write_text(json.dumps({"run_id": job.run}) + "\n")
     elif step == "record":
         PUBLISH_CALLS.append((job.run, step))
-        Path(option(arguments, "--record")).write_text(json.dumps({"run_id": job.run}) + "\n")
+        Path(option(arguments, "--record")).write_text(json.dumps(record_document(job)) + "\n")
+    elif step == "head":
+        head_step(job, arguments)
+    elif step == "carry":
+        PUBLISH_CALLS.append((job.run, step))
+        carry_step(job, module, arguments)
     else:
         PUBLISH_CALLS.append((job.run, step))
         publish_step(job, module, step, arguments, publish)
     if (job.run, step) in AFTER_STEP:
         AFTER_STEP.pop((job.run, step))()
+
+
+def silver_rows() -> list[dict[str, Any]]:
+    return [row for row in model("publish_runs.json", []) if row["layer"] == "silver"]
+
+
+def record_document(job: Job) -> dict[str, Any]:
+    """The record step's file: for silver the five keys of ``silver_publish.record_committed``, from the run's row in the stand-in catalog."""
+    if job.layer != "silver":
+        return {"run_id": job.run}
+    row = next(row for row in silver_rows() if row["run_id"] == job.run)
+    return {"schema": 1, "run_id": job.run, "mode": job.mode, "namespace": contract("silver", job.mode)[0], "snapshot_set": row["snapshot_set"]}
+
+
+def silver_heads(namespace: str) -> dict[str, int | None]:
+    heads = model("main_heads.json", {})
+    return {name: heads.get(f"{namespace}.{name}") for name in sorted(contract("silver")[1].tables)}
+
+
+def head_step(job: Job, arguments: Sequence[str | Path]) -> None:
+    """Stand-in of ``silver_publish head``, read-only: the newest silver row and the tables whose main head is not its snapshot (``silver_carry.moved``)."""
+    namespace = contract("silver", job.mode)[0]
+    rows = silver_rows()
+    record: dict[str, Any] = {"schema": 1, "mode": job.mode, "namespace": namespace, "run_id": None, "snapshot_set": None, "moved": []}
+    if rows:
+        record |= {
+            "run_id": rows[-1]["run_id"],
+            "snapshot_set": rows[-1]["snapshot_set"],
+            "moved": silver_carry.moved(rows[-1]["snapshot_set"], silver_heads(namespace)),
+        }
+    Path(option(arguments, "--record")).write_text(json.dumps(record) + "\n")
+
+
+def carry_step(job: Job, module: str, arguments: Sequence[str | Path]) -> None:
+    """Stand-in of ``silver_publish carry`` (``scripts/lakehouse/run_silver_carry_cases.py`` proves the real step): the run must be carried, the newest
+    row must be the source with the carried set and every main head must be that set's snapshot before anything is written; then the backup, one row, the
+    recovery snapshot, ``commit.json`` and ``silver_snapshot.json``. A repeat adds no row."""
+    namespace, plan = contract("silver", job.mode)
+    require(option(arguments, "--carry") == str(job.folder / silver_carry.RECORD), "the carry step is given the run's carry record")
+    require(option(arguments, "--record") == str(job.folder / "silver_snapshot.json"), "the carry step writes the run's silver_snapshot.json")
+    found = silver_carry.shape(job.folder, job.run, namespace)
+    if not isinstance(found, silver_carry.Carried):
+        raise StepError(f"{module} exited 1: the run is not carried")
+    snapshot_set = dict(found.snapshot_set)
+    rows = silver_rows()
+    publish = job.publish_folder
+    publish.mkdir(exist_ok=True)
+    if not any(row["run_id"] == job.run for row in rows):
+        if not rows or rows[-1]["run_id"] != found.source_run or rows[-1]["snapshot_set"] != snapshot_set:
+            fail(module)
+        if silver_carry.moved(snapshot_set, silver_heads(namespace)):
+            fail(module)
+        shared_write("backup", layer="silver", run=job.run)
+        data = json.dumps({"run_id": job.run, "tables": sorted(snapshot_set)}).encode()
+        name = f"backup_{job.run}"
+        STORED[f"{plan.backup_prefix}{name}"] = data
+        bucket_write(f"{plan.backup_prefix}{name}")
+        record = {"run_id": job.run, "read_back": True, "carry_sha256": sha_of(job.folder / silver_carry.RECORD), "name": name}
+        (publish / "backup.json").write_text(json.dumps(record | {"backup_sha256": hashlib.sha256(data).hexdigest()}, sort_keys=True) + "\n")
+        (CATALOG[0] / "publish_runs.json").write_text(
+            json.dumps([*model("publish_runs.json", []), {"layer": "silver", "run_id": job.run, "snapshot_set": snapshot_set}])
+        )
+        shared_write("publish_runs", layer="silver", run=job.run)
+        bucket_write(f"lakehouse/{namespace}/publish_runs/data/{job.run}.parquet")
+    document = {"schema": 2, "kind": "committed", "run_id": job.run, "namespace": namespace, "snapshot_set": snapshot_set}
+    document["tables"] = {name: {"main_snapshot_id": value} for name, value in snapshot_set.items()}
+    key = f"{plan.backup_prefix}catalog_committed_{job.run}.json"
+    STORED[key] = json.dumps(document, sort_keys=True).encode()
+    receipt = {"run_id": job.run, "backup_sha256": sha_of(publish / "backup.json"), "snapshot_set": snapshot_set, "state": "committed"}
+    (publish / "commit.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
+    Path(option(arguments, "--record")).write_text(json.dumps(record_document(job)) + "\n")
 
 
 def maintain_step(job: Job, arguments: Sequence[str | Path]) -> None:
@@ -491,7 +571,9 @@ def publish_step(job: Job, module: str, step: str, arguments: Sequence[str | Pat
         if set(manifest["tables"]) != set(plan.tables):
             fail(module)
         shared_write("branch", layer=job.layer, run=job.run)
-        snapshots = {name: 100 + index for index, name in enumerate(sorted(plan.tables))}
+        earlier = [row for row in silver_rows() if row["run_id"] != job.run] if job.layer == "silver" else []
+        first = 100 + 1000 * len(earlier)  # each silver run writes new snapshot IDs, and a rerun of a run the same ones
+        snapshots = {name: first + index for index, name in enumerate(sorted(plan.tables))}
         record = {
             "run_id": job.run,
             "complete": True,
@@ -558,7 +640,12 @@ def commit(job: Job, publish: Path, namespace: str) -> None:
         BEFORE_ROW.pop(job.run)()
     if not committed:
         runs = model("publish_runs.json", [])
-        (CATALOG[0] / "publish_runs.json").write_text(json.dumps([*runs, {"layer": job.layer, "run_id": job.run}]))
+        row: dict[str, Any] = {"layer": job.layer, "run_id": job.run}
+        if job.layer == "silver":
+            row["snapshot_set"] = snapshot_set
+            heads = model("main_heads.json", {}) | {f"{namespace}.{name}": value for name, value in snapshot_set.items()}
+            (CATALOG[0] / "main_heads.json").write_text(json.dumps(heads))
+        (CATALOG[0] / "publish_runs.json").write_text(json.dumps([*runs, row]))
         shared_write("publish_runs", layer=job.layer, run=job.run)
         bucket_write(f"lakehouse/{namespace}/publish_runs/data/{job.run}.parquet")
     if "committed_snapshot_missing" not in DEFECTS:
@@ -635,6 +722,7 @@ STATE: dict[str, bytes] = {}  # the run state objects the driver writes at pin
 SCRATCH_DATABASES = ("full.duckdb", "shell.duckdb", "features.duckdb")  # the features build's scratch databases, which never leave the task
 DBT_COPIES: dict[str, bytes] = {}  # the write-once dbt copies of each layer run under metadata/dbt/<layer>/<run>/
 STORED: dict[str, bytes] = {}  # the bucket objects the stand-in publish steps write: the catalog backups
+UPLOADED: dict[str, bytes] = {}  # the run folder files the upload phase put, which a later silver run reads back
 SLOW_UPLOAD = [0.0]  # seconds the stand-in bucket takes for each upload
 STAGED_VERSION = ["1"]  # the object version of the staged code files; a case changes it to model an input replaced during the run
 
@@ -647,6 +735,7 @@ class FakeS3:
         require(ExtraArgs == data_key.upload_extra_args(KEY_ENVIRONMENT), f"an upload does not name the data key: {key}")
         time.sleep(SLOW_UPLOAD[0])
         UPLOADS.append((bucket, key))
+        UPLOADED[key] = Path(filename).read_bytes()
         shared_write("upload", key=key)
 
     class ClientError(Exception):
@@ -666,7 +755,7 @@ class FakeS3:
         if Key.startswith("metadata/dbt/"):
             require(Bucket == BUCKET and IfNoneMatch == "*" and len(Key.split("/")) == 5, f"a dbt copy is a write-once put of one layer run: {Key}")
             if Key in DBT_COPIES:
-                raise self.ClientError("PreconditionFailed")
+                raise BotoClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")  # what S3 answers a write-once put of a stored key
             DBT_COPIES[Key] = Body.encode() if isinstance(Body, str) else Body
             return {}
         require(Bucket == BUCKET and Key.startswith("lakehouse/layer_runs/"), (Bucket, Key))
@@ -706,6 +795,12 @@ class FakeS3:
             return {"Body": io.BytesIO(DBT_COPIES[Key])}
         if Key in STATE:
             return {"Body": io.BytesIO(STATE[Key])}
+        if Key in UPLOADED:
+            return {"Body": io.BytesIO(UPLOADED[Key])}
+        if Key.startswith("metadata/dbt/"):
+            raise BotoClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        if Key.startswith("lakehouse/layer_runs/"):
+            raise self.ClientError("NoSuchKey")
         require(Bucket == BUCKET and Key in STORED, (Bucket, Key))
         return {"Body": io.BytesIO(STORED[Key])}
 
@@ -771,6 +866,7 @@ class Case:
         FEAST_LOAD_PUBLICATION.clear()
         FEAST_COMMITTED_AT.clear()
         STORED.clear()
+        UPLOADED.clear()
         STATE.clear()
         DBT_COPIES.clear()
         LOCKS[:] = [catalog_setup_stand_in.FakeS3()]
@@ -1788,6 +1884,222 @@ def case_export_names_foreign_table(case: Case) -> None:
     require(writes() == [], "a table outside the layer's namespace is refused before any write")
 
 
+SILVER_RUN_B, SILVER_RUN_C, SILVER_RUN_D = "silver_0a1b2c3e", "silver_0a1b2c3f", "silver_0a1b2c40"  # later silver runs on the same code and bronze
+CARRIED_SKIPS = ("build", "validate", "verify", "export")  # the phases a carried silver run ends at once
+
+
+def silver_run(case: Case, run: str, extra: Sequence[str] = (), after_pin: Callable[[], None] | None = None) -> list[int]:
+    """Every phase of one silver run under its own run ID and work folder; returns the exit codes up to the first failure."""
+    codes = []
+    for phase in layer_run.PHASES["silver"]:
+        codes.append(case.phase("silver", phase, label=run, run=run, extra=extra))
+        if phase == "pin" and after_pin is not None:
+            after_pin()
+        if codes[-1]:
+            break
+    return codes
+
+
+def run_folder(case: Case, run: str) -> Path:
+    label = "w" if run == SILVER_RUN else run
+    return case.work("silver", label) / "code/data/analytics/dbt/runs" / run
+
+
+def carry_record(case: Case, run: str) -> dict[str, Any]:
+    return read_json(run_folder(case, run) / silver_carry.RECORD)
+
+
+def passed(codes: list[int]) -> bool:
+    return codes == [0] * len(layer_run.PHASES["silver"])
+
+
+def move_one_head() -> None:
+    heads = model("main_heads.json", {})
+    name = sorted(heads)[0]
+    (CATALOG[0] / "main_heads.json").write_text(json.dumps(heads | {name: heads[name] + 5}))
+
+
+def case_an_unchanged_silver_rerun_is_carried(case: Case) -> None:
+    """The rerun builds, validates, verifies and exports nothing, commits one row with the first run's set and leaves no
+    file of a built run; its silver_snapshot.json keeps the five keys."""
+    require(passed(case.chain("silver")), case.err)
+    require(carry_record(case, SILVER_RUN)["shape"] == "built" and "no earlier" in carry_record(case, SILVER_RUN)["reason"], carry_record(case, SILVER_RUN))
+    calls, builds = len(QUALITY_CALLS), len(PUBLISH_CALLS)
+    codes = silver_run(case, SILVER_RUN_B)
+    require(passed(codes), (codes, case.err[-2000:]))
+    record = carry_record(case, SILVER_RUN_B)
+    require((record["shape"], record["source_run"]) == ("carried", SILVER_RUN), record)
+    for phase in CARRIED_SKIPS:
+        require(f'"phase": "{phase}", "skipped": true, "shape": "carried"' in case.out, f"the {phase} phase of the carried run ends at once")
+    folder = run_folder(case, SILVER_RUN_B)
+    require(silver_carry.stray_paths(folder, provenance.tree_digest) == [], silver_carry.stray_paths(folder, provenance.tree_digest))
+    require(len(QUALITY_CALLS) == calls and [step for run, step in PUBLISH_CALLS[builds:]] == ["carry"], PUBLISH_CALLS[builds:])
+    first, second = silver_rows()
+    require(second["run_id"] == SILVER_RUN_B and second["snapshot_set"] == first["snapshot_set"] == record["snapshot_set"], (first, second))
+    produced = read_json(folder / "silver_snapshot.json")
+    require(set(produced) == silver_carry.SNAPSHOT_KEYS and produced["snapshot_set"] == first["snapshot_set"], produced)
+    prefix = f"lakehouse/layer_runs/silver/{SILVER_RUN_B}/"
+    sent = {key.removeprefix(prefix) for _, key in UPLOADS if key.startswith(prefix)}
+    require({silver_carry.RECORD, "silver_snapshot.json", "publish/commit.json", "publish/backup.json"} <= sent, sent)
+
+
+def case_a_carried_folder_with_a_stray_path_is_refused(case: Case) -> None:
+    """The publish of a carried run whose folder holds any path a carried run does not write stops before the carry step (no carry call,
+    no row, no change to the lease) and names the path. The folder with the paths a launched carried run writes commits once; a stray path that appears
+    during the carry step is refused by the acceptance after it."""
+    require(passed(case.chain("silver")), case.err)
+    require(case.phase("silver", "pin", label=SILVER_RUN_B, run=SILVER_RUN_B) == 0, case.err[-2000:])
+    require(carry_record(case, SILVER_RUN_B)["shape"] == "carried", carry_record(case, SILVER_RUN_B))
+    folder, namespace = run_folder(case, SILVER_RUN_B), contract("silver")[0]
+
+    def expire_own_lease() -> None:
+        if (lease_document(namespace) or {}).get("run_id") == SILVER_RUN_B:
+            plant_lease(namespace, SILVER_RUN_B, time.time() - 1)  # a refusal that took the lease: let the next attempt run
+
+    wrong = {}
+    for entry in STRAY_PLANTS:
+        made = plant_stray(folder, entry)
+        calls, start, lease = len(PUBLISH_CALLS), len(case.err), lease_document(namespace)
+        code = case.phase("silver", "publish", label=SILVER_RUN_B, run=SILVER_RUN_B)
+        said = case.err[start:]
+        if code == 0 or PUBLISH_CALLS[calls:] or len(silver_rows()) != 1 or entry not in said or lease_document(namespace) != lease:
+            wrong[f"before: {entry}"] = f"exit {code}, calls {PUBLISH_CALLS[calls:]}, rows {len(silver_rows())}: {said[-200:]}"
+        unplant(made)
+        expire_own_lease()
+    for relative in CARRIED_REAL_ONLY:
+        plant_file(folder, relative)
+    require(case.phase("silver", "publish", label=SILVER_RUN_B, run=SILVER_RUN_B) == 0, case.err[-2000:])
+    require([row["run_id"] for row in silver_rows()] == [SILVER_RUN, SILVER_RUN_B], silver_rows())
+    for entry in STRAY_PLANTS:
+        planted: list[Path] = []
+
+        def plant_after(entry: str = entry, planted: list[Path] = planted) -> None:
+            planted.extend(plant_stray(folder, entry))
+
+        AFTER_STEP[(SILVER_RUN_B, "carry")] = plant_after
+        start = len(case.err)
+        code = case.phase("silver", "publish", label=SILVER_RUN_B, run=SILVER_RUN_B)
+        said = case.err[start:]
+        if code == 0 or not planted or entry not in said or len(silver_rows()) != 2:
+            wrong[f"after: {entry}"] = f"exit {code}, planted {bool(planted)}: {said[-200:]}"
+        unplant(planted)
+        expire_own_lease()
+    require(not wrong, wrong)
+    require(case.phase("silver", "publish", label=SILVER_RUN_B, run=SILVER_RUN_B) == 0, case.err[-2000:])
+
+
+def dbt_copies_of(run: str) -> dict[str, bytes]:
+    prefix = f"metadata/dbt/silver/{run}/"
+    return {key.removeprefix(prefix): body for key, body in DBT_COPIES.items() if key.startswith(prefix)}
+
+
+def case_a_carried_upload_forwards_the_source_dbt_copy(case: Case) -> None:
+    """The upload of a carried run puts its own record of no table and the source run's dbt files byte for
+    byte, each once, and never the source's record; a repeat puts nothing; a source without a manifest forwards none and says so; a stored copy that differs
+    is kept and named."""
+    from scripts.lakehouse import dbt_catalog_artifacts as artifacts
+
+    require(passed(case.chain("silver")), case.err)
+    source = dbt_copies_of(SILVER_RUN)
+    require(json.loads(source["table_inputs.json"])["run_id"] == SILVER_RUN, "the built run's record is its own")
+    require(passed(silver_run(case, SILVER_RUN_B)), case.err[-2000:])
+    record = artifacts.encoded(artifacts.table_inputs({}, {}, "silver", SILVER_RUN_B))
+    forwarded = {name: body for name, body in source.items() if name != "table_inputs.json"}
+    require(dbt_copies_of(SILVER_RUN_B) == {**forwarded, "table_inputs.json": record}, sorted(dbt_copies_of(SILVER_RUN_B)))
+    require(set(forwarded) == {"manifest.json", "run_results.json"}, f"the source run's dbt files are forwarded: {sorted(forwarded)}")
+    before = dict(DBT_COPIES)
+    require(case.phase("silver", "upload", label=SILVER_RUN_B, run=SILVER_RUN_B) == 0, case.err[-2000:])
+    require(before == DBT_COPIES, "a repeat of the carried upload puts nothing")
+    DBT_COPIES.pop(f"metadata/dbt/silver/{SILVER_RUN_B}/manifest.json")
+    require(passed(silver_run(case, SILVER_RUN_C)), case.err[-2000:])
+    require(carry_record(case, SILVER_RUN_C)["source_run"] == SILVER_RUN_B, carry_record(case, SILVER_RUN_C))
+    require("manifest.json" not in dbt_copies_of(SILVER_RUN_C), "a source without a manifest forwards none")
+    require(f"metadata/dbt/silver/{SILVER_RUN_B}/manifest.json" in case.err, "the absent source manifest is named on standard error")
+    kept = b'{"other": true}'
+    DBT_COPIES[f"metadata/dbt/silver/{SILVER_RUN_D}/run_results.json"] = kept
+    require(passed(silver_run(case, SILVER_RUN_D)), case.err[-2000:])
+    require(dbt_copies_of(SILVER_RUN_D)["run_results.json"] == kept, "a stored copy that differs is kept")
+    require(f"metadata/dbt/silver/{SILVER_RUN_D}/run_results.json already holds a copy that differs" in case.err, case.err[-1000:])
+
+
+def case_a_moved_head_makes_the_next_silver_run_built(case: Case) -> None:
+    """Run A commits; a silver table's main moves; run B with the same inputs is Built and commits; run C is Carried from B."""
+    require(passed(case.chain("silver")), case.err)
+    move_one_head()
+    require(passed(silver_run(case, SILVER_RUN_B)), case.err[-2000:])
+    record = carry_record(case, SILVER_RUN_B)
+    require(record["shape"] == "built" and "main head" in record["reason"], record)
+    require([row["run_id"] for row in silver_rows()] == [SILVER_RUN, SILVER_RUN_B], silver_rows())
+    require(passed(silver_run(case, SILVER_RUN_C)), case.err[-2000:])
+    record = carry_record(case, SILVER_RUN_C)
+    require((record["shape"], record["source_run"]) == ("carried", SILVER_RUN_B), record)
+    require(silver_rows()[-1]["snapshot_set"] == silver_rows()[1]["snapshot_set"] != silver_rows()[0]["snapshot_set"], silver_rows())
+
+
+def case_a_head_that_moves_after_the_decision_stops_the_carry(case: Case) -> None:
+    """A head that moves between the decision and the carried commit stops the run with no new row, and the next run is Built."""
+    require(passed(case.chain("silver")), case.err)
+    AFTER_STEP[(SILVER_RUN_B, "head")] = move_one_head
+    codes = silver_run(case, SILVER_RUN_B)
+    require(codes[-1] != 0 and len(codes) == layer_run.PHASES["silver"].index("publish") + 1, (codes, case.err[-2000:]))
+    require(carry_record(case, SILVER_RUN_B)["shape"] == "carried", "the decision saw the head before it moved")
+    require([row["run_id"] for row in silver_rows()] == [SILVER_RUN], "the stopped carry adds no row")
+    namespace = contract("silver")[0]
+    require((lease_document(namespace) or {}).get("run_id") == SILVER_RUN_B, "a failed carry step keeps the lease until it expires, as a failed built step")
+    plant_lease(namespace, SILVER_RUN_B, time.time() - 1)  # its expiry
+    require(passed(silver_run(case, SILVER_RUN_C)), case.err[-2000:])
+    require(carry_record(case, SILVER_RUN_C)["shape"] == "built", carry_record(case, SILVER_RUN_C))
+
+
+def damaged_record(case: Case, run: str, change: Callable[[dict[str, Any]], Any]) -> Callable[[], None]:
+    def damage() -> None:
+        path = run_folder(case, run) / silver_carry.RECORD
+        document = read_json(path)
+        result = change(document)
+        path.write_text(result if isinstance(result, str) else json.dumps(document) + "\n")
+
+    return damage
+
+
+def case_a_stale_carried_record_builds_the_whole_layer(case: Case) -> None:
+    """A carried record with absent inputs, inputs of other pins, of another run or that cannot be read makes build run."""
+    require(passed(case.chain("silver")), case.err)
+    damages: dict[str, Callable[[dict[str, Any]], Any]] = {
+        "absent inputs": lambda document: document.pop("inputs"),
+        "inputs of other pins": lambda document: document["inputs"].update(pins_sha256="0" * 64),
+        "another run": lambda document: document.update(run_id=SILVER_RUN),
+        "unreadable": lambda document: "{not json",
+    }
+    for index, (label, change) in enumerate(damages.items()):
+        run = f"silver_0a1b2d{index:02x}"
+        builds = len(QUALITY_CALLS)
+        codes = []
+        for phase in ("pin", "build", "validate"):
+            codes.append(case.phase("silver", phase, label=run, run=run))
+            if phase == "pin":
+                require(carry_record(case, run)["shape"] == "carried", f"{label}: the pin carries")
+                damaged_record(case, run, change)()
+        require(codes == [0, 0, 0], (label, codes, case.err[-2000:]))
+        require((run_folder(case, run) / "build_receipt.json").is_file() and len(QUALITY_CALLS) == builds + 1, f"{label}: the build and validate ran")
+
+
+def case_full_no_predecessor_and_no_record_build_the_silver_layer(case: Case) -> None:
+    """--full, the first run and a predecessor without silver_carry.json give Built."""
+    require(passed(case.chain("silver")), case.err)
+    require(carry_record(case, SILVER_RUN)["reason"] == "no earlier committed silver run", carry_record(case, SILVER_RUN))
+    require(passed(silver_run(case, SILVER_RUN_B, ["--full"])), case.err[-2000:])
+    require(carry_record(case, SILVER_RUN_B)["reason"] == "the run was started with --full", carry_record(case, SILVER_RUN_B))
+    UPLOADED.pop(f"lakehouse/layer_runs/silver/{SILVER_RUN_B}/{silver_carry.RECORD}")
+    require(passed(silver_run(case, SILVER_RUN_C)), case.err[-2000:])
+    record = carry_record(case, SILVER_RUN_C)
+    require(record["shape"] == "built" and silver_carry.RECORD in record["reason"], record)
+
+
+def case_full_applies_to_silver_only(case: Case) -> None:
+    code = case.phase("gold", "pin", extra=["--full"])
+    require(code == 2 and "applies to the silver layer only" in case.err, (code, case.err[-1000:]))
+
+
 def case_dry_run_writes_nothing(case: Case) -> None:
     require(case.chain("silver") == [0] * 7, case.err)
     before = len(writes())
@@ -2622,6 +2934,14 @@ def case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends(case: Ca
 CASES: dict[str, Callable[[Case], None]] = {
     "a task without the data key is refused by name and claims no run": case_a_task_without_the_data_key_claims_no_run,
     "silver chain publishes once, uploads under its run prefix": case_silver_chain,
+    "an unchanged silver rerun is carried: no build, one row of the same set": case_an_unchanged_silver_rerun_is_carried,
+    "a carried upload puts its own record of no table and forwards the source dbt copy": case_a_carried_upload_forwards_the_source_dbt_copy,
+    "a carried folder that holds a path a carried run does not write is refused": case_a_carried_folder_with_a_stray_path_is_refused,
+    "a moved silver head makes the next run built, and the one after carries it": case_a_moved_head_makes_the_next_silver_run_built,
+    "a silver head that moves after the decision stops the carry with no row": case_a_head_that_moves_after_the_decision_stops_the_carry,
+    "a stale carried silver record builds the whole layer": case_a_stale_carried_record_builds_the_whole_layer,
+    "--full, the first run and a predecessor without its carry record build silver": case_full_no_predecessor_and_no_record_build_the_silver_layer,
+    "--full applies to the silver layer only": case_full_applies_to_silver_only,
     "gold and features chains follow silver, features uploads its evidence": case_gold_and_features_chain,
     "gold maintenance is the last gold phase and runs under the chain rule": case_gold_maintenance_runs_last_under_the_chain_rule,
     "gold maintenance refuses a run without an accepted publish": case_gold_maintenance_needs_an_accepted_publish,

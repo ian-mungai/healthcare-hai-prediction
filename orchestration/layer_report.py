@@ -411,9 +411,30 @@ def checked_closing(path: Path, layer: str, run: str) -> dict[str, Any]:
     return document
 
 
+def carry_record(access: ReportAccess, layer: str, run: str) -> bytes | None:
+    """The bytes of a silver run's ``silver_carry.json``, or None when the run has none. An absent record (NoSuchKey) and a denied read (AccessDenied, what
+    S3 answers for an absent key to a role that may not list) are a run without a record, which is built; any other failure of the read fails by name."""
+    if layer != "silver":
+        return None
+    key = f"lakehouse/layer_runs/{layer}/{run}/{acceptance.CARRY_RECORD}"
+    try:
+        reply = access.s3.get_object(Bucket=access.bucket, Key=key)
+        data: bytes = reply["Body"].read(acceptance.LIMIT + 1)
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")) in ("NoSuchKey", "AccessDenied"):
+            return None
+        raise aws_error(f"the read of the run record {acceptance.CARRY_RECORD}", error) from None
+    except BotoCoreError as error:
+        raise aws_error(f"the read of the run record {acceptance.CARRY_RECORD}", error) from None
+    if len(data) > acceptance.LIMIT:
+        raise ReportError(f"the run record {acceptance.CARRY_RECORD} is larger than its limit")
+    return data
+
+
 def evidence_files(access: ReportAccess, layer: str, run: str, target: Path) -> dict[str, Any]:
-    """The run's records below ``lakehouse/layer_runs/<layer>/<run>/``, read by name. Returns the pin the layer reads."""
-    names = [*acceptance.EVIDENCE_FILES, acceptance.PIN_FILE[layer], *(["silver_snapshot.json"] if layer == "silver" else [])]
+    """The run's records below ``lakehouse/layer_runs/<layer>/<run>/``, read by name: the names the acceptance reads for the run's shape
+    (``layer_acceptance.evidence_names``), from its carry record, read first. Returns the pin the layer reads."""
+    names = acceptance.evidence_names(layer, carry_record(access, layer, run))
     for name in names:
         data = read_object(access, f"lakehouse/layer_runs/{layer}/{run}/{name}", acceptance.LIMIT, f"the run record {name}")
         path = target / "evidence" / name

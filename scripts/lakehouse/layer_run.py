@@ -94,7 +94,7 @@ from orchestration.training_contract import CODE_RUN
 from scripts import data_key, phase_failure, resource_peaks, s3_listing
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
-from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, provenance, task_capacity, version_listing
+from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, provenance, silver_carry, task_capacity, version_listing
 from scripts.lakehouse.gold_publish_record import RUN_ID, SHA256, PublishError, accept_consumer
 from scripts.process import TimeoutExpired, run_command
 
@@ -176,6 +176,8 @@ QUALITY = {"silver": ("silver",), "gold": ("cross",), "features": ("features",)}
 PIN_FILE = {"silver": "pins.json", "gold": "silver_pins.json", "features": "gold_pins.json"}
 INPUT_FOLDER = {"gold": "silver_input", "features": "gold_input"}
 RECORD_FILE = {"silver": "silver_snapshot.json", "features": "features_snapshot.json"}  # gold records nothing: its snapshot set is the commit record
+FULL_VARIABLE = "SILVER_FULL_BUILD"  # 1, true or yes: the silver run is Built whatever its predecessor recorded (``--full``)
+SKIPPING_PHASES = ("build", "validate", "verify", "export")  # a carried silver run ends each of them at once
 
 
 class StepError(RuntimeError):
@@ -671,6 +673,72 @@ def pin(job: Job) -> None:
         raise StepError(f"the features pin names another {'base' if job.model_set else 'gold'} run than INPUT_RUN_ID")
 
 
+def read_object(client: Any, bucket: str, key: str) -> bytes | None:
+    """One small object of the bucket, or None when it cannot be read: a record that cannot be read makes the silver run Built."""
+    try:
+        return bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
+    except StepError:  # the task deadline's alarm may land here: it ends the phase, as anywhere else in it
+        raise
+    except Exception:  # any failure of the read is a record that cannot be read
+        return None
+
+
+def previous_head(job: Job) -> Any:
+    """The newest committed silver set of the run's namespace and the tables whose main head is not its snapshot, read-only (``silver_publish head``), or
+    the reason it cannot be read. ``silver_carry.decide`` checks the record."""
+    path = job.folder / silver_carry.HEAD_RECORD
+    path.unlink(missing_ok=True)
+    try:
+        run_module(job, "scripts.lakehouse.silver_publish", ["head", "--run", job.run, "--mode", job.mode, "--record", path, *job.local_flags])
+        return json.loads(path.read_text())
+    except (StepError, OSError, ValueError) as error:
+        if task_seconds_left(job) <= 0:
+            raise
+        return f"the last committed silver run cannot be read ({type(error).__name__})"
+
+
+def silver_namespace(job: Job) -> str:
+    return str(publish_contract(job).namespaces[job.mode])
+
+
+def record_shape(job: Job, bucket: str, client: Any, full: bool) -> silver_carry.Carried | silver_carry.Built:
+    """Silver, after the pin: decide the run's shape (``silver_carry.decide``) and write ``silver_carry.json`` once. Only a run with a bucket client reads
+    the last committed run's uploaded records; any other run is Built."""
+    namespace = silver_namespace(job)
+    try:
+        inputs = silver_carry.inputs_of(job.folder, namespace)
+    except silver_carry.CarryError as error:
+        raise StepError(f"the silver carry inputs of this run cannot be computed: {error}") from None
+    head: Any = "this run reads no earlier silver records (no bucket client: a local or fixture run)"
+    record = snapshot = None
+    if client is not None and bucket and not full:
+        head = previous_head(job)
+        source = head.get("run_id") if isinstance(head, dict) else None
+        if source == job.run:  # a repeat of a committed run ID (a dry run; a real one is refused at the claim) carries nothing from itself
+            head = f"this run {job.run} is already the newest committed silver run"
+        elif isinstance(source, str) and RUN_ID.fullmatch(source):
+            prefix = f"{UPLOAD_PREFIX}/silver/{source}/"
+            record = read_object(client, bucket, prefix + silver_carry.RECORD)
+            snapshot = read_object(client, bucket, prefix + silver_carry.SNAPSHOT_RECORD)
+    decision = silver_carry.decide(full=full, head=head, record=record, snapshot=snapshot, inputs=inputs, tables=publish_contract(job).tables)
+    document = silver_carry.carry_record(job.run, decision, inputs)
+    path = job.folder / silver_carry.RECORD
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    os.replace(temporary, path)
+    shown = f"carried from {decision.source_run}" if isinstance(decision, silver_carry.Carried) else f"built: {decision.reason}"
+    sys.stdout.write(f"silver carry: run {job.run} is {shown}\n")
+    return decision
+
+
+def carried(job: Job) -> silver_carry.Carried | None:
+    """The carried shape of a silver run, derived again from the run folder (``silver_carry.shape``), or None for a built run or another layer."""
+    if job.layer != "silver":
+        return None
+    found = silver_carry.shape(job.folder, job.run, silver_namespace(job))
+    return found if isinstance(found, silver_carry.Carried) else None
+
+
 def verify(job: Job) -> None:
     """Silver only: no bronze table moved since the pin."""
     run_module(job, "scripts.lakehouse.pins", ["verify", "--run", job.run, "--manifest", job.code / run_manifest.MANIFEST_NAME])
@@ -1160,8 +1228,60 @@ def publish(job: Job, bucket: str, client: Any = None) -> None:
     sys.stdout.write(f"publish acceptance passed for {job.layer} run {job.run}\n")
 
 
+def accept_carry(job: Job, found: silver_carry.Carried) -> None:
+    """After the carry step: the folder holds only the paths a carried run writes, the commit record shows this run committed the carried set after its own
+    backup, the backup follows this run's carry record and ``silver_snapshot.json`` names the carried set with its five keys."""
+    folder = job.publish_folder
+    stray = silver_carry.stray_paths(job.folder, provenance.tree_digest)
+    problems = [silver_carry.refused_paths(stray)] if stray else []
+    backup, backup_sha = read_record(folder, "backup.json")
+    commit = read_record(folder, "commit.json")[0]
+    produced = read_record(job.folder, RECORD_FILE["silver"])[0]
+    if commit.get("state") != "committed" or commit.get("run_id") != job.run:
+        problems.append("the commit record does not show this run committed")
+    if backup.get("read_back") is not True or backup.get("carry_sha256") != digest_file(job.folder / silver_carry.RECORD):
+        problems.append("the backup was not read back after this run's carry record")
+    if commit.get("backup_sha256") != backup_sha:
+        problems.append("the commit does not follow the backup")
+    if commit.get("snapshot_set") != dict(found.snapshot_set):
+        problems.append("the commit's snapshot set differs from the carried set")
+    if set(produced) != silver_carry.SNAPSHOT_KEYS or produced.get("run_id") != job.run or produced.get("snapshot_set") != dict(found.snapshot_set):
+        problems.append("silver_snapshot.json does not name this run's carried set with its five keys")
+    if problems:
+        raise StepError("publish acceptance failed: " + "; ".join(problems[:5]))
+
+
+def publish_carried(job: Job, bucket: str, client: Any, found: silver_carry.Carried) -> None:
+    """The publish of a carried silver run: under the same lease and after the same input checks, the carry step commits one runs row that names the source
+    run's set (``silver_publish carry``), which reads the live head row and main heads again before it writes anything. A folder that holds any path a
+    carried run does not write (``silver_carry.CARRIED_PATHS``) is refused first, before the lease and the carry step."""
+    stray = silver_carry.stray_paths(job.folder, provenance.tree_digest)
+    if stray:
+        raise StepError(silver_carry.refused_paths(stray) + "; it is refused before the carry step")
+    if job.mode == "real":
+        write_bucket_file(bucket)
+    check_pin_tables(job)
+    with publish_lease(job, bucket, client) as still_held:
+        if client is not None:  # under the lease: a run that waited for another publish checks its inputs as that publish left them
+            check_input_versions(job, bucket, client)
+            check_input_objects(job, bucket, client)
+        still_held("the carry step")
+        job.publish_folder.mkdir(exist_ok=True)
+        arguments: list[str | Path] = ["carry", "--run", job.run, "--mode", job.mode, "--publish-dir", job.publish_folder]
+        run_publish(job, [*arguments, "--carry", job.folder / silver_carry.RECORD, "--record", job.folder / RECORD_FILE["silver"], *job.local_flags])
+        accept_carry(job, found)
+        if client is not None:
+            check_stored_backup(job, bucket, client)
+            check_stored_committed_snapshot(job, bucket, client)
+    sys.stdout.write(f"publish acceptance passed for carried silver run {job.run} (the set of {found.source_run})\n")
+
+
 def accepted_publish(job: Job) -> None:
-    """The run's records must still show an accepted publish before anything leaves the task."""
+    """The run's records must still show an accepted publish before anything leaves the task: a carried silver run by its own checks."""
+    found = carried(job)
+    if found is not None:
+        accept_carry(job, found)
+        return
     accept_reconcile(job)
     accept_commit(job)
 
@@ -1257,6 +1377,34 @@ def upload_dbt_run_artifacts(job: Job, bucket: str, client: Any, tables: Mapping
         record = inputs_record(job, manifest, tables)
         if record is not None and put_once(client, bucket, prefix + INPUTS_RECORD, record, INPUTS_RECORD):
             sent.append(INPUTS_RECORD)
+    return sent
+
+
+def carried_inputs(job: Job) -> bytes:
+    """The per-table inputs record of a carried run: schema 1, this layer and run, and no table. A carried run ran no model and wrote no snapshot, so it
+    claims no table edge; the events of the snapshots it names are the built run's that wrote them."""
+    from scripts.lakehouse import dbt_catalog_artifacts as artifacts
+
+    return artifacts.encoded(artifacts.table_inputs({}, {}, job.layer, job.run))
+
+
+def upload_carried_dbt_copies(job: Job, bucket: str, client: Any, found: silver_carry.Carried) -> list[str]:
+    """The per-run dbt copy of a carried run under ``metadata/dbt/<layer>/<run>/``, and the names that are there: the source run's dbt files byte for byte
+    (the same code and the same snapshots, so the dbt description of exactly the tables this run names) and this run's own record of no table
+    (``carried_inputs``), never the source's record. A carried source holds a forwarded copy, so the copy is always one hop old.
+
+    Each is a write-once put (``put_once``). A source file that is absent or cannot be read is one line on standard error and is not forwarded. This is best
+    effort like the built copy: nothing here fails the phase, because the publish is committed."""
+    sent = []
+    prefix, source = (DBT_RUN_PREFIX.format(layer=job.layer, run=run) for run in (job.run, found.source_run))
+    for name in DBT_ARTIFACTS:
+        body = read_object(client, bucket, source + name)
+        if body is None:
+            sys.stderr.write(f"layer_run: the source run's dbt file {source + name} is absent or cannot be read; it is not forwarded\n")
+        elif put_once(client, bucket, prefix + name, body, name):
+            sent.append(name)
+    if put_once(client, bucket, prefix + INPUTS_RECORD, carried_inputs(job), INPUTS_RECORD):
+        sent.append(INPUTS_RECORD)
     return sent
 
 
@@ -1590,7 +1738,7 @@ def send_lineage(job: Job, phase: str, *, failed: bool, dry: bool) -> None:
 
             def build() -> list[str]:  # inside the send's budget: reading the manifest is part of it
                 try:
-                    inputs = inputs_record(job, manifest, None)
+                    inputs = carried_inputs(job) if carried(job) is not None else inputs_record(job, manifest, None)
                 except FileNotFoundError:  # the only absence: no manifest was built. Any other failure of the read ends the send with its kind named
                     inputs = None
                 return job_lineage.table_lines(run, ended, inputs, declared=staged_declared(job))
@@ -1605,7 +1753,7 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
     if phase == "pin":
         check_input_run(job)
         check_archive(args.archive or args.work / "code.tar.gz", args.code_sha256)
-        evidence = None
+        evidence, client = None, None
         if args.bucket and job.mode == "real" and job.local is None:
             client = s3_client()
             if not job.dry_run:
@@ -1616,12 +1764,17 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
             }
         bundle(job, args.archive or args.work / "code.tar.gz", args.code_sha256, evidence)
         pin(job)
+        if job.layer == "silver":
+            record_shape(job, args.bucket, client, args.full)
     elif phase == "upload" and job.dry_run:
         sys.stdout.write(json.dumps({"dry_run": True, "uploaded": 0, "would_upload": len(uploadable(job))}) + "\n")
     elif phase == "maintain" and job.dry_run:
         sys.stdout.write(json.dumps({"dry_run": True, "maintenance": "not run"}) + "\n")
     elif phase == RELEASE_RUNNER and job.dry_run:
         sys.stdout.write(json.dumps({"dry_run": True, "release": "not run"} if launch_phase() else {"dry_run": True, "feast": "not applied"}) + "\n")
+    elif phase == "publish" and job.dry_run and (found := carried(job)) is not None:
+        shown = {"dry_run": True, "layer": job.layer, "run": job.run, "shape": silver_carry.CARRIED, "source_run": found.source_run}
+        sys.stdout.write(json.dumps(shown | {"snapshot_set": dict(found.snapshot_set), "runs_rows_added": 1}) + "\n")
     elif phase == "publish" and job.dry_run:
         plan = plan_publish(job)
         if plan["unknown"] or plan["catalog_error"]:
@@ -1632,7 +1785,9 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
         client = s3_client()
         uploaded = upload(job, args.bucket, client)
         dbt_files = upload_dbt_artifacts(job, args.bucket, client)  # the fixed-key copy the catalog reads today; the per-run copy below replaces it later
-        sys.stdout.write(json.dumps({"uploaded": uploaded, "dbt_files": dbt_files, "dbt_run_files": upload_dbt_run_artifacts(job, args.bucket, client)}) + "\n")
+        found = carried(job)  # a carried run built no dbt files: it forwards its source's and states that it built no table
+        run_files = upload_dbt_run_artifacts(job, args.bucket, client) if found is None else upload_carried_dbt_copies(job, args.bucket, client, found)
+        sys.stdout.write(json.dumps({"uploaded": uploaded, "dbt_files": dbt_files, "dbt_run_files": run_files}) + "\n")
     elif phase == RELEASE_RUNNER and launch_phase() == RELEASE_PHASE:
         release(job)
     elif phase == RELEASE_RUNNER and launch_phase() == RELOAD_PHASE:
@@ -1640,7 +1795,14 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
     elif phase == "feast":
         feast(job, args.bucket, s3_client())
     elif phase == "publish":
-        publish(job, args.bucket, s3_client() if job.mode == "real" and job.local is None else None)
+        client = s3_client() if job.mode == "real" and job.local is None else None
+        found = carried(job)
+        if found is not None:
+            publish_carried(job, args.bucket, client, found)
+        else:
+            publish(job, args.bucket, client)
+    elif phase in SKIPPING_PHASES and (found := carried(job)) is not None:
+        sys.stdout.write(json.dumps({"phase": phase, "skipped": True, "shape": silver_carry.CARRIED, "source_run": found.source_run}) + "\n")
     elif phase == "maintain":
         maintain(job, args.bucket, s3_client() if job.mode == "real" and job.local is None else None)
     else:
@@ -1711,7 +1873,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help=f"publish: print and save the plan and write nothing; upload, maintain and feast do nothing (also set by {DRY_ENV}=1)",
     )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        default=os.environ.get(FULL_VARIABLE, "") in ("1", "true", "yes"),
+        help=f"silver pin: build the whole layer whatever the last committed run recorded (also set by {FULL_VARIABLE}=1)",
+    )
     args = parser.parse_args(argv)
+    if args.full and args.layer != "silver":
+        parser.error(f"--full ({FULL_VARIABLE}) applies to the silver layer only")
     if args.phase not in PHASES[args.layer]:
         parser.error(f"{args.phase} is not a phase of {args.layer}")
     if not RUN_ID.fullmatch(args.run):

@@ -256,6 +256,9 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         "publish/consumer_result.json",
         "publish/dictionary.json",
         "publish/export/manifest.json",
+        "silver_carry.json",
+        "previous_head.json",
+        "lineage_times.json",
     )
     key = "arn:aws:s3:::*/lakehouse/layer_runs/silver/*/"
 
@@ -539,6 +542,49 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
             ),
             lambda r: (
                 expect(r, 1) + ([] if r.out.count("publish/new_record.json") >= 3 and "no writer" in r.out else ["new file not named with its missing rows"])
+            ),
+        ),
+        *(
+            (
+                f"offline carried silver record {name} needs a writer row and an owner row",
+                f"the table has neither the writer row nor the owner row of {name}, which a silver run uploads (silver_carry.py)",
+                offline_run(INFRA, ["--table", str(table_without(name))]),
+                lambda r, name=name: (
+                    expect(r, 1)
+                    + ([] if f"{name}: no writer row (write_silver" in r.out and f"{name}: no owner row (project_user" in r.out else ["rows not named"])
+                ),
+            )
+            for name in ("silver_carry.json", "previous_head.json")
+        ),
+        (
+            "offline the carry record names are classified from silver_carry.py",
+            "silver_carry.py names its record silver_carry_next.json, which the case does not classify",
+            lambda: offline_run(
+                INFRA,
+                ["--lakehouse", str(lakehouse_copy([("silver_carry.py", 'RECORD = "silver_carry.json"', 'RECORD = "silver_carry_next.json"')]))],
+            )(),
+            lambda r: (
+                expect(r, 1)
+                + ([] if "silver_carry_next.json (silver_carry.py)" in r.out and "not classified" in r.out else ["the renamed record is not named"])
+            ),
+        ),
+        (
+            "offline layer_acceptance reads a carried file without rows",
+            "the carried evidence list of layer_acceptance names publish/carry_extra.json, which has no writer and no owner row",
+            lambda: offline_run(
+                INFRA,
+                [
+                    "--lakehouse",
+                    str(
+                        lakehouse_copy(
+                            [("layer_acceptance.py", '"publish/commit.json")  # a carried', '"publish/commit.json", "publish/carry_extra.json")  # a carried')]
+                        )
+                    ),
+                ],
+            )(),
+            lambda r: (
+                expect(r, 1)
+                + ([] if "layer_acceptance reads publish/carry_extra.json" in r.out and "no writer" in r.out else ["the carried file is not named"])
             ),
         ),
         (

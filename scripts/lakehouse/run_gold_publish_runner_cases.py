@@ -721,6 +721,7 @@ GOLD_DEFAULT = (
     "iceberg_check",
     "happy_path",
     "layer_dictionaries",
+    "empty_branch_inserts",
     "branch_isolation",
     "interruptions",
     "recovery_snapshot",

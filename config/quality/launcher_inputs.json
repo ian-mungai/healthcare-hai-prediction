@@ -348,6 +348,11 @@
       "why": "reviewed: repeated_dbt_tests globs *.json in each suites folder (scripts/lakehouse/silver.py:67); its callers pass the --suites folders (:134) and SILVER_SUITES and GOLD_SUITES (run_silver_e2e.py:747), all inside data_contracts/great_expectations (orchestration/launcher.py:2208)"
     },
     {
+      "module": "scripts/lakehouse/silver_carry.py",
+      "pattern": null,
+      "why": "reviewed: stray_paths lists only the carried run folder it is given and its allowed subfolders (os.listdir at scripts/lakehouse/silver_carry.py:178), and code_copy_matches lists only that run folder's code copy (os.listdir at :196); its callers pass run folders at run time (scripts/lakehouse/layer_run.py:1235 and :1258 job.folder, scripts/lakehouse/silver_publish.py:191 the parent of the --carry record, scripts/lakehouse/layer_acceptance.py:517 the --evidence folder), never a repository folder, and it reads no file of the repository checkout that the launcher suite runs from"
+    },
+    {
       "module": "scripts/lakehouse/silver_input.py",
       "pattern": null,
       "why": "reviewed: extract lists the parquet members it just wrote (scripts/lakehouse/silver_input.py:52) and the partial extract folder with rglob (:68); both are run-time output folders"
@@ -497,6 +502,7 @@
     "scripts/lakehouse/run_silver_e2e.py": 4,
     "scripts/lakehouse/run_staging_e2e.py": 2,
     "scripts/lakehouse/silver.py": 1,
+    "scripts/lakehouse/silver_carry.py": 2,
     "scripts/lakehouse/silver_input.py": 2,
     "scripts/lakehouse/silver_quality.py": 1,
     "scripts/orchestration/airflow_mode_cases.py": 3,
@@ -2082,6 +2088,7 @@
     "scripts/lakehouse/run_provenance_e2e.py",
     "scripts/lakehouse/run_publish_cuts_cases.py",
     "scripts/lakehouse/run_resource_checks.py",
+    "scripts/lakehouse/run_silver_carry_cases.py",
     "scripts/lakehouse/run_silver_e2e.py",
     "scripts/lakehouse/run_staging_e2e.py",
     "scripts/lakehouse/run_staging_memory_cases.py",
@@ -2089,6 +2096,7 @@
     "scripts/lakehouse/run_task_capacity_cases.py",
     "scripts/lakehouse/session.py",
     "scripts/lakehouse/silver.py",
+    "scripts/lakehouse/silver_carry.py",
     "scripts/lakehouse/silver_cleaning_cases.py",
     "scripts/lakehouse/silver_export.py",
     "scripts/lakehouse/silver_input.py",

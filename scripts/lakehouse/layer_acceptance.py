@@ -50,7 +50,7 @@ from typing import Any
 from orchestration import archive_reader, run_manifest
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
-from scripts.lakehouse import version_listing
+from scripts.lakehouse import silver_carry, version_listing
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +99,25 @@ EVIDENCE_FILES = (
     EXPORT,
     "publish/consumer_result.json",
 )
+CARRY_RECORD = "silver_carry.json"  # silver_carry.RECORD, restated for the IAM preflight: the shape of a silver run; a run without one predates it and is built
+CARRY_EVIDENCE_FILES = ("layer_run.json", CARRY_RECORD, "publish/backup.json", "publish/commit.json")  # a carried silver run builds and exports nothing
+
+
+def evidence_names(layer: str, carry: bytes | None) -> list[str]:
+    """The run records that the acceptance of ``layer`` reads by name, by the run's shape. ``carry`` is the bytes of the run's ``silver_carry.json``, or None
+    when the run has none. A carried silver run: its carried list, the pin file and ``silver_snapshot.json``. A built silver run with its record: the built
+    list, the record, the pin file and ``silver_snapshot.json``. Any other run, a silver run without a record and a record that does not parse as carried
+    included: the built list, the pin file and, for silver, ``silver_snapshot.json``. Every doubt is the built list."""
+    produced = ["silver_snapshot.json"] if layer == "silver" else []
+    if layer != "silver" or carry is None:
+        return [*EVIDENCE_FILES, PIN_FILE[layer], *produced]
+    try:
+        shape = silver_carry.parse_record(carry)[0]["shape"]
+    except (silver_carry.CarryError, ValueError, TypeError, KeyError, AttributeError):
+        shape = None
+    if shape == silver_carry.CARRIED:
+        return [*CARRY_EVIDENCE_FILES, PIN_FILE[layer], *produced]
+    return [*EVIDENCE_FILES, CARRY_RECORD, PIN_FILE[layer], *produced]
 
 
 class AcceptanceError(RuntimeError):
@@ -470,16 +489,76 @@ def features_checks(records: Records, run: str, namespace: str, folder: Path, sn
     }
 
 
+def carried(records: Records, layer: str, folder: Path) -> bool:
+    """Whether the uploaded records are of a carried silver run: its ``silver_carry.json`` says so. Any other run is held to the built checks."""
+    if layer != "silver" or not os.path.lexists(folder / CARRY_RECORD):
+        return False
+    return records.load_in(folder, CARRY_RECORD).get("shape") == silver_carry.CARRIED
+
+
+def carried_checks(
+    records: Records, run: str, folder: Path, staged: str, identity: Mapping[str, Any], tables: set[str], namespace: str, read: Reader
+) -> tuple[dict[str, bool], dict[str, dict[str, Any]], dict[str, Any]]:
+    """The acceptance of a carried silver run: it holds only the paths a carried run writes, its inputs are the run's own, it committed the carried set of
+    exactly the frozen contract's tables after a backup that follows its carry record, and its silver record names that set with its five keys."""
+    revision = str(identity.get("git_revision"))
+    record, backup, commit = (records.load_in(folder, name) for name in CARRY_EVIDENCE_FILES[1:])
+    produced = records.load_in(folder, "silver_snapshot.json")
+    pins = read_bytes(folder_file(folder, PIN_FILE["silver"]))
+    records.sha256[PIN_FILE["silver"]] = hashlib.sha256(pins).hexdigest()
+    sha = records.sha256
+    try:
+        parsed, inputs = silver_carry.parse_record(json.dumps(record).encode())
+        own = inputs == silver_carry.Inputs(revision, str(identity.get("source_sha256")), silver_carry.pins_digest(pins), "real", namespace)
+        carried_set = silver_carry.checked_set(parsed.get("snapshot_set"), tables)
+    except silver_carry.CarryError:
+        own, carried_set = False, {}
+    snapshot_set = mapping(commit.get("snapshot_set"))
+    stray = silver_carry.stray_paths(folder)
+    checks = {
+        "the run records belong to this run and layer in real mode, with the staged code": (identity.get("run_id"), identity.get("layer"), identity.get("mode"))
+        == (run, "silver", "real")
+        and bool(SHA256.fullmatch(staged))
+        and identity.get("code_sha256") == staged,
+        "the carried run folder holds only the paths a carried run writes (silver_carry.CARRIED_PATHS)": not stray,
+        "the carry record is this run's and its inputs are the run's own code, pins, mode and namespace": (record.get("run_id"), record.get("shape"))
+        == (run, silver_carry.CARRIED)
+        and own,
+        "every table set equals the frozen publish contract": bool(tables) and set(carried_set) == set(snapshot_set) == tables,
+        "the backup was read back after the carry record": backup.get("read_back") is True
+        and backup.get("run_id") == run
+        and backup.get("name") == f"catalog_backup_{run}.json"
+        and bool(SHA256.fullmatch(str(backup.get("backup_sha256"))))
+        and backup.get("carry_sha256") == sha[CARRY_RECORD],
+        "publish_runs was written last: the commit record follows the backup and is committed": commit.get("state") == "committed"
+        and commit.get("run_id") == run
+        and commit.get("backup_sha256") == sha["publish/backup.json"],
+        "the commit names the carried snapshot set": bool(carried_set) and snapshot_set == carried_set,
+        "the silver record equals the commit": set(produced) == silver_carry.SNAPSHOT_KEYS
+        and (produced.get("run_id"), produced.get("mode"), produced.get("namespace")) == (run, "real", namespace)
+        and produced.get("snapshot_set") == snapshot_set,
+        "H3: the pinned table set is the silver-declared bronze tables of the run's revision": set(json.loads(pins)) == bronze_tables(revision, read),
+    }
+    summary = {
+        name: {"rows": None, "fingerprint": None, "snapshot_id": snapshot_set.get(name) if count(snapshot_set.get(name)) else None} for name in sorted(tables)
+    }
+    found = {"identity": dict(identity), "input_run": "", "namespace": namespace}
+    return checks, summary, found | ({"refused_paths": silver_carry.refused_paths(stray)} if stray else {})
+
+
 def evidence_checks(
     records: Records, layer: str, run: str, folder: Path, staged: str, arguments: argparse.Namespace
 ) -> tuple[dict[str, bool], dict[str, dict[str, Any]], dict[str, Any]]:
-    """The acceptance rules of the layer driver on the uploaded run records, with the frozen publish contract as the reference for every set."""
+    """The acceptance rules of the layer driver on the uploaded run records, with the frozen publish contract as the reference for every set. A carried
+    silver run is held to its own checks (``carried_checks``)."""
     identity = records.load_in(folder, "layer_run.json")
     revision = str(identity.get("git_revision"))
     if not REVISION.fullmatch(revision):
         raise AcceptanceError("the run records no code revision")
     read: Reader = arguments.frozen
     tables, namespace = contract(layer, revision, read)
+    if carried(records, layer, folder):
+        return carried_checks(records, run, folder, staged, identity, tables, namespace, read)
     candidates, reconcile, backup, commit, manifest, consumer = (records.load_in(folder, name) for name in EVIDENCE_FILES[1:])
     pinned = records.load_in(folder, PIN_FILE[layer])
     sha = records.sha256
@@ -661,6 +740,7 @@ def report(arguments: argparse.Namespace) -> dict[str, Any]:
         "other_runs_writes": other_runs,
         "file_sha256": dict(sorted(records.sha256.items())),
         "limits": "Staged records and read-only AWS results only. The report does not prove the catalog state it did not read.",
+        **({"refused_paths": found["refused_paths"]} if "refused_paths" in found else {}),
     }
 
 
@@ -700,6 +780,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"layer acceptance {arguments.step}: an input has an unexpected shape\n")
         return 1
     sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    if "refused_paths" in result:  # a carried folder that holds a stray path names it, as the driver and the carry step do
+        sys.stderr.write(f"layer acceptance {arguments.step}: {result['refused_paths']}\n")
     return 0 if result.get("passed", True) else 1
 
 
