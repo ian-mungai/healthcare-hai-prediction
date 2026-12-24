@@ -25,7 +25,7 @@ models:
     description: >
       One immutable manifest entry within the 74-table analytical scope declared by copy_tables,
       including aliases, superseded manifests, retired versions and failed attempts. Additions to that family map join automatically.
-      The unfiltered bronze.file_metadata source contains observations for every committed bronze table, including the carried-forward rows of tables that left the bronze scope.
+      The unfiltered bronze.file_metadata source contains observations for every table of the current bronze table map; the rows of a table that left the bronze scope leave it at the next bronze publish, and its stored copies stay as history.
     columns:
       - name: observation_id
         description: SHA-256 of manifest key, exact manifest version and original entry position.
@@ -75,6 +75,7 @@ models:
     description: >
       One row per table and distinct live physical file, deduplicated by exact bucket, key and version.
       Retired versions remain in the release-observation relation and never count as live copies.
+      The rows and checksums of each loaded object come from the bronze copies table at the snapshot the run pinned, where the bronze load counted them; no bronze table is scanned here, and the model stops, naming the tables, when a loaded copy of a copy table lacks either count.
     meta:
       classification: Public
     columns:

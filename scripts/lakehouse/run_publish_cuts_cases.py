@@ -133,6 +133,7 @@ class FakeSpark:
         self.tables: dict[str, FakeTable] = {}
         self.scans: list[str] = []
         self.merges: list[str] = []
+        self.inserts: list[str] = []
         self.main_commits: list[str] = []
         self.field_reads: list[int | None] | None = None
         self.on_scan: Callable[[str], Callable[[], None] | None] | None = None
@@ -206,6 +207,12 @@ class FakeSpark:
             if table.snapshots[table.refs[branch]] != rows:
                 table.refs[branch] = self.snapshot(table, rows)
             self.merges.append(fq.rsplit(".", 1)[-1])
+            return Result([])
+        if text.startswith("INSERT INTO"):
+            fq, branch = text.split()[2].rsplit(".branch_", 1)
+            table = self.tables[fq.rsplit(".", 1)[-1]]
+            table.refs[branch] = self.snapshot(table, table.snapshots[table.refs[branch]] + self.rows_of(text.split()[-1]))
+            self.inserts.append(fq.rsplit(".", 1)[-1])
             return Result([])
         raise AssertionError(f"unexpected statement {text[:80]!r}")
 
@@ -339,7 +346,10 @@ def scans_of_unchanged_tables(work: Path) -> Check:
     with with_export(fresh.folder):
         fresh.candidates()
         scans = fresh.scans_during(fresh.reconcile)
-    checks["a new table (no main snapshot) is merged, so reconcile scans each new snapshot once"] = scan_kinds(scans) == {
+    checks["a new table (no main snapshot) takes an insert into its empty branch, no merge"] = (
+        sorted(fresh.spark.inserts) == sorted(PLAN.tables) and fresh.spark.merges == []
+    )
+    checks["a new table's insert writes a snapshot, so reconcile scans each new snapshot once"] = scan_kinds(scans) == {
         "export": 0,
         "branch": 0,
         "snapshot": 3,
@@ -995,7 +1005,7 @@ def column_identity_is_checked_by_field_id(work: Path) -> Check:
             except PublishError as error:
                 refused = str(error)
         checks[f"{label}: candidates refuses and names the table, the column and the cause"] = "dim_site" in refused and "`v`" in refused and word in refused
-        checks[f"{label}: no merge ran"] = run.spark.merges == []
+        checks[f"{label}: no merge or insert ran"] = run.spark.merges == [] and run.spark.inserts == []
     return checks
 
 

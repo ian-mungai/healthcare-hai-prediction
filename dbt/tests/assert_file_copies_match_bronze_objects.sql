@@ -7,7 +7,7 @@ bronze_{{ table }} as (
     select distinct
         '{{ table }}' as bronze_table,
         _object_key as object_key
-    from {{ source('bronze', table) }}
+    from {{ pinned_bronze_source(table) }}
 ),
 
 {% endfor %}

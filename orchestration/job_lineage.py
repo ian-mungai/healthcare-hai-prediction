@@ -229,7 +229,7 @@ def failure_lines(run: JobRun, phase: str, ended_at: str) -> list[str]:
 def table_lines(run: JobRun, ended_at: str, inputs: bytes | None, declared: Mapping[str, Any] | None = None) -> list[str]:
     """The START and COMPLETE of each published table, as canonical JSON lines. ``inputs`` is the per-table inputs record the upload wrote beside the dbt copy
     (None when it wrote none, which refuses the build)."""
-    lineage = ecs_lineage.declared_lineage(run.family) if declared is None else declared
+    lineage = ecs_lineage.declared_lineage(run.family) if declared is None else declared  # a silver job's caller gives its manifest's, never a checkout's
     found = ecs_lineage.layer_table_events(FolderEvidence(run, inputs), lineage, run.invocation, facts(run, ended_at, "succeeded"), JOB_CHECKS)
     return [ecs_lineage.canonical(event) for event in found]
 
@@ -247,10 +247,11 @@ class RecordEvidence(S3Evidence):
         return ecs_lineage.parse_record(key, self.body)
 
 
-def dictionary_lines(run: JobRun, body: bytes) -> list[str]:
-    """The START and COMPLETE of each data dictionary of a bronze run's record (``body``, the bytes the check phase wrote), as canonical JSON lines."""
+def dictionary_lines(run: JobRun, body: bytes, declared: Mapping[str, Any]) -> list[str]:
+    """The START and COMPLETE of each data dictionary of a bronze run's record (``body``, the bytes the check phase wrote), as canonical JSON lines.
+    ``declared`` is the bronze declaration, which the bronze job reads (``ecs_lineage.declared_lineage``): this module is on a silver path."""
     evidence = RecordEvidence(ecs_lineage.dictionary_record_key(run.layer, run.run), body)
-    found = ecs_lineage.dictionary_events(evidence, ecs_lineage.declared_lineage(run.layer), run.invocation, facts(run, run.started_at, "succeeded"))
+    found = ecs_lineage.dictionary_events(evidence, declared, run.invocation, facts(run, run.started_at, "succeeded"))
     return [ecs_lineage.canonical(event) for event in found]
 
 

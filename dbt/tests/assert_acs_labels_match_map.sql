@@ -30,7 +30,7 @@ labels as (
         _object_key as object_key,
         column_name,
         original_label
-    from {{ source('bronze', 'column_map') }}
+    from {{ pinned_bronze_source('column_map') }}
 )
 
 select

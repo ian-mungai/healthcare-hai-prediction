@@ -19,8 +19,11 @@ import io
 import json
 import re
 import sys
+import tarfile
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -32,9 +35,10 @@ from unittest import mock
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from orchestration import ecs_lineage
+from orchestration import archive_reader, ecs_lineage, run_manifest
 from orchestration.ecs_launch import JobSpec, S3LaunchStore
 from orchestration.ecs_launch_operator import LaunchGuarantees
+from scripts.lakehouse import manifest_source
 from scripts.lineage_standin import CREDENTIAL, MIRROR_SCHEMA, OPENMETADATA_REFUSAL, SERVICE, glue, receiving, resolve, stored_millis, table_pairs
 from scripts.orchestration.ecs_launch_cases import BOUND, BUCKET, CLUSTER, PREFIX, RUN, Rig, refuses, require, spec
 from scripts.orchestration.ecs_launch_standin import StandInEcsRunTaskOperator
@@ -48,6 +52,7 @@ GOLD_INPUT = BOUND["input_run"]  # the silver run the rig's gold launch is bound
 FEATURES_RUN = "features_feed0001"
 START = "2026-11-04T10:00:00+00:00"
 END = "2026-11-04T10:30:00+00:00"
+CODE_DIGEST = "c" * 64  # the digest of the staged code that a silver launch is bound to, in the facts of a run and in its identity record
 
 
 DECLARED = {
@@ -121,7 +126,9 @@ def evidence_bucket(rig: Rig | None = None) -> Any:
 
 def facts(job: str, outcome: str = "succeeded", input_run: str | None = None) -> ecs_lineage.LaunchFacts:
     bound = input_run or {"silver": "latest", "gold": RUN_OF["silver"], "features": RUN_OF["gold"]}.get(job, "latest")
-    return ecs_lineage.LaunchFacts(run_id=RUN_OF.get(job, GOLD_RUN), job=job, attempt=1, started_at=START, ended_at=END, outcome=outcome, input_run=bound)
+    return ecs_lineage.LaunchFacts(
+        run_id=RUN_OF.get(job, GOLD_RUN), job=job, attempt=1, started_at=START, ended_at=END, outcome=outcome, input_run=bound, code_digest=CODE_DIGEST
+    )
 
 
 def invocation(job: str, template: str | None = None) -> dict[str, Any]:
@@ -209,7 +216,7 @@ def template_bucket(rig: Rig | None = None) -> Any:
     bucket.allowed_prefix = ""
     layer = "lakehouse/layer_runs"
     silver, gold, features = RUN_OF["silver"], RUN_OF["gold"], RUN_OF["features"]
-    declared = {job: ecs_lineage.declared_lineage(job) for job in ("silver", "gold", "features")}
+    declared = {job: declared_today(job) for job in ("silver", "gold", "features")}
     put(bucket, f"{layer}/silver/{silver}/state/pinned.json", {"layer": "silver", "mode": "real", "run_id": silver})
     put(bucket, f"{layer}/silver/{silver}/pins.json", {table: str(value) for table, value in tables_of(declared["silver"]["inputs"]).items()})
     silver_set = tables_of(declared["silver"]["outputs"])
@@ -267,13 +274,13 @@ def glue_items(schema: str, tables: Any) -> list[dict[str, str]]:
 def code_derived_lineage() -> dict[str, dict[str, list[dict[str, str]]]]:
     """Each lineage job's tables from the code it runs: the table map the bronze job loads, the silver pin and the publish modules of the layers."""
     from scripts.features import features_publish
-    from scripts.lakehouse import bronze, gold_publish, pins, silver_publish
+    from scripts.lakehouse import bronze, gold_publish, silver_publish
 
     silver, gold, features = silver_publish.publish_plan("real").tables, gold_publish.load_plan().tables, features_publish.publish_plan("real").tables
     loaded = [table["table"] for table in bronze.load_table_map()["tables"]]
     return {
         "bronze": {"inputs": [], "outputs": glue_items("bronze", loaded)},
-        "silver": {"inputs": glue_items("bronze", pins.mapped_tables()), "outputs": glue_items("silver", silver)},
+        "silver": {"inputs": glue_items("bronze", manifest_source.mapped_tables()), "outputs": glue_items("silver", silver)},
         "gold": {"inputs": glue_items("silver", silver), "outputs": glue_items("gold", gold)},
         "features": {"inputs": glue_items("gold", gold), "outputs": glue_items("features", features)},
     }
@@ -285,7 +292,7 @@ def declared_lineage_follows_the_code() -> None:
     derived = code_derived_lineage()
     require(set(derived) | set(NO_TABLES) == set(JOBS["jobs"]), "every job is either derived from its code or named as having no declared tables")
     for job, wanted in derived.items():
-        found = ecs_lineage.declared_lineage(job)
+        found = declared_today(job)
         require(bool(found["inputs"] or found["outputs"]), f"{job} reads or writes tables but declares none")
         for side in ("inputs", "outputs"):
             got = sorted(found[side], key=lambda item: item["name"])
@@ -294,7 +301,7 @@ def declared_lineage_follows_the_code() -> None:
                 f"{job} {side}: declared {len(got)} datasets, the code gives {len(wanted[side])}: {[i['name'] for i in got if i not in wanted[side]][:3]}",
             )
     for job in NO_TABLES:
-        found = ecs_lineage.declared_lineage(job)
+        found = declared_today(job)
         require(found == {"inputs": [], "outputs": []}, f"{job} declares tables but {NO_TABLES[job]}")
     refuses(ecs_lineage.LineageRefused, lambda: ecs_lineage.declared_lineage("job_without_a_declaration"))
 
@@ -308,7 +315,7 @@ def declared_names_are_the_mirror_names() -> None:
             {key: mirror["layers"][layer].get(key) for key in ("namespace", "database")} == {"namespace": layer, "database": expected},
             f"{layer}: the mirror config names {mirror['layers'].get(layer)}, the case {expected}",
         )
-    silver = ecs_lineage.declared_lineage("silver")
+    silver = declared_today("silver")
     require(all(item["name"].startswith("hai_lakehouse.silver.") for item in silver["outputs"]), "silver outputs are not in silver")
     require(all(item["name"].startswith("hai_lakehouse.bronze.") for item in silver["inputs"]), "silver inputs are not in bronze")
     bronze = ecs_lineage.declared_lineage("bronze")["outputs"]
@@ -325,7 +332,7 @@ def every_job_from_the_contract_files() -> None:
     require(len(JOBS["jobs"]) == 9, f"the job table names {len(JOBS['jobs'])} jobs, not nine")
     bucket = template_bucket()
     for job in sorted(JOBS["jobs"]):
-        declared = ecs_lineage.declared_lineage(job)
+        declared = declared_today(job)
         for outcome in ("succeeded", "failed"):
             events = built(job, declared, outcome, bucket=bucket)
             require([event["eventType"] for event in events] == ["START", "COMPLETE" if outcome == "succeeded" else "FAIL"], f"{job}: event types {events}")
@@ -453,7 +460,7 @@ def names_equal_the_connector_names() -> None:
             lambda old_name=old_name: ecs_lineage.connector_fqn({"namespace": f"iceberg://{service}", "name": f"{database}.{old_name}"}),
         )
     for job in JOBS["jobs"]:
-        for entry in [side for found in ecs_lineage.declared_lineage(job).values() for side in found]:
+        for entry in [side for found in declared_today(job).values() for side in found]:
             require(entry["namespace"] == f"iceberg://{service}", f"{job}: declared namespace {entry['namespace']}")
             ecs_lineage.connector_fqn(entry)  # refuses a declared dataset the connector would name differently
 
@@ -483,7 +490,7 @@ def layer_table_events_carry_each_tables_own_edges() -> None:
 def real_gold_edges_are_not_a_cross_product() -> None:
     """With the real declared gold tables (137 silver inputs, 71 outputs), the events describe the recorded edges only, not the 9,727 pairs of one grouped
     event, and an input a table does not read is not paired with it."""
-    declared = {job: ecs_lineage.declared_lineage(job) for job in ("silver", "gold", "features")}
+    declared = {job: declared_today(job) for job in ("silver", "gold", "features")}
     found = ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(template_bucket(), BUCKET), declared["gold"], invocation("gold"), facts("gold"))
     wanted = real_edges(declared)["gold"]
     pairs = table_pairs(found)
@@ -754,6 +761,367 @@ def replay_rebuilds_the_same_events() -> None:
     evidence_bucket(unended)
     error = refuses(ecs_lineage.LineageRefused, lambda: ecs_lineage.replay(unended.bucket, arguments, declared=DECLARED["gold"]))
     require("nothing to rebuild yet" in str(error), f"a launch that has not ended has nothing to replay: {error}")
+
+
+PINS_CODE = manifest_source.PINS_CODE
+SILVER_CONTRACT = manifest_source.CONTRACTS["silver"]
+BRONZE_MAP = manifest_source.BRONZE_MAP
+CODE_RUN = "bronze_abcdef10"  # the code run that staged the archive of the silver runs below
+REVISION = "a" * 40
+
+
+def declared_today(job: str) -> dict[str, Any]:
+    """Today's declaration of a job for a case: a silver run's is its manifest's (here that of this checkout's files), any other job's is read from files."""
+    if job == "silver":
+        return ecs_lineage.declared_from_manifest("silver", manifest_source.from_checkout(ROOT, REVISION))
+    return ecs_lineage.declared_lineage(job)
+
+
+def staged_texts(overrides: dict[str, str]) -> dict[str, str]:
+    """The declaration files of a staged revision: today's text of each, or the text of ``overrides``."""
+    return {path: overrides.get(path, (ROOT / path).read_text()) for path in manifest_source.FILES}
+
+
+def staged_archive(revision: str, overrides: dict[str, str], *, manifest: bytes | None = None, bare: bool = False) -> bytes:
+    """A ``git archive`` of one run's staged code under the pax header that carries ``revision``: the run manifest of the files of ``overrides`` (or the bytes
+    of ``manifest``) and a member that is not wanted. ``bare`` leaves the manifest out, as an archive of before run manifests."""
+    buffer = io.BytesIO()
+    held = manifest if manifest is not None else manifest_source.from_texts(REVISION, staged_texts(overrides)).to_bytes()
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": revision}) as tar:
+        for name, body in (("dbt/dbt_project.yml", b"name: hai\n"), *(() if bare else ((run_manifest.MANIFEST_NAME, held),))):
+            member = tarfile.TarInfo(name)
+            member.size = len(body)
+            tar.addfile(member, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+def staged_declaration(overrides: dict[str, str]) -> dict[str, Any]:
+    """The silver declaration of the staged files, derived as the code derives it."""
+    return ecs_lineage.declared_from_manifest("silver", manifest_source.from_texts(REVISION, staged_texts(overrides)))
+
+
+class SilverRun:
+    """A succeeded silver run of the staged files ``overrides``: its evidence is that declaration's, whatever today's files say. ``archive`` stages other
+    bytes than the evidence's, ``claimed`` is the digest the launch bound (default: the archive's), ``identity`` changes the identity record."""
+
+    def __init__(
+        self, overrides: dict[str, str] | None = None, *, identity: dict[str, Any] | None = None, archive: bytes | None = None, claimed: str | None = None
+    ) -> None:
+        overrides = overrides or {}
+        self.declared = staged_declaration(overrides)
+        stage = staged_archive(REVISION, overrides) if archive is None else archive
+        self.digest = claimed or hashlib.sha256(stage).hexdigest()
+        today = {job: declared_today(job) for job in ("silver", "gold", "features")}
+        run, self.bucket = RUN_OF["silver"], template_bucket()
+        key = f"lakehouse/layer_runs/silver/{run}"
+        put(self.bucket, f"{key}/pins.json", {name: str(value) for name, value in tables_of(self.declared["inputs"]).items()})
+        put(
+            self.bucket,
+            f"{key}/silver_snapshot.json",
+            {"schema": 1, "run_id": run, "mode": "real", "namespace": "silver", "snapshot_set": tables_of(self.declared["outputs"])},
+        )
+        put_table_inputs(self.bucket, "silver", real_edges({**today, "silver": self.declared})["silver"])
+        record = {"run_id": run, "layer": "silver", "mode": "real", "code_run": CODE_RUN, "code_sha256": self.digest, "git_revision": REVISION}
+        put(self.bucket, f"{key}/layer_run.json", {**record, **(identity or {})})
+        if archive is not None or identity is None or identity.get("code_run", CODE_RUN) == CODE_RUN:
+            put(self.bucket, f"lakehouse/run_stage/{CODE_RUN}/inputs/code.tar.gz", stage)
+
+    def replay(self, outcome: str = "succeeded") -> list[str]:
+        run = RUN_OF["silver"]
+        arguments = ["--bucket", BUCKET, "--job", "silver", "--run-id", run, "--attempt", "1", "--template", "silver_build"]
+        arguments += ["--dag-id", "silver_transform_dag", "--task-id", "job", "--dag-run-id", f"manual__{run}"]
+        with mock.patch.object(ecs_lineage, "launch_facts", lambda *_arguments: replace(facts("silver", outcome), code_digest=self.digest)):
+            return ecs_lineage.replay(self.bucket, arguments)
+
+
+def silver_replay_follows_the_staged_code_of_the_run() -> None:
+    """The replay of a succeeded silver run is judged by the declaration files of its own staged code archive, which must hash to the code digest of the launch
+    claim, and by the Git revision that archive carries: the pin policy, the bronze table map, the silver sources and the silver publish contract of the
+    revision that ran, never today's files. A run from before the stored copies were pinned replays with its 75 pins, an earlier table map and publish
+    contract replay with their own tables, and an identity record that names another revision, other bytes or no archive is refused by its key. The launch
+    outcome is read first: a failed attempt needs no identity record (it may have failed before it pinned)."""
+    stored_copies = glue("bronze", "stored_copies")["name"]
+    legacy = SilverRun({PINS_CODE: ""})
+    lines = legacy.replay()
+    require(len(lines) > 0 and stored_copies not in "".join(lines), "a run of the revision before the stored copies were pinned replays with its 75 pins")
+    earlier = SilverRun({PINS_CODE: 'PINNED_ALWAYS = ("file_metadata", "stored_copies")\n'})
+    require(
+        any(stored_copies in json.dumps(json.loads(line)["inputs"]) for line in earlier.replay()),
+        "a run that pinned the stored copies replays with its 76 pins",
+    )
+    require(
+        any(stored_copies in json.dumps(json.loads(line)["inputs"]) for line in SilverRun().replay()), "a run of this revision replays with its full pin set"
+    )
+    # a pin policy that is not the staged code's is refused
+    refuses(ecs_lineage.LineageRefused, lambda: replay_with_pins(SilverRun({PINS_CODE: ""}), SilverRun().declared))
+    # the declarations of an earlier revision: a bronze table that today's map has and the earlier one lacked, and a publish contract of other tables
+    today = declared_today("silver")
+    policy = manifest_source.from_checkout(ROOT, REVISION).pin_policy
+    pinned_now = [item["name"].split(".")[-1] for item in today["inputs"] if item["name"].split(".")[-1] not in policy]
+    older_map = json.loads((ROOT / BRONZE_MAP).read_text())
+    older_map["tables"] = [entry for entry in older_map["tables"] if entry["table"] != pinned_now[0]]
+    contract = json.loads((ROOT / SILVER_CONTRACT).read_text())
+    kept = sorted(contract["publish"]["tables"])
+    tables = contract["publish"]["tables"]
+    contract["publish"]["tables"] = {**{name: tables[name] for name in kept[1:]}, "retired_silver_table": {"merge_key": ["retired_key"]}}
+    older = SilverRun({BRONZE_MAP: json.dumps(older_map), SILVER_CONTRACT: json.dumps(contract)})
+    require(len(older.declared["inputs"]) == len(today["inputs"]) - 1, "the earlier table map pins one bronze table fewer")
+    text = "".join(older.replay())
+    dropped_input, dropped_output = glue("bronze", pinned_now[0])["name"], glue("silver", kept[0])["name"]
+    require(
+        f'"{dropped_input}"' not in text and f'"{dropped_output}"' not in text and f'"{glue("silver", "retired_silver_table")["name"]}"' in text,
+        "the replay of an earlier revision names its own tables",
+    )
+    # the revision is the archive's, not the record's
+    error = refuses(ecs_lineage.LineageRefused, lambda: SilverRun(identity={"git_revision": "b" * 40}).replay())
+    require("layer_run.json" in str(error) and "revision" in str(error), f"an identity naming another valid commit than the archive's is refused: {error}")
+    other = staged_archive(REVISION, {PINS_CODE: ""})
+    error = refuses(ecs_lineage.LineageRefused, lambda: SilverRun(archive=other, claimed="d" * 64).replay())
+    require("digest that the launch bound" in str(error), f"an archive that is not the one the launch bound is refused: {error}")
+    error = refuses(ecs_lineage.LineageRefused, lambda: SilverRun(archive=staged_archive("not a commit", {})).replay())
+    require("commit ID" in str(error), f"an archive that carries no commit ID is refused: {error}")
+    error = refuses(ecs_lineage.LineageRefused, lambda: SilverRun(identity={"code_run": "bronze_deadbeef"}).replay())
+    require("code.tar.gz" in str(error), f"a run whose staged archive is missing is refused by its key: {error}")
+    for name, changes in {
+        "another run": {"run_id": "silver_deadbeef"},
+        "another layer": {"layer": "gold"},
+        "another mode": {"mode": "fixture"},
+        "other staged code than the launch bound": {"code_sha256": "d" * 64},
+        "no staged code": {"code_sha256": None},
+        "no code run": {"code_run": None},
+        "no Git revision": {"git_revision": "not a revision"},
+    }.items():
+        error = refuses(ecs_lineage.LineageRefused, lambda changes=changes: SilverRun(identity=changes).replay())
+        require("layer_run.json" in str(error), f"an identity record of {name} is refused by its key: {error}")
+    bare = SilverRun()
+    bare.bucket.objects.pop(f"lakehouse/layer_runs/silver/{RUN_OF['silver']}/layer_run.json")
+    error = refuses(ecs_lineage.LineageRefused, bare.replay)
+    require("layer_run.json" in str(error), f"a successful run with no identity record cannot say which code it ran: {error}")
+    failed = SilverRun()
+    kinds = [json.loads(line)["eventType"] for line in failed.replay("failed")]
+    require(kinds == ["START", "FAIL"], f"an attempt that failed before it pinned replays its START and FAIL with no identity record: {kinds}")
+
+
+def replay_with_pins(run: SilverRun, wrong: dict[str, Any]) -> list[str]:
+    """The replay of ``run`` after its pin file is replaced by the one that ``wrong``'s declaration names: the pins are not the staged code's."""
+    put(run.bucket, f"lakehouse/layer_runs/silver/{RUN_OF['silver']}/pins.json", {n: str(v) for n, v in tables_of(wrong["inputs"]).items()})
+    return run.replay()
+
+
+DECLARATION_TEXTS = ("data_contracts/lakehouse", "bronze_tables.json", "_bronze__sources.yml", "scripts/lakehouse/pins.py")
+
+
+@contextmanager
+def no_declaration_reads() -> Iterator[list[str]]:
+    """Every open of a declaration file of a checkout (the publish contracts, the bronze table map, the silver sources, the pin code) fails, as if the file had
+    been moved or deleted after the submit, and is recorded."""
+    seen: list[str] = []
+    original = {name: getattr(Path, name) for name in ("read_text", "read_bytes", "open")}
+    opener = open
+
+    def guard(path: Any) -> None:
+        if any(text in str(path) for text in DECLARATION_TEXTS):
+            seen.append(str(path))
+            raise FileNotFoundError(str(path))
+
+    def patched(name: str) -> Callable[..., Any]:
+        def call(self: Path, *arguments: Any, **keywords: Any) -> Any:
+            guard(self)
+            return original[name](self, *arguments, **keywords)
+
+        return call
+
+    def plain_open(file: Any, *arguments: Any, **keywords: Any) -> Any:
+        guard(file)
+        return opener(file, *arguments, **keywords)
+
+    with (
+        mock.patch.object(Path, "read_text", patched("read_text")),
+        mock.patch.object(Path, "read_bytes", patched("read_bytes")),
+        mock.patch.object(Path, "open", patched("open")),
+        mock.patch("builtins.open", plain_open),
+    ):
+        yield seen
+
+
+def silver_lineage_reads_no_declaration_file_after_the_submit() -> None:
+    """Moving or deleting every declaration file of the checkout after the submit leaves a valid silver run replayed with the same bytes by the replay command
+    and built with the same events and facet by both Airflow paths (the step after the job and the run facet the launch operator hands the provider)."""
+    from orchestration import airflow_steps
+    from orchestration.interface import SubmissionRequest
+
+    run_id = RUN_OF["silver"]
+    silver = SilverRun()
+    before = silver.replay()
+    require(len(before) > 2, "the run replays events")
+    with no_declaration_reads() as seen:
+        after = silver.replay()
+        store = S3LaunchStore(silver.bucket, BUCKET, PREFIX)
+        evidence = ecs_lineage.S3Evidence(silver.bucket, BUCKET)
+        request = SubmissionRequest("silver_build", run_id, "real", 1, "silver_transform_dag", "job", f"manual__{run_id}")
+        sent: list[Any] = []
+        with mock.patch.object(ecs_lineage, "launch_facts", lambda *_arguments: replace(facts("silver"), code_digest=silver.digest)):
+            facet = airflow_steps.lineage_factory(evidence, store)(request, replace(spec(), job="silver", run_id=run_id, attempt=1))(True)
+            with mock.patch.object(airflow_steps, "send_table_events", sent.append):
+                services: Any = SimpleNamespace(evidence=evidence, preflight=SimpleNamespace(store=store))
+                airflow_steps.send_job_table_events(services, request, "silver", 1)
+            built = [canonical_line for source in sent for canonical_line in source.table_lines()]
+    require(not seen, f"a declaration file of a checkout was opened on the silver paths: {seen}")
+    require(after == before, "the replay after the move gives the bytes of the replay before it")
+    require(facet["run_facets"]["haiLaunch"]["snapshotState"] == "complete", f"the Airflow run facet is complete: {facet['run_facets']['haiLaunch']}")
+    require(len(sent) == 1 and len(built) > 0, "the Airflow step builds the table events")
+
+
+class OneObject:
+    """An S3 client whose one object is ``body``."""
+
+    def __init__(self, body: Any) -> None:
+        self.body = body
+
+    def get_object(self, **_keywords: str) -> dict[str, Any]:
+        return {"Body": self.body}
+
+
+class Streamed:
+    """A response body that records that it was closed; ``block`` makes a read wait until it is closed."""
+
+    def __init__(self, data: bytes, block: bool = False) -> None:
+        self.data, self.closed, self.block, self.released = io.BytesIO(data), False, block, threading.Event()
+
+    def read(self, size: int) -> bytes:
+        if self.block:
+            self.released.wait(10)
+        return self.data.read(size)
+
+    def close(self) -> None:
+        self.closed = True
+        self.released.set()
+
+
+def silver_archive_is_read_within_limits_and_its_stream_is_always_closed() -> None:
+    """The staged archive of a silver run is read by the one bounded reader: a good archive, an archive over its compressed limit, one that expands past its
+    limit below the tar parser, one that is not the bound digest, one that stalls and one with no manifest are each refused or read, and the response is
+    closed on every exit, an early refusal included."""
+    archive = staged_archive(REVISION, {})
+    digest = hashlib.sha256(archive).hexdigest()
+
+    def read(data: bytes, bound: str, *, block: bool = False) -> tuple[Any, Streamed]:
+        body = Streamed(data, block)
+        try:
+            return ecs_lineage.staged_manifest(ecs_lineage.S3Evidence(OneObject(body), BUCKET), CODE_RUN, bound), body
+        except ecs_lineage.LineageRefused as error:
+            return error, body
+
+    found, body = read(archive, digest)
+    require(isinstance(found, run_manifest.RunManifest) and body.closed, f"a good archive gives its manifest and closes the stream: {found}")
+    for name, limits, data, bound, block, text in (
+        ("over the compressed limit", archive_reader.ArchiveLimits(archive=len(archive) - 1), archive, digest, False, "too large"),
+        ("expanding past the limit", archive_reader.ArchiveLimits(unpacked=2000), archive, digest, False, "too large"),
+        ("not the bound digest", archive_reader.LIMITS, archive, "d" * 64, False, "digest that the launch bound"),
+        ("stalled", archive_reader.ArchiveLimits(read_seconds=0.2, seconds=5), archive, digest, True, "did not return before its deadline"),
+    ):
+        with mock.patch.object(archive_reader, "LIMITS", limits):
+            started = time.monotonic()
+            error, body = read(data, bound, block=block)
+        require(isinstance(error, ecs_lineage.LineageRefused) and text in str(error), f"an archive {name} is refused: {error}")
+        require(body.closed, f"the stream of an archive {name} is closed")
+        require(time.monotonic() - started < 3, f"an archive {name} is refused without waiting for the stream")
+    bare = staged_archive(REVISION, {}, bare=True)
+    error, body = read(bare, hashlib.sha256(bare).hexdigest())
+    require(
+        isinstance(error, ecs_lineage.LineageRefused) and "drain it" in str(error) and body.closed,
+        f"an archive with no manifest is refused with the drain text: {error}",
+    )
+    other = staged_archive("b" * 40, {})
+    error, body = read(other, hashlib.sha256(other).hexdigest())
+    require(
+        isinstance(error, ecs_lineage.LineageRefused) and "revision" in str(error) and body.closed,
+        f"a manifest of another revision than the archive's is refused: {error}",
+    )
+    altered = json.loads(manifest_source.from_texts(REVISION, staged_texts({})).to_bytes())
+    altered["pin_tables"] = altered["pin_tables"][:-1]
+    tampered = staged_archive(REVISION, {}, manifest=json.dumps(altered).encode())
+    error, body = read(tampered, hashlib.sha256(tampered).hexdigest())
+    require(
+        isinstance(error, ecs_lineage.LineageRefused) and "pin_tables" in str(error) and body.closed,
+        f"a manifest that is not self-consistent is refused: {error}",
+    )
+    for code in ("NoSuchKey", "AccessDenied"):
+        refused = ClientErrorClient(code)
+        try:
+            ecs_lineage.staged_manifest(ecs_lineage.S3Evidence(refused, BUCKET), CODE_RUN, digest)
+        except (ecs_lineage.LineageRefused, ecs_lineage.EvidenceDenied) as error:
+            require(type(error) is (ecs_lineage.LineageRefused if code == "NoSuchKey" else ecs_lineage.EvidenceDenied), f"{code}: {type(error).__name__}")
+        else:
+            raise AssertionError(f"{code} was not refused")
+
+
+class ClientErrorClient:
+    """An S3 client whose every read answers ``code``."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def get_object(self, **_keywords: str) -> Any:
+        from botocore.exceptions import ClientError
+
+        raise ClientError({"Error": {"Code": self.code, "Message": "synthetic"}}, "GetObject")
+
+
+def silver_failed_attempt_reads_no_evidence_object_and_no_archive() -> None:
+    """A failed silver attempt is replayed from the launch records alone: every object of the bucket answers AccessDenied (its evidence may be absent in
+    production, where an absent key answers so), no archive is read, and the events carry the launch records' times."""
+    failed = SilverRun()
+    failed.bucket.deny_keys.update(failed.bucket.objects)
+    events = [json.loads(line) for line in failed.replay("failed")]
+    require([event["eventType"] for event in events] == ["START", "FAIL"], f"a failed attempt replays START and FAIL: {[e['eventType'] for e in events]}")
+    require(events[0]["eventTime"] == ecs_lineage.utc_time(START), f"the START carries the launch record's time: {events[0]['eventTime']}")
+    require(all(event["inputs"] == [] and event["outputs"] == [] for event in events), "a failed attempt claims no dataset")
+
+
+def silver_replay_of_a_failed_attempt_never_reads_the_times_record() -> None:
+    """A silver attempt that failed before it pinned wrote no times record, and the launch role gets AccessDenied for the absent key: its replay uses the
+    launch records' times and reads no times object. The table events of a succeeded run still read it strictly, a denial included."""
+    run = RUN_OF["silver"]
+    key = f"lakehouse/layer_runs/silver/{run}/{ecs_lineage.TIMES_FILE}"
+    failed = SilverRun()
+    failed.bucket.objects.pop(key, None)
+    failed.bucket.deny_keys.add(key)
+    events = [json.loads(line) for line in failed.replay("failed")]
+    require([event["eventType"] for event in events] == ["START", "FAIL"], f"a failed attempt replays START and FAIL: {[e['eventType'] for e in events]}")
+    require(events[0]["eventTime"] == ecs_lineage.utc_time(START), f"the START carries the launch record's time: {events[0]['eventTime']}")
+    succeeded = SilverRun()
+    succeeded.bucket.deny_keys.add(key)
+    refuses(ecs_lineage.EvidenceDenied, succeeded.replay)
+
+
+def silver_launch_lineage_follows_the_staged_code_of_the_run() -> None:
+    """The step that Airflow runs after a succeeded silver job (the table events and the run facet) judges the run by its own staged code, as the replay does:
+    a run of the revision before the stored copies were pinned, launched while this code is live, gives its events with its 75 pins."""
+    from orchestration import airflow_steps
+    from orchestration.interface import SubmissionRequest
+
+    current = declared_today("silver")
+    legacy = SilverRun({PINS_CODE: ""})
+    require(len(legacy.declared["inputs"]) == len(current["inputs"]) - 3, "the stored copies and the two tables of the silver tests are pinned bronze tables")
+    run, bucket = RUN_OF["silver"], legacy.bucket
+    store = S3LaunchStore(bucket, BUCKET, PREFIX)
+    evidence = ecs_lineage.S3Evidence(bucket, BUCKET)
+    request = SubmissionRequest("silver_build", run, "real", 1, "silver_transform_dag", "job", f"manual__{run}")
+    sources: list[Any] = []
+    services: Any = SimpleNamespace(evidence=evidence, preflight=SimpleNamespace(store=store))
+    with mock.patch.object(ecs_lineage, "launch_facts", lambda *_arguments: replace(facts("silver"), code_digest=legacy.digest)):
+        # The run facet that the launch operator hands to the provider, built as the step builds it.
+        silver_spec = replace(spec(), job="silver", run_id=run, attempt=1)
+        facet = airflow_steps.lineage_factory(evidence, store)(request, silver_spec)(True)["run_facets"]["haiLaunch"]
+        require(facet["snapshotState"] == "complete", f"the run facet of a run of the earlier revision is complete: {facet}")
+        # The table events that the step sends after a succeeded job, built as the step builds them.
+        with mock.patch.object(airflow_steps, "send_table_events", sources.append):
+            airflow_steps.send_job_table_events(services, request, "silver", 1)
+        require(len(sources) == 1 and len(sources[0].table_lines()) > 0, "the table events of a run of the earlier revision are built with the pins it wrote")
+        # a declaration that the caller gives is ignored for a silver run: the run's own manifest decides, so today's declaration changes nothing
+        today = ecs_lineage.LineageSource("silver", run, 1, invocation("silver"), current, evidence, store)
+        require(today.table_lines() == sources[0].table_lines(), "a silver source judges the run by its manifest whatever declaration the caller gives")
 
 
 def adopted_retry_keeps_its_lineage() -> None:
@@ -1313,7 +1681,7 @@ def layer_dag_names_resolve_in_the_catalogue() -> None:
             reads = {item["name"].split(".")[-1]: [{"layer": "features", "table": table} for table in domain] for item in declared["outputs"]}
             put(bucket, f"metadata/dbt/features/{MODEL_RUN}/table_inputs.json", {"schema": 1, "layer": "features", "run_id": MODEL_RUN, "tables": reads})
         else:
-            bucket, declared, found = template_bucket(), ecs_lineage.declared_lineage(family), facts(family)
+            bucket, declared, found = template_bucket(), declared_today(family), facts(family)
         events = ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(bucket, BUCKET), declared, {**invocation(layer), "dag_id": dag}, found)
         completes = [event for event in events if event["eventType"] == "COMPLETE"]
         require(len(completes) == len(declared["outputs"]), f"{dag}: {len(completes)} table events for {len(declared['outputs'])} published tables")
@@ -1372,6 +1740,12 @@ CASES: dict[str, Callable[[], None]] = {
     "unreadable_output_record": unreadable_output_record,
     "receiver_gets_the_bearer_and_the_timeout": receiver_gets_the_bearer_and_the_timeout,
     "replay_rebuilds_the_same_events": replay_rebuilds_the_same_events,
+    "silver_replay_follows_the_staged_code_of_the_run": silver_replay_follows_the_staged_code_of_the_run,
+    "silver_replay_of_a_failed_attempt_never_reads_the_times_record": silver_replay_of_a_failed_attempt_never_reads_the_times_record,
+    "silver_lineage_reads_no_declaration_file_after_the_submit": silver_lineage_reads_no_declaration_file_after_the_submit,
+    "silver_archive_is_read_within_limits_and_its_stream_is_always_closed": silver_archive_is_read_within_limits_and_its_stream_is_always_closed,
+    "silver_failed_attempt_reads_no_evidence_object_and_no_archive": silver_failed_attempt_reads_no_evidence_object_and_no_archive,
+    "silver_launch_lineage_follows_the_staged_code_of_the_run": silver_launch_lineage_follows_the_staged_code_of_the_run,
     "adopted_retry_keeps_its_lineage": adopted_retry_keeps_its_lineage,
     "event_times_leave_in_the_z_form": event_times_leave_in_the_z_form,
     "event_times_are_stored_as_the_launch_instant": event_times_are_stored_as_the_launch_instant,

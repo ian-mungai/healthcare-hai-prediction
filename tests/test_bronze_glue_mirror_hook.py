@@ -201,7 +201,7 @@ def run_main(
         HOOK_KEYWORDS.append(_keywords)
         return hook_result or {"status": "ok", "tables": dict.fromkeys(snapshots, "created")}
 
-    metadata = [{"generation": "g1"}]
+    metadata = [{"generation": "g1", "table_name": TABLES[0]}]
     spark = SimpleNamespace(stop=lambda: steps.append("stop"))
     arguments = ["--tables", ",".join(TABLES), "--bucket", "example-bucket", "--task-role"] + (["--namespace", namespace] if namespace else []) + (extra or [])
     arguments += ["--unsourced-tables", ",".join(left_out)] if left_out else []
@@ -213,13 +213,14 @@ def run_main(
         mock.patch.object(bronze, "discover", return_value=([], [])),
         mock.patch.object(bronze, "load_objects", step("load", {})),
         mock.patch.object(bronze, "prune", step("prune", {})),
-        mock.patch.object(bronze, "write_copies", step("copies", 0)),
-        mock.patch.object(bronze, "verify", return_value=checks),
+        mock.patch.object(bronze, "object_counts", return_value={}),
+        mock.patch.multiple(bronze, write_copies=step("copies", 0), backfill_counts=mock.Mock(return_value=0), verify=mock.Mock(return_value=checks)),
         mock.patch.object(bronze, "table_snapshots", return_value=dict(SNAPSHOTS)),
         mock.patch.object(bronze, "REPORT_ROOT", tmp_path),
         mock.patch("scripts.lakehouse.bronze_metadata.read", return_value=[]),
         mock.patch("scripts.lakehouse.bronze_metadata.build", return_value=metadata),
         mock.patch("scripts.lakehouse.bronze_metadata.validate_successor"),
+        mock.patch("scripts.lakehouse.bronze_metadata.unnamed_tables", return_value=[]),
         mock.patch("scripts.lakehouse.bronze_metadata.publish", step("publish", "g1")),
         mock.patch("scripts.lakehouse.bronze_metadata.write_bootstrap", return_value="a" * 64),
         mock.patch("scripts.lakehouse.dictionary.build", step("dictionary", {})),

@@ -35,25 +35,22 @@ The report names the SHA-256 of every file it read, computed from the bytes it p
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
-import io
 import json
 import os
 import re
 import stat
 import sys
-import tarfile
 import time
-import zlib
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orchestration import archive_reader, run_manifest
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
-from scripts.lakehouse import pins, version_listing
+from scripts.lakehouse import version_listing
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,12 +61,11 @@ CONTRACT = {
     "gold": "data_contracts/lakehouse/gold_contract.json",
     "features": "data_contracts/lakehouse/features_publish.json",
 }
-BRONZE_MAP = "config/lakehouse/bronze_tables.json"
 OUT_OF_SCOPE_KEYS = 100
 INPUT_PREFIX = {"silver": "lakehouse/bronze/", "gold": "lakehouse/silver/", "features": "lakehouse/gold/"}
 PRODUCER = {"gold": "silver", "features": "gold"}  # the layer whose passed run this layer reads
 # The prefixes of the layer writer role (infra/iam/job_writer.tf) beside the run's own upload prefix.
-CONTRACT_FILES = (*CONTRACT.values(), BRONZE_MAP, str(pins.SOURCES))
+CONTRACT_FILES = (*CONTRACT.values(), run_manifest.MANIFEST_NAME)  # the publish contracts and the run manifest, which names the run's pin tables
 WRITE_PREFIXES = {
     "silver": ("lakehouse/silver/", "lakehouse/silver_dictionary/"),
     "gold": ("lakehouse/gold/", "lakehouse/gold_dictionary/", "lakehouse/catalog_backups/", "metadata/dbt/"),
@@ -308,7 +304,6 @@ Reader = Callable[[str, str], str]  # (code revision, repository path) -> the fi
 ARCHIVE_LIMIT = 512 * 1024 * 1024
 UNPACKED_LIMIT = 8 * 1024 * 1024 * 1024
 MEMBER_LIMIT = 8 * 1024 * 1024
-CHUNK = 1 << 20
 ARCHIVE_DEADLINE_SECONDS = 720.0
 
 
@@ -331,97 +326,42 @@ class StagedContract:
         """The reader that the checks take: a file of the run's revision, from the archive of that revision."""
         if revision != self.commit:
             raise AcceptanceError("the staged code archive is not the code revision of the run")
+        if path == run_manifest.MANIFEST_NAME and path not in self.files:
+            raise AcceptanceError(str(run_manifest.missing("the staged code archive of the run")))
         if path not in self.files:
             raise AcceptanceError("a frozen file of the run's revision is not in the staged code archive")
         return self.files[path]
 
 
-class BoundedStream(io.RawIOBase):
-    """The decompressed bytes of an archive, read and skipped only up to ``limit``: a read or a seek past it raises before it decompresses anything more."""
-
-    def __init__(self, stream: Any, limit: int) -> None:
-        self.stream = stream
-        self.limit = limit
-
-    def readable(self) -> bool:
-        return True
-
-    def seekable(self) -> bool:
-        return True
-
-    def tell(self) -> int:
-        return int(self.stream.tell())
-
-    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
-        target = offset + (self.tell() if whence == os.SEEK_CUR else 0)
-        if whence == os.SEEK_END or target > self.limit:
-            raise AcceptanceError("the staged code archive is too large to read or took too long")
-        return int(self.stream.seek(target))
-
-    def readinto(self, buffer: Any) -> int:
-        room = self.limit - self.tell()
-        if room < 0:
-            raise AcceptanceError("the staged code archive is too large to read or took too long")
-        view = memoryview(buffer)[: room + 1]
-        count = int(self.stream.readinto(view))
-        if self.tell() > self.limit:
-            raise AcceptanceError("the staged code archive is too large to read or took too long")
-        return count
-
-
-def contract_from_archive(archive: Path, deadline: float) -> StagedContract:
-    """The contract files of a verified archive. A wanted member must be a regular file within the member limit and appear once. No member, read or skip
-    reaches past ``UNPACKED_LIMIT`` of decompressed bytes, the last member and the end of the archive included."""
-    wanted = set(CONTRACT_FILES)
-    files: dict[str, str] = {}
+def contract_from_source(source: Any, digest: str, deadline: float, archive_limit: int = ARCHIVE_LIMIT) -> StagedContract:
+    """The contract files and the run manifest of the archive that ``source`` streams, read by the one bounded reader (``orchestration/archive_reader.py``)
+    with the limits of this module: the compressed bytes must hash to ``digest`` and stay within ``archive_limit``, a wanted member must be a regular file
+    within the member limit and appear once, and no member, read or skip reaches past ``UNPACKED_LIMIT`` of decompressed bytes. ``source`` is closed on
+    every exit."""
+    limits = archive_reader.ArchiveLimits(archive_limit, UNPACKED_LIMIT, MEMBER_LIMIT, seconds=max(deadline - time.monotonic(), 0.0))
     try:
-        with gzip.open(archive, "rb") as stream, tarfile.open(fileobj=BoundedStream(stream, UNPACKED_LIMIT), mode="r:") as tar:
-            commit = str(tar.pax_headers.get("comment", ""))
-            if not REVISION.fullmatch(commit):
-                raise AcceptanceError("the staged code archive carries no commit ID")
-            for member in tar:
-                if member.offset_data + member.size > UNPACKED_LIMIT or time.monotonic() > deadline:
-                    raise AcceptanceError("the staged code archive is too large to read or took too long")
-                name = member.name.removeprefix("./")
-                if name not in wanted:
-                    continue
-                if not member.isreg() or member.size > MEMBER_LIMIT or name in files:
-                    raise AcceptanceError("a contract file of the staged code archive is not a single regular file within the limit")
-                handle = tar.extractfile(member)
-                if handle is None:
-                    raise AcceptanceError("a contract file of the staged code archive cannot be read")
-                try:
-                    files[name] = handle.read(MEMBER_LIMIT + 1).decode("utf-8")
-                except UnicodeDecodeError:
-                    raise AcceptanceError("a contract file of the staged code archive is not text") from None
-    except (tarfile.TarError, EOFError, OSError, zlib.error):
-        raise AcceptanceError("the staged code archive cannot be read") from None
-    return StagedContract(commit, files)
+        found = archive_reader.read_archive(source, set(CONTRACT_FILES), digest=digest, limits=limits)
+        return StagedContract(found.commit, {name: body.decode("utf-8") for name, body in found.files.items()})
+    except archive_reader.ArchiveRefused as error:
+        if "does not hash" in str(error):
+            raise AcceptanceError("the staged code archive does not match its code.sha256") from None
+        raise AcceptanceError(str(error)) from None
+    except UnicodeDecodeError:
+        raise AcceptanceError("a contract file of the staged code archive is not text") from None
 
 
 def staged_contract(archive: Path, staged: str, records: Records) -> StagedContract:
-    """The contract of the run's staged ``code.tar.gz``, which must exist, stay within its size limit and hash to the staged ``code.sha256``."""
+    """The contract of the run's staged ``code.tar.gz``, which must be a regular file (no link followed) within its size limit before it is opened
+    (``archive_reader.open_file``) and hash to the staged ``code.sha256``."""
     if not SHA256.fullmatch(staged):
         raise AcceptanceError("the staged code.sha256 is not a SHA-256")
     try:
-        descriptor = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        raise AcceptanceError("the staged code archive is missing") from None
-    except OSError:
-        raise AcceptanceError("the staged code archive cannot be opened (a link or an unreadable file)") from None
-    hasher, total = hashlib.sha256(), 0
-    with os.fdopen(descriptor, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise AcceptanceError("the staged code archive is not a regular file")
-        while chunk := handle.read(CHUNK):
-            total += len(chunk)
-            if total > ARCHIVE_LIMIT:
-                raise AcceptanceError("the staged code archive is larger than its limit")
-            hasher.update(chunk)
-    if hasher.hexdigest() != staged:
-        raise AcceptanceError("the staged code archive does not match its code.sha256")
-    records.sha256["code_archive"] = hasher.hexdigest()
-    return contract_from_archive(archive, time.monotonic() + ARCHIVE_DEADLINE_SECONDS)
+        handle = archive_reader.open_file(archive, ARCHIVE_LIMIT)
+    except archive_reader.ArchiveRefused as error:
+        raise AcceptanceError(str(error)) from None
+    found = contract_from_source(handle, staged, time.monotonic() + ARCHIVE_DEADLINE_SECONDS)
+    records.sha256["code_archive"] = staged
+    return found
 
 
 def contract(layer: str, revision: str, read: Reader) -> tuple[set[str], str]:
@@ -434,12 +374,14 @@ def contract(layer: str, revision: str, read: Reader) -> tuple[set[str], str]:
 
 
 def bronze_tables(revision: str, read: Reader) -> set[str]:
-    """The pinned bronze tables at the run's revision, as ``pins.mapped_tables`` reads them: the mapped tables a silver source declares, and file_metadata."""
+    """The pinned bronze tables of the run: the pin tables of the run manifest of its staged code, so a run is held to the tables its own manifest named."""
     try:
-        mapped = {entry["table"] for entry in git_file(revision, BRONZE_MAP, read)["tables"]}
-    except (KeyError, TypeError):
-        raise AcceptanceError("the bronze table map of the run's revision has an unexpected shape") from None
-    return set(pins.pinned_tables(mapped, pins.declared_sources(read(revision, str(pins.SOURCES)))))
+        manifest = run_manifest.parse(read(revision, run_manifest.MANIFEST_NAME).encode())
+    except run_manifest.ManifestError as error:
+        raise AcceptanceError(f"the run manifest of the run's staged code is refused: {error}") from None
+    if manifest.git_revision != revision:
+        raise AcceptanceError("the run manifest of the staged code names another revision than the run's")
+    return set(manifest.pin_tables)
 
 
 def producer_records(records: Records, layer: str, folder: Path, source: Any, namespace: str, snapshots: Mapping[str, Any]) -> tuple[bool, list[str]]:

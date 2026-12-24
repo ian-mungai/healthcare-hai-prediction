@@ -29,9 +29,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from orchestration import run_manifest
 from scripts.features.publication_reads import Publication
 from scripts.lakehouse import layer_acceptance as acceptance
-from scripts.lakehouse import layer_run, pins
+from scripts.lakehouse import layer_run, manifest_source, pins
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,21 +82,44 @@ def frozen(path: str) -> Any:
     return json.loads(frozen_text(path))
 
 
-ARCHIVE_PATHS = (*acceptance.CONTRACT.values(), acceptance.BRONZE_MAP, str(pins.SOURCES))
+PINS_FILE = "scripts/lakehouse/pins.py"
+ARCHIVE_PATHS = manifest_source.FILES
+# The pin code of the revision before the stored copies were pinned: it has no pin policy constant and always pins the file metadata table.
+LEGACY_UNPINNED = ("column_map", "file_preambles", "stored_copies")  # the loader tables that the legacy pin code did not pin
+LEGACY_PINS_CODE = 'def pinned_tables(mapped, declared):\n    return sorted((mapped & declared) | {"file_metadata"})\n'
+
+
+def drop_key(key: str, document: dict[str, Any]) -> None:
+    """Remove ``key`` from a record that ``edit`` loaded."""
+    document.pop(key)
+
+
+def pins_code(legacy: bool) -> str:
+    """The pin code a staged archive's manifest is made from: this checkout's (not committed yet) or the legacy code of the earlier revision."""
+    return LEGACY_PINS_CODE if legacy else (ROOT / PINS_FILE).read_text()
 
 
 @functools.cache
-def archive_for(tag: str, commit: str, edited: str = "") -> bytes:
-    """The staged ``code.tar.gz`` of a run as ``scripts.lakehouse.code_archive`` writes it for the contract files: the commit ID is the global pax comment and
-    a member named for the tag makes the digest differ between runs. ``edited`` names a contract file whose text the archive changes."""
+def archive_for(tag: str, commit: str, edited: str = "", legacy_pins: bool = False, broken_pins: bool = False, bare: bool = False) -> bytes:
+    """The staged ``code.tar.gz`` of a run as ``scripts.lakehouse.code_archive`` writes it for the contract files and the run manifest: the commit ID is the
+    global pax comment and a member named for the tag makes the digest differ between runs. ``edited`` names a contract file whose text the archive changes (the
+    manifest is made from the edited text). ``broken_pins`` writes a manifest whose pin list is not what its own declarations give, and ``bare`` none."""
+    texts = {path: pins_code(legacy_pins) if path == PINS_FILE else frozen_text(path) for path in ARCHIVE_PATHS}
+    if edited:
+        document = json.loads(texts[edited])
+        document["publish"]["tables"] = dict(list(document["publish"]["tables"].items())[:-1])
+        texts[edited] = json.dumps(document)
+    manifest = manifest_source.from_texts(commit if run_manifest.REVISION.fullmatch(commit) else "0" * 40, texts).as_dict()
+    manifest["git_revision"] = commit
+    if broken_pins:
+        manifest["pin_tables"] = manifest["pin_tables"][:-1]
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tar:
-        for path in (*ARCHIVE_PATHS, f"run_tag/{tag}"):
-            body = (frozen_text(path) if path in ARCHIVE_PATHS else tag).encode()
-            if path == edited:
-                document = json.loads(body)
-                document["publish"]["tables"] = dict(list(document["publish"]["tables"].items())[:-1])
-                body = json.dumps(document).encode()
+        members = {run_manifest.MANIFEST_NAME: json.dumps(manifest, indent=2, sort_keys=True) + "\n", **texts, f"run_tag/{tag}": tag}
+        for path, text in members.items():
+            if bare and path == run_manifest.MANIFEST_NAME:
+                continue
+            body = text.encode()
             info = tarfile.TarInfo(path)
             info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
@@ -108,7 +132,7 @@ CONTRACT_TABLES = {
     "features": sorted(frozen("data_contracts/lakehouse/features_publish.json")["publish"]["tables"]),
 }
 BRONZE_TABLES = pins.pinned_tables(
-    {entry["table"] for entry in frozen("config/lakehouse/bronze_tables.json")["tables"]}, pins.declared_sources(frozen_text(str(pins.SOURCES)))
+    {entry["table"] for entry in frozen(manifest_source.BRONZE_MAP)["tables"]}, pins.declared_sources(frozen_text(manifest_source.SOURCES))
 )
 
 
@@ -123,11 +147,20 @@ class Spec:
     code: str = ""
     revision: str = REVISION
     edited: str = ""
+    legacy_pins: bool = (
+        False  # the run's revision is one before the stored copies were pinned: its archive holds the legacy pin code and its pin lacks that table
+    )
+    broken_pins: bool = False  # the archive's run manifest lists a pin table fewer than its own declarations give
+    bare: bool = False  # the archive holds no run manifest
     code_run: str = ""  # the run whose staged code the job ran: a pipeline run's ingestion run; empty is the run itself (a hand-started run)
 
     @property
     def archive(self) -> bytes:
-        return archive_for(self.tag, self.revision, self.edited)
+        return archive_for(self.tag, self.revision, self.edited, self.legacy_pins, self.broken_pins, self.bare)
+
+    @property
+    def pinned(self) -> list[str]:
+        return [name for name in BRONZE_TABLES if not (self.legacy_pins and name in LEGACY_UNPINNED)]
 
     @property
     def code_sha256(self) -> str:
@@ -292,7 +325,7 @@ def build_records(env: Env) -> None:
         folder / "publish/commit.json", {"schema": 1, "run_id": run, "backup_sha256": backup, "snapshot_set": snapshots, "state": "committed"}
     )  # commit_receipt
     if item.layer == "silver":
-        write(folder / "pins.json", {name: str(900 + i) for i, name in enumerate(BRONZE_TABLES)})
+        write(folder / "pins.json", {name: str(900 + i) for i, name in enumerate(item.pinned)})
         write(
             folder / "silver_snapshot.json", {"schema": 1, "run_id": run, "mode": "real", "namespace": "silver", "snapshot_set": snapshots}
         )  # record_committed
@@ -1363,6 +1396,32 @@ def archive_cases(work: Path) -> dict[str, bool]:
     env = make(work, "archive_edited", replace(spec("silver", SILVER_RUN, "a"), edited=acceptance.CONTRACT["silver"]), checked=False)
     code, failed, _ = accept(env)
     checks["the tables of the archive's contract are the reference, not the checkout's"] = code == 1 and NAMES["sets"] in failed
+    env = make(work, "archive_legacy_pins", replace(spec("silver", SILVER_RUN, "a"), legacy_pins=True), checked=False)
+    code, failed, _ = accept(env)
+    checks["a run of the revision before the stored copies were pinned passes with its 75-table pin"] = code == 0 and not failed and len(env.spec.pinned) == 75
+    env = make(work, "archive_current_short_pin", spec("silver", SILVER_RUN, "a"), checked=False)
+    edit(env.evidence / "pins.json", lambda d: d.pop("stored_copies"))
+    code, failed, _ = accept(env)
+    checks["a run of this revision is refused without the stored copies pin"] = code == 1 and NAMES["bronze"] in failed
+    for table in ("column_map", "file_preambles"):
+        env = make(work, f"archive_current_short_pin_{table}", spec("silver", SILVER_RUN, "a"), checked=False)
+        edit(env.evidence / "pins.json", functools.partial(drop_key, table))
+        code, failed, _ = accept(env)
+        checks[f"a run of this revision is refused without the {table} pin, which its silver tests read"] = code == 1 and NAMES["bronze"] in failed
+    env = make(work, "archive_legacy_full_pin", replace(spec("silver", SILVER_RUN, "a"), legacy_pins=True), checked=False)
+    edit(env.evidence / "pins.json", lambda d: d.update(stored_copies="999"))
+    code, failed, _ = accept(env)
+    checks["a run of the earlier revision is refused with a pin its revision does not take"] = code == 1 and NAMES["bronze"] in failed
+    env = make(work, "archive_broken_pins", replace(spec("silver", SILVER_RUN, "a"), broken_pins=True), checked=False)
+    code, failed, printed = accept(env)
+    checks["a run manifest whose pin list is not what its own declarations give is refused"] = (
+        code == 1 and "run manifest" in printed and "pin_tables" in printed and not env.root.joinpath("qualification.json").exists()
+    )
+    env = make(work, "archive_no_manifest", replace(spec("silver", SILVER_RUN, "a"), bare=True), checked=False)
+    code, failed, printed = accept(env)
+    checks["a staged archive without a run manifest is refused with the drain instruction and nothing falls back to the contract files"] = (
+        code == 1 and "no run manifest" in printed and "drain it" in printed and not env.root.joinpath("qualification.json").exists()
+    )
     return checks
 
 

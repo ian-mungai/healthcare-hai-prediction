@@ -24,6 +24,19 @@ exception: a bucket-root capture that the production bootstrap replaced is retir
 the same file, and stays the loaded data, labelled stale, where it does not (``scripts/lakehouse/bootstrap_supersession.py``). Unchanged bytes keep their
 canonical object key and move to the raw version through an audited retirement. A manual unit's stale record names its bucket-root capture. Failure modes:
 plans/bronze_hai_20261002/, bronze_manifest_20261002/ and bronze_county_20261002/.
+
+Recovery from a refused load: a load is refused before its first write when it would publish a table whose metadata names no load generation, which silver
+refuses to read. The refusal names each such table and why: metadata published before load generations (a legacy catalog) that this load does not restamp, a
+table the request did not select, or a table the copies table holds no copy of. It prints no command. Recover with one load of the whole
+table map, never a partial one, and name the tables that have no source object yet in ``--unsourced-tables``. A table is named once: a table both
+requested and left out is refused, and so is one of the map that is neither:
+
+1. When the sources hold a capture the published generation lacks, load every table of the map that has a source object: ``--tables`` with the name of each
+   table that ``--unsourced-tables`` does not name.
+2. When the sources equal the published generation, that load writes no copy and is refused again. Run ``--bootstrap-all``: it writes the copies of every table,
+   loads no data and stamps them.
+3. When a table lacks an object that its metadata lists, ``--bootstrap-all`` alone fails its verification and publishes nothing. Add ``--repair-tables``
+   with that table: it loads the table's objects before the verification.
 """
 
 from __future__ import annotations
@@ -37,6 +50,7 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -59,7 +73,8 @@ TABLE_MAP = Path("config/lakehouse/bronze_tables.json")
 RETIRED = Path("config/lakehouse/retired_objects.json")
 # Tables taken out of the table map, dropped with their dictionaries and side rows [257].
 REMOVED = Path("config/lakehouse/removed_tables.json")
-# Tables that left the bronze scope: no load writes them, no drop touches them, and their published rows stay as the frozen record.
+# Tables that left the bronze scope: no load writes them and no drop touches them. Their rows leave the metadata at the next publish, and their stored copies
+# stay as the record of what bronze held.
 LEAVING = Path("config/lakehouse/bronze_leaving_scope.json")
 # The columns each silver staging projection reads by name, derived from the models; a loaded table that lacks one of them fails the load by table and column.
 CONSUMER_COLUMNS = Path("config/lakehouse/bronze_consumer_columns.json")
@@ -69,6 +84,8 @@ DEPLOYMENT = Path("infra/deployment.auto.tfvars.json")
 # The folders under raw/ that hold the completion and stale records of each ingestion unit.
 RECORD_FOLDERS = ("ingestion_units/", "ingestion_stale/")
 KeyReader = Callable[[str], str | None]
+# The section of this module's documentation that describes how to recover from a refused load.
+RECOVERY_SECTION = "Recovery from a refused load"
 SCRATCH = Path(tempfile.gettempdir()) / "bronze_scratch"
 REPORT_ROOT = Path("data/e2e/bronze_load")
 # Format -> file extensions. text_lines, sheet_rows and sas store files losslessly without interpretation [68]-[80].
@@ -146,12 +163,27 @@ REMOVED_SIDE_ROWS = {
     "file_preambles": "DELETE FROM file_preambles WHERE table_name IN (SELECT table_name FROM removed_names)",
     "stored_copies": "DELETE FROM stored_copies WHERE table_name IN (SELECT table_name FROM removed_names)",
 }
-# One row per stored copy of each table's files, loaded or not, with its lineage [206].
+# One row per stored copy of each table's files, loaded or not, with its lineage [206]. ``row_count`` and ``checksum_count`` are the rows of the copy's
+# object in the loaded table and the distinct file checksums among them, counted by the load at the table's main snapshot ``counted_snapshot``: silver reads
+# them and does not scan every bronze table, and a real silver build refuses counts whose snapshot is not the one it pinned for the table (an interrupted
+# rewrite leaves the counts of the snapshot before it). A loaded copy of an existing table always has all three (0 when the table holds no row of it); a copy
+# that is not loaded has none, and a loaded copy without them was written before they existed: the load counts it, and silver refuses to build while one
+# remains. ``generation`` is the load generation of the load attempt that last wrote or counted the table's copies: an ID of its own for each attempt,
+# never derived from what it loads. An attempt writes the copies of the tables it selected before it publishes, only after its verification passes, its
+# metadata with the same ID on the rows of those tables and, on every other table's rows, the ID of the last load that wrote and verified that table
+# (bronze_metadata ``load_generation``, per table). Silver compares each table's copies with its own table's ID, so it refuses the copies of a table that an
+# attempt stopped or failed between the two wrote, a repair of unchanged content included, also after a later load of other tables passes.
 COPIES_SCHEMA = (
     "table_name STRING, _object_key STRING, sha256 STRING, s3_key STRING, s3_version_id STRING, source_id STRING, snapshot_id STRING, "
     "dataset_id STRING, release_id STRING, release_partition STRING, manifest_key STRING, manifest_version_id STRING, member_path STRING, "
-    "file_name STRING, byte_count BIGINT, loaded BOOLEAN, retired BOOLEAN"
+    "file_name STRING, byte_count BIGINT, loaded BOOLEAN, retired BOOLEAN, row_count BIGINT, checksum_count BIGINT, counted_snapshot STRING, generation STRING"
 )
+COUNT_TYPES = {"row_count": "BIGINT", "checksum_count": "BIGINT", "counted_snapshot": "STRING"}
+COUNT_COLUMNS = tuple(COUNT_TYPES)
+ADDED_TYPES = {**COUNT_TYPES, "generation": "STRING"}  # the columns a copies table that an earlier loader made lacks
+# A loaded copy that lacks a count or the snapshot of its counts is uncounted. The dbt macro uncounted_copy_predicate holds the same text, and silver refuses
+# to build while one remains.
+UNCOUNTED_COPY = "loaded and (row_count is null or checksum_count is null or counted_snapshot is null)"
 LINEAGE = (
     "_object_key",
     "_source_id",
@@ -1161,12 +1193,198 @@ def write_preamble(spark: Any, namespace: str, item: dict[str, Any], lines: list
     spark.createDataFrame(rows, PREAMBLE_SCHEMA).writeTo(f"{namespace}.file_preambles").overwrite(col("_object_key") == lit(item["object_key"]))
 
 
-def write_copies(spark: Any, namespace: str, names: Iterable[str], inputs: list[dict[str, Any]], unselected: list[dict[str, Any]]) -> int:
-    """Replace the named tables' rows in the copies table: every loaded input and every listed copy [206]."""
+class TableCounts(dict[str, tuple[int, int]]):
+    """The rows and distinct file checksums per object key of one table, counted at its main snapshot ``snapshot``."""
+
+    def __init__(self, snapshot: str, objects: dict[str, tuple[int, int]]) -> None:
+        super().__init__(objects)
+        self.snapshot = snapshot
+
+
+def main_snapshot(spark: Any, namespace: str, name: str) -> str | None:
+    """The snapshot ID of a table's ``main`` branch, as the silver pin reads it (``scripts/lakehouse/pins.py``), or None for a table with no commit yet."""
+    from pyspark.sql.functions import col
+
+    rows = spark.table(f"{namespace}.{name}.refs").where(col("name") == "main").select("snapshot_id").collect()
+    return str(rows[0]["snapshot_id"]) if rows and rows[0]["snapshot_id"] is not None else None
+
+
+def object_counts(spark: Any, namespace: str, names: Iterable[str]) -> dict[str, dict[str, tuple[int, int]]]:
+    """Per loaded table and object key, the rows and the distinct file checksums the table holds at its main snapshot (``TableCounts``): one grouped read
+    of two columns per table, of that snapshot (``versionAsOf``, the time-travel option this Spark and Iceberg accept), so the counts and the snapshot they
+    name agree whatever commits after the read.
+
+    A table that does not exist yet or has no commit has no entry. The load, the copies table and the verification all use these counts, so the tables are
+    read once."""
+    from pyspark.sql import functions
+
+    counts: dict[str, dict[str, tuple[int, int]]] = {}
+    for name in sorted(set(names)):
+        if not spark.catalog.tableExists(f"{namespace}.{name}"):
+            continue
+        snapshot = main_snapshot(spark, namespace, name)
+        if snapshot is None:
+            continue
+        grouped = (
+            spark.read.option("versionAsOf", snapshot)
+            .table(f"{namespace}.{name}")
+            .groupBy("_object_key")
+            .agg(functions.count(functions.lit(1)).alias("rows"), functions.countDistinct("_member_sha256").alias("checksums"))
+        )
+        counts[name] = TableCounts(snapshot, {row["_object_key"]: (int(row["rows"]), int(row["checksums"])) for row in grouped.collect()})
+    return counts
+
+
+def uncounted_copies(frame: Any, tables: Iterable[str]) -> Any:
+    """The loaded copies of the named tables that lack a count: the one predicate that the check and the backfill share with the silver refusal."""
+    from pyspark.sql import functions
+
+    return frame.where(functions.col("table_name").isin(sorted(set(tables))) & functions.expr(UNCOUNTED_COPY))
+
+
+def stale_tables(frame: Any, snapshots: dict[str, str]) -> set[str]:
+    """The tables of ``snapshots`` (table to its main snapshot now) that have a loaded copy counted at another snapshot: an interrupted rewrite left them."""
+    from pyspark.sql import functions
+
+    if not snapshots:
+        return set()
+    loaded = frame.where(functions.col("loaded") & functions.col("table_name").isin(sorted(snapshots)) & functions.col("counted_snapshot").isNotNull())
+    pairs = loaded.select("table_name", "counted_snapshot").distinct().collect()
+    return {row["table_name"] for row in pairs if row["counted_snapshot"] != snapshots[row["table_name"]]}
+
+
+def counts_recorded(spark: Any, namespace: str, names: Iterable[str], counts: dict[str, dict[str, tuple[int, int]]] | None = None) -> bool:
+    """True when the copies table has the count columns and every loaded copy of the named tables that exist carries its counts, taken at the table's main
+    snapshot now (``counts``, ``object_counts`` of the tables, names it; without it the snapshots are read here).
+
+    A table that does not exist has no counts to obtain, so it never makes the copies table uncounted here. A copies table written before the counts existed is
+    uncounted, and so are counts of an earlier snapshot of their table: the next load writes it again, even when the metadata generation is unchanged."""
+    target = f"{namespace}.stored_copies"
+    if not spark.catalog.tableExists(target):
+        return False
+    frame = spark.table(target)
+    if any(column not in frame.columns for column in COUNT_COLUMNS):
+        return False
+    existing = [name for name in sorted(set(names)) if spark.catalog.tableExists(f"{namespace}.{name}")]
+    if uncounted_copies(frame, existing).limit(1).count() != 0:
+        return False
+    return not stale_tables(frame, current_snapshots(spark, namespace, existing, counts))
+
+
+def copies_settled(spark: Any, namespace: str, names: Iterable[str], loads: dict[str, str | None]) -> bool:
+    """True when every copy of the named tables names the load generation that ``loads`` (table to its published load generation) names for its table."""
+    from pyspark.sql.functions import col
+
+    target = f"{namespace}.stored_copies"
+    if not spark.catalog.tableExists(target) or "generation" not in spark.table(target).columns:
+        return False
+    stamped = spark.table(target).where(col("table_name").isin(sorted(set(names)))).select("table_name", "generation").distinct().collect()
+    return all(row["generation"] is not None and row["generation"] == loads.get(row["table_name"]) for row in stamped)
+
+
+def written_tables(
+    spark: Any,
+    namespace: str,
+    names: Iterable[str],
+    inputs: list[dict[str, Any]],
+    unselected: list[dict[str, Any]],
+    loads: dict[str, str | None],
+    counts: dict[str, dict[str, tuple[int, int]]] | None,
+) -> set[str]:
+    """The tables whose copies a load writes, each with the load's own load generation, which it then publishes for them: none for an unchanged retry
+    (``counts`` is ``object_counts`` of its tables, given only for one) whose copies carry counts of the current snapshots and the published load generation
+    of their table (``loads``), otherwise every named table that has a copy (``copy_tables``). The refusal of a load that would publish a table without a
+    load generation and the copies write both take it from here, so the refusal comes before the first write."""
+    if counts is not None and counts_recorded(spark, namespace, names, counts) and copies_settled(spark, namespace, names, loads):
+        return set()
+    return copy_tables(names, inputs, unselected)
+
+
+def current_snapshots(spark: Any, namespace: str, names: Iterable[str], counts: dict[str, dict[str, tuple[int, int]]] | None = None) -> dict[str, str]:
+    """The main snapshot of each named table that has one: the one its ``counts`` were taken at when they name it, otherwise read now."""
+    found: dict[str, str] = {}
+    for name in names:
+        counted = getattr((counts or {}).get(name), "snapshot", None)
+        snapshot = counted if counted is not None else main_snapshot(spark, namespace, name)
+        if snapshot is not None:
+            found[name] = snapshot
+    return found
+
+
+def copy_counts(counts: dict[str, dict[str, tuple[int, int]]], table: str, object_key: str, loaded: bool) -> tuple[int | None, int | None, str | None]:
+    """The rows and file checksums that a copy records and the snapshot they were counted at: those of its object, or 0 and 0 when its table holds none of
+    it, for a loaded copy of a table that exists. A copy that is not loaded, or whose table does not exist, has none: it is not counted. Counts that name no
+    snapshot record none, so the copy stays uncounted."""
+    if not loaded or table not in counts:
+        return (None, None, None)
+    rows, checksums = counts[table].get(object_key, (0, 0))
+    return (rows, checksums, getattr(counts[table], "snapshot", None))
+
+
+def copies_columns() -> list[str]:
+    """The names of the copies table's columns, in the order its rows are written."""
+    return [field.split()[0] for field in COPIES_SCHEMA.split(", ")]
+
+
+def held_without_counts(spark: Any, target: str, rows: list[tuple[Any, ...]], counts: dict[str, dict[str, tuple[int, int]]]) -> set[str]:
+    """The tables in ``rows`` that have no counts to obtain and whose stored rows already equal the rows to write."""
+    from pyspark.sql.functions import col
+
+    columns = copies_columns()
+    held = set()
+    for table in {row[0] for row in rows if row[0] not in counts}:
+        stored = {tuple(stored_row[column] for column in columns) for stored_row in spark.table(target).where(col("table_name") == table).collect()}
+        if stored == {row for row in rows if row[0] == table}:
+            held.add(table)
+    return held
+
+
+def held_empty(spark: Any, target: str, chosen: list[str], rows: list[tuple[Any, ...]]) -> set[str]:
+    """The tables with no copy to write whose rows in the copies table are none already, when that table has a snapshot: an identical empty write is no write.
+
+    The first write of a copies table is never held, because the run's pin needs its first snapshot. A table that still has stored rows is not held either:
+    the write that clears them is the one that makes it empty."""
+
+    from pyspark.sql.functions import col
+
+    written = {row[0] for row in rows}
+    empty = [name for name in chosen if name not in written]
+    if not empty or spark.table(f"{target}.snapshots").limit(1).count() == 0:
+        return set()
+    stored = {row["table_name"] for row in spark.table(target).where(col("table_name").isin(empty)).select("table_name").distinct().collect()}
+    return {name for name in empty if name not in stored}
+
+
+def copy_tables(names: Iterable[str], inputs: list[dict[str, Any]], unselected: list[dict[str, Any]]) -> set[str]:
+    """The named tables that ``write_copies`` writes rows of: each that has a loaded input or a listed copy."""
+    return {item["table"] for item, _ in copy_entries(inputs, unselected)} & set(names)
+
+
+def copy_entries(inputs: list[dict[str, Any]], unselected: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
+    """Every copy that the copies table lists, with whether it is loaded: each loaded input and each listed copy that is not [206]."""
+    return [(item, True) for item in inputs] + [(entry["copy"], False) for entry in unselected if "copy" in entry]
+
+
+def write_copies(
+    spark: Any,
+    namespace: str,
+    names: Iterable[str],
+    inputs: list[dict[str, Any]],
+    unselected: list[dict[str, Any]],
+    counts: dict[str, dict[str, tuple[int, int]]] | None = None,
+    generation: str | None = None,
+) -> int:
+    """Replace the named tables' rows in the copies table: every loaded input and every listed copy [206], each with the rows and checksums its table holds
+    and ``generation``, the load generation of the attempt, which it publishes with its metadata after the copies.
+
+    ``counts`` is ``object_counts`` of the named tables; without it they are read here. A table that has no counts to obtain (its bronze table does not exist)
+    is written once, so silver can refuse it by name, and is left alone while its stored rows are what would be written: a retry makes no new snapshot."""
     from pyspark.sql.functions import col
 
     chosen = sorted(set(names))
-    copies = [(item, True) for item in inputs] + [(entry["copy"], False) for entry in unselected if "copy" in entry]
+    if counts is None:
+        counts = object_counts(spark, namespace, chosen)
+    copies = copy_entries(inputs, unselected)
     rows = [
         (
             item["table"],
@@ -1186,6 +1404,8 @@ def write_copies(spark: Any, namespace: str, names: Iterable[str], inputs: list[
             int(item["byte_count"]),
             loaded,
             bool(item.get("retired")),
+            *copy_counts(counts, item["table"], item["object_key"], loaded),
+            generation,
         )
         for item, loaded in copies
         if item["table"] in chosen
@@ -1194,8 +1414,65 @@ def write_copies(spark: Any, namespace: str, names: Iterable[str], inputs: list[
     spark.sql(
         f"CREATE TABLE IF NOT EXISTS {namespace}.stored_copies ({COPIES_SCHEMA}) USING iceberg PARTITIONED BY (table_name) TBLPROPERTIES ('format-version'='2')"
     )
+    add_missing_columns(spark, f"{namespace}.stored_copies", ADDED_TYPES)
+    unchanged = held_without_counts(spark, f"{namespace}.stored_copies", rows, counts) | held_empty(spark, f"{namespace}.stored_copies", chosen, rows)
+    rows = [row for row in rows if row[0] not in unchanged]
+    chosen = [name for name in chosen if name not in unchanged]
+    if not chosen:
+        return 0
     # Replace exactly the named tables' rows in one commit, also when a table now has none.
     spark.createDataFrame(rows, COPIES_SCHEMA).writeTo(f"{namespace}.stored_copies").overwrite(col("table_name").isin(chosen))
+    return len(rows)
+
+
+def add_missing_columns(spark: Any, target: str, types: dict[str, str]) -> None:
+    """Add to the table ``target`` each column of ``types`` (name to type) that a table an earlier loader made lacks."""
+    present = spark.table(target).columns
+    if missing := [column for column in types if column not in present]:
+        spark.sql(f"ALTER TABLE {target} ADD COLUMNS ({', '.join(f'{column} {types[column]}' for column in missing)})")
+
+
+def backfill_counts(spark: Any, namespace: str, tables: Iterable[str], counts: dict[str, dict[str, tuple[int, int]]], generation: str | None = None) -> int:
+    """Count the loaded copies of the named tables that the copies table holds without counts, or with counts of another snapshot than their table's main
+    snapshot now, whatever tables the load selected, and stamp the rows of each table it counts with ``generation`` (the load generation of this attempt)
+    when one is given; return the rows written. The rows of every other table keep their counts and their load generation. The attempt publishes its load
+    generation only for the tables it wrote and verified, so a table counted here and not verified by the attempt keeps metadata of another load
+    generation than its copies: silver refuses it until a load writes and verifies it (its rows changed since the load that verified them).
+
+    A copies table written before the counts existed holds every table's copies uncounted, a load writes only the rows of its selected tables, and a load
+    stopped between a table's rewrite and the copies write leaves that table's counts at its earlier snapshot, so those tables are counted here. ``counts``
+    holds the tables already counted by this load; the others are read once. A table that does not exist stays uncounted, and a copies table whose counts
+    are those of the current snapshots is not written."""
+    from pyspark.sql.functions import col
+
+    target = f"{namespace}.stored_copies"
+    if not spark.catalog.tableExists(target):
+        return 0
+    frame = spark.table(target)
+    if any(column not in frame.columns for column in COUNT_COLUMNS):
+        return 0
+    add_missing_columns(spark, target, ADDED_TYPES)
+    frame = spark.table(target)
+    existing = [name for name in sorted(set(tables)) if spark.catalog.tableExists(f"{namespace}.{name}")]
+    pending = sorted(
+        {row["table_name"] for row in uncounted_copies(frame, tables).select("table_name").distinct().collect()}
+        | stale_tables(frame, current_snapshots(spark, namespace, existing, counts))
+    )
+    known = {table: counts[table] for table in pending if table in counts}
+    known.update(object_counts(spark, namespace, [table for table in pending if table not in known]))
+    # Only the tables whose counts were obtained are counted again; one that does not exist keeps its counts, and a retry makes no new snapshot.
+    pending = [table for table in pending if table in known]
+    if not pending:
+        return 0
+    columns = copies_columns()
+    rows = []
+    for row in frame.where(col("table_name").isin(pending)).collect():
+        values = {column: row[column] for column in columns}
+        values.update(zip(COUNT_COLUMNS, copy_counts(known, row["table_name"], row["_object_key"], bool(row["loaded"])), strict=True))
+        if generation is not None:
+            values["generation"] = generation
+        rows.append(tuple(values[column] for column in columns))
+    spark.createDataFrame(rows, COPIES_SCHEMA).writeTo(target).overwrite(col("table_name").isin(pending))
     return len(rows)
 
 
@@ -1233,8 +1510,13 @@ def table_snapshots(spark: Any, namespace: str, names: list[str]) -> dict[str, i
     return found
 
 
-def verify(spark: Any, config: dict[str, Any], inputs: list[dict[str, Any]], namespace: str) -> dict[str, dict[str, Any]]:
-    """Recount each loaded table against its inputs and the table map's expected distinct files and rows."""
+def verify(
+    spark: Any, config: dict[str, Any], inputs: list[dict[str, Any]], namespace: str, counts: dict[str, dict[str, tuple[int, int]]] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Recount each loaded table against its inputs and the table map's expected distinct files and rows.
+
+    ``counts`` is ``object_counts`` of the loaded tables: the objects and rows come from it, so the load reads each table once for them.
+    Without it each table is read here."""
     from pyspark.sql import functions
 
     results: dict[str, dict[str, Any]] = {}
@@ -1247,12 +1529,18 @@ def verify(spark: Any, config: dict[str, Any], inputs: list[dict[str, Any]], nam
         if not keys:
             continue
         frame = spark.table(f"{namespace}.{table['table']}")
-        loaded = {row["_object_key"] for row in frame.select("_object_key").distinct().collect()}
+        per_object = None if counts is None else counts.get(table["table"])
+        if per_object is None:
+            loaded = {row["_object_key"] for row in frame.select("_object_key").distinct().collect()}
+            rows = frame.count()
+        else:
+            loaded = set(per_object)
+            rows = sum(object_rows for object_rows, _ in per_object.values())
         distinct = frame.groupBy("_member_sha256").agg(functions.max("_row_number").alias("rows"))
         check: dict[str, Any] = {
             "objects": len(loaded),
             "objects_match_inputs": loaded == keys,
-            "rows": frame.count(),
+            "rows": rows,
             "distinct_files": distinct.count(),
             "distinct_rows": int(distinct.agg(functions.sum("rows")).collect()[0][0] or 0),
         }
@@ -1543,6 +1831,70 @@ def selected_names(config: dict[str, Any], args: Any) -> list[str]:
     )
 
 
+@dataclass(frozen=True)
+class Decision:
+    """What a load of ``names`` does before its first write: the metadata it builds, the published load generation of each table, whether it is an unchanged
+    retry, the counts that retry reads, the tables whose copies it writes and the tables it would publish without a load generation."""
+
+    metadata: list[dict[str, Any]]
+    loads: dict[str, str | None]
+    unchanged: bool
+    counts: dict[str, dict[str, tuple[int, int]]] | None
+    written: set[str]
+    unnamed: list[str]
+
+
+def decide(
+    spark: Any,
+    config: dict[str, Any],
+    previous: list[dict[str, Any]],
+    names: list[str],
+    inputs: list[dict[str, Any]],
+    unselected: list[dict[str, Any]],
+    unsourced: list[str],
+    leaving: Iterable[str],
+    everything: list[str],
+    rewrite: bool,
+) -> Decision:
+    """The one decision of a load before it writes: which tables' copies it writes and which tables it would publish without a load generation, which it
+    refuses (``rewrite`` is a load that never counts as an unchanged retry: a bootstrap, a repair or a copies-only run)."""
+    from scripts.lakehouse import bronze_metadata
+
+    metadata = bronze_metadata.build(names, inputs, unselected, previous, everything, unsourced, leaving)
+    bronze_metadata.validate_successor(previous, metadata, leaving)
+    loads = bronze_metadata.table_loads(previous)
+    # A retry whose complete metadata generation equals the published one changes nothing: a plain load writes no table and loads no data.
+    unchanged = bool(previous) and previous[0]["generation"] == metadata[0]["generation"] and not rewrite
+    # The tables are counted once, for the copies table and the verification: silver reads the counts and does not scan the tables again. An unchanged
+    # retry loads and prunes nothing, so its counts are those after the load and decide here which copies it writes.
+    counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs}) if unchanged else None
+    # A copies table without counts (written before they existed) is written again, also for an unchanged generation, and so are the copies of the
+    # selected tables when one names another load generation than the published one of its table (an attempt that stopped or failed wrote it).
+    written = written_tables(spark, config["namespace"], names, inputs, unselected, loads, counts)
+    # A load publishes the load generation of each table whose copies it writes and keeps the published one of every other table, so a table that names
+    # none (metadata published before load generations) would publish none, which silver refuses: the load is refused before it writes anything.
+    unnamed = bronze_metadata.unnamed_tables({row["table_name"] for row in metadata}, written, loads)
+    return Decision(metadata, loads, unchanged, counts, written, unnamed)
+
+
+def unnamed_refusal(unnamed: list[str], names: list[str]) -> str:
+    """The refusal of a load that would publish the tables ``unnamed`` without a load generation: each table with why this load does not stamp it, and the
+    section of this module's documentation that describes the recovery. A selected table in the metadata has an observation, so it belongs to
+    ``copy_tables``. Only a settled retry can leave it unwritten. No stored row can satisfy ``copies_settled`` for a missing load generation, so the
+    selected table must have no stored copy. Use that decision without rereading the catalog."""
+
+    def why(table: str) -> str:
+        if table not in names:
+            return "not selected by this load"
+        return "it has no stored copy, so this load writes none"
+
+    reasons = "; ".join(f"{table}: {why(table)}" for table in unnamed)
+    return (
+        f"the metadata of {', '.join(unnamed)} names no load generation and this load does not write their copies ({reasons}). "
+        f"Recovery: see {RECOVERY_SECTION} in the documentation of scripts/lakehouse/bronze.py"
+    )
+
+
 def metadata_tables(config: dict[str, Any], names: list[str], namespace: str) -> list[str]:
     """The tables whose metadata must be complete. Production needs the whole committed map. The qualification namespace needs only the selected tables."""
     if namespace == "bronze_e2e":
@@ -1631,10 +1983,14 @@ def main(argv: list[str] | None = None) -> int:
     dictionary_lineage: dict[str, Any] = {}
     pruned: dict[str, int] = {}
     copies = 0
+    counted_elsewhere = 0
     metadata_index: dict[str, str] = {}
     mirror: dict[str, Any] = {"status": "skipped", "reason": "the load did not pass its checks, so nothing is committed to mirror", "tables": {}}
     try:
         previous = bronze_metadata.read(spark, config["namespace"])
+        # Every attempt has a load generation of its own. It stamps it on the copies it writes or counts, and publishes it on the metadata of the tables it
+        # wrote and verified; every other table's metadata keeps the load generation of the last load that wrote and verified it.
+        attempt = uuid.uuid4().hex
         canonical_keys = {(row["table_name"], row["sha256"]): row["_object_key"] for row in previous if row["kind"] == "object"}
         canonical_observations = {(row["table_name"], row["sha256"]): row["observation_id"] for row in previous if row["kind"] == "object"}
         published_observations = {row["observation_id"] for row in previous if row["kind"] == "observation"}
@@ -1663,17 +2019,25 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps({"report": str(path), "passed": diagnostic["passed"], "failing_checksum_count": diagnostic["failing_checksum_count"]}) + "\n"
             )
             return 0 if diagnostic["passed"] else 1
-        metadata = bronze_metadata.build(names, inputs, unselected, previous, everything, unsourced, leaving)
-        bronze_metadata.validate_successor(previous, metadata)
         load_inputs = [item for item in inputs if item["table"] in repair_names] if repair_names else inputs
-        # A retry whose complete metadata generation equals the published one changes nothing: a plain load writes no table and loads no data.
-        unchanged = bool(previous) and previous[0]["generation"] == metadata[0]["generation"] and not (args.copies_only or args.bootstrap_all or repair_names)
+        decision = decide(
+            spark, config, previous, names, inputs, unselected, unsourced, leaving, everything, bool(args.copies_only or args.bootstrap_all or repair_names)
+        )
+        metadata, loads, unchanged, counts, written = decision.metadata, decision.loads, decision.unchanged, decision.counts, decision.written
+        if decision.unnamed:
+            raise BronzeError(unnamed_refusal(decision.unnamed, names))
         summary = (
             {} if unchanged or args.copies_only or (args.bootstrap_all and not repair_names) else load_objects(spark, load_inputs, storage, config["namespace"])
         )
         pruned = {} if unchanged or args.bootstrap_all else prune(spark, config, names, inputs, config["namespace"])
-        copies = 0 if unchanged else write_copies(spark, config["namespace"], names, inputs, unselected)
-        checks = verify(spark, config, inputs, config["namespace"])
+        if counts is None:
+            counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs})
+        copies = write_copies(spark, config["namespace"], names, inputs, unselected, counts, generation=attempt) if written else 0
+        # The tables this load did not select are counted too, so no loaded copy of the map is left without its counts (silver refuses to read one). Their
+        # rows carry this attempt's load generation, which their metadata does not name: their counts changed without a load that verified them.
+        mapped = [table["table"] for table in config["tables"]]
+        counted_elsewhere = backfill_counts(spark, config["namespace"], mapped, counts, attempt)
+        checks = verify(spark, config, inputs, config["namespace"], counts)
         snapshots = table_snapshots(spark, config["namespace"], names) if all(check["passed"] for check in checks.values()) else {}
         # Dictionaries follow every passing load, so they never describe an older bronze table [91].
         if all(check["passed"] for check in checks.values()):
@@ -1685,7 +2049,10 @@ def main(argv: list[str] | None = None) -> int:
                 else {}
             )
             dictionary_lineage = dictionary.rebuilt(spark, args.dictionary_namespace, sorted(dictionaries), snapshots, rebuild_began)
-            generation = str(metadata[0]["generation"]) if unchanged else bronze_metadata.publish(spark, config["namespace"], metadata)
+            # The tables this attempt wrote the copies of, all verified above, name its load generation; every other table keeps the published one.
+            # A retry that wrote nothing publishes what is published, which publish leaves as it is.
+            metadata = [{**row, "load_generation": attempt if row["table_name"] in written else loads.get(row["table_name"])} for row in metadata]
+            generation = bronze_metadata.publish(spark, config["namespace"], metadata, leaving)
             index_path = REPORT_ROOT / "object_index" / f"{generation}.json"
             index_sha256 = bronze_metadata.write_bootstrap(metadata, index_path)
             metadata_index = {"generation": generation, "path": str(index_path), "sha256": index_sha256}
@@ -1730,6 +2097,7 @@ def main(argv: list[str] | None = None) -> int:
         "checks": checks,
         "pruned": {name: count for name, count in pruned.items() if count},
         "stored_copies": copies,
+        "counts_backfilled": counted_elsewhere,
         "metadata_index": metadata_index,
         "snapshots": snapshots,
         "dictionaries": dictionaries,

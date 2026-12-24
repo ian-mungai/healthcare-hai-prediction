@@ -121,6 +121,14 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-commit]
+      - id: manifest-reads
+        # The scopes are in scripts/quality/manifest_reads.py: the modules and functions of the pinned silver paths.
+        name: A pinned silver path reads its run manifest and no declaration file
+        entry: .venv/bin/python -m scripts.quality.repo_checks manifest-reads
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
       - id: temporary-code
         # The list of temporary files is config/quality/temporary_code.json; temporary code may import permanent code, never the reverse.
         name: Permanent code never imports, calls or reads temporary code

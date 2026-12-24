@@ -593,10 +593,11 @@ def frozen_json(evidence: dict[str, tuple[str, str]], retirement: dict[str, tupl
     return str(item["manifest_evidence_json"]), bronze.retirement_for(older, retirement["retired"], "0" * 64, "")
 
 
-def acceptance_report(spark: Any) -> dict[str, dict[str, int]]:
-    """The answer of the acceptance query: its counts by leaving table."""
+def acceptance_report(spark: Any, snapshot: int | None = None) -> dict[str, dict[str, int]]:
+    """The answer of the acceptance query: its counts by leaving table, with ``file_metadata`` read at ``snapshot`` when one is given."""
     report = {}
-    for row in spark.sql(source_objects.acceptance_sql()).collect():
+    query = source_objects.acceptance_sql() if snapshot is None else source_objects.acceptance_sql(metadata_snapshot=snapshot)
+    for row in spark.sql(query).collect():
         counts = row.asDict()
         report[counts.pop("table_name")] = counts
     return report
@@ -659,7 +660,10 @@ def acceptance_scenarios(rig: Rig, named: dict[str, tuple[str, str]]) -> dict[st
             "manifest_evidence_json": stays_json,
             "retirement_record_json": stays_retirement,
         }
-        frame = spark.createDataFrame([tuple(item[field] for field in fields) for item in (row, derived, outside)], bronze_metadata.SCHEMA)
+        # A frozen row of the table whose stored copy the cases check, naming no version: it adds no reference, so ipps counts only its copy, and it keeps the
+        # refusal of a leaving table with stored copies and no file_metadata row from firing on the frozen rows.
+        copied = dict.fromkeys(fields) | {"kind": "observation", "table_name": ipps}
+        frame = spark.createDataFrame([tuple(item[field] for field in fields) for item in (row, derived, outside, copied)], bronze_metadata.SCHEMA)
         frame.writeTo("bronze.file_metadata").using("iceberg").createOrReplace()
         columns = [part.split(" ")[0] for part in bronze.COPIES_SCHEMA.split(", ")]
         copy = dict.fromkeys(columns) | {
@@ -671,8 +675,14 @@ def acceptance_scenarios(rig: Rig, named: dict[str, tuple[str, str]]) -> dict[st
         }
         spark.createDataFrame([tuple(copy[name] for name in columns)], bronze.COPIES_SCHEMA).writeTo("bronze.stored_copies").using("iceberg").createOrReplace()
 
-    def answer() -> dict[str, dict[str, int]]:
-        return acceptance_report(spark)
+    def answer(snapshot: int | None = None) -> dict[str, dict[str, int]]:
+        return acceptance_report(spark, snapshot)
+
+    def current_tables_head() -> int:
+        """Record the head snapshot of the frozen rows, then leave only the table that stays, as the first bronze publish of the current tables does."""
+        snapshot = int(spark.sql(bronze_metadata.REFS_SQL.format(namespace="bronze")).collect()[0]["snapshot_id"])
+        spark.sql("DELETE FROM bronze.file_metadata WHERE table_name <> 'a_table_that_stays'")
+        return snapshot
 
     def without(places: dict[str, tuple[str, str]], place: str) -> dict[str, tuple[str, str]]:
         return {**places, place: (places[place][0], "a_version_with_no_row")}
@@ -703,7 +713,48 @@ def acceptance_scenarios(rig: Rig, named: dict[str, tuple[str, str]]) -> dict[st
     freeze(*good)
     with mock.patch.object(source_objects, "EVIDENCE_LIMIT", 2, create=True):
         results["source_objects_acceptance_fails_on_more_evidence_than_it_reads"] = answer().get(acs, {}).get("missing") == 1
+    # The first bronze publish of the current tables leaves the frozen rows out of the file_metadata head; the acceptance reads them at a named snapshot.
+    freeze(*good)
+    frozen = current_tables_head()
+    found = answer(frozen)
+    results["source_objects_acceptance_reads_the_frozen_rows_at_a_named_snapshot"] = (
+        found.get(psi) == counted(3) and found.get(acs) == counted(9) and found.get(ipps) == counted(2)
+    )
+    results["source_objects_acceptance_refuses_a_head_without_the_frozen_rows"] = answer().get(ipps, {}).get("missing") == 1
+    freeze("a_version_with_no_row", named["removed"][1], named["manifest"][1])
+    results["source_objects_acceptance_counts_a_missing_version_at_a_snapshot"] = answer(current_tables_head()).get(psi) == counted(3, missing=1)
     return results
+
+
+def acceptance_option_scenarios() -> dict[str, bool]:
+    """The ``--metadata-snapshot`` option of ``acceptance-sql``, which needs no Spark: a positive integer only, and it moves every ``file_metadata`` read (each
+    column pair, each place of a retirement record, the evidence and the refusal of a table with copies and no metadata row) and never a ``stored_copies``
+    read."""
+
+    def printed(argv: list[str]) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = source_objects.main(argv)
+            except SystemExit as stop:
+                code = int(stop.code or 0)
+        return code, out.getvalue()
+
+    clause = " FOR VERSION AS OF 123"
+    reads = len(source_objects.REFERENCES["file_metadata"]) + len(source_objects.RETIREMENT_PLACES) + 2
+    code, text = printed(["acceptance-sql", "--metadata-snapshot", "123"])
+    head_code, head = printed(["acceptance-sql"])
+    refused = [printed(["acceptance-sql", "--metadata-snapshot", value])[0] for value in ("0", "-1", "abc", "1.5")]
+    return {
+        "source_objects_acceptance_option_reads_every_file_metadata_reference_at_the_snapshot": code == 0
+        and text.count(clause) == reads
+        and text.count(f".file_metadata{clause}") == text.count(".file_metadata") == reads
+        and "stored_copies FOR" not in text,
+        "source_objects_acceptance_option_leaves_the_head_query_unchanged": head_code == 0
+        and "VERSION AS OF" not in head
+        and head == source_objects.acceptance_sql() + "\n",
+        "source_objects_acceptance_option_refuses_anything_but_a_positive_integer": code == 0 and all(value != 0 for value in refused),
+    }
 
 
 def late_link_scenarios(rig: Rig) -> dict[str, bool]:
@@ -1081,6 +1132,7 @@ def scenarios(spark: Any, warehouse: Path) -> dict[str, bool]:
             results.update(refusal_scenarios(rig, named))
             results.update(mirror_scenarios(rig))
             results.update(acceptance_scenarios(rig, named))
+            results.update(acceptance_option_scenarios())
             results.update(late_link_scenarios(rig))
         clear()
         with LoopbackS3() as store:

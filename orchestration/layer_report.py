@@ -20,7 +20,6 @@ The report of silver is the input of the gold report (a passed report). Every wa
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import os
@@ -34,6 +33,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from orchestration import archive_reader
 from orchestration.ecs_adapter import FamilyNames, end_reason, stored_failure
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
@@ -46,7 +46,6 @@ LISTING_LIMIT = acceptance.LIMIT
 ARCHIVE_LIMIT = acceptance.ARCHIVE_LIMIT
 DEADLINE_SECONDS = 720.0  # the evidence task stops at 15 minutes
 FAILURE_EVIDENCE_SECONDS = 120.0  # the closing evidence of a failed launch is a best effort: it holds the pool slots, so it gets a short budget
-CHUNK = acceptance.CHUNK
 LOG = logging.getLogger(__name__)
 
 
@@ -227,8 +226,10 @@ def code_run_of(identity: Mapping[str, Any], task: Mapping[str, Any]) -> str:
     return recorded
 
 
-def fetch_archive(access: ReportAccess, run: str, digest: str, target: Path, limit: int, deadline: float) -> None:
-    """Download the staged archive into ``target`` within the limit and refuse it unless its SHA-256 is the staged ``code.sha256``."""
+def staged_contract(access: ReportAccess, run: str, digest: str, limit: int, deadline: float) -> acceptance.StagedContract:
+    """The contract files and run manifest of the staged archive of ``run``, streamed from S3 through the one bounded reader
+    (``scripts.lakehouse.layer_acceptance.contract_from_source``): within ``limit`` compressed bytes, hashing to the staged ``code.sha256``, before
+    ``deadline``. Nothing is written to disk, and the response is closed on every exit."""
     key = f"lakehouse/run_stage/{run}/inputs/code.tar.gz"
     try:
         reply = access.s3.get_object(Bucket=access.bucket, Key=key)
@@ -238,29 +239,16 @@ def fetch_archive(access: ReportAccess, run: str, digest: str, target: Path, lim
         raise aws_error("the read of the staged code archive", error) from None
     except BotoCoreError as error:
         raise aws_error("the read of the staged code archive", error) from None
+    body = reply["Body"]
     if int(reply.get("ContentLength", 0)) > limit:
+        archive_reader.release(body, archive_reader.LIMITS.close_seconds)
         raise ReportError("the staged code archive is larger than its limit")
-    hasher = hashlib.sha256()
-    total = 0
-    with target.open("xb") as handle:
-        while chunk := reply["Body"].read(CHUNK):
-            total += len(chunk)
-            if total > limit:
-                raise ReportError("the staged code archive is larger than its limit")
-            if time.monotonic() > deadline:
-                raise ReportError("the staged code archive did not download before its deadline")
-            hasher.update(chunk)
-            handle.write(chunk)
-    if hasher.hexdigest() != digest:
-        raise ReportError("the staged code archive does not match its code.sha256")
-
-
-def contract_from_archive(archive: Path, deadline: float) -> acceptance.StagedContract:
-    """The contract files of a verified archive (``scripts.lakehouse.layer_acceptance.contract_from_archive``), with this module's error."""
     try:
-        return acceptance.contract_from_archive(archive, deadline)
+        return acceptance.contract_from_source(body, digest, deadline, limit)
     except acceptance.AcceptanceError as error:
         raise ReportError(str(error)) from None
+    except (ClientError, BotoCoreError) as error:
+        raise aws_error("the read of the staged code archive", error) from None
 
 
 def launch_events(access: ReportAccess, layer: str, run: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -509,9 +497,7 @@ def collected_report(access: ReportAccess, layer: str, run: str, folder: Path, a
         if not acceptance.SHA256.fullmatch(digest):
             raise ReportError("the staged code.sha256 is not a SHA-256")
         (work / "code.sha256").write_text(digest + "\n")
-        fetch_archive(access, code_run, digest, work / "code.tar.gz", archive_limit, deadline)
-        contract = contract_from_archive(work / "code.tar.gz", deadline)
-        (work / "code.tar.gz").unlink()
+        contract = staged_contract(access, code_run, digest, archive_limit, deadline)
         for name, part in (("after", "after"), ("running", "running"), ("host", "host")):
             (work / f"{name}.json").write_text(json.dumps(closing[part], sort_keys=True))
         input_evidence = input_report = None

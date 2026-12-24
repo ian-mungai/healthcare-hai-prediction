@@ -22,11 +22,15 @@ TABLE = "file_metadata"
 BOOTSTRAP_OWNERSHIP = Path("config/lakehouse/bootstrap_ownership.json")
 BOOTSTRAP_REFERENCE_FIELDS = ("table_name", "observation_id", "_object_key", "s3_key", "s3_version_id", "byte_count", "manifest_key", "manifest_version_id")
 REFS_SQL = "SELECT snapshot_id FROM {namespace}.file_metadata.refs WHERE name = 'main'"
+# ``generation`` is the digest of the metadata's content; ``load_generation``, on the rows of each table, is the ID of the bronze load attempt that last
+# wrote and verified that table, the one that attempt also stamps on the table's stored copies (bronze.py), so silver reads each table's data, copies and
+# metadata of one attempt. It is not content: a repair that leaves the content unchanged is a new attempt with a new ID.
 FIELDS = (
     "generation_row_count",
     "generation_object_count",
     "kind",
     "generation",
+    "load_generation",
     "table_name",
     "observation_id",
     "_object_key",
@@ -177,8 +181,9 @@ def _resolving(matches: list[dict[str, Any]], rule: dict[str, Any] | None) -> tu
     """The live observations that resolve a checksum to its physical object, and the frozen aliases that only keep their historical reference to it.
 
     While the owner table has a live observation of the checksum, every live observation resolves it. Once the owner retired its last one, because its
-    capture's bytes changed, the object row goes with it. A reviewed alias that stays as it was reviewed (its table may have left the scope) then keeps the
-    canonical key it was published with and resolves nothing.
+    capture's bytes changed, the object row goes with it. A reviewed alias that stays as it was reviewed then keeps the canonical key it was published with
+    and resolves nothing. Only a generation published before the build kept to the tables of the current table map holds one: every reviewed alias table left
+    the bronze scope, and a build drops the rows of those tables, so this reading serves the head that the first such load reads and validates.
     """
     live_rows = [row for row in matches if live(row)]
     if rule is None or any(row["table_name"] == rule["owner_table"] for row in live_rows):
@@ -304,9 +309,12 @@ def observation(item: dict[str, Any], loaded: bool) -> dict[str, Any]:
     return row
 
 
+ENVELOPE_IDS = frozenset({"generation", "load_generation"})  # the identities of a generation, which its content digest leaves out
+
+
 def generation_digest(rows: list[dict[str, Any]]) -> str:
     """Hash the complete sorted generation content independently of input listing order."""
-    records = sorted(json.dumps({key: value for key, value in row.items() if key != "generation"}, sort_keys=True) for row in rows)
+    records = sorted(json.dumps({key: value for key, value in row.items() if key not in ENVELOPE_IDS}, sort_keys=True) for row in rows)
     return hashlib.sha256(json.dumps(records).encode()).hexdigest()
 
 
@@ -472,7 +480,9 @@ def build(
     retired observations of stored objects cannot be left out.
 
     ``leaving`` names the tables that left the bronze scope (``config/lakehouse/bronze_leaving_scope.json``). They are not declared and no run loads them.
-    Their published rows stay in the generation exactly as they were: the frozen record of what bronze held. A declared table cannot also leave.
+    The generation holds the tables of the current table map only, so their published rows leave it: their stored copies, the earlier metadata snapshots
+    and their object indexes stay as the record of what bronze held. A declared table cannot also leave, and a table that is neither declared nor leaving
+    is refused.
     """
     rows = _build_rows(names, inputs, excluded, previous, all_tables, unsourced, leaving)
     validate(rows)
@@ -505,6 +515,7 @@ def _build_rows(
     current = {row["observation_id"]: row for row in rows}
     mutable = {
         "generation",
+        "load_generation",
         "generation_row_count",
         "generation_object_count",
         "canonical_object_key",
@@ -519,7 +530,7 @@ def _build_rows(
             found = current.get(old["observation_id"])
             if found is None or any(found[field] != old[field] for field in FIELDS if field not in mutable):
                 raise MetadataError("an immutable manifest observation changed or disappeared from discovery")
-    old_objects = {row["sha256"]: row for row in previous if row["kind"] == "object"}
+    old_objects = {row["sha256"]: row for row in previous if row["kind"] == "object" and row["table_name"] not in departed}
     selected = {row["sha256"]: row for row in rows if row["loaded"]}
     for digest, old in old_objects.items():
         if old["table_name"] not in chosen:
@@ -540,27 +551,22 @@ def _build_rows(
             obj = dict(old)
         rows.append(obj)
     rows += [{**row, "kind": "object"} for digest, row in selected.items() if digest not in old_objects]
-    held = [row for row in previous if row["table_name"] not in chosen]
-    carried = [dict(row) for row in held]
+    # The published rows of a declared table this load did not select are carried; the rows of a table that left the scope leave the generation.
+    carried = [dict(row) for row in previous if row["table_name"] not in chosen and row["table_name"] not in departed]
     rows += carried
-    if {row["table_name"] for row in rows if row["kind"] == "observation"} - departed != complete_tables:
+    if {row["table_name"] for row in rows if row["kind"] == "observation"} != complete_tables:
         raise MetadataError("metadata generation is missing a committed bronze table or contains an undeclared table")
     objects = {row["sha256"]: row for row in rows if row["kind"] == "object"}
-    rules = _bootstrap_ownership()
     for row in rows:
         if row["sha256"] in objects:
             row["canonical_object_key"] = objects[row["sha256"]]["_object_key"]
-        elif not any(row is kept for kept in carried) or not _frozen_alias(row, rules.get(row["sha256"])):
+        else:
             row["canonical_object_key"] = None
         row["generation_row_count"], row["generation_object_count"] = len(rows), len(objects)
-    envelope = {"generation", "generation_row_count", "generation_object_count"}
-    for old, kept in zip(held, carried, strict=True):
-        # Only a table that left the scope is frozen; an unselected retained table's row may follow a canonical change, as a partial load allows.
-        if old["table_name"] in departed and any(kept[field] != old[field] for field in FIELDS if field not in envelope):
-            raise MetadataError(f"{old['table_name']}: the successor generation cannot keep a carried row as published")
     digest = generation_digest(rows)
     for row in rows:
         row["generation"] = digest
+        row["load_generation"] = None  # the load attempt that publishes the generation names it (bronze.py)
     return rows
 
 
@@ -746,7 +752,7 @@ def diagnose(
     report["input_counts"] = counts
     if report["passed"]:
         try:
-            validate_successor(previous, rows)
+            validate_successor(previous, rows, leaving)
         except MetadataError as error:
             report.update(passed=False, phase="successor", error=str(error))
     return report
@@ -769,17 +775,23 @@ def read(spark: Any, namespace: str, snapshot_id: int | None = None) -> list[dic
     head = snapshot(spark, namespace) if snapshot_id is None else snapshot_id
     if head is None:
         return []
-    rows = [row.asDict() for row in spark.read.option("versionAsOf", str(head)).table(f"{namespace}.{TABLE}").collect()]
+    # A snapshot published before load generations has no such column: it names none.
+    rows = [{"load_generation": None, **row.asDict()} for row in spark.read.option("versionAsOf", str(head)).table(f"{namespace}.{TABLE}").collect()]
     validate(rows)
     return rows
 
 
-def validate_successor(previous: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
-    """Reject observation loss, resurrection and physical remapping; allow audited supersession and full retirement."""
+def validate_successor(previous: list[dict[str, Any]], rows: list[dict[str, Any]], leaving: Iterable[str] = ()) -> None:
+    """Reject observation loss, resurrection and physical remapping; allow audited supersession and full retirement. The rows of a table that left the bronze
+    scope (``leaving``) leave the generation, and only those: a successor that still holds one is refused too."""
+    departed = set(leaving)
+    if any(row["table_name"] in departed for row in rows):
+        raise MetadataError("publication keeps the metadata of a table that left the bronze scope")
+    previous = [row for row in previous if row["table_name"] not in departed]
     current = {(row["kind"], row["observation_id"]): row for row in rows}
     observations = {row["observation_id"]: row for row in rows if row["kind"] == "observation"}
     objects = {row["sha256"]: row for row in rows if row["kind"] == "object"}
-    mutable = {"generation", "generation_row_count", "generation_object_count", "retired", "retirement_record_json", "canonical_object_key"}
+    mutable = {"generation", "load_generation", "generation_row_count", "generation_object_count", "retired", "retirement_record_json", "canonical_object_key"}
     for old in previous:
         found = current.get((old["kind"], old["observation_id"]))
         if old["kind"] == "object" and found is None:
@@ -808,14 +820,46 @@ def validate_successor(previous: list[dict[str, Any]], rows: list[dict[str, Any]
                 raise MetadataError("publication changes supersession without an exact replacing manifest")
 
 
-def publish(spark: Any, namespace: str, rows: list[dict[str, Any]]) -> str:
-    """Publish one complete generation with conflict detection, retaining the snapshot on an identical retry."""
-    lit = importlib.import_module("pyspark.sql.functions").lit
+def table_loads(rows: list[dict[str, Any]]) -> dict[str, str | None]:
+    """The load generation that the rows of each table name: None for a table whose rows name none or more than one."""
+    found: dict[str, set[str | None]] = defaultdict(set)
+    for row in rows:
+        found[row["table_name"]].add(row["load_generation"])
+    return {table: next(iter(loads)) if len(loads) == 1 else None for table, loads in found.items()}
+
+
+def unnamed_tables(tables: Iterable[str], written: Iterable[str], loads: dict[str, str | None]) -> list[str]:
+    """The ``tables`` of a generation that a load writing the copies of ``written`` would publish without a load generation: each it does not write whose
+    published rows name none (``loads``, from ``table_loads``), as metadata published before load generations has."""
+    return sorted(set(tables) - set(written) - {table for table, load in loads.items() if load is not None})
+
+
+def refuse_unnamed(rows: list[dict[str, Any]]) -> None:
+    """Refuse a generation with a row that names no load generation, naming its tables (never a value). The loader refuses such a load before it writes
+    anything, naming each table and why; this second guard names no command."""
+    if unnamed := sorted({row["table_name"] for row in rows if row["load_generation"] is None}):
+        raise MetadataError(
+            f"the metadata of {', '.join(unnamed)} would name no load generation, which silver refuses: "
+            "the bronze loader refuses such a load before it writes anything, naming each table and why"
+        )
+
+
+def stamps(rows: list[dict[str, Any]]) -> set[tuple[str, str, str | None]]:
+    """The identity of each row of a generation with the load generation it names."""
+    return {(row["kind"], row["observation_id"], row["load_generation"]) for row in rows}
+
+
+def publish(spark: Any, namespace: str, rows: list[dict[str, Any]], leaving: Iterable[str] = ()) -> str:
+    """Publish one complete generation with conflict detection, retaining the snapshot on an identical retry: the same content digest and the same load
+    generation on every row. A table made before load generations gains the column first. Every row names a load generation (silver refuses a table whose
+    metadata names none), and the rows of the tables that left the scope (``leaving``) leave the generation."""
     validate(rows)
+    refuse_unnamed(rows)
+    lit = importlib.import_module("pyspark.sql.functions").lit
     head = snapshot(spark, namespace)
     previous = read(spark, namespace, head) if head is not None else []
-    validate_successor(previous, rows)
-    if previous and previous[0]["generation"] == rows[0]["generation"]:
+    validate_successor(previous, rows, leaving)
+    if previous and previous[0]["generation"] == rows[0]["generation"] and stamps(previous) == stamps(rows):
         if snapshot(spark, namespace) != head:
             raise MetadataError("metadata snapshot changed during idempotent publication")
         return str(rows[0]["generation"])
@@ -825,6 +869,8 @@ def publish(spark: Any, namespace: str, rows: list[dict[str, Any]]) -> str:
         spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
         writer.using("iceberg").tableProperty("format-version", "2").create()
     else:
+        if "load_generation" not in spark.table(f"{namespace}.{TABLE}").columns:
+            spark.sql(f"ALTER TABLE {namespace}.{TABLE} ADD COLUMNS (load_generation STRING)")
         writer.option("isolation-level", "serializable").option("validate-from-snapshot-id", str(head)).overwrite(lit(True))
     return str(rows[0]["generation"])
 

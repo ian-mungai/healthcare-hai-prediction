@@ -196,6 +196,8 @@ services:
       - ${HAI_ORCH_REPO}/scripts/lakehouse/layer_acceptance.py:/opt/hai/repo/scripts/lakehouse/layer_acceptance.py:ro
       - ${HAI_ORCH_REPO}/scripts/lakehouse/pins.py:/opt/hai/repo/scripts/lakehouse/pins.py:ro
       - ${HAI_ORCH_REPO}/scripts/lakehouse/version_listing.py:/opt/hai/repo/scripts/lakehouse/version_listing.py:ro
+      # The run manifest reader that the offline rig's cases import (scripts/orchestration/airflow_mode_cases.py, ecs_lineage_cases.py); infra/services/airflow.tf does not mount it.
+      - ${HAI_ORCH_REPO}/scripts/lakehouse/manifest_source.py:/opt/hai/repo/scripts/lakehouse/manifest_source.py:ro
       - ${HAI_ORCH_REPO}/config/orchestration:/opt/hai/repo/config/orchestration:ro
       - ${HAI_ORCH_REPO}/config/lakehouse/bronze_tables.json:/opt/hai/repo/config/lakehouse/bronze_tables.json:ro
       - ${HAI_ORCH_REPO}/infra/jobs/tests:/opt/hai/repo/infra/jobs/tests:ro

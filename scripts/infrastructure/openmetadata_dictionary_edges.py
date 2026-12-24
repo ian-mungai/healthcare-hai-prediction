@@ -16,7 +16,9 @@ One rule per layer, ``dictionary_edges:<layer>``, and the task fails by name whe
 - a bronze record does not name what its load rebuilt, or names a rebuilt dictionary without its snapshots or without a successful Glue registration (a load
   that rebuilt none says so with no names);
 - a silver or gold record does not have the rebuild outcomes of exactly the published tables' dictionaries and the glossary table, or lacks the snapshots of
-  one of them or a successful Glue registration of each of them;
+  one of them or a successful Glue registration of each of them. The published tables of a silver run are those of the run manifest of its own staged code
+  archive, which must hash to the code digest of its launch claim (``ecs_lineage.manifest_declared``): an identity record or archive that is missing, denied,
+  of other code or without a manifest fails the silver rule by name, and the bronze and gold rules are still judged. Bronze and gold are declared by files;
 - the lineage route refuses an event or does not answer;
 - a rebuilt dictionary is not in the catalog, or lacks the edge from the table it describes or, where it uses it, from its layer's glossary table.
 
@@ -237,12 +239,12 @@ def bronze_problem(record: Mapping[str, Any]) -> str:
     return refused if refused != "" else bronze_registration_problem(record, names)
 
 
-def publish_problem(layer: str, record: Mapping[str, Any]) -> str:
+def publish_problem(layer: str, record: Mapping[str, Any], declared: Mapping[str, Any]) -> str:
     """Why a valid silver or gold record does not prove that its publish rebuilt and registered the dictionary of every published table and the glossary table,
-    or ``""``."""
+    or ``""``. ``declared`` is the run's declaration, which names its published tables."""
     if (refused := failed_rebuilds(record)) != "":
         return refused
-    published = {str(item["name"]).rsplit(".", 1)[-1] for item in ecs_lineage.declared_lineage(layer)["outputs"]}
+    published = {str(item["name"]).rsplit(".", 1)[-1] for item in declared["outputs"]}
     dictionaries, outcomes = {*published, ecs_lineage.GLOSSARY_TABLE}, set(record["tables"])
     unwritten = sorted(dictionaries - outcomes)
     if len(unwritten) > 0:
@@ -261,16 +263,16 @@ def publish_problem(layer: str, record: Mapping[str, Any]) -> str:
     return unregistered_problem(mirror, dictionaries)
 
 
-def evidence_problem(layer: str, run_id: str, record: Any) -> str:
-    """Why ``record`` does not prove the data dictionaries of the layer run ``run_id``, or ``""``. Absent, malformed, partial or unattributed evidence is a
-    refusal, and a record is read against its schema first."""
+def evidence_problem(layer: str, run_id: str, record: Any, declared: Mapping[str, Any]) -> str:
+    """Why ``record`` does not prove the data dictionaries of the layer run ``run_id`` declared by ``declared``, or ``""``. Absent, malformed, partial or
+    unattributed evidence is a refusal, and a record is read against its schema first."""
     if type(record) is not dict:
         return "missing, or it holds no record of rebuilt data dictionaries"
     if (refused := record_problem(layer, record)) != "":
         return refused
     if record["run_id"] != run_id:
         return f"belongs to another run ({record['run_id']!r})"
-    return bronze_problem(record) if layer == "bronze" else publish_problem(layer, record)
+    return bronze_problem(record) if layer == "bronze" else publish_problem(layer, record, declared)
 
 
 def upstream(client: lineage_check.Client, api: str, fqn: str) -> set[str] | None:
@@ -301,15 +303,24 @@ def missing_edges(client: lineage_check.Client, api: str, rebuilt: list[tuple[st
 
 
 def layer_problem(
-    client: lineage_check.Client, api: str, token: str, post: Post, evidence: ecs_lineage.S3Evidence, layer: str, run_id: str
+    client: lineage_check.Client,
+    api: str,
+    token: str,
+    post: Post,
+    evidence: ecs_lineage.S3Evidence,
+    layer: str,
+    run_id: str,
+    declare: Callable[[], Mapping[str, Any]],
 ) -> tuple[bool, str]:
-    """Whether the dictionaries that ``run_id`` rebuilt have their edges after the replay of their events, and what was found."""
+    """Whether the dictionaries that ``run_id`` rebuilt have their edges after the replay of their events, and what was found. ``declare`` gives the run's
+    declaration; a refusal or an unreadable object while it is read fails this layer's rule by name."""
     key = ecs_lineage.dictionary_record_key(layer, run_id)
     try:
         record = client.run(lambda: ecs_lineage.read_dictionary_record(evidence, layer, run_id))
-        if (refused := evidence_problem(layer, run_id, record)) != "":
+        declared = declare()
+        if (refused := evidence_problem(layer, run_id, record, declared)) != "":
             return False, f"{key}: {refused}"
-        rebuilt, lines = ecs_lineage.dictionary_replay(layer, run_id, record)
+        rebuilt, lines = ecs_lineage.dictionary_replay(layer, run_id, record, declared)
     except (ecs_lineage.LineageRefused, ecs_lineage.EvidenceUnavailable) as error:
         return False, f"{type(error).__name__}: {error}"
     for line in lines:
@@ -324,6 +335,22 @@ def layer_problem(
     return True, f"{len(rebuilt)} dictionaries of run {run_id} have their edges"
 
 
+def declaration(
+    client: lineage_check.Client, evidence: ecs_lineage.S3Evidence, layer: str, run_id: str, silver_digest: str | None
+) -> Callable[[], Mapping[str, Any]]:
+    """How the declaration of one layer run is read: a silver run's from the run manifest of the staged code its launch claim bound, within the check's budget,
+    and a bronze or gold run's from files (the recorded limit of ``orchestration/ecs_lineage.py``)."""
+    if layer != "silver":
+        return lambda: ecs_lineage.declared_lineage(layer)
+
+    def manifest() -> Mapping[str, Any]:
+        if silver_digest is None or not ecs_lineage.DIGEST.fullmatch(silver_digest):
+            raise ecs_lineage.LineageRefused(f"the silver launch claim of run {run_id} names no code digest, so its staged code is not known")
+        return client.run(lambda: ecs_lineage.manifest_declared(evidence, run_id, silver_digest))
+
+    return manifest
+
+
 def run(
     api: str,
     token: str,
@@ -332,10 +359,12 @@ def run(
     s3: Any = None,
     layers: Mapping[str, str] | None = None,
     bronze: str | None = None,
+    silver_digest: str | None = None,
     post: Post = ecs_lineage.post_event,
 ) -> int:
-    """The acceptance against the catalog at ``api`` for the chain of ``FEATURES_RUN``. ``layers`` names the chain's silver and gold runs and ``bronze`` is the
-    bronze run that its silver run was bound to, or None."""
+    """The acceptance against the catalog at ``api`` for the chain of ``FEATURES_RUN``. ``layers`` names the chain's silver and gold runs, ``bronze`` is the
+    bronze run that its silver run was bound to, or None, and ``silver_digest`` the code digest that the silver run's launch claim bound: the silver run is
+    declared by the run manifest of that code (``ecs_lineage.manifest_declared``), bronze and gold by files (``ecs_lineage.declared_lineage``)."""
     features_run = environment.get("FEATURES_RUN", "")
     bucket = environment.get("DATA_BUCKET_NAME", "")
     client = lineage_check.Client(http, {"Authorization": f"Bearer {token}", "Accept": "application/json"}, time.monotonic() + DEADLINE_SECONDS)
@@ -348,7 +377,7 @@ def run(
             if run_id is None:
                 passed, detail = layer == "bronze", f"the chain names no {layer} run, so no {layer} dictionary was checked"
             else:
-                passed, detail = layer_problem(client, api, token, post, evidence, layer, run_id)
+                passed, detail = layer_problem(client, api, token, post, evidence, layer, run_id, declaration(client, evidence, layer, run_id, silver_digest))
             rules.append({"rule": f"dictionary_edges:{layer}", "verdict": "pass" if passed else "fail", "detail": detail})
     except lineage_check.CheckFailed as error:
         rules = [

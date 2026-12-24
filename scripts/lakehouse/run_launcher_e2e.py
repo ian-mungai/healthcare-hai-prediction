@@ -53,8 +53,7 @@ from scripts import data_key
 from scripts.infrastructure import sts_stand_in
 from scripts.infrastructure.secret_store_stand_in import StandIn, stack_seeds
 from scripts.infrastructure.sts_stand_in import StandInSts
-from scripts.lakehouse import launcher_cleanup, run_lock
-from scripts.lakehouse import pins as pins_module
+from scripts.lakehouse import launcher_cleanup, manifest_source, run_lock
 from scripts.lakehouse.fake_docker import FakeDocker, Gate
 from scripts.process import ProcessGroupSurvived, TimeoutExpired, run_command
 from scripts.training import lane_b_cases
@@ -6600,6 +6599,19 @@ def facts(rendered: launcher.Rendered) -> dict[str, Any]:
     }
 
 
+def frozen_manifest(folder: Path, namespaces: dict[str, str] | None = None) -> str:
+    """Write the run manifest of this checkout's declaration files into ``folder`` (with its silver namespaces replaced by ``namespaces`` when given), as the
+    launcher does at the first submit that needs it, and return its digest: the render of a local silver publication reads the frozen settings there."""
+    from orchestration import run_manifest
+
+    made = manifest_source.from_checkout(ROOT, "a" * 40)
+    if namespaces is not None:
+        made = replace(made, silver_publish={**made.silver_publish, "namespaces": namespaces})
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / run_manifest.MANIFEST_NAME).write_bytes(made.to_bytes())
+    return run_manifest.digest(made.to_bytes())
+
+
 def pipeline_hostname_checks(
     renderer: launcher.Renderer,
     registry_id: str,
@@ -6620,6 +6632,7 @@ def pipeline_hostname_checks(
     local_mount = (str(pipeline["local_catalog"]), "/workspace/local_catalog", False)
     common_args = ["--run", run_folder.name, "--mode", "publish_fixture"]
     local_args = ["--local-warehouse", "/workspace/local_catalog/warehouse"]
+    frozen_args = ["--manifest", "/workspace/out/run_manifest.json", "--manifest-sha256", str(pipeline.get("manifest_sha256", ""))]
 
     def input_for(template: str, params: dict[str, Any], mode: str = "publish_fixture") -> launcher.RenderInput:
         return launcher.RenderInput(
@@ -6666,18 +6679,15 @@ def pipeline_hostname_checks(
         return f
 
     for job, module, args in (
-        ("pin_silver", "silver_publish", ["pin", *common_args, "--record", "/workspace/out/silver_pins.json"]),
+        ("pin_silver", "silver_publish", ["pin", *common_args, "--record", "/workspace/out/silver_pins.json", *frozen_args]),
         ("read_silver", "silver_input", [*common_args, "--expected-pin-sha256", pipeline["silver_pin"]["sha256"]]),
-        ("record_silver_snapshot", "silver_publish", ["record", *common_args, "--record", "/workspace/out/silver_snapshot.json"]),
+        ("record_silver_snapshot", "silver_publish", ["record", *common_args, "--record", "/workspace/out/silver_snapshot.json", *frozen_args]),
         ("pin_bronze", "pins", ["pin", "--run", run_folder.name]),
         ("verify_bronze", "pins", ["verify", "--run", run_folder.name]),
     ):
         mounts = common_mounts | {local_mount}
         if job in ("pin_bronze", "verify_bronze"):
-            mounts |= {
-                (str(renderer.checkout / "config/lakehouse"), "/workspace/config/lakehouse", True),
-                (str(run_folder), f"/workspace/data/analytics/dbt/runs/{run_folder.name}", False),
-            }
+            mounts |= {(str(run_folder), f"/workspace/data/analytics/dbt/runs/{run_folder.name}", False)}
         name = f"snapshot/{job}"
         f = observe(name, input_for("pipeline_spark", {"job": job}), "none", mounts, True)
         checks[f"pipeline hostname/{name}/command"] = f["entrypoint"] == [launcher.DEADLINE_ENTRYPOINT, "python", "-m", f"scripts.lakehouse.{module}"] and f[
@@ -6710,6 +6720,7 @@ def pipeline_hostname_checks(
                 pipeline["layer_completions"][layer]["sha256"],
                 "--accepted-result-sha256",
                 hashlib.sha256(b"{}\n").hexdigest(),
+                *(frozen_args if layer == "silver" else []),
                 *local_args,
             ]
     for layer, swapped in (
@@ -6717,11 +6728,18 @@ def pipeline_hostname_checks(
         ("gold", {"publish_fixture": "gold", "real": "gold_e2e"}),
     ):
         with tempfile.TemporaryDirectory() as folder:
-            contract_file = Path(folder) / launcher.LAYER_CONTRACT[layer]
-            contract_file.parent.mkdir(parents=True)
-            contract_file.write_text(json.dumps({"publish": {"namespaces": swapped}}))
+            swapped_input = input_for("pipeline_publish", {"layer": layer, "step": "candidates"})
+            if layer == "silver":  # the silver render judges the settings frozen in the run manifest, so the swap is in a manifest
+                swapped_input = replace(
+                    swapped_input, pipeline={**pipeline, "manifest_sha256": frozen_manifest(Path(folder) / "runs" / run_folder.name, swapped)}
+                )
+                swapped_input = replace(swapped_input, run_folder=Path(folder) / "runs" / run_folder.name)
+            else:
+                contract_file = Path(folder) / launcher.LAYER_CONTRACT[layer]
+                contract_file.parent.mkdir(parents=True)
+                contract_file.write_text(json.dumps({"publish": {"namespaces": swapped}}))
             with mock.patch.object(renderer, "checkout", Path(folder)):
-                refusal = expect_error_of(partial(renderer.render, input_for("pipeline_publish", {"layer": layer, "step": "candidates"}), registry_id))
+                refusal = expect_error_of(partial(renderer.render, swapped_input, registry_id))
         checks[f"pipeline hostname/publish/{layer}/a contract that swaps the mode prefixes is refused before any container is built"] = (
             isinstance(refusal, launcher.LauncherError) and refusal.code == "spec" and f"{layer} writes for this mode go only under" in str(refusal)
         )
@@ -6835,8 +6853,13 @@ def pipeline_hostname_checks(
 
 
 def session_pipeline_state(kind: str = "real") -> dict[str, Any]:
-    """The pipeline metadata a real-mode job render needs: the registry kind and the two enforced networks of the classes."""
-    return {"registry_kind": kind, "network": {"phase": "ready", "names": {"lakehouse_read": "net-read", "lakehouse_write": "net-write"}}}
+    """The pipeline metadata a real-mode job render needs: the registry kind, the two enforced networks of the classes and the digest of the run manifest
+    that the launcher recorded at submit (a silver snapshot job reads its frozen publish settings)."""
+    return {
+        "registry_kind": kind,
+        "network": {"phase": "ready", "names": {"lakehouse_read": "net-read", "lakehouse_write": "net-write"}},
+        "manifest_sha256": "f" * 64,
+    }
 
 
 @case("data_key_handed_over")
@@ -7627,7 +7650,6 @@ def render_templates(env: Env) -> dict[str, bool]:
             (str(ROOT / "scripts"), "/workspace/scripts", True),
             (str(ROOT / "orchestration"), "/workspace/orchestration", True),
             (str(ROOT / "config"), "/workspace/config", True),
-            (str(ROOT / "dbt/models/silver/staging/_bronze__sources.yml"), "/workspace/dbt/models/silver/staging/_bronze__sources.yml", True),
             aws,
             (str(run_folder), f"/workspace/data/analytics/dbt/runs/{PINS_RUN}", False),
         }
@@ -7760,6 +7782,7 @@ def render_templates(env: Env) -> dict[str, bool]:
         "local_catalog": str(env.work / "pipeline_catalog"),
         "network": {"phase": "ready", "names": names},
         "online_store": {"phase": "up", "network": online_store.network_name(registry_id)},
+        "manifest_sha256": frozen_manifest(run_folder),
     }
 
     def pipeline_facts(name: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -8037,7 +8060,7 @@ def package_folder_guard(env: Env) -> dict[str, bool]:
 
 def pins_script(env: Env, replace_after: float | None = None) -> None:
     """Containers of the pin job write ``pins.json`` into the mounted run folder and print its digest, like the real job."""
-    tables = pins_module.mapped_tables(ROOT / pins_module.TABLE_MAP)
+    tables = manifest_source.mapped_tables(ROOT / manifest_source.TABLE_MAP)
 
     def on_start(container: dict[str, Any]) -> None:
         if container["Config"]["Labels"].get("hai.template") != "pin_read":
@@ -8047,7 +8070,10 @@ def pins_script(env: Env, replace_after: float | None = None) -> None:
         written = {table: str(1000 + index) for index, table in enumerate(tables)}
         text = json.dumps(written, indent=2, sort_keys=True) + "\n"
         (folder / "pins.json").write_text(text)
-        container["_out"] = json.dumps({"pinned": len(tables), "path": "x", "sha256": hashlib.sha256(text.encode()).hexdigest()}) + "\n"
+        manifest = hashlib.sha256((folder / "run_manifest.json").read_bytes()).hexdigest()  # the writer reads the run folder's manifest and says which
+        container["_out"] = (
+            json.dumps({"pinned": len(tables), "path": "x", "sha256": hashlib.sha256(text.encode()).hexdigest(), "manifest_sha256": manifest}) + "\n"
+        )
         if replace_after is not None:
             replacement = json.dumps({table: "7" for table in tables}) + "\n"
             threading.Timer(replace_after, lambda: (folder / "pins.json").write_text(replacement)).start()

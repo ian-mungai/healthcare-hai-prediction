@@ -9,9 +9,12 @@ catalog, the lineage route and the bucket are stand-ins in memory, so the cases 
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
 import io
 import json
 import os
+import tarfile
 import tempfile
 import types
 import urllib.parse
@@ -22,9 +25,10 @@ from unittest import mock
 
 from botocore.exceptions import ClientError
 
-from orchestration import ecs_lineage
+from orchestration import ecs_lineage, run_manifest
 from scripts import data_key
 from scripts.infrastructure import openmetadata_lineage_check_cases as check_cases
+from scripts.lakehouse import manifest_source
 
 ROOT = Path(__file__).resolve().parents[2]
 API = "http://10.0.1.20:8585/api"
@@ -39,6 +43,45 @@ RECORD_KEYS = {
     "gold": f"lakehouse/layer_runs/gold/{RUNS['gold']}/publish/dictionary.json",
 }
 LAYERS = ("bronze", "silver", "gold")
+# The identity record of the chain's silver run and the staged code archive it names: the metadata job reads the silver declaration from the archive's run
+# manifest, checked against the code digest of the silver launch claim.
+IDENTITY_KEY = f"lakehouse/layer_runs/silver/{RUNS['silver']}/layer_run.json"
+SILVER_CONTRACT = manifest_source.CONTRACTS["silver"]
+CODE_RUN = "bronze_abcdef10"  # the code run that staged the archive of the silver run
+REVISION = "a" * 40
+STAGE_KEY = f"lakehouse/run_stage/{CODE_RUN}/inputs/code.tar.gz"
+
+
+def declared_today(job: str) -> dict[str, Any]:
+    """Today's declaration of a job: a silver run's is its manifest's (that of this checkout's files), any other job's is read from files."""
+    if job == "silver":
+        return ecs_lineage.declared_from_manifest("silver", manifest_source.from_checkout(ROOT, REVISION))
+    return ecs_lineage.declared_lineage(job)
+
+
+@functools.cache
+def staged(overrides: tuple[tuple[str, str], ...] = (), bare: bool = False) -> bytes:
+    """The staged code archive of a silver run (a ``git archive`` under the pax header that carries the revision): the run manifest of the files of
+    ``overrides`` (today's files otherwise) and a member that is not wanted; ``bare`` has no run manifest."""
+    texts = {path: dict(overrides).get(path, (ROOT / path).read_text()) for path in manifest_source.FILES}
+    held = manifest_source.from_texts(REVISION, texts).to_bytes()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": REVISION}) as tar:
+        for name, body in (("dbt/dbt_project.yml", b"name: hai\n"), *(() if bare else ((run_manifest.MANIFEST_NAME, held),))):
+            member = tarfile.TarInfo(name)
+            member.size = len(body)
+            tar.addfile(member, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+def digest_of(archive: bytes) -> str:
+    return hashlib.sha256(archive).hexdigest()
+
+
+def identity(digest: str) -> bytes:
+    """The identity record of the silver run: its run, layer and mode, the code run that staged its archive, the archive's digest and its revision."""
+    record = {"run_id": RUNS["silver"], "layer": "silver", "mode": "real", "code_run": CODE_RUN, "code_sha256": digest, "git_revision": REVISION}
+    return json.dumps(record).encode()
 
 
 def module() -> Any:
@@ -55,7 +98,7 @@ def require(condition: object, message: object) -> None:
 def tables_of(layer: str) -> list[str]:
     """The tables whose dictionaries the layer's run rebuilt: every published table of silver and gold, whose publish rebuilds all of them, and two tables of
     bronze, whose load rebuilds the dictionaries of the tables it loaded."""
-    names = [item["name"].split(".")[-1] for item in ecs_lineage.declared_lineage(layer)["outputs"]]
+    names = [item["name"].split(".")[-1] for item in declared_today(layer)["outputs"]]
     return names[:2] if layer == "bronze" else names
 
 
@@ -63,9 +106,10 @@ def fqn(schema: str, table: str) -> str:
     return ecs_lineage.connector_fqn(ecs_lineage.dataset(schema, table))
 
 
-def rebuilt(layer: str) -> dict[str, Any]:
+def rebuilt(layer: str, names: list[str] | None = None) -> dict[str, Any]:
+    """The record of the dictionaries the layer's run rebuilt: those of ``names``, or of today's tables of the layer."""
     uses = layer != "bronze"
-    tables = {name: {"describes": str(11 + index), "snapshot": str(21 + index), "glossary": uses} for index, name in enumerate(tables_of(layer))}
+    tables = {name: {"describes": str(11 + index), "snapshot": str(21 + index), "glossary": uses} for index, name in enumerate(names or tables_of(layer))}
     part: dict[str, Any] = {
         "namespace": f"{layer}_dictionary",
         "status": "ok",
@@ -134,8 +178,12 @@ class Catalog:
 
 
 class Bucket:
-    def __init__(self, records: Mapping[str, Any]) -> None:
+    """The records of the chain's runs, and the identity record and staged archive of its silver run (``archive``, today's files by default)."""
+
+    def __init__(self, records: Mapping[str, Any], archive: bytes | None = None) -> None:
         self.objects = {RECORD_KEYS[layer]: json.dumps(record).encode() for layer, record in records.items()}
+        stage = staged() if archive is None else archive
+        self.objects |= {IDENTITY_KEY: identity(digest_of(stage)), STAGE_KEY: stage}
         self.denied: set[str] = set()
 
     def get_object(self, **request: Any) -> dict[str, Any]:
@@ -156,12 +204,15 @@ def healthy() -> Bucket:
     return Bucket({layer: rebuilt(layer) for layer in LAYERS})
 
 
-def accept(catalog: Catalog, bucket: Bucket, bronze: str | None = RUNS["bronze"]) -> tuple[int, dict[str, dict[str, str]], str]:
-    """The exit code of the acceptance, its rules by name from the report it wrote, and what it printed."""
+def accept(catalog: Catalog, bucket: Bucket, bronze: str | None = RUNS["bronze"], claimed: str | None = None) -> tuple[int, dict[str, dict[str, str]], str]:
+    """The exit code of the acceptance, its rules by name from the report it wrote, and what it printed. ``claimed`` is the code digest of the silver launch
+    claim: by default the digest of the archive the bucket holds."""
     out, err = io.StringIO(), io.StringIO()
     environment = {"FEATURES_RUN": FEATURES_RUN, "DATA_BUCKET_NAME": BUCKET}
+    digest = claimed if claimed is not None else digest_of(bucket.objects[STAGE_KEY]) if STAGE_KEY in bucket.objects else digest_of(staged())
+    layers = {"silver": RUNS["silver"], "gold": RUNS["gold"]}
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = module().run(API, BEARER, environment, catalog.http, bucket, {"silver": RUNS["silver"], "gold": RUNS["gold"]}, bronze, post=catalog.post)
+        code = module().run(API, BEARER, environment, catalog.http, bucket, layers, bronze, digest, post=catalog.post)
     report = json.loads(bucket.objects[REPORT_KEY])
     said = out.getvalue() + err.getvalue()
     require(BEARER not in said and BEARER not in json.dumps(report), "the token is shown")
@@ -177,7 +228,7 @@ def dictionary_edges_are_drawn_by_the_replay_after_glue_ingestion() -> None:
     evidence = ecs_lineage.S3Evidence(healthy(), BUCKET)
     for layer in LAYERS:
         record = ecs_lineage.read_dictionary_record(evidence, layer, RUNS[layer])
-        for line in ecs_lineage.dictionary_replay(layer, RUNS[layer], record)[1]:
+        for line in ecs_lineage.dictionary_replay(layer, RUNS[layer], record, declared_today(layer))[1]:
             require(catalog.post(API.removesuffix("/api"), line.encode(), BEARER) == 200, f"{layer}: an early event was refused")
     require(catalog.edges == set() and catalog.posted, "events before the ingestion drew an edge")
     catalog.tables = cataloged
@@ -709,7 +760,7 @@ def each_layer_record_is_read_once() -> None:
     with mock.patch.object(bucket, "get_object", counted):
         code, _, said = accept(Catalog(), bucket)
     require(code == 0, said)
-    require(sorted(reads) == sorted(RECORD_KEYS.values()), f"the records read: {reads}")
+    require(sorted(reads) == sorted([*RECORD_KEYS.values(), IDENTITY_KEY, STAGE_KEY]), f"the records read: {reads}")
 
 
 def a_bronze_load_that_rebuilt_nothing_passes() -> None:
@@ -761,14 +812,16 @@ def a_catalog_that_does_not_answer_ends_at_the_deadline() -> None:
 
 
 def host_ingest_replays_the_dictionary_edges_before_the_lineage_check() -> None:
-    """The metadata job runs the acceptance for the silver and gold runs of the chain and the bronze run of silver's claim. A failed acceptance fails the task
-    and the lineage check still runs."""
+    """The metadata job runs the acceptance for the silver and gold runs of the chain, the bronze run of silver's claim and the code digest that claim bound. A
+    failed acceptance fails the task and the lineage check still runs."""
     from scripts.infrastructure import openmetadata_chain, openmetadata_dictionary_edges, openmetadata_host_ingest, openmetadata_lineage_check, startup_check
 
     calls: list[tuple[Any, ...]] = []
 
-    def dictionaries(api: str, token: str, environment: Mapping[str, str], http: Any, s3: Any, layers: Mapping[str, str], bronze: str | None) -> int:
-        calls.append(("dictionary_edges", dict(layers), bronze))
+    def dictionaries(
+        api: str, token: str, environment: Mapping[str, str], http: Any, s3: Any, layers: Mapping[str, str], bronze: str | None, silver_digest: str | None
+    ) -> int:
+        calls.append(("dictionary_edges", dict(layers), bronze, silver_digest))
         return 1
 
     def lineage(*arguments: Any) -> int:
@@ -781,7 +834,7 @@ def host_ingest_replays_the_dictionary_edges_before_the_lineage_check() -> None:
     with (
         mock.patch.object(startup_check, "check_phase", lambda *names: None),
         mock.patch.object(openmetadata_chain, "layer_runs", lambda s3, bucket, run: runs),
-        mock.patch.object(openmetadata_chain, "bronze_run", lambda s3, bucket, run: RUNS["bronze"]),
+        mock.patch.object(openmetadata_chain, "silver_claim", lambda s3, bucket, run: (RUNS["bronze"], "c" * 64)),
         mock.patch.object(openmetadata_dictionary_edges, "run", dictionaries),
         mock.patch.object(openmetadata_lineage_check, "run", lineage),
         contextlib.redirect_stdout(out),
@@ -790,8 +843,73 @@ def host_ingest_replays_the_dictionary_edges_before_the_lineage_check() -> None:
         code = openmetadata_host_ingest.main(
             ["--config-dir", "unused", "--work-dir", "unused", "dictionary_edges", "lineage_check"], env=env, s3_client=object()
         )
-    require(calls == [("dictionary_edges", runs, RUNS["bronze"]), ("lineage_check",)], f"{calls}\n{err.getvalue()}")
+    require(calls == [("dictionary_edges", runs, RUNS["bronze"], "c" * 64), ("lineage_check",)], f"{calls}\n{err.getvalue()}")
     require(code == 1, f"exit {code}")
+
+
+def silver_events(catalog: Catalog) -> list[bytes]:
+    return [payload for payload in catalog.posted if b"silver_dictionary" in payload]
+
+
+def a_silver_run_is_judged_by_the_tables_of_its_staged_manifest() -> None:
+    """The silver dictionaries are judged by the publish contract of the run's own staged code, never by today's files: a run staged with one table more than
+    today's contract passes with that table's dictionary, and a run staged with one table fewer refuses the entry of the table it did not publish."""
+    contract = json.loads((ROOT / SILVER_CONTRACT).read_text())
+    today = sorted(contract["publish"]["tables"])
+    more = {**contract, "publish": {**contract["publish"], "tables": {**contract["publish"]["tables"], "added_silver_table": {"merge_key": ["added_key"]}}}}
+    archive = staged(((SILVER_CONTRACT, json.dumps(more)),))
+    catalog = Catalog()
+    catalog.tables |= {fqn("silver", "added_silver_table"), fqn("silver_dictionary", "added_silver_table")}
+    record = rebuilt("silver", [*tables_of("silver"), "added_silver_table"])
+    code, rules, said = accept(catalog, Bucket({**{layer: rebuilt(layer) for layer in LAYERS}, "silver": record}, archive))
+    require(code == 0 and rules["dictionary_edges:silver"]["verdict"] == "pass", f"a run staged with one table more: {said}")
+    require((fqn("silver", "added_silver_table"), fqn("silver_dictionary", "added_silver_table")) in catalog.edges, "the added table's edge is drawn")
+    fewer = {**contract, "publish": {**contract["publish"], "tables": {name: contract["publish"]["tables"][name] for name in today[1:]}}}
+    catalog = Catalog()
+    code, rules, said = accept(catalog, Bucket({layer: rebuilt(layer) for layer in LAYERS}, staged(((SILVER_CONTRACT, json.dumps(fewer)),))))
+    rule = rules["dictionary_edges:silver"]
+    require(code == 1 and rule["verdict"] == "fail" and today[0] in rule["detail"], f"a run staged with one table fewer: {said}")
+    require(rules["dictionary_edges:bronze"]["verdict"] == "pass" and rules["dictionary_edges:gold"]["verdict"] == "pass", rules)
+    require(silver_events(catalog) == [], "a refused silver record sends no event")
+
+
+def an_archive_that_is_not_the_claimed_code_fails_silver_with_no_event() -> None:
+    """The silver declaration is read from the code the launch claim bound: an archive that does not hash to the claim's digest, and an identity record and
+    archive that agree with each other on other code than the claim's, each fail ``dictionary_edges:silver`` before any silver event is posted."""
+    other = staged(((SILVER_CONTRACT, (ROOT / SILVER_CONTRACT).read_text() + "\n"),))
+    swapped = healthy()
+    swapped.objects[STAGE_KEY] = other
+    agreed = Bucket({layer: rebuilt(layer) for layer in LAYERS}, other)
+    for name, bucket in (("an archive of other bytes", swapped), ("an identity and archive of other code", agreed)):
+        catalog = Catalog()
+        code, rules, said = accept(catalog, bucket, claimed=digest_of(staged()))
+        rule = rules["dictionary_edges:silver"]
+        require(code == 1 and rule["verdict"] == "fail", f"{name}: {said}")
+        require(rules["dictionary_edges:bronze"]["verdict"] == "pass" and rules["dictionary_edges:gold"]["verdict"] == "pass", f"{name}: {rules}")
+        require(silver_events(catalog) == [], f"{name}: a silver event was posted")
+
+
+def a_silver_run_whose_staged_code_cannot_be_read_fails_silver_by_name() -> None:
+    """A missing identity record, an archive staged before run manifests and a denied archive each fail the silver rule and name what was not read, while the
+    bronze and gold dictionaries are still judged."""
+
+    def missing(bucket: Bucket) -> None:
+        del bucket.objects[IDENTITY_KEY]
+
+    def denied(bucket: Bucket) -> None:
+        bucket.denied.add(STAGE_KEY)
+
+    changes = [("no identity record", healthy, missing, IDENTITY_KEY), ("denied archive", healthy, denied, STAGE_KEY)]
+    changes.append(
+        ("archive without a manifest", lambda: Bucket({layer: rebuilt(layer) for layer in LAYERS}, staged(bare=True)), lambda bucket: None, STAGE_KEY)
+    )
+    for name, make, change, key in changes:
+        bucket = make()
+        change(bucket)
+        code, rules, said = accept(Catalog(), bucket)
+        rule = rules["dictionary_edges:silver"]
+        require(code == 1 and rule["verdict"] == "fail" and key in rule["detail"] and key in said, f"{name}: {said}")
+        require(rules["dictionary_edges:bronze"]["verdict"] == "pass" and rules["dictionary_edges:gold"]["verdict"] == "pass", f"{name}: {rules}")
 
 
 CASES: list[Callable[[], None]] = [
@@ -821,4 +939,7 @@ CASES: list[Callable[[], None]] = [
     a_refused_send_fails_acceptance,
     a_catalog_that_does_not_answer_ends_at_the_deadline,
     host_ingest_replays_the_dictionary_edges_before_the_lineage_check,
+    a_silver_run_is_judged_by_the_tables_of_its_staged_manifest,
+    an_archive_that_is_not_the_claimed_code_fails_silver_with_no_event,
+    a_silver_run_whose_staged_code_cannot_be_read_fails_silver_by_name,
 ]

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from scripts.ingestion import registry
-from scripts.lakehouse import bronze, pins
+from scripts.lakehouse import bronze, manifest_source
 from tests.registry_support import append_text, edit_json, fresh_copy, replace, scope_report
 from tests.support import check
 
@@ -490,7 +490,7 @@ def test_an_input_the_runtime_readers_refuse_is_refused_after_a_relock(tmp_path:
     check("check --release: pass" not in output and "in dataset-ID collections" not in output, f"A count was made from a refused input: {output[:900]}")
 
 
-@pytest.mark.parametrize("reader", [bronze.load_table_map, pins.mapped_tables])
+@pytest.mark.parametrize("reader", [bronze.load_table_map, manifest_source.mapped_tables])
 def test_the_table_map_loader_and_the_pin_reader_both_refuse_a_byte_order_mark(tmp_path: Path, reader: Callable[[Path], object]) -> None:
     root = fresh_copy(tmp_path / "tree")
     byte_order_mark(root)

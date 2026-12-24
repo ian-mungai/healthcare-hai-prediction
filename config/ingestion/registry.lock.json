@@ -312,7 +312,7 @@
     },
     {
       "path": "config/lakehouse/bronze_leaving_scope.json",
-      "sha256": "87341fc9b9362311ee1fb2548560ac57c19770f75d3dd859cefa72be1ee8f2aa"
+      "sha256": "96af33190ac29a81f63e23fb8c515fb6dcfa14810e3636d1f02ad7ae4bc68d70"
     },
     {
       "path": "config/lakehouse/bronze_tables.json",
@@ -382,5 +382,5 @@
     }
   },
   "schema_version": 1,
-  "scope_report_sha256": "65a5a37bf678b4a0d0b65cdff9a27f34ff9fe3249812b6b0eb8a6fb7a4554e30"
+  "scope_report_sha256": "75e8d46aa9485e34065ccbc94fc6272920eb363dd4f0a53127a0e19029bd9b60"
 }

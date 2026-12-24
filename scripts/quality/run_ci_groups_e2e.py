@@ -6025,6 +6025,7 @@ FAST_COMMIT_HOOKS = frozenset(
         "typecheck-importers",
         "collector-code-versions",
         "launcher-list",
+        "manifest-reads",
         "temporary-code",
         "name-order",
         "privacy-scan",

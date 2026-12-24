@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from orchestration import run_manifest
 from scripts.lakehouse.gold_publish import (
     MODES,
     Context,
@@ -20,6 +21,7 @@ from scripts.lakehouse.gold_publish import (
     catalog_backup,
     commit_publish,
     load_plan,
+    plan_from,
     publish_candidates,
     published_head,
     published_runs,
@@ -32,12 +34,23 @@ SNAPSHOT_QUERY = "SELECT snapshot_id FROM {table}.snapshots WHERE snapshot_id = 
 MAX_SNAPSHOT = 9223372036854775807
 
 
-def publish_plan(mode: str) -> Plan:
-    """Return the fixed silver plan with backups scoped to that mode's storage prefix."""
-    plan = load_plan(CONTRACT)
+def publish_plan(mode: str, plan: Plan | None = None) -> Plan:
+    """Return the fixed silver plan with backups scoped to that mode's storage prefix: ``plan`` (the frozen settings of a run manifest), or the contract of
+    the code in use (the staged code of an ECS task, the checkout of a catalog report)."""
+    plan = plan or load_plan(CONTRACT)
     if mode not in MODES or plan.namespaces != {"publish_fixture": "silver_e2e", "real": "silver"}:
         raise PublishError("the silver publish mode or namespace is invalid")
     return replace(plan, backup_prefix=f"lakehouse/{plan.namespaces[mode]}/catalog_backups/")
+
+
+def frozen_plan(mode: str, manifest: Path, manifest_sha256: str) -> Plan:
+    """The silver plan of the publish settings frozen in the run manifest at ``manifest``, which must be the one the launcher recorded at submit
+    (``manifest_sha256``). A local silver publication reads this, never the contract of a checkout."""
+    try:
+        frozen = run_manifest.read_file(manifest, manifest_sha256)
+    except run_manifest.ManifestError as error:
+        raise PublishError(f"the run manifest of the silver publication is refused: {error}") from None
+    return publish_plan(mode, plan_from(frozen.silver_publish))
 
 
 def write_once(path: Path, document: Mapping[str, Any]) -> None:
@@ -140,13 +153,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--record", type=Path, default=Path("/workspace/out/silver_snapshot.json"))
     parser.add_argument("--source-run")
     parser.add_argument("--local-warehouse", type=Path)
+    parser.add_argument("--manifest", type=Path, help="the run manifest whose frozen publish settings the plan is (a local run)")
+    parser.add_argument("--manifest-sha256", default="", help="the digest of the run manifest that the launcher recorded at submit")
     args = parser.parse_args(argv)
     if args.local_warehouse is not None and (args.mode != "publish_fixture" or os.environ.get("POLARIS_URI")):
         parser.error("a local warehouse is allowed only in publish_fixture without a remote catalog")
     try:
         from scripts.lakehouse.session import spark_session
 
-        plan = publish_plan(args.mode)
+        plan = frozen_plan(args.mode, args.manifest, args.manifest_sha256) if args.manifest is not None else publish_plan(args.mode)
         spark = spark_session(f"silver_{args.step}", args.local_warehouse)
         try:
             publishing = args.step not in ("pin", "record")

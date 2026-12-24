@@ -199,10 +199,22 @@ def export_spec(context: BuildContext) -> JobSpec:
     return spec
 
 
+MANIFEST_MOUNTED = "/workspace/out/run_manifest.json"  # the run folder is mounted at /workspace/out
+SILVER_PUBLISH_JOBS = ("pin_silver", "record_silver_snapshot")  # the snapshot jobs that read the silver publish settings
+
+
+def frozen_manifest_arguments(state: Mapping[str, Any]) -> list[str]:
+    """The arguments that make ``scripts.lakehouse.silver_publish`` read the publish settings frozen in the run's manifest, which the launcher recorded at
+    submit, never the contract of the checkout."""
+    digest = str(state.get("manifest_sha256", ""))
+    if not SHA256.fullmatch(digest):
+        raise PipelineError("the run has no recorded run manifest, so a silver publication cannot read its frozen settings")
+    return ["--manifest", MANIFEST_MOUNTED, "--manifest-sha256", digest]
+
+
 def spark_spec(context: BuildContext) -> JobSpec:
     """Return the fixed pipeline_spark job specification."""
     inp = context.inp
-    checkout = context.checkout
     folder = context.folder
     params = context.params
     state = context.state
@@ -226,10 +238,7 @@ def spark_spec(context: BuildContext) -> JobSpec:
     if job in ("pin_bronze", "verify_bronze"):
         arguments = ["pin" if job == "pin_bronze" else "verify", "--run", folder.name]
         module = "scripts.lakehouse.pins"
-        mounts += [
-            (str(checkout / "config/lakehouse"), "/workspace/config/lakehouse", True),
-            (str(folder), f"/workspace/data/analytics/dbt/runs/{folder.name}", False),
-        ]
+        mounts += [(str(folder), f"/workspace/data/analytics/dbt/runs/{folder.name}", False)]  # the pin tables are those of the run manifest there
     elif job == "read_silver":
         pin = state.get("silver_pin", {})
         arguments = [*common, "--expected-pin-sha256", str(pin.get("sha256", ""))]
@@ -245,6 +254,8 @@ def spark_spec(context: BuildContext) -> JobSpec:
         arguments = [step, *common, "--record", record]
         if job in PIN_JOBS and params.get("source_run") not in (None, "latest"):
             arguments += ["--source-run", str(params["source_run"])]
+        if job in SILVER_PUBLISH_JOBS:
+            arguments += frozen_manifest_arguments(state)
     if inp.run_mode == "publish_fixture":
         arguments += ["--local-warehouse", "/workspace/local_catalog/warehouse"]
         mounts.append((str(state["local_catalog"]), "/workspace/local_catalog", False))
@@ -283,6 +294,8 @@ def publish_spec(context: BuildContext) -> JobSpec:
         if current != acceptance["sha256"]:
             raise PipelineError("the accepted export result changed")
         arguments = [step, *common, "--sealed-sha256", completion["sha256"], "--accepted-result-sha256", current]
+        if layer == "silver":
+            arguments += frozen_manifest_arguments(state)
         module = f"scripts.lakehouse.{layer}_publish"
         if layer == "features":
             module = "scripts.features.features_publish"

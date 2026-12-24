@@ -1,21 +1,29 @@
 {{ config(materialized='table') }}
 
+{% set copies = stored_copies_source() %}
+{% do require_copy_counts(copies) %}
+
+-- The bronze load counts each object's rows and file checksums into its copies table [168] [206]. No copy table is scanned here; each stays a declared parent,
+-- because the counts come from it and the bronze scope and lineage are derived from these parents.
+{% for table in var('copy_tables') %}
+-- depends_on: {{ source('bronze', table) }}
+{% endfor %}
+
 with
 
-{% for table in var('copy_tables') %}
-loaded_{{ table }} as (
-    select
-        '{{ table }}' as bronze_table,
-        _object_key as object_key,
-        count(distinct _member_sha256) as checksum_count,
-        count(*) as row_count
-    from {{ source('bronze', table) }}
-    group by _object_key
-),
-
-{% endfor %}
 loaded as (
-    {{ union_copy_tables('loaded_') }}
+    -- A loaded copy has its counts here (require_copy_counts), 0 when its table holds none of it.
+    -- A copy with no rows has none, as an object with no rows had no group.
+    select
+        table_name as bronze_table,
+        _object_key as object_key,
+        max(checksum_count) as checksum_count,
+        max(row_count) as row_count
+    from {{ copies }}
+    where row_count > 0
+    group by
+        table_name,
+        _object_key
 ),
 
 copies as (

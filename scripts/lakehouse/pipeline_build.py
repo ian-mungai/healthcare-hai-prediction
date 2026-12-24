@@ -32,6 +32,17 @@ def layer_selection(layer: str) -> list[str]:
     return ["resource_type:seed", "+path:models/silver" if layer == "silver" else "path:models/gold"]
 
 
+# The profiles of a real silver build, the only ones that read the catalog's bronze tables. ``build_target`` selects among them, and ``dbt_variables`` tells dbt
+# that a build on one of them reads each bronze table at the snapshot its run pinned (dbt/macros/file_metadata.sql, ``pinned_bronze_source``).
+REAL_SILVER_TARGETS = ("lakehouse_task", "lakehouse_session_bounded", "lakehouse_session")
+TASK_TARGET, BOUNDED_SESSION_TARGET, SESSION_TARGET = REAL_SILVER_TARGETS
+
+
+def dbt_variables(target: str) -> dict[str, bool]:
+    """The dbt variables of a build on ``target``: whether its bronze reads are pinned."""
+    return {"pinned_bronze_reads": target in REAL_SILVER_TARGETS}
+
+
 def build_target(layer: str, mode: str) -> str:
     """Select bounded profiles when configured and native task credentials for real silver."""
     if in_task() and mode == "publish_fixture" and any(os.environ.get(name) for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")):
@@ -46,8 +57,8 @@ def build_target(layer: str, mode: str) -> str:
     if mode == "publish_fixture":
         return "fixture_bounded" if bounded else "fixture"
     if task:
-        return "lakehouse_task"
-    return "lakehouse_session_bounded" if bounded else "lakehouse_session"
+        return TASK_TARGET
+    return BOUNDED_SESSION_TARGET if bounded else SESSION_TARGET
 
 
 def disk_observation(folder: Path, settings: dict[str, str]) -> dict[str, int]:
@@ -263,6 +274,8 @@ def main() -> int:
                 "build",
                 "--target",
                 target,
+                "--vars",
+                json.dumps(dbt_variables(target)),
                 "--project-dir",
                 str(args.project),
                 "--profiles-dir",

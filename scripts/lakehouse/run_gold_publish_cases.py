@@ -706,6 +706,60 @@ def hung_schema_read(ctx: publish.Context, space: str, real_replace: Callable[..
     }
 
 
+class StatementLog:
+    """A Spark session that keeps every statement it is asked to run and passes each on to the real session."""
+
+    def __init__(self, spark: Any) -> None:
+        self.spark = spark
+        self.statements: list[str] = []
+
+    def sql(self, text: str, *args: Any, **kwargs: Any) -> Any:
+        self.statements.append(text)
+        return self.spark.sql(text, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.spark, name)
+
+
+def writes_of(log: StatementLog) -> list[str]:
+    """The statements that write rows into a branch: each starts with MERGE or INSERT."""
+    return [text for text in log.statements if text.lstrip().upper().startswith(("MERGE", "INSERT"))]
+
+
+def empty_branch_inserts(h: Harness) -> Check:
+    """A table that this run made takes its export by INSERT, a branch that holds rows still takes it by MERGE, and both read back equal to the export."""
+    h.fresh()
+    checks = h.begin()
+    ctx1 = h.context(1, 1)
+    want1 = expected_content(ctx1)
+    log1 = StatementLog(h.spark)
+    ctx1.spark = log1
+    step(ctx1, "candidates")
+    first = writes_of(log1)
+    checks["first publish: one INSERT into the run's branch of each table"] = len(first) == len(ctx1.plan.tables) and all(
+        text.lstrip().upper().startswith("INSERT INTO") and f".branch_{ctx1.branch}" in text for text in first
+    )
+    checks["first publish: no MERGE runs against the empty branches"] = not any("MERGE" in text.upper() for text in log1.statements)
+    for name in ("reconcile", "backup", "commit"):
+        step(ctx1, name)
+    view1 = reader_view(ctx1)
+    checks["first publish: a read-back of the committed set equals the export (rows and fingerprint)"] = bool(view1) and view1["content"] == want1
+    ctx2 = h.context(2, 2)
+    want2 = expected_content(ctx2)
+    log2 = StatementLog(h.spark)
+    ctx2.spark = log2
+    step(ctx2, "candidates")
+    second = writes_of(log2)
+    checks["second publish: a branch that holds rows is merged, never inserted"] = bool(second) and all(
+        text.lstrip().upper().startswith("MERGE INTO") for text in second
+    )
+    for name in ("reconcile", "backup", "commit"):
+        step(ctx2, name)
+    view2 = reader_view(ctx2)
+    checks["second publish: a read-back of the committed set equals the export (rows and fingerprint)"] = bool(view2) and view2["content"] == want2
+    return checks
+
+
 def branch_isolation(h: Harness) -> Check:
     """The candidate snapshot IDs are on the run's branch only; main's head, rows and lineage do not contain them."""
     committed_baseline(h)
@@ -2836,6 +2890,7 @@ CASES: dict[str, Case] = {
     "iceberg_check": iceberg_check,
     "happy_path": happy_path,
     "layer_dictionaries": layer_dictionaries,
+    "empty_branch_inserts": empty_branch_inserts,
     "branch_isolation": branch_isolation,
     "interruptions": interruptions,
     "recovery_snapshot": recovery_snapshot,

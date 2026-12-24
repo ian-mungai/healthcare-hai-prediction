@@ -112,6 +112,8 @@ run "prepared_role_reads_catalog_metadata_only" {
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/bronze_runs/*/check.json",
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/publish/dictionary.json",
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/gold/*/publish/dictionary.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/layer_run.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code.tar.gz",
               "arn:aws:s3:::example-project-ci-bucket/raw/ingestion_units/*",
             ]
           },
@@ -156,7 +158,7 @@ run "prepared_role_reads_catalog_metadata_only" {
         ]
       }
     )
-    error_message = "The catalog read policy is exactly this document, statement by statement. The catalog role may only get and list objects, with no version read, and put the lineage check report under lakehouse/metadata_checks/lineage/. It holds no other write and no stop, run or parameter action. The catalog role reads the dbt artifacts and six named records and the unit completion records only: the two pin files that record a chain, the silver launch claim that names its bronze run, the bronze run record, the records of the data dictionaries that the chain's silver and gold runs rebuilt and the completion records of the deployed capture root that name the raw files and their receipts. The Glue connector reads the mirror registrations, so no Iceberg metadata file or data file is readable. The catalog role lists only the dbt artifact prefix and the unit completion record folder of the deployed capture root (raw/), nothing at the bucket root and nothing under the lakehouse, and reads under the lakehouse only the six named records. The unit completion records of raw/ are the one read of the raw area, and no raw data object is readable. The catalog role carries an explicit deny of deletes on every object and of writes outside the lineage check report folder."
+    error_message = "The catalog read policy is exactly this document, statement by statement. The catalog role may only get and list objects, with no version read, and put the lineage check report under lakehouse/metadata_checks/lineage/. It holds no other write and no stop, run or parameter action. The catalog role reads the dbt artifacts and eight named records and the unit completion records only: the two pin files that record a chain, the silver launch claim that names its bronze run and the code it bound, the bronze run record, the records of the data dictionaries that the chain's silver and gold runs rebuilt, the silver run's identity record and staged code archive (whose run manifest declares the silver dictionaries) and the completion records of the deployed capture root that name the raw files and their receipts. The Glue connector reads the mirror registrations, so no Iceberg metadata file or data file is readable. The catalog role lists only the dbt artifact prefix and the unit completion record folder of the deployed capture root (raw/), nothing at the bucket root and nothing under the lakehouse, and reads under the lakehouse only the eight named records. The unit completion records of raw/ are the one read of the raw area, and no raw data object is readable. The catalog role carries an explicit deny of deletes on every object and of writes outside the lineage check report folder."
   }
 
   assert {

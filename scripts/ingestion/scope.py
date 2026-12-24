@@ -115,13 +115,19 @@ class ScopeError(RuntimeError):
 
 
 def projected_counts(roots: int, dictionaries: int, extra_loader_sources: int = 0) -> dict[str, int]:
-    """The derived counts of a reader graph by formula: mapped = roots + dictionaries; declared = roots + loaders; pins = roots + 1; mirror = mapped + loaders.
+    """The derived counts of a reader graph by formula: mapped = roots + dictionaries; declared = roots + loaders; pins = roots + the always-pinned tables;
+    mirror = mapped + loaders.
 
     ``extra_loader_sources`` counts loader-style tables declared as dbt sources but not mapped (the searchable index table ``source_objects`` is one, once the
     index is delivered): each adds a declared source and a mirror name and no pin. Recompute with the report; never freeze these numbers.
     """
     loaders = len(LOADER_TABLES) + extra_loader_sources
-    return {"mapped": roots + dictionaries, "declared": roots + loaders, "pins": roots + 1, "mirror_names": roots + dictionaries + loaders}
+    return {
+        "mapped": roots + dictionaries,
+        "declared": roots + loaders,
+        "pins": roots + len(pins.PINNED_ALWAYS),
+        "mirror_names": roots + dictionaries + loaders,
+    }
 
 
 _ABSENT = object()

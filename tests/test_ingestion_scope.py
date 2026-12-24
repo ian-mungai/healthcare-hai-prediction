@@ -19,7 +19,7 @@ import pytest
 from orchestration import ecs_lineage
 from scripts.acquisition import source_registry
 from scripts.ingestion import scope
-from scripts.lakehouse import bronze, glue_mirror, pins
+from scripts.lakehouse import bronze, glue_mirror, manifest_source, pins
 from scripts.process import run_command
 from scripts.quality import dbt_manifest_labels
 from tests.support import check
@@ -221,7 +221,7 @@ def test_a_copied_table_whose_staging_model_is_deferred_stays_a_root() -> None:
     check(sorted(rows) == ["t_a", "t_b", "t_gone"], f"{sorted(rows)}")
     check(rows["t_gone"]["analytical_readers"] == [] and rows["t_gone"]["deferred_staging_model"] == "stg_t_gone", f"{rows['t_gone']}")
     check(rows["t_a"]["deferred_staging_model"] is None, "a table with a reader is marked deferred")
-    check(report["counts"]["silver_pins"] == 4, f"the deferred table is declared to silver and pinned: {report['counts']['silver_pins']}")
+    check(report["counts"]["silver_pins"] == 7, f"the deferred table is declared to silver and pinned: {report['counts']['silver_pins']}")
 
 
 def test_a_deferred_copy_table_that_the_copy_accounting_model_does_not_read_is_no_root() -> None:
@@ -386,16 +386,15 @@ def test_pins_lineage_and_mirror_names_derive_from_the_scope(real_scope: tuple[d
     scope_tables = roots | {entry["table"] for entry in report["dictionary"]}
     declared = roots | set(scope.LOADER_TABLES)
     pinned = pins.pinned_tables(scope_tables, declared)
-    check(len(pinned) == 75 == report["counts"]["silver_pins"], f"pins: {len(pinned)} against {report['counts']['silver_pins']}")
+    check(len(pinned) == 78 == report["counts"]["silver_pins"], f"pins: {len(pinned)} against {report['counts']['silver_pins']}")
     reduced = copy.deepcopy(bronze.load_table_map(TABLE_MAP))
     reduced["tables"] = [entry for entry in reduced["tables"] if entry["table"] in scope_tables]
     root = tmp_path / "root"
-    for relative in (ecs_lineage.HOST_FILE, ecs_lineage.JOBS_FILE, SOURCES.relative_to(ROOT), *ecs_lineage.CONTRACT_FILES.values()):
+    for relative in manifest_source.FILES:
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, root / relative)
-    (root / ecs_lineage.BRONZE_TABLES_FILE).parent.mkdir(parents=True, exist_ok=True)
-    (root / ecs_lineage.BRONZE_TABLES_FILE).write_text(json.dumps(reduced))
-    lineage = ecs_lineage.declared_lineage("silver", root=root)["inputs"]
+    (root / manifest_source.BRONZE_MAP).write_text(json.dumps(reduced))
+    lineage = ecs_lineage.declared_from_manifest("silver", manifest_source.from_checkout(root, "a" * 40))["inputs"]
     check(sorted(item["name"].rsplit(".", 1)[-1] for item in lineage) == pinned, "the silver lineage inputs differ from the pins")
     reduced_path = tmp_path / "reduced_map.json"
     reduced_path.write_text(json.dumps(reduced))
@@ -409,7 +408,7 @@ def test_pins_lineage_and_mirror_names_derive_from_the_scope(real_scope: tuple[d
         len(names) == 89 == report["counts"]["glue_mirror_bronze_names"], f"mirror names: {len(names)} against {report['counts']['glue_mirror_bronze_names']}"
     )
     check(report["counts"]["silver_declared_sources"] == 78 == report["silver_source_declaration"]["pins"]["current_yml_declared_sources"], "declared sources")
-    check(report["counts"]["silver_pins_if_dictionaries_declared"] == 86, "pins with the dictionaries declared")
+    check(report["counts"]["silver_pins_if_dictionaries_declared"] == 89, "pins with the dictionaries declared")
 
 
 # 8. Equality.

@@ -5,8 +5,10 @@
 
 ``git archive`` alone cannot pass the first layer pin: the dbt packages are installed, not tracked, and the task has no network to install them. The builder
 exports the revision, installs the packages of that revision's lock from the pinned local archive (``dbt_package_archive``, no network) and writes both
-into one tar under ``dbt_packages/``. Names, order, owners, times and the gzip header are fixed, so the same revision and the same pinned packages always give
-the same bytes. The digest file holds the SHA-256 of the tarball, which is the value the launch passes to the task as the code digest.
+into one tar under ``dbt_packages/``. It also writes the run manifest (``run_manifest.json``, ``orchestration/run_manifest.py``) into the tar from the
+declaration files of that same revision, so the digest of the archive covers it and every reader of the run reads only it. Names, order, owners, times and the
+gzip header are fixed, so the same revision and the same pinned packages always give the same bytes.
+The digest file holds the SHA-256 of the tarball, which is the value the launch passes to the task as the code digest.
 ``check`` applies the layout that the layer driver's pin phase needs, before anything is staged or claimed.
 """
 
@@ -24,6 +26,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from orchestration import archive_reader, run_manifest
+from scripts.lakehouse import manifest_source
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +40,7 @@ RECORD = "config/lakehouse/dbt_package_archive.json"
 ARCHIVE_FOLDER = "data/analytics/dbt/package_archive"
 LIMIT = 512 * 1024 * 1024
 POINTER_LIMIT = 1024
+LIMITS = archive_reader.ArchiveLimits(archive=LIMIT)  # the reviewed bounds of the shared reader, with this module's archive limit
 POINTER_KEYS = ("version", "oid", "size")
 POINTER_VERSIONS = frozenset({"https://git-lfs.github.com/spec/v1", "https://hawser.github.com/spec/v1", "http://git-media.io/v/2"})
 POINTER_OID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -87,15 +92,6 @@ def is_pointer(head: bytes) -> bool:
     return seen == len(POINTER_KEYS)
 
 
-def refuse_pointers(tar: tarfile.TarFile, members: list[tarfile.TarInfo]) -> None:
-    """Refuse a member that is a Git LFS pointer file: a checkout without its LFS objects makes ``git archive`` export the pointer in place of the file."""
-    for member in members:
-        if member.isfile():
-            data = tar.extractfile(member)
-            if data is not None and is_pointer(data.read(POINTER_LIMIT)):
-                raise ArchiveError(f"{member.name} is a Git LFS pointer file, not the file: check out with the Git LFS objects (actions/checkout lfs: true)")
-
-
 def compose(git_tar: Path, packages: Path, output: Path) -> str:
     """Write the deterministic ``output`` tarball from a ``git archive`` tar and an installed package folder; return the commit ID it carries."""
     with tarfile.open(git_tar) as source:
@@ -105,12 +101,21 @@ def compose(git_tar: Path, packages: Path, output: Path) -> str:
         members = source.getmembers()
         if any(Path(member.name).parts[:1] == (PACKAGES,) for member in members):
             raise ArchiveError(f"the revision tracks a {PACKAGES} folder: installed packages must not be committed")
+        if any(Path(member.name).parts[:1] == (run_manifest.MANIFEST_NAME,) for member in members):
+            raise ArchiveError(f"the revision tracks a {run_manifest.MANIFEST_NAME}: the archive builder writes it")
         mtime = max((member.mtime for member in members), default=0)
+        try:
+            manifest = manifest_source.from_tar(source, revision).to_bytes()
+        except run_manifest.ManifestError as error:
+            raise ArchiveError(f"the run manifest cannot be made: {error}") from None
         with (
             output.open("wb") as raw,
             gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=9) as compressed,
             tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT, pax_headers={"comment": revision}) as target,
         ):
+            first = tarfile.TarInfo(run_manifest.MANIFEST_NAME)
+            first.mtime, first.uid, first.gid, first.uname, first.gname, first.mode, first.size = mtime, 0, 0, "", "", 0o644, len(manifest)
+            target.addfile(first, io.BytesIO(manifest))
             for member in members:
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
             for path in sorted(packages.rglob("*")):
@@ -160,34 +165,58 @@ def build(output: Path, revision: str = "HEAD", root: Path = ROOT) -> dict[str, 
     return {"revision": revision_id, "sha256": digest, "folder": str(output)}
 
 
+def check_manifest(found: archive_reader.ArchiveFiles) -> None:
+    """The archive's run manifest must be the one its own declaration files and revision give: a missing, altered or stale manifest is refused. An archive
+    without one was built before run manifests, and the message says how to drain the run that staged it."""
+    held = found.files.get(run_manifest.MANIFEST_NAME)
+    if held is None:
+        raise ArchiveError(f"the archive has no {run_manifest.MANIFEST_NAME}, so it was built before run manifests: {run_manifest.DRAIN}")
+    try:
+        texts = {path: found.files[path].decode("utf-8") for path in manifest_source.FILES if path in found.files}
+        expected = manifest_source.from_texts(found.commit, texts).to_bytes()
+        run_manifest.parse(held)
+    except UnicodeDecodeError:
+        raise ArchiveError("a declaration file of the archive is not text") from None
+    except run_manifest.ManifestError as error:
+        raise ArchiveError(f"the run manifest of the archive is refused: {error}") from None
+    if held != expected:
+        raise ArchiveError(f"the {run_manifest.MANIFEST_NAME} of the archive is not the one its own declaration files give")
+
+
 def check(archive: Path, digest_file: Path | None = None, expected: str = "") -> str:
-    """Refuse an archive the layer pin cannot use; return its SHA-256. The tarball must match the digest, carry the commit ID, hold the dbt project and hold
-    every package of its own lock under ``dbt_packages/``."""
-    data = archive.read_bytes()
-    if len(data) > LIMIT:
-        raise ArchiveError("the archive is larger than the bound")
-    digest = hashlib.sha256(data).hexdigest()
-    wanted = expected or (digest_file.read_text().strip() if digest_file else digest)
-    if not SHA256.fullmatch(wanted) or wanted != digest:
+    """Refuse an archive the layer pin cannot use; return its SHA-256. The tarball is read once by the bounded reader (``orchestration/archive_reader.py``):
+    it must match the digest, carry the commit ID, hold the dbt project, its run manifest and every package of its own lock under ``dbt_packages/``, and no
+    member may be a Git LFS pointer."""
+    wanted = expected or (digest_file.read_text().strip() if digest_file else None)
+    if wanted is not None and not SHA256.fullmatch(wanted):
         raise ArchiveError("the archive does not match its SHA-256")
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        if not REVISION.fullmatch(str(tar.pax_headers.get("comment", ""))):
-            raise ArchiveError("the archive carries no commit ID (it must come from git archive)")
-        members = tar.getmembers()
-        refuse_pointers(tar, members)
-        names = {member.name.rstrip("/") for member in members}
-        if f"{PROJECT}/dbt_project.yml" not in names:
-            raise ArchiveError(f"the archive has no {PROJECT}/dbt_project.yml")
-        lock = tar.extractfile(LOCK)
-        if lock is None:
-            raise ArchiveError(f"the archive has no {LOCK}")
-        wanted_packages = re.findall(r"^  - name: ([A-Za-z0-9_]+)$", lock.read().decode(), re.MULTILINE)
+    try:
+        with archive.open("rb") as handle:
+            found = archive_reader.read_archive(
+                handle, {LOCK, run_manifest.MANIFEST_NAME, *manifest_source.FILES}, digest=wanted, limits=LIMITS, heads=POINTER_LIMIT
+            )
+    except archive_reader.ArchiveRefused as error:
+        if "does not hash" in str(error):
+            raise ArchiveError("the archive does not match its SHA-256") from None
+        raise ArchiveError(f"the archive is refused: {error}") from None
+    if not REVISION.fullmatch(found.commit):
+        raise ArchiveError("the archive carries no commit ID (it must come from git archive)")
+    for name, head in sorted(found.heads.items()):
+        if is_pointer(head):
+            raise ArchiveError(f"{name} is a Git LFS pointer file, not the file: check out with the Git LFS objects (actions/checkout lfs: true)")
+    if f"{PROJECT}/dbt_project.yml" not in found.names:
+        raise ArchiveError(f"the archive has no {PROJECT}/dbt_project.yml")
+    lock = found.files.get(LOCK)
+    if lock is None:
+        raise ArchiveError(f"the archive has no {LOCK}")
+    check_manifest(found)
+    wanted_packages = re.findall(r"^  - name: ([A-Za-z0-9_]+)$", lock.decode(errors="replace"), re.MULTILINE)
     if not wanted_packages:
         raise ArchiveError(f"{LOCK} names no package")
-    missing = [name for name in wanted_packages if f"{PACKAGES}/{name}/dbt_project.yml" not in names]
+    missing = [name for name in wanted_packages if f"{PACKAGES}/{name}/dbt_project.yml" not in found.names]
     if missing:
         raise ArchiveError(f"the archive lacks the locked dbt packages {missing}: build it with scripts.lakehouse.code_archive, not git archive alone")
-    return digest
+    return found.sha256
 
 
 def main() -> int:

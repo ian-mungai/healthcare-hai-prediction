@@ -11,15 +11,23 @@ A missed event is rebuilt by ``replay`` from the same evidence by the same build
 
 Where the parts come from:
 
-- The datasets are the job's declared lineage (``declared_lineage``), derived from the files that already name each job's tables: the publish contracts of
-  silver, gold and features (``data_contracts/lakehouse``), the bronze table map (``config/lakehouse/bronze_tables.json``) and the silver dbt sources, whose
-  tables silver pins (``scripts/lakehouse/pins.py``). Only the jobs of ``config/orchestration/ecs_broker_jobs.json`` that read or write those tables have a
-  declaration; the other jobs declare none, and the training and drift jobs are a recorded limit (below).
-  A dataset is named for the Glue mirror table that OpenMetadata's Glue connector creates (``dataset``): namespace ``iceberg://<service>`` (the tables are
-  Iceberg tables, and the snapshot record schemas allow that form) and name ``<OpenMetadata database>.<Glue database>.<table>``, from
-  ``config/metadata/ingestion/glue.json`` and ``config/lakehouse/athena_mirror.json``. The names come from those files, never from the live mirror, so
-  they are the same while the mirror's ``enabled`` is false; OpenMetadata resolves them once the mirror is on and ingested (it creates no unresolved
-  entity). Bronze is a mirror layer like the others (``bronze``), so a bronze table is named the same way and resolves once the mirror holds it.
+- The datasets of a silver run are declared by the run manifest of its own staged code (``declared_from_manifest``, ``orchestration/run_manifest.py``): its
+  pin tables, which are the bronze tables silver pins (the dbt sources it declares that the bronze table map lists, and the loader tables of its pin
+  policy), and its silver publish contract. Nothing on a silver path reads a declaration file of a checkout (``scripts/quality/manifest_reads.py`` fails
+  when one does). The other jobs' declarations (bronze, gold, features and the model sets) are read from the files of the code in use by
+  ``orchestration/local_declarations.py``, which this module imports only for them (``declared_lineage``): only the jobs of
+  ``config/orchestration/ecs_broker_jobs.json`` that read or write tables have one, and the training and drift jobs are a recorded limit (below). A dataset
+  is named for the Glue mirror table that OpenMetadata's Glue connector creates (``dataset``): namespace ``iceberg://<service>`` (the tables are Iceberg
+  tables, and the snapshot record schemas allow that form) and name ``<OpenMetadata database>.<Glue database>.<table>``, from
+  ``config/metadata/ingestion/glue.json`` and ``config/lakehouse/athena_mirror.json``. The names come from those files, never from the live mirror, so they
+  are the same while the mirror's ``enabled`` is false; OpenMetadata resolves them once the mirror is on and ingested (it creates no unresolved entity).
+  Bronze is a mirror layer like the others (``bronze``), so a bronze table is named the same way and resolves once the mirror holds it.
+- A succeeded silver run is judged by the manifest in its own staged code archive, never by a checkout (``run_declared``): the job's ``layer_run.json``
+  names the code run that staged the archive, and the archive (``lakehouse/run_stage/<code run>/inputs/code.tar.gz``) must hash to the code digest that the
+  launch claim bound, which covers the manifest. The manifest's revision must be the archive's own commit ID, which the record must repeat. One bounded
+  reader reads the archive (``orchestration/archive_reader.py``: compressed and decompressed bytes counted below the tar parser, a deadline on each blocking
+  read, the response closed on every exit), once per attempt. An archive without a manifest is refused with the drain instruction. A run that did not
+  succeed has no datasets: it reads no evidence object and no archive, and its launch records' times stand.
 - The launch identity, the times, the outcome and the input run bound at launch come from the launch records (``orchestration/ecs_launch.py``). The records
   write times as ``+00:00``, which OpenMetadata 2.0.7 refuses with a 400, so every event carries its eventTime in the UTC Z form with no fraction or
   exactly three digits, as milliseconds (``utc_time``).
@@ -42,7 +50,9 @@ Where the parts come from:
   has no entry and gets no event. A record that is missing, unreadable or refused costs no other event.
 - A record also draws its events again on their own, without the launch records (``dictionary_replay``): on a fresh catalog the events of the run arrive before
   the Glue ingestion has catalogued the dictionaries, the receiver answers them with HTTP 200 and draws nothing, so the metadata job checks that the record
-  proves its rebuild, replays them after that ingestion and reads the edges back (``scripts/infrastructure/openmetadata_dictionary_edges.py``).
+  proves its rebuild, replays them after that ingestion and reads the edges back (``scripts/infrastructure/openmetadata_dictionary_edges.py``). The metadata
+  job gives the declaration the record is judged by: a silver run's is the run manifest of its own staged code, bound by the code digest of its launch claim
+  (``manifest_declared``); bronze and gold are declared by files.
 - The bronze job sends no event for its own tables. Their only inputs are the raw S3 files its run record lists, and OpenMetadata 2.0.7 resolves an S3
   dataset only to a container entity that an S3 storage connector made, which this project does not run; the receiver would discard every such event (a dataset
   it cannot resolve is skipped, and an event with no resolvable input writes nothing). The bronze task's own event names no dataset either, and the bronze to
@@ -57,7 +67,11 @@ Recorded limits:
   so their live events carry no job datasets.
 - A table event that is not sent in time or at all (a stalled or refused receiver, a credential the HTTP client refuses, the deadline) is logged, without the
   credential, and never fails the evidence step or the task; ``replay`` rebuilds it. The table events name the job task and the launch attempt of the claim.
+- Gold, features, bronze and the model sets declare the files of the code in use (``local_declarations``), so a run of an earlier revision that published
+  other tables is refused by a later one.
 - Silver's frozen pins are its own pin file under the run's one claim, not a value known at launch: a weaker check than gold and features get.
+- A run that did not succeed never reads the times record: its launch records' times stand (a silver attempt that failed before it pinned wrote none, and its
+  absent key answers AccessDenied in production).
 - The job's times record (``TIMES_FILE``, see ``job_times``) is absent only when the key is not found. In production a missing key answers AccessDenied too (the
   launch role cannot list the bucket), and that answer, like any other error of the read, propagates: such a run (one of an earlier code revision, say) gets no
   Airflow-side table events, with a warning in the step's log and a refusal from ``replay``, and never events with other times than the job's.
@@ -85,12 +99,13 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from orchestration import archive_reader, run_manifest
 from orchestration.ecs_launch import LaunchError, LaunchStore, S3LaunchStore, launch_record_prefix
 from orchestration.snapshots import SnapshotError, validate_input_record, validate_snapshot_record
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
@@ -121,17 +136,9 @@ HOST_FILE = Path("config/orchestration/host_jobs.json")
 FEATURE_SCHEMA_FILE = Path("data_contracts/features/feature_schema.json")
 GLUE_FILE = Path("config/metadata/ingestion/glue.json")
 MIRROR_FILE = Path("config/lakehouse/athena_mirror.json")
-BRONZE_TABLES_FILE = Path("config/lakehouse/bronze_tables.json")
-SILVER_SOURCES_FILE = Path("dbt/models/silver/staging/_bronze__sources.yml")
-CONTRACT_FILES = {
-    "silver": Path("data_contracts/lakehouse/silver_publish.json"),
-    "gold": Path("data_contracts/lakehouse/gold_contract.json"),
-    "features": Path("data_contracts/lakehouse/features_publish.json"),
-}
 BRONZE_NAMESPACE = "bronze"  # the lakehouse namespace of the bronze tables, which have no Glue database
-PINNED_ALWAYS = ("file_metadata",)  # the table every silver pin holds beside the dbt sources it declares (scripts/lakehouse/pins.py, ``pinned_tables``)
-SOURCE_TABLE = re.compile(r"\s*- name:\s*(\S+)\s*")
 EVIDENCE_PREFIX = "lakehouse/layer_runs"
+STAGE_KEY = "lakehouse/run_stage/{run}/inputs/code.tar.gz"
 INPUTS_KEY = "metadata/dbt/{layer}/{run}/table_inputs.json"  # written by the layer job's upload phase beside its dbt copy (scripts/lakehouse/layer_run.py)
 INPUTS_KEYS = {"schema", "layer", "run_id", "tables"}
 DICTIONARY_LAYERS = ("bronze", "silver", "gold")  # the jobs that rebuild data dictionaries
@@ -260,29 +267,6 @@ def connector_fqn(item: Mapping[str, str]) -> str:
     return f"{found.service}.{item['name']}"
 
 
-def source_tables(text: str) -> set[str]:
-    """The table names under every ``tables:`` key of a dbt sources file, read with the standard library as ``scripts.lakehouse.pins.declared_sources`` does
-    (this module cannot import ``scripts``; a case compares the two)."""
-    names: set[str] = set()
-    block_indent: int | None = None
-    item_indent: int | None = None
-    for line in text.splitlines():
-        content = line.strip()
-        if not content or content.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip())
-        if block_indent is not None and indent <= block_indent:
-            block_indent = item_indent = None
-        if block_indent is None:
-            block_indent = indent if content == "tables:" else None
-            continue
-        item_indent = indent if item_indent is None else item_indent
-        match = SOURCE_TABLE.fullmatch(line) if indent == item_indent else None
-        if match:
-            names.add(match.group(1).strip("'\""))
-    return names
-
-
 def lineage_layer(job: str, *, root: Path = ROOT) -> str:
     """The job whose lineage a launch family carries: a model set's family (``features_m1``) is a host family that is like the features job and has the
     features layer's lineage, so its launch records stay under its own family and its datasets are the layer's. Any other family is its own layer."""
@@ -297,39 +281,101 @@ def model_set_of(job: str, *, root: Path = ROOT) -> str | None:
 
 
 def declared_lineage(job: str, *, root: Path = ROOT) -> dict[str, list[dict[str, str]]]:
-    """The tables a job reads and writes, from the files that already name them: bronze writes the tables of the bronze table map, silver reads the bronze
-    tables its dbt sources declare (and the file metadata table) and writes its publish contract, gold reads the silver contract and writes its own, features
-    read the gold contract and write theirs. A model set's family reads the domain matrices of the feature schema and writes the one table of its set. The
-    other jobs declare nothing. Each list is sorted
-    by table name."""
-    model = model_set_of(job, root=root)
-    job = lineage_layer(job, root=root)
-    if job not in set(json.loads((root / JOBS_FILE).read_text())["steps"].values()):
-        raise LineageRefused(f"{job} is not a job of {JOBS_FILE.name}")
+    """The declared lineage of a bronze, gold, features or model set job, from the files of ``root`` (``orchestration/local_declarations.py``, imported here so
+    that nothing on a silver path names a declaration file). A silver run is declared by its manifest only (``declared_from_manifest``)."""
+    from orchestration import local_declarations
 
-    def contract(layer: str) -> list[str]:
-        return sorted(json.loads((root / CONTRACT_FILES[layer]).read_text())["publish"]["tables"])
+    return local_declarations.declared_lineage(job, root=root)
 
-    def items(schema: str, tables: Sequence[str]) -> list[dict[str, str]]:
-        return [dataset(schema, table) for table in tables]
 
-    if model is not None:
-        schema = json.loads((root / FEATURE_SCHEMA_FILE).read_text())
-        if model not in schema["model_sets"]:
-            raise LineageRefused(f"{FEATURE_SCHEMA_FILE.name} names no model set {model}")
-        domain = sorted(name for name, table in schema["tables"].items() if table["role"] == "predictor")
-        return {"inputs": items("features", domain), "outputs": items("features", [schema["model_sets"][model]["table"]])}
-    bronze = sorted(entry["table"] for entry in json.loads((root / BRONZE_TABLES_FILE).read_text())["tables"])
-    if job == BRONZE_JOB:
-        return {"inputs": [], "outputs": items(BRONZE_NAMESPACE, bronze)}
+def declared_from_manifest(job: str, manifest: run_manifest.RunManifest) -> dict[str, list[dict[str, str]]]:
+    """The tables a silver, gold or features run reads and writes, from the run manifest alone: silver reads the pin tables of the manifest and writes its
+    silver publish contract, gold reads the silver contract and writes its own, features read the gold contract and write theirs."""
     if job == "silver":
-        declared = source_tables((root / SILVER_SOURCES_FILE).read_text())
-        pinned = sorted((set(bronze) & declared) | set(PINNED_ALWAYS))
-        return {"inputs": items(BRONZE_NAMESPACE, pinned), "outputs": items("silver", contract("silver"))}
+        return {
+            "inputs": [dataset(BRONZE_NAMESPACE, table) for table in manifest.pin_tables],
+            "outputs": [dataset("silver", table) for table in manifest.publish_contracts["silver"]],
+        }
     if job in ("gold", "features"):
         below = "silver" if job == "gold" else "gold"
-        return {"inputs": items(below, contract(below)), "outputs": items(job, contract(job))}
-    return {"inputs": [], "outputs": []}
+        return {
+            "inputs": [dataset(below, table) for table in manifest.publish_contracts[below]],
+            "outputs": [dataset(job, table) for table in manifest.publish_contracts[job]],
+        }
+    raise LineageRefused(f"{job} has no declaration in a run manifest")
+
+
+EMPTY: dict[str, list[dict[str, str]]] = {"inputs": [], "outputs": []}
+
+
+def stage_error(key: str, error: ClientError | BotoCoreError) -> Exception:
+    """The lineage error of a failed read of a staged object: a missing key is a refusal, a denial or any other failure an unavailable object."""
+    if isinstance(error, ClientError):
+        code = str(error.response.get("Error", {}).get("Code", ""))
+        if code == "NoSuchKey":
+            return LineageRefused(f"{key}: missing, so the staged code of the run is not known")
+        return (EvidenceDenied if code == "AccessDenied" else EvidenceUnavailable)(f"{key}: {code or 'ClientError'}")
+    return EvidenceUnavailable(f"{key}: {type(error).__name__}")
+
+
+def staged_manifest(evidence: S3Evidence, code_run: str, digest: str) -> run_manifest.RunManifest:
+    """The run manifest of the staged code archive of ``code_run``, which must hash to ``digest`` (the code digest the launch claim bound). The one bounded
+    reader (``archive_reader``) reads it and closes the response on every exit; an archive without a manifest is refused with the drain instruction."""
+    key = STAGE_KEY.format(run=code_run)
+    try:
+        body = evidence.client.get_object(Bucket=evidence.bucket, Key=key)["Body"]
+    except (ClientError, BotoCoreError) as error:
+        raise stage_error(key, error) from None
+    try:
+        found = archive_reader.read_archive(body, {run_manifest.MANIFEST_NAME}, digest=digest)
+    except archive_reader.ArchiveRefused as error:
+        raise LineageRefused(f"{key}: {error}") from None
+    except (ClientError, BotoCoreError) as error:
+        raise stage_error(key, error) from None
+    try:
+        return run_manifest.of_archive(found.commit, found.files.get(run_manifest.MANIFEST_NAME), key)
+    except run_manifest.ManifestError as error:
+        raise LineageRefused(f"{key}: {error}") from None
+
+
+def run_declared(job: str, evidence: S3Evidence, facts: LaunchFacts) -> dict[str, list[dict[str, str]]]:
+    """The declaration of a silver run for the run that ``facts`` describes: the run manifest of its own staged code archive, which must hash to the code digest
+    of the launch claim, never a checkout. The identity record (the job's ``layer_run.json``) of a succeeded run names the run, the silver layer, the real mode,
+    the code run that staged the archive, the claim's digest and the revision the manifest names, or it is refused. A run that did not succeed pinned and
+    published nothing the lineage checks: it has no datasets, reads no evidence object and no archive (its launch records' times stand)."""
+    if lineage_layer(job) != "silver":
+        raise LineageRefused(f"{job} is not judged by a run manifest")
+    if facts.outcome != "succeeded":
+        return EMPTY
+    return manifest_declared(evidence, facts.run_id, facts.code_digest)
+
+
+def manifest_declared(evidence: S3Evidence, run_id: str, code_digest: str) -> dict[str, list[dict[str, str]]]:
+    """The declaration of the succeeded silver run ``run_id``: the run manifest of its own staged code archive, which must hash to ``code_digest`` (the code
+    digest of its launch claim), never a checkout. ``run_declared`` judges the run's lineage by it and the metadata job the dictionaries the run rebuilt
+    (``scripts/infrastructure/openmetadata_dictionary_edges.py``), so both give the same refusals. The identity record (the job's ``layer_run.json``) names
+    the run, the silver layer, the real mode, the code run that staged the archive, the claim's digest and the revision the manifest names, or it is refused."""
+    key = f"{EVIDENCE_PREFIX}/silver/{run_id}/layer_run.json"
+    record = evidence.read(key)
+    if not isinstance(record, dict):
+        raise LineageRefused(f"{key}: missing or not an object, so the staged code of the run is not known")
+    if (record.get("run_id"), record.get("layer"), record.get("mode")) != (run_id, "silver", MODE):
+        raise LineageRefused(f"{key}: does not name run {run_id}, the silver layer and the {MODE} mode, so it does not say which code this run ran")
+    revision, staged, code_run = record.get("git_revision"), record.get("code_sha256"), record.get("code_run")
+    if not (
+        isinstance(revision, str)
+        and run_manifest.REVISION.fullmatch(revision)
+        and isinstance(staged, str)
+        and DIGEST.fullmatch(staged)
+        and staged == code_digest
+        and isinstance(code_run, str)
+        and STORED_RUN.fullmatch(code_run)
+    ):
+        raise LineageRefused(f"{key}: does not name the code run, a Git revision and the digest of the staged code that the launch bound")
+    manifest = staged_manifest(evidence, code_run, code_digest)
+    if manifest.git_revision != revision:
+        raise LineageRefused(f"{key}: names revision {revision}, but the staged code that the launch bound is revision {manifest.git_revision}")
+    return declared_from_manifest("silver", manifest)
 
 
 def step_invocation(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -439,7 +485,12 @@ class S3Evidence:
 
     def read(self, key: str) -> Any:
         try:
-            body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read(EVIDENCE_BYTES + 1)
+            reply = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            try:
+                body = reply.read(EVIDENCE_BYTES + 1)
+            finally:
+                with contextlib.suppress(Exception):
+                    reply.close()
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))
             if code == "NoSuchKey":
@@ -462,6 +513,7 @@ class LaunchFacts:
     outcome: str
     input_run: str
     model: str = ""  # the model set of a model set family's launch, else empty
+    code_digest: str = ""  # the digest of the staged code that the launch was bound to
 
 
 def launch_facts(store: LaunchStore, run_id: str, job: str, attempt: int) -> LaunchFacts:
@@ -480,7 +532,15 @@ def launch_facts(store: LaunchStore, run_id: str, job: str, attempt: int) -> Lau
         raise LineageRefused(f"{run_id}:{job}:{attempt} has no {'claim' if claim is None else 'end record'}: there is nothing to rebuild yet")
     intent = by_attempt.get((owner, "intent")) or by_attempt.get((attempt, "intent")) or claim
     return LaunchFacts(
-        run_id, lineage_layer(job), attempt, intent["at"], end["at"], end["outcome"], str(claim["bound"].get("input_run", "latest")), model_set_of(job) or ""
+        run_id,
+        lineage_layer(job),
+        attempt,
+        intent["at"],
+        end["at"],
+        end["outcome"],
+        str(claim["bound"].get("input_run", "latest")),
+        model_set_of(job) or "",
+        str(claim["bound"].get("code_digest", "")),
     )
 
 
@@ -820,15 +880,18 @@ def rebuilt_events(
     return found
 
 
-def dictionary_replay(layer: str, run_id: str, record: Any) -> tuple[list[tuple[str, list[dict[str, Any]], dict[str, Any]]], list[str]]:
+def dictionary_replay(
+    layer: str, run_id: str, record: Any, declared: Mapping[str, Any]
+) -> tuple[list[tuple[str, list[dict[str, Any]], dict[str, Any]]], list[str]]:
     """The dictionaries that a bronze, silver or gold run rebuilt (``dictionary_edges``) and their events as canonical JSON lines, from the run's record alone:
     no launch record is read, so the metadata job can send them again after its Glue ingestion. ``record`` is the record that the caller read
     (``read_dictionary_record``), so what the caller validated is what is replayed. The events name a replay task of the run and the time the rebuild ended, so
-    a repeat gives the same bytes. Unlike the senders of a run, a record that is missing is refused, as is one that breaks a rule."""
+    a repeat gives the same bytes. Unlike the senders of a run, a record that is missing is refused, as is one that breaks a rule. ``declared`` is the
+    declaration of the run that the caller judged the record by: a silver run's is its run manifest's (``manifest_declared``), never a checkout's."""
     key = dictionary_record_key(layer, run_id)
     if record is None:
         raise LineageRefused(f"{key}: missing, or it holds no record of rebuilt data dictionaries")
-    rebuilt = dictionary_edges(layer, run_id, record, declared_lineage(layer))
+    rebuilt = dictionary_edges(layer, run_id, record, declared)
     if not rebuilt:
         return [], []
     ended = timestamp_text(record.get("completed_at"), f"{key} completed_at")
@@ -957,14 +1020,31 @@ class LineageSource:
     run_id: str
     attempt: int
     invocation: Mapping[str, Any]
-    declared: Mapping[str, Any]
+    declared: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None  # the declaration of a job that has no run manifest, or a function that gives it
     evidence: S3Evidence
     store: LaunchStore
+    frozen: dict[str, Mapping[str, Any]] = field(default_factory=dict, compare=False, repr=False)  # the run's declaration, made once for the source
 
     @property
     def layer(self) -> str:
         """The job whose lineage this launch family carries (``job`` is the family its launch records sit under)."""
         return lineage_layer(self.job)
+
+    def local(self) -> Mapping[str, Any]:
+        """The declaration of a job that is not judged by a run manifest, evaluated when it is first needed and never for a silver run."""
+        if "local" not in self.frozen:
+            found = self.declared() if callable(self.declared) else self.declared
+            self.frozen["local"] = EMPTY if found is None else found
+        return self.frozen["local"]
+
+    def declaration(self, facts: LaunchFacts) -> Mapping[str, Any]:
+        """The declaration the run is judged by: for a silver run that of the manifest of its own staged code (``run_declared``, made once for the source,
+        never today's files), for any other job the one given."""
+        if self.layer != "silver":
+            return self.local()
+        if "run" not in self.frozen:
+            self.frozen["run"] = run_declared(self.job, self.evidence, facts)
+        return self.frozen["run"]
 
     def lineage(self) -> tuple[JobLineage, LaunchFacts]:
         """The task's own lineage: the run facet and no dataset. A layer job's versions are checked here and stay in the facet's state, but its datasets travel
@@ -972,15 +1052,15 @@ class LineageSource:
         facts = launch_facts(self.store, self.run_id, self.job, self.attempt)
         if self.layer == BRONZE_JOB:
             return JobLineage([], [], launch_facet(self.invocation, facts, "not_applicable", [])), facts
-        full = job_lineage(self.layer, self.invocation, self.declared, self.evidence, facts)
+        full = job_lineage(self.layer, self.invocation, self.declaration(facts), self.evidence, facts)
         return (JobLineage([], [], full.launch) if self.layer in TABLE_EVENT_JOBS else full), facts
 
     def table_events(self, facts: LaunchFacts) -> list[dict[str, Any]]:
         """The per-table events of a succeeded job: a layer job's published tables with their own inputs and its rebuilt dictionaries, or a bronze job's rebuilt
-        dictionaries."""
+        dictionaries. The declaration is the one the run is judged by (``declaration``)."""
         if self.layer == BRONZE_JOB:
-            return dictionary_events(self.evidence, self.declared, self.invocation, facts)
-        return layer_table_events(self.evidence, self.declared, self.invocation, facts)
+            return dictionary_events(self.evidence, self.declaration(facts), self.invocation, facts)
+        return layer_table_events(self.evidence, self.declaration(facts), self.invocation, facts)
 
     def table_lines(self) -> list[str]:
         """The per-table events of a succeeded job as canonical JSON lines, the bytes the replay gives; nothing for a run that did not succeed."""
@@ -1004,7 +1084,10 @@ class LineageSource:
 
     def events(self) -> list[dict[str, Any]]:
         lineage, facts = self.lineage()
-        if self.layer in TABLE_EVENT_JOBS:  # the task's START carries the start the job sent its own START with (the provider's facets do not read the record)
+        # The task's START of a succeeded job carries the start the job sent its own START with (the provider's facets do not read the record). A run that did
+        # not succeed keeps the launch records' times and never reads the record: its key can answer AccessDenied (a silver attempt that failed before it pinned
+        # wrote none), and the table events of a succeeded job read it strictly (``layer_table_events``).
+        if self.layer in TABLE_EVENT_JOBS and facts.outcome == "succeeded":
             times = job_times(self.evidence, self.layer, self.run_id, complete=False)
             facts = facts if times is None else replace(facts, started_at=times[0])
         found = events(lineage, self.invocation, facts)
@@ -1024,9 +1107,10 @@ class LineageSource:
             with contextlib.suppress(LineageRefused, EvidenceUnavailable):  # the facet still names the run, job and attempt; the refusal says why
                 facts = launch_facts(self.store, self.run_id, self.job, self.attempt)
             grouped = self.layer in TABLE_EVENT_JOBS or self.layer == BRONZE_JOB  # a declaration names every table of the job, so a refusal claims none of them
-            outputs = [] if self.layer == BRONZE_JOB else [dict(item) for item in self.declared["outputs"]]
+            declared = EMPTY if self.layer == "silver" else self.local()  # a silver run's declaration is its manifest's: a refusal has none
+            outputs = [] if self.layer == BRONZE_JOB else [dict(item) for item in declared["outputs"]]
             lineage = JobLineage(
-                [] if grouped else [dict(item) for item in self.declared["inputs"]],
+                [] if grouped else [dict(item) for item in declared["inputs"]],
                 [] if grouped else outputs,
                 launch_facet(self.invocation, facts, "refused", outputs, f"{type(error).__name__}: {error}"),
             )
@@ -1188,12 +1272,14 @@ def replay(client: Any, argv: Sequence[str], *, declared: Mapping[str, Any] | No
     if args.training:
         request["training"] = json.loads(args.training)
     invocation = step_invocation(request)
+    # A silver run is declared by the manifest of its own staged code, whatever the caller gives and whatever the checkout holds (see ``run_declared``); any
+    # other job is declared by the caller or, when it gives none, by the files of the code in use, read only when needed.
     source = LineageSource(
         job=args.job,
         run_id=args.run_id,
         attempt=args.attempt,
         invocation=invocation,
-        declared=declared if declared is not None else declared_lineage(args.job),
+        declared=declared if declared is not None else partial(declared_lineage, args.job),
         evidence=S3Evidence(client, args.bucket),
         store=S3LaunchStore(client, args.bucket, launch_record_prefix()),
     )
@@ -1227,4 +1313,8 @@ def main(argv: Sequence[str] | None = None, client_factory: Callable[[], Any] = 
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # ``python -m`` loads this file as ``__main__``, and ``local_declarations`` imports the module by its package name: a second copy with classes of its
+    # own, so its ``LineageRefused`` is not the one that ``main`` catches. Run the package copy, so that every module shares one set of classes.
+    from orchestration.ecs_lineage import main as packaged_main
+
+    raise SystemExit(packaged_main())

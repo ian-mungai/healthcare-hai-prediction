@@ -30,8 +30,8 @@ from unittest import mock
 
 from botocore.exceptions import ClientError
 
-from orchestration import ecs_lineage, job_lineage, snapshots
-from scripts.lakehouse import layer_run
+from orchestration import ecs_lineage, job_lineage, run_manifest, snapshots
+from scripts.lakehouse import layer_run, manifest_source
 from scripts.orchestration import ecs_lineage_cases as base
 from scripts.orchestration.ecs_launch_cases import BUCKET, refuses, require
 
@@ -142,9 +142,9 @@ def job_events_equal_the_airflow_side_events() -> None:
     """For every layer job the job's per-table events equal, byte for byte, the ones the Airflow evidence step builds from the same records (same run IDs,
     same job names, same datasets and versions), so a second send of either is an upsert. The job reads its own run folder and no bucket."""
     for layer in ("silver", "gold", "features"):
-        declared = ecs_lineage.declared_lineage(layer)
+        declared = base.declared_today(layer)
         with folder_of(layer) as (bucket, folder, inputs):
-            lines = job_lineage.table_lines(job_of(layer, folder), ENDED, inputs)
+            lines = job_lineage.table_lines(job_of(layer, folder), ENDED, inputs, declared=declared if layer == "silver" else None)
             wanted = airflow_lines(layer, bucket, declared)
         require(lines == wanted and len(lines) > 2, f"{layer}: {len(lines)} job events differ from {len(wanted)} Airflow events")
         check = base.validator()
@@ -174,7 +174,7 @@ def job_events_resolve_in_the_stand_in_receiver() -> None:
         with folder_of(layer) as (_, folder, inputs), base.receiving(catalogue=wanted) as receiver:
             run = job_of(layer, folder)
             sent = job_lineage.emit("table events", partial_lines(run, inputs), environ_for(receiver.url, text_of(request_of(layer, TEXT_FOR[layer][1]))), 30.0)
-            lines = job_lineage.table_lines(run, ENDED, inputs)
+            lines = partial_lines(run, inputs)()
         require(sent == len(lines) > 0, f"{layer}: sent {sent} of {len(lines)}")
         statuses = [status for status, _ in receiver.replies]
         require(statuses == [200] * len(lines), f"{layer}: statuses {sorted(set(statuses))}")
@@ -190,7 +190,7 @@ def the_job_sends_the_edges_of_its_rebuilt_dictionaries() -> None:
     all the events at the 0.22 s each that they are sized for."""
     for layer in ("silver", "gold"):
         run = TEXT_FOR[layer][0]
-        declared = ecs_lineage.declared_lineage(layer)
+        declared = base.declared_today(layer)
         bucket = base.template_bucket()
         published = base.tables_of(declared["outputs"])
         rebuilt = {name: (str(snapshot), str(snapshot + 1), True) for name, snapshot in published.items()}
@@ -199,7 +199,7 @@ def the_job_sends_the_edges_of_its_rebuilt_dictionaries() -> None:
             folder = Path(name)
             inputs = write_run_folder(bucket, layer, run, folder)
             job = job_of(layer, folder)
-            lines = job_lineage.table_lines(job, ENDED, inputs)
+            lines = job_lineage.table_lines(job, ENDED, inputs, declared=declared)
             with base.receiving(catalogue=base.catalogue_of_the_mirror()) as receiver:
                 text = text_of(request_of(layer, TEXT_FOR[layer][1]))
                 sent = job_lineage.emit("table events", partial_lines(job, inputs), environ_for(receiver.url, text), 120.0)
@@ -250,19 +250,19 @@ def the_bronze_job_sends_the_edges_of_its_rebuilt_dictionaries() -> None:
     ]
     catalogue = {(schema, table) for schema in ("bronze", "bronze_dictionary") for table in tables}
     with base.receiving(catalogue=catalogue) as receiver:
-        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body), environ_for(receiver.url, text), 30.0)
+        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body, declared), environ_for(receiver.url, text), 30.0)
     require(sent == 4 == len(wanted), f"sent {sent}, built {len(wanted)}")
     require([item["body"].decode() for item in receiver.requests] == wanted, "the job's events differ from the Airflow step's")
     require(all(reply["unresolvedDatasets"] == [] for _, reply in receiver.replies), "an unresolved dataset")
     require(sum(reply["lineageEdgesCreated"] for _, reply in receiver.replies) == 2, "one edge per rebuilt dictionary")
     with base.receiving() as receiver:
         nothing = json.dumps({**record, "dictionary": {**part, "lineage": {"glossary_snapshot": None, "tables": {}}}}).encode()
-        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, nothing), environ_for(receiver.url, text), 30.0)
+        sent = job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, nothing, declared), environ_for(receiver.url, text), 30.0)
     require(sent == 0 and not receiver.requests, "a record with no rebuilt dictionary sends nothing")
 
 
 def partial_lines(run: job_lineage.JobRun, inputs: bytes | None) -> Callable[[], list[str]]:
-    return lambda: job_lineage.table_lines(run, ENDED, inputs)
+    return lambda: job_lineage.table_lines(run, ENDED, inputs, declared=base.declared_today("silver") if run.layer == "silver" else None)
 
 
 def a_failed_send_never_fails_the_job() -> None:
@@ -424,7 +424,7 @@ def record_checks_without_jsonschema_equal_the_schema_checks() -> None:
     """The record checks the job runs (no closed-schema step, because the spark image holds no jsonschema) refuse what the schema checks refuse among the
     defects a record built from the job's own files can have: an Iceberg snapshot ID that is not a plain 64-bit number, an output or an input the job did not
     declare, a repeated dataset, a missing pin and a snapshot of another kind. On good evidence both give the same lineage."""
-    declared = ecs_lineage.declared_lineage("silver")
+    declared = base.declared_today("silver")
     inv = ecs_lineage.step_invocation(request_of("silver"))
     schema_checks, job_checks = ecs_lineage.SCHEMA_CHECKS, job_lineage.JOB_CHECKS
     outcomes = {}
@@ -503,6 +503,10 @@ def workspace(layer: str, init_age: float = 120.0) -> Iterator[Workspace]:
     with tempfile.TemporaryDirectory() as name:
         work = Path(name)
         folder = work / "code/data/analytics/dbt/runs" / run
+        (work / "code").mkdir(parents=True)
+        (work / "code" / run_manifest.MANIFEST_NAME).write_bytes(
+            manifest_source.from_checkout(base.ROOT, base.REVISION).to_bytes()
+        )  # the staged code's manifest
         inputs = write_run_folder(bucket, layer, run, folder)
         manifest = folder / layer_run.DBT_TARGET.get(layer, Path("target")) / "manifest.json"
         manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -683,7 +687,7 @@ def the_two_senders_share_one_set_of_event_times() -> None:
             base.put(
                 ws.bucket, f"{ecs_lineage.EVIDENCE_PREFIX}/{layer}/{run}/{ecs_lineage.TIMES_FILE}", record
             )  # the upload copies the run folder to these keys
-            declared = ecs_lineage.declared_lineage(layer)
+            declared = base.declared_today(layer)
             airflow = airflow_lines(layer, ws.bucket, declared)
             absent = airflow_lines(layer, base.template_bucket(), declared)
             unfinished = base.template_bucket()
@@ -1052,7 +1056,7 @@ def only_a_missing_times_record_is_absent() -> None:
     run = TEXT_FOR[layer][0]
     key = f"{ecs_lineage.EVIDENCE_PREFIX}/{layer}/{run}/{ecs_lineage.TIMES_FILE}"
     record = {"schema": 1, "run_id": run, "started_at": "2026-11-04T10:00:30+00:00", "completed_at": "2026-11-04T10:29:00+00:00"}
-    declared = ecs_lineage.declared_lineage(layer)
+    declared = base.declared_today(layer)
 
     def build(bucket: Any) -> list[str]:
         return airflow_lines(layer, bucket, declared)

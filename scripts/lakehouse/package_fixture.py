@@ -265,7 +265,7 @@ def make_case(name: str, session: Session, patches: list[Path]) -> Case:
     (folder / "file_preambles.csv").write_text(staging.file_preambles_csv(objects))
     variables += f"SET VARIABLE file_preambles_csv = '{CONTAINER_OUT}/{name}/file_preambles.csv';\n"
     variables += f"SET VARIABLE column_map_csv = '{CONTAINER_OUT}/{name}/column_map.csv';\n"
-    (folder / "bronze.sql").write_text(variables + staging.FIXTURE_SQL)
+    (folder / "bronze.sql").write_text(staging.fixture_bronze_sql(variables))
     params = {
         "case_host": str(folder.resolve()),
         "case_container": f"{CONTAINER_OUT}/{name}",

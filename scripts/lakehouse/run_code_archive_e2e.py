@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from scripts.lakehouse import code_archive
+from scripts.lakehouse import code_archive, manifest_source
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,6 +94,9 @@ def make_origin(work: Path, environment: Mapping[str, str]) -> Path:
         (origin / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, origin / name)
     (origin / "dbt/dbt_project.yml").write_text("name: fixture\nversion: '1.0'\n")
+    for name in manifest_source.FILES:  # the declaration files that the run manifest of the archive is made from
+        (origin / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, origin / name)
     for name in PLAIN_FILES:
         (origin / name).parent.mkdir(parents=True, exist_ok=True)
         (origin / name).write_text(json.dumps({"file": Path(name).name}) + "\n")
@@ -176,8 +179,11 @@ def registry_checker(work: Path, environment: Mapping[str, str]) -> Callable[[by
     build(ci_checkout(origin, work / "ci", environment, lfs=True), work / "out", environment)
 
     def check_content(content: bytes) -> str:
-        swapped = work / "swapped.tar"
-        with tarfile.open(work / "out/code.tar.gz") as source, tarfile.open(swapped, "w", format=tarfile.PAX_FORMAT, pax_headers=source.pax_headers) as target:
+        swapped = work / "swapped.tar.gz"  # gzip, as every staged archive is: the bounded reader reads no other form
+        with (
+            tarfile.open(work / "out/code.tar.gz") as source,
+            tarfile.open(swapped, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=source.pax_headers) as target,
+        ):
             for member in source.getmembers():
                 if member.name == REGISTRY:
                     member.size = len(content)

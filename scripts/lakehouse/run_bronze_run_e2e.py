@@ -33,7 +33,7 @@ from unittest import mock
 
 from botocore.exceptions import ClientError, ReadTimeoutError
 
-from orchestration import ecs_lineage, raw_lineage
+from orchestration import ecs_lineage, raw_lineage, run_manifest
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN
 from scripts import lineage_standin
 from scripts.lakehouse import (
@@ -46,6 +46,7 @@ from scripts.lakehouse import (
     bronze_source_history,
     glue_mirror,
     layer_acceptance,
+    manifest_source,
     source_objects,
     source_objects_run,
     task_capacity,
@@ -179,13 +180,16 @@ def store(storage: FakeStorage, collection: str, dataset: str, snapshot: str, da
 
 
 def archive(folder: Path) -> tuple[Path, str]:
-    """A ``git archive`` style tarball with the table map, and the same files unpacked in ``code`` as the fetch container leaves them."""
+    """A ``git archive`` style tarball with the table map and the run manifest that the launcher stages with every archive (made from this checkout's
+    declaration files for the archive's revision), and the same files unpacked in ``code`` as the fetch container leaves them."""
     source = folder / "src"
     (source / "config/lakehouse").mkdir(parents=True)
     (source / "config/lakehouse/bronze_tables.json").write_text(json.dumps({"version": 1, "namespace": "bronze", "tables": TABLES}))
+    (source / run_manifest.MANIFEST_NAME).write_bytes(manifest_source.from_checkout(Path(__file__).resolve().parents[2], REVISION).to_bytes())
     path = folder / "code.tar.gz"
     with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": REVISION}) as tar:
         tar.add(source / "config", arcname="config")
+        tar.add(source / run_manifest.MANIFEST_NAME, arcname=run_manifest.MANIFEST_NAME)
     return path, sha_of(path)
 
 

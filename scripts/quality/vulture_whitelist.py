@@ -11,6 +11,7 @@ import tarfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from orchestration.archive_reader import BoundedStream
 from scripts.acquisition import shards
 from scripts.acquisition.discover_history import Links
 from scripts.acquisition.hcai_util_contract import _Markup
@@ -24,7 +25,6 @@ from scripts.acquisition.tests.test_task_keys import no_hosts_file_between_cases
 from scripts.acquisition.transport import Download, PublicHTTPSHandler
 from scripts.infrastructure.secret_store_stand_in import StandInHandler, StandInServer
 from scripts.infrastructure.state_protection import Rule, Scope
-from scripts.lakehouse.layer_acceptance import BoundedStream
 from tests import test_startup_check_jobs, test_startup_check_planted
 from tests.test_bronze_completion_records import record_mode
 from tests.test_bronze_start import data_key_of_the_task

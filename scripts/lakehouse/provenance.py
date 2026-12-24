@@ -346,11 +346,16 @@ def git_revision(checkout: str) -> str:
     return revision
 
 
-def recorded(run: Mapping[str, Any]) -> Recorded:
+SNAPSHOT_SOURCES = ("project", "models", "silver", "staging", "_bronze__sources.yml")  # the silver sources of a snapshot copy, below its folder
+
+
+def recorded(run: Mapping[str, Any], pin_tables: Sequence[str], revision: str) -> Recorded:
     """Every provenance value of a real transform run, or ``ProvenanceError``.
 
     The tree hash is computed again from the snapshot files and must equal the copy record's; the pins file is read through a safe read and its
-    digest must equal the recorded one. Any missing or unrecorded value refuses; nothing is replaced by a default.
+    digest must equal the recorded one. The run's manifest binds the rest (the launcher reads it, ``launcher.provenance_vars``: this module runs alone in
+    the sealed reader containers and imports no ``orchestration`` module): the accepted pins name exactly its ``pin_tables``, and the build revision is the
+    ``revision`` it names, never the checkout's. Any missing or unrecorded value refuses; nothing is replaced by a default.
     """
     run_id = str(run.get("run_id") or "")
     if not RUN_ID.fullmatch(run_id):
@@ -376,12 +381,17 @@ def recorded(run: Mapping[str, Any]) -> Recorded:
         raise ProvenanceError(f"pins.json of run {run_id} is not valid JSON") from error
     if not isinstance(document, dict) or not document or not all(isinstance(k, str) and isinstance(v, str) and v.isdigit() for k, v in document.items()):
         raise ProvenanceError(f"pins.json of run {run_id} does not map tables to snapshot IDs")
-    return Recorded(run_id, tree, pins_sha, text, git_revision(str(run.get("checkout") or "")))
+    if sorted(document) != sorted(pin_tables):
+        raise ProvenanceError(f"pins.json of run {run_id} does not name exactly the pin tables of its run manifest")
+    if not REVISION.fullmatch(revision):
+        raise ProvenanceError(f"the run manifest of run {run_id} names no Git revision")
+    return Recorded(run_id, tree, pins_sha, text, revision)
 
 
-def variables(run: Mapping[str, Any]) -> dict[str, str]:
-    """The typed environment of a ``real_dbt`` launch; the launcher adds nothing else and a caller cannot set any of it."""
-    values = recorded(run)
+def variables(run: Mapping[str, Any], pin_tables: Sequence[str], revision: str) -> dict[str, str]:
+    """The typed environment of a ``real_dbt`` launch, with the pin tables and revision of the run's manifest; the launcher adds nothing
+    else and a caller cannot set any of it."""
+    values = recorded(run, pin_tables, revision)
     return {
         VARIABLE_RUN_ID: values.run_id,
         VARIABLE_TREE: values.dbt_tree_sha256,
@@ -562,16 +572,17 @@ def drop_interrupted_copies(sealed: int) -> None:
         os.unlink(name, dir_fd=sealed)
 
 
-def seal_build(run: Mapping[str, Any]) -> dict[str, Any]:
+def seal_build(run: Mapping[str, Any], pin_tables: Sequence[str], revision: str) -> dict[str, Any]:
     """Make the sealed copy of the full build that wrote the build file of ``run`` and return its ``completion`` record.
 
     Only the attempt the launcher bound to the run (``build_binding``) is sealed: a full ``build`` of the run's current generation, after
     ``clear_build_artifacts`` removed every older result. The copy is ``runs/<run_id>/sealed/<sha256>.duckdb``, a byte copy of the build file with its
     own inode made through descriptors (``copy_into``); its bytes must equal the build file the seal checked through its own descriptor. The file and its
     folder are made read-only. Sealing the same bytes again returns the same record. Any other launch, a build file with a write-ahead log, a run whose inputs
-    changed after the build or a link anywhere on the path refuses. Every file is reached through descriptors held from the runs root.
+    changed after the build or a link anywhere on the path refuses. Every file is reached through descriptors held from the runs root. The run's manifest,
+    which the launcher reads (``launcher.seal``), gives the pin tables and the revision, as at the build's admission.
     """
-    values = recorded(run)
+    values = recorded(run, pin_tables, revision)
     bound = check_binding(run)
     root = runs_root(run)
     run_id = values.run_id

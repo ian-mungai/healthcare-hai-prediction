@@ -1581,15 +1581,37 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
         ("s3:GetObject", f"{bucket}/metadata/dbt/manifest.json", {}),
         ("s3:ListBucket", bucket, {"s3:prefix": ("metadata/dbt/",)}),
         ("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
+        # The silver dictionary replay reads the silver run record and the staged code archive whose manifest it checks against the claim's code digest.
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/code.tar.gz", {}),
+    ]
+    # The neighbours of those two reads stay refused: the other files of a staged run, the run records of the other layers and other silver run files.
+    neighbours = [
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/code.sha256", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/run_manifest.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/code.tar.gz", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/code.tar.gz.part", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/outputs/report.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/gold/gold_5111e201/layer_run.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/features/features_5111e201/layer_run.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/bronze/bronze_5111e201/layer_run.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/pins.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json.tmp", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/launch_records/silver_5111e201/gold/claim.json", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/other/layer_run.json", {}),
+        ("s3:GetObjectVersion", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json", {}),
+        ("s3:GetObjectVersion", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/code.tar.gz", {}),
+        ("s3:ListBucket", bucket, {"s3:prefix": ("lakehouse/run_stage/",)}),
+        ("s3:ListBucket", bucket, {"s3:prefix": ("lakehouse/layer_runs/silver/",)}),
     ]
     refused = [
+        *neighbours,
         ("s3:GetObject", f"{bucket}/lakehouse/silver/hospital/metadata/00001.metadata.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/gold/dim_hospital/metadata/snap-1.avro", {}),
         ("s3:GetObjectVersion", f"{bucket}/lakehouse/gold/dim_hospital/metadata/00001.metadata.json", {}),
         ("s3:ListBucket", bucket, {"s3:prefix": ("lakehouse/silver/hospital/metadata/",)}),
         ("s3:GetObject", f"{bucket}/lakehouse/silver/hospital/data/00000-0.parquet", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/bronze/raw/file.csv", {}),
-        ("s3:GetObject", f"{bucket}/lakehouse/run_stage/run/inputs/code.tar.gz", {}),
         ("s3:GetObject", f"{bucket}/drift/run/drift_hac.json", {}),
         ("s3:PutObject", f"{bucket}/metadata/dbt/manifest.json", {}),
         ("s3:PutObject", f"{bucket}/lakehouse/silver/hospital/metadata/new.json", {}),

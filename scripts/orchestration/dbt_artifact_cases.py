@@ -125,7 +125,7 @@ def bronze_source_sql_follows_its_source() -> None:
     macro = (
         (ROOT_CONFIG.parents[3] / "dbt/macros/canonical_rows.sql").read_text().replace("{% macro canonical_rows(table) %}", "").replace("{% endmacro %}", "")
     )
-    expanded = macro.replace("{{ source('bronze', table) }}", '"lakehouse"."bronze"."cms_hai_hospital"').replace("{{ table }}", "cms_hai_hospital")
+    expanded = macro.replace("{{ pinned_bronze_source(table) }}", '"lakehouse"."bronze"."cms_hai_hospital"').replace("{{ table }}", "cms_hai_hospital")
     expanded = expanded.replace("{{ ref('stg_bronze__files') }}", '"staging"."main"."stg_bronze__files"')
     unquoted = "select a.x from lakehouse.bronze.cms_hai_state as a join lakehouse . bronze . cms_hai_state as b on true"
     base = manifest("silver")

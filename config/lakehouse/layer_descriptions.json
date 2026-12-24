@@ -2326,7 +2326,7 @@
    }
   },
   "stg_bronze__file_copies": {
-   "description": "One row per table and distinct live physical file, deduplicated by exact bucket, key and version. Retired versions remain in the release-observation relation and never count as live copies.",
+   "description": "One row per table and distinct live physical file, deduplicated by exact bucket, key and version. Retired versions remain in the release-observation relation and never count as live copies. The rows and checksums of each loaded object come from the bronze copies table at the snapshot the run pinned, where the bronze load counted them; no bronze table is scanned here, and the model stops, naming the tables, when a loaded copy of a copy table lacks either count.",
    "columns": {
     "bronze_table": "The bronze table the copy belongs to.",
     "checksum_count": "Distinct checksums among the loaded copy's rows; always 1. Null for a copy that is not loaded.",
@@ -2422,7 +2422,7 @@
    }
   },
   "stg_bronze__release_observations": {
-   "description": "One immutable manifest entry within the 74-table analytical scope declared by copy_tables, including aliases, superseded manifests, retired versions and failed attempts. Additions to that family map join automatically. The unfiltered bronze.file_metadata source contains observations for every committed bronze table, including the carried-forward rows of tables that left the bronze scope.",
+   "description": "One immutable manifest entry within the 74-table analytical scope declared by copy_tables, including aliases, superseded manifests, retired versions and failed attempts. Additions to that family map join automatically. The unfiltered bronze.file_metadata source contains observations for every table of the current bronze table map; the rows of a table that left the bronze scope leave it at the next bronze publish, and its stored copies stay as history.",
    "columns": {
     "canonical_object_key": "Immutable loaded logical key, null when the checksum has only retired or failed attempts.",
     "is_retired": "True when the manifest entry is a retired version, which is never counted as a live copy.",

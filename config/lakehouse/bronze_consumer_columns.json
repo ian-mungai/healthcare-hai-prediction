@@ -7,20 +7,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b16005__member_sha256",
-     "source_not_null_bronze_acs_b16005__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b16005__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_b16005__object_key",
-     "source_not_null_bronze_acs_b16005__object_key",
-     "stg_acs_b16005",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b16005__object_key",
+     "stg_acs_b16005"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b16005__row_number",
-     "source_not_null_bronze_acs_b16005__row_number"
+     "source_bronze_not_null_bronze_acs_b16005__row_number"
     ],
     "b16005_001e": [
      "int_acs_county_values"
@@ -83,20 +81,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b19013__member_sha256",
-     "source_not_null_bronze_acs_b19013__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b19013__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_b19013__object_key",
-     "source_not_null_bronze_acs_b19013__object_key",
-     "stg_acs_b19013",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b19013__object_key",
+     "stg_acs_b19013"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b19013__row_number",
-     "source_not_null_bronze_acs_b19013__row_number"
+     "source_bronze_not_null_bronze_acs_b19013__row_number"
     ],
     "b19013_001e": [
      "int_acs_county_values"
@@ -114,20 +110,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b25070__member_sha256",
-     "source_not_null_bronze_acs_b25070__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b25070__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_b25070__object_key",
-     "source_not_null_bronze_acs_b25070__object_key",
-     "stg_acs_b25070",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b25070__object_key",
+     "stg_acs_b25070"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b25070__row_number",
-     "source_not_null_bronze_acs_b25070__row_number"
+     "source_bronze_not_null_bronze_acs_b25070__row_number"
     ],
     "b25070_001e": [
      "int_acs_county_values"
@@ -157,20 +151,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b25091__member_sha256",
-     "source_not_null_bronze_acs_b25091__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b25091__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_b25091__object_key",
-     "source_not_null_bronze_acs_b25091__object_key",
-     "stg_acs_b25091",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b25091__object_key",
+     "stg_acs_b25091"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b25091__row_number",
-     "source_not_null_bronze_acs_b25091__row_number"
+     "source_bronze_not_null_bronze_acs_b25091__row_number"
     ],
     "b25091_001e": [
      "int_acs_county_values"
@@ -215,20 +207,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b26001__member_sha256",
-     "source_not_null_bronze_acs_b26001__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b26001__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_b26001__object_key",
-     "source_not_null_bronze_acs_b26001__object_key",
-     "stg_acs_b26001",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_b26001__object_key",
+     "stg_acs_b26001"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_b26001__row_number",
-     "source_not_null_bronze_acs_b26001__row_number"
+     "source_bronze_not_null_bronze_acs_b26001__row_number"
     ],
     "b26001_001e": [
      "int_acs_county_values"
@@ -243,20 +233,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_c16001__member_sha256",
-     "source_not_null_bronze_acs_c16001__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_c16001__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_c16001__object_key",
-     "source_not_null_bronze_acs_c16001__object_key",
-     "stg_acs_c16001",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_c16001__object_key",
+     "stg_acs_c16001"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_c16001__row_number",
-     "source_not_null_bronze_acs_c16001__row_number"
+     "source_bronze_not_null_bronze_acs_c16001__row_number"
     ],
     "c16001_001e": [
      "int_acs_county_values"
@@ -307,20 +295,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp02__member_sha256",
-     "source_not_null_bronze_acs_dp02__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp02__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_dp02__object_key",
-     "source_not_null_bronze_acs_dp02__object_key",
-     "stg_acs_dp02",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp02__object_key",
+     "stg_acs_dp02"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp02__row_number",
-     "source_not_null_bronze_acs_dp02__row_number"
+     "source_bronze_not_null_bronze_acs_dp02__row_number"
     ],
     "dp02_0007pe": [
      "int_acs_county_values"
@@ -344,20 +330,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp03__member_sha256",
-     "source_not_null_bronze_acs_dp03__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp03__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_dp03__object_key",
-     "source_not_null_bronze_acs_dp03__object_key",
-     "stg_acs_dp03",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp03__object_key",
+     "stg_acs_dp03"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp03__row_number",
-     "source_not_null_bronze_acs_dp03__row_number"
+     "source_bronze_not_null_bronze_acs_dp03__row_number"
     ],
     "dp03_0009pe": [
      "int_acs_county_values"
@@ -372,20 +356,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp04__member_sha256",
-     "source_not_null_bronze_acs_dp04__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp04__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_dp04__object_key",
-     "source_not_null_bronze_acs_dp04__object_key",
-     "stg_acs_dp04",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp04__object_key",
+     "stg_acs_dp04"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp04__row_number",
-     "source_not_null_bronze_acs_dp04__row_number"
+     "source_bronze_not_null_bronze_acs_dp04__row_number"
     ],
     "dp04_0012pe": [
      "int_acs_county_values"
@@ -421,20 +403,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp05__member_sha256",
-     "source_not_null_bronze_acs_dp05__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp05__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_dp05__object_key",
-     "source_not_null_bronze_acs_dp05__object_key",
-     "stg_acs_dp05",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_dp05__object_key",
+     "stg_acs_dp05"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_dp05__row_number",
-     "source_not_null_bronze_acs_dp05__row_number"
+     "source_bronze_not_null_bronze_acs_dp05__row_number"
     ],
     "dp05_0019e": [
      "int_acs_county_values"
@@ -452,20 +432,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s0101__member_sha256",
-     "source_not_null_bronze_acs_s0101__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s0101__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_s0101__object_key",
-     "source_not_null_bronze_acs_s0101__object_key",
-     "stg_acs_s0101",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s0101__object_key",
+     "stg_acs_s0101"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s0101__row_number",
-     "source_not_null_bronze_acs_s0101__row_number"
+     "source_bronze_not_null_bronze_acs_s0101__row_number"
     ],
     "geo_id": [
      "int_acs_county_values"
@@ -483,20 +461,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s0601__member_sha256",
-     "source_not_null_bronze_acs_s0601__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s0601__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_s0601__object_key",
-     "source_not_null_bronze_acs_s0601__object_key",
-     "stg_acs_s0601",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s0601__object_key",
+     "stg_acs_s0601"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s0601__row_number",
-     "source_not_null_bronze_acs_s0601__row_number"
+     "source_bronze_not_null_bronze_acs_s0601__row_number"
     ],
     "geo_id": [
      "int_acs_county_values"
@@ -511,20 +487,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s1701__member_sha256",
-     "source_not_null_bronze_acs_s1701__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s1701__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_s1701__object_key",
-     "source_not_null_bronze_acs_s1701__object_key",
-     "stg_acs_s1701",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s1701__object_key",
+     "stg_acs_s1701"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s1701__row_number",
-     "source_not_null_bronze_acs_s1701__row_number"
+     "source_bronze_not_null_bronze_acs_s1701__row_number"
     ],
     "geo_id": [
      "int_acs_county_values"
@@ -545,20 +519,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s2503__member_sha256",
-     "source_not_null_bronze_acs_s2503__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s2503__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_s2503__object_key",
-     "source_not_null_bronze_acs_s2503__object_key",
-     "stg_acs_s2503",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s2503__object_key",
+     "stg_acs_s2503"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s2503__row_number",
-     "source_not_null_bronze_acs_s2503__row_number"
+     "source_bronze_not_null_bronze_acs_s2503__row_number"
     ],
     "geo_id": [
      "int_acs_county_values"
@@ -585,20 +557,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s2701__member_sha256",
-     "source_not_null_bronze_acs_s2701__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s2701__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_s2701__object_key",
-     "source_not_null_bronze_acs_s2701__object_key",
-     "stg_acs_s2701",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_s2701__object_key",
+     "stg_acs_s2701"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_s2701__row_number",
-     "source_not_null_bronze_acs_s2701__row_number"
+     "source_bronze_not_null_bronze_acs_s2701__row_number"
     ],
     "geo_id": [
      "int_acs_county_values"
@@ -616,20 +586,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b16005__member_sha256",
-     "source_not_null_bronze_acs_summary_b16005__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b16005__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_b16005__object_key",
-     "source_not_null_bronze_acs_summary_b16005__object_key",
-     "stg_acs_summary_b16005",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b16005__object_key",
+     "stg_acs_summary_b16005"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b16005__row_number",
-     "source_not_null_bronze_acs_summary_b16005__row_number"
+     "source_bronze_not_null_bronze_acs_summary_b16005__row_number"
     ],
     "b16005_001e": [
      "int_acs_county_values"
@@ -743,20 +711,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b19013__member_sha256",
-     "source_not_null_bronze_acs_summary_b19013__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b19013__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_b19013__object_key",
-     "source_not_null_bronze_acs_summary_b19013__object_key",
-     "stg_acs_summary_b19013",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b19013__object_key",
+     "stg_acs_summary_b19013"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b19013__row_number",
-     "source_not_null_bronze_acs_summary_b19013__row_number"
+     "source_bronze_not_null_bronze_acs_summary_b19013__row_number"
     ],
     "b19013_001e": [
      "int_acs_county_values"
@@ -780,20 +746,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b25070__member_sha256",
-     "source_not_null_bronze_acs_summary_b25070__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b25070__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_b25070__object_key",
-     "source_not_null_bronze_acs_summary_b25070__object_key",
-     "stg_acs_summary_b25070",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b25070__object_key",
+     "stg_acs_summary_b25070"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b25070__row_number",
-     "source_not_null_bronze_acs_summary_b25070__row_number"
+     "source_bronze_not_null_bronze_acs_summary_b25070__row_number"
     ],
     "b25070_001e": [
      "int_acs_county_values"
@@ -841,20 +805,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b25091__member_sha256",
-     "source_not_null_bronze_acs_summary_b25091__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b25091__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_b25091__object_key",
-     "source_not_null_bronze_acs_summary_b25091__object_key",
-     "stg_acs_summary_b25091",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b25091__object_key",
+     "stg_acs_summary_b25091"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b25091__row_number",
-     "source_not_null_bronze_acs_summary_b25091__row_number"
+     "source_bronze_not_null_bronze_acs_summary_b25091__row_number"
     ],
     "b25091_001e": [
      "int_acs_county_values"
@@ -932,20 +894,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b26001__member_sha256",
-     "source_not_null_bronze_acs_summary_b26001__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b26001__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_b26001__object_key",
-     "source_not_null_bronze_acs_summary_b26001__object_key",
-     "stg_acs_summary_b26001",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_b26001__object_key",
+     "stg_acs_summary_b26001"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_b26001__row_number",
-     "source_not_null_bronze_acs_summary_b26001__row_number"
+     "source_bronze_not_null_bronze_acs_summary_b26001__row_number"
     ],
     "b26001_001e": [
      "int_acs_county_values"
@@ -963,20 +923,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_c16001__member_sha256",
-     "source_not_null_bronze_acs_summary_c16001__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_c16001__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_acs_summary_c16001__object_key",
-     "source_not_null_bronze_acs_summary_c16001__object_key",
-     "stg_acs_summary_c16001",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_acs_summary_c16001__object_key",
+     "stg_acs_summary_c16001"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_acs_summary_c16001__row_number",
-     "source_not_null_bronze_acs_summary_c16001__row_number"
+     "source_bronze_not_null_bronze_acs_summary_c16001__row_number"
     ],
     "c16001_001e": [
      "int_acs_county_values"
@@ -1067,21 +1025,19 @@
      "assert_staging_unique_grain",
      "int_bls_county_series",
      "not_null_stg_bls_laus__member_sha256",
-     "source_not_null_bronze_bls_laus__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_bls_laus__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_bls_laus__object_key",
-     "source_not_null_bronze_bls_laus__object_key",
-     "stg_bls_laus",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_bls_laus__object_key",
+     "stg_bls_laus"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_bls_county_series",
      "not_null_stg_bls_laus__row_number",
-     "source_not_null_bronze_bls_laus__row_number"
+     "source_bronze_not_null_bronze_bls_laus__row_number"
     ],
     "county_fips": [
      "int_bls_county_series"
@@ -1114,22 +1070,20 @@
      "int_cc_complications_deaths_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_complicati_300c644ff1d58221b67acefad8f81060",
-     "source_not_null_bronze_cms_cc__0818cbc962599486294f97025be06eda",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__b6455b17b39169a3459c9c7e11f7540e"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_cc_complications_deaths_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_complicati_c07c846c64b9330d229104202d85ff30",
-     "source_not_null_bronze_cms_cc__2cea52eb43f0fa6693f090ab4891e218",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__56134e963c0446b14641a0e1c9e35467",
      "stg_cms_cc_complications_and_deaths_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_complicati_5cdf01f1500ba1f8bf80afe868e95fb0",
-     "source_not_null_bronze_cms_cc__d80d00601736a05b2d48e2e5cc7c272d"
+     "source_bronze_not_null_bronze__8367c6a0ac25b4b2279a4dc32c11f5ac"
     ],
     "compared_to_national": [
      "assert_validation_values_cast",
@@ -1211,22 +1165,20 @@
      "int_hac_program_years",
      "int_validation_program_holds",
      "not_null_stg_cms_cc_hac_reduct_92d179d3eb1ada7e345dd1a6776c4fcd",
-     "source_not_null_bronze_cms_cc__706ed9077e9cc07311ca63b0de7a0cf2",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__a6d2d531d265b4a62b029271dda4c83a"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_hac_program_years",
      "int_validation_program_holds",
      "not_null_stg_cms_cc_hac_reduction_program_hospital__object_key",
-     "source_not_null_bronze_cms_cc__cfd2d8a7a2bb505261a36070e0c7e452",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__6d4f982ff4ef14ac05ccdd667c2c1acc",
      "stg_cms_cc_hac_reduction_program_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_hac_reduction_program_hospital__row_number",
-     "source_not_null_bronze_cms_cc__dfa3fff1fa2e2b3fc2efcbc9cad64e16"
+     "source_bronze_not_null_bronze__5dad1eed2a9c24ffe12e34c8d530211f"
     ],
     "cauti_w_z_score": [
      "assert_validation_values_cast",
@@ -1329,8 +1281,7 @@
      "int_cc_hcahps_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_hcahps_hospital__member_sha256",
-     "source_not_null_bronze_cms_cc_hcahps_hospital__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__0b7365bff8c9ac310a6788b39cea42ce"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -1338,14 +1289,13 @@
      "int_cc_hcahps_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_hcahps_hospital__object_key",
-     "source_not_null_bronze_cms_cc_hcahps_hospital__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__73128957e1d9a2f0b1829ab0f7c6f156",
      "stg_cms_cc_hcahps_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_hcahps_hospital__row_number",
-     "source_not_null_bronze_cms_cc_hcahps_hospital__row_number"
+     "source_bronze_not_null_bronze__45124cf25816bd8b1e5eb8faebf8107d"
     ],
     "end_date": [
      "assert_window_holds_lineage",
@@ -1445,22 +1395,20 @@
      "assert_staging_unique_grain",
      "int_hgi_hospital_releases",
      "not_null_stg_cms_cc_hospital_general_information__member_sha256",
-     "source_not_null_bronze_cms_cc__dcb8bf8c8c87544b5c3f3cafe2d1d9f9",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__646f955c8a76ca39d571ed5881e97a20"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_hgi_hospital_releases",
      "not_null_stg_cms_cc_hospital_general_information__object_key",
-     "source_not_null_bronze_cms_cc__418716971b6c7262e5de083da106e080",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__a0845654e4bd501160e74ccff8542b4a",
      "stg_cms_cc_hospital_general_information"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_hgi_hospital_releases",
      "not_null_stg_cms_cc_hospital_general_information__row_number",
-     "source_not_null_bronze_cms_cc__d89d89bf31fc326342997c460b356d9d"
+     "source_bronze_not_null_bronze__ce4dacd089b3a8473484ce3280af29f8"
     ],
     "county_name": [
      "int_hgi_hospital_releases"
@@ -1507,22 +1455,20 @@
      "int_cc_hrrp_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_hospital_r_f935d99a0d9849367d07413937940cbc",
-     "source_not_null_bronze_cms_cc__175c7674bceb270e8089abe85a4f860b",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__268c0486dc066f190b1500c67265b860"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_cc_hrrp_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_hospital_r_22906504e1c57a54d7de5013ad33482e",
-     "source_not_null_bronze_cms_cc__6606aa44356b9ef01b92859bb5cf70ba",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__60137d8e8f4fce38241a798c57bbbf41",
      "stg_cms_cc_hospital_readmissions_reduction_program_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_hospital_r_4c3079dd2fbae79c257b26efcadee832",
-     "source_not_null_bronze_cms_cc__1f873cfd2623d507c6339d7a986d6183"
+     "source_bronze_not_null_bronze__46d08cd4221af33013d124aba4485d05"
     ],
     "end_date": [
      "assert_validation_values_cast",
@@ -1591,22 +1537,20 @@
      "int_validation_program_holds",
      "int_vbp_program_years",
      "not_null_stg_cms_cc_hvbp_tps__member_sha256",
-     "source_not_null_bronze_cms_cc_hvbp_tps__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_cc_hvbp_tps__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_validation_program_holds",
      "int_vbp_program_years",
      "not_null_stg_cms_cc_hvbp_tps__object_key",
-     "source_not_null_bronze_cms_cc_hvbp_tps__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_cc_hvbp_tps__object_key",
      "stg_cms_cc_hvbp_tps"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_hvbp_tps__row_number",
-     "source_not_null_bronze_cms_cc_hvbp_tps__row_number"
+     "source_bronze_not_null_bronze_cms_cc_hvbp_tps__row_number"
     ],
     "facility_id": [
      "assert_validation_values_cast",
@@ -1689,8 +1633,7 @@
      "int_cc_maternal_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_maternal_health_hospital__member_sha256",
-     "source_not_null_bronze_cms_cc__e6a0d54cace966ee5290eeed778e9b4f",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__b339015508f318e68143d34623c8f632"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -1698,14 +1641,13 @@
      "int_cc_maternal_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_maternal_health_hospital__object_key",
-     "source_not_null_bronze_cms_cc__533d90c15f1d064a6b0b017563bb9cad",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__31cfb3f2bab45f1a5efb77fbcd9b428b",
      "stg_cms_cc_maternal_health_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_maternal_health_hospital__row_number",
-     "source_not_null_bronze_cms_cc__32d453428c492112041bda1be80d58d3"
+     "source_bronze_not_null_bronze__938cc4ae41267b6e5f641211608b25ee"
     ],
     "end_date": [
      "assert_window_holds_lineage",
@@ -1757,8 +1699,7 @@
      "int_cc_timely_effective_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_timely_and_c4cc2d83f4effdd25492daec0189a650",
-     "source_not_null_bronze_cms_cc__93bf73904d4aa6279b3d85ebcc9138de",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__dd5ac1f591da3999434ab300886a9cb9"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -1766,14 +1707,13 @@
      "int_cc_timely_effective_windows",
      "int_cc_window_holds",
      "not_null_stg_cms_cc_timely_and_d9b163057c2da59a7e5864b84d3a0d6f",
-     "source_not_null_bronze_cms_cc__7fc7469a9bc2947986ca0d0fcdb6e24f",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__a62606e33cab6691623cd0b12793145e",
      "stg_cms_cc_timely_and_effective_care_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_timely_and_6192a5766e587f67fa74b2c56ef0735e",
-     "source_not_null_bronze_cms_cc__fb022473f17602026f83fbf6170656ad"
+     "source_bronze_not_null_bronze__3c0f814c267c5f8b413cf3fd5d31c92c"
     ],
     "condition": [
      "assert_window_holds_lineage",
@@ -1845,22 +1785,20 @@
      "int_cc_unplanned_visits_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_unplanned__9478f95c9f5014c72c112a01c197733c",
-     "source_not_null_bronze_cms_cc__b415d95a73c133cd2f04accd3235ce38",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__891800c4897cf0308b1b2036335d1c73"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_cc_unplanned_visits_windows",
      "int_validation_window_holds",
      "not_null_stg_cms_cc_unplanned__d30aa95a865e7c62fad6c80960e2874f",
-     "source_not_null_bronze_cms_cc__98b9c0c34bcf37928276e10f3db73d0a",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__54044d4f36412e38564464a8b2df2a1f",
      "stg_cms_cc_unplanned_hospital_visits_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_cc_unplanned__7cec53aa82736f561a3344af9a3ad8ba",
-     "source_not_null_bronze_cms_cc__66fdb8de4ceda3cb18675530ff944436"
+     "source_bronze_not_null_bronze__443ff8d26c54aaf9a628beb3d622794c"
     ],
     "compared_to_national": [
      "assert_validation_values_cast",
@@ -1953,14 +1891,12 @@
      "int_change_of_ownership_holds",
      "int_change_of_ownership_rows",
      "not_null_stg_cms_change_of_ownership__member_sha256",
-     "source_not_null_bronze_cms_change_of_ownership__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__d8e8853bbf674bda330bd05399a0bb00"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_change_of_ownership__object_key",
-     "source_not_null_bronze_cms_change_of_ownership__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__61e38929ef248487349abed70f8d997f",
      "stg_cms_change_of_ownership"
     ],
     "_row_number": [
@@ -1970,7 +1906,7 @@
      "int_change_of_ownership_holds",
      "int_change_of_ownership_rows",
      "not_null_stg_cms_change_of_ownership__row_number",
-     "source_not_null_bronze_cms_change_of_ownership__row_number"
+     "source_bronze_not_null_bronze__021d7a77d874066ac24fc927eca26120"
     ],
     "associate_id_buyer": [
      "assert_chow_holds_differ",
@@ -2107,8 +2043,7 @@
      "int_hai_hospital_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_hospital__member_sha256",
-     "source_not_null_bronze_cms_hai_hospital__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_hai_hospital__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -2116,14 +2051,13 @@
      "int_hai_hospital_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_hospital__object_key",
-     "source_not_null_bronze_cms_hai_hospital__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_hai_hospital__object_key",
      "stg_cms_hai_hospital"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_hai_hospital__row_number",
-     "source_not_null_bronze_cms_hai_hospital__row_number"
+     "source_bronze_not_null_bronze_cms_hai_hospital__row_number"
     ],
     "compared_to_national": [
      "assert_window_holds_lineage",
@@ -2190,8 +2124,7 @@
      "int_hai_national_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_national__member_sha256",
-     "source_not_null_bronze_cms_hai_national__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_hai_national__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -2199,14 +2132,13 @@
      "int_hai_national_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_national__object_key",
-     "source_not_null_bronze_cms_hai_national__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_hai_national__object_key",
      "stg_cms_hai_national"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_hai_national__row_number",
-     "source_not_null_bronze_cms_hai_national__row_number"
+     "source_bronze_not_null_bronze_cms_hai_national__row_number"
     ],
     "end_date": [
      "assert_window_holds_lineage",
@@ -2258,8 +2190,7 @@
      "int_hai_state_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_state__member_sha256",
-     "source_not_null_bronze_cms_hai_state__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_hai_state__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
@@ -2267,14 +2198,13 @@
      "int_hai_state_windows",
      "int_hai_window_holds",
      "not_null_stg_cms_hai_state__object_key",
-     "source_not_null_bronze_cms_hai_state__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_hai_state__object_key",
      "stg_cms_hai_state"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_hai_state__row_number",
-     "source_not_null_bronze_cms_hai_state__row_number"
+     "source_bronze_not_null_bronze_cms_hai_state__row_number"
     ],
     "end_date": [
      "assert_window_holds_lineage",
@@ -2332,21 +2262,19 @@
      "assert_staging_unique_grain",
      "int_cost_reports",
      "not_null_stg_cms_hospital_cost_reports__member_sha256",
-     "source_not_null_bronze_cms_hospital_cost_reports__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__e008fbb4b2cfb1304edb4d9e4c051108"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_cost_reports",
      "not_null_stg_cms_hospital_cost_reports__object_key",
-     "source_not_null_bronze_cms_hospital_cost_reports__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__59afd3e1722937255df9b273202fce6f",
      "stg_cms_hospital_cost_reports"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_hospital_cost_reports__row_number",
-     "source_not_null_bronze_cms_hospital_cost_reports__row_number"
+     "source_bronze_not_null_bronze__577f25c23ed38a1ef8a75d9816079b92"
     ],
     "accounts_payable": [
      "assert_cost_report_values_cast",
@@ -2803,21 +2731,19 @@
      "assert_staging_unique_grain",
      "int_hospital_enrollment_rows",
      "not_null_stg_cms_hospital_enrollments__member_sha256",
-     "source_not_null_bronze_cms_hospital_enrollments__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__c58f3b0ceb5d06ac225e649584a3fae3"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_hospital_enrollments__object_key",
-     "source_not_null_bronze_cms_hospital_enrollments__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__5a43668aeb60ce9714908ac36b3b1d00",
      "stg_cms_hospital_enrollments"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_hospital_enrollment_rows",
      "not_null_stg_cms_hospital_enrollments__row_number",
-     "source_not_null_bronze_cms_hospital_enrollments__row_number"
+     "source_bronze_not_null_bronze__42455a0b108ccc6989b7bb93c3e2ddff"
     ],
     "address_line_1": [
      "int_hospital_enrollment_rows"
@@ -2961,21 +2887,19 @@
      "assert_staging_unique_grain",
      "int_hospital_owner_rows",
      "not_null_stg_cms_hospital_owners__member_sha256",
-     "source_not_null_bronze_cms_hospital_owners__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__00fadffab0f973698dc7f3272de1b997"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_hospital_owners__object_key",
-     "source_not_null_bronze_cms_hospital_owners__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_hospital_owners__object_key",
      "stg_cms_hospital_owners"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_hospital_owner_rows",
      "not_null_stg_cms_hospital_owners__row_number",
-     "source_not_null_bronze_cms_hospital_owners__row_number"
+     "source_bronze_not_null_bronze_cms_hospital_owners__row_number"
     ],
     "associate_id": [
      "int_hospital_owner_rows"
@@ -3096,14 +3020,12 @@
      "assert_suppressed_values_stay_missing",
      "int_hsa_zip_cases",
      "not_null_stg_cms_hsa_csv__member_sha256",
-     "source_not_null_bronze_cms_hsa_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_hsa_csv__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_hsa_csv__object_key",
-     "source_not_null_bronze_cms_hsa_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_hsa_csv__object_key",
      "stg_cms_hsa_csv"
     ],
     "_row_number": [
@@ -3112,7 +3034,7 @@
      "assert_suppressed_values_stay_missing",
      "int_hsa_zip_cases",
      "not_null_stg_cms_hsa_csv__row_number",
-     "source_not_null_bronze_cms_hsa_csv__row_number"
+     "source_bronze_not_null_bronze_cms_hsa_csv__row_number"
     ],
     "medicare_prov_num": [
      "int_hsa_zip_cases"
@@ -3144,20 +3066,18 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_ipps_sas__member_sha256",
-     "source_not_null_bronze_cms_ipps_sas__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_ipps_sas__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_ipps_sas__object_key",
-     "source_not_null_bronze_cms_ipps_sas__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_ipps_sas__object_key",
      "stg_cms_ipps_sas"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_ipps_sas__row_number",
-     "source_not_null_bronze_cms_ipps_sas__row_number"
+     "source_bronze_not_null_bronze_cms_ipps_sas__row_number"
     ]
    }
   },
@@ -3168,22 +3088,20 @@
      "int_cmi_file_rows",
      "int_impact_file_rows",
      "not_null_stg_cms_ipps_sheet_rows__member_sha256",
-     "source_not_null_bronze_cms_ipps_sheet_rows__member_sha256",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__26978848a934996356803bb494a089f4",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_ipps_sheet_rows__object_key",
-     "source_not_null_bronze_cms_ipps_sheet_rows__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_ipps_sheet_rows__object_key",
      "stg_cms_ipps_sheet_rows"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_ipps_sheet_rows__row_number",
-     "source_not_null_bronze_cms_ipps_sheet_rows__row_number"
+     "source_bronze_not_null_bronze_cms_ipps_sheet_rows__row_number"
     ],
     "cells": [
      "int_cmi_file_rows",
@@ -3212,16 +3130,14 @@
      "int_cmi_file_rows",
      "int_impact_file_rows",
      "not_null_stg_cms_ipps_text_lines__member_sha256",
-     "source_not_null_bronze_cms_ipps_text_lines__member_sha256",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__e0ee2c7a5fdcfa10b6de62d8caa59e29",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_ipps_text_lines__object_key",
-     "source_not_null_bronze_cms_ipps_text_lines__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_ipps_text_lines__object_key",
      "stg_cms_ipps_text_lines"
     ],
     "_row_number": [
@@ -3229,7 +3145,7 @@
      "int_cmi_file_rows",
      "int_impact_file_rows",
      "not_null_stg_cms_ipps_text_lines__row_number",
-     "source_not_null_bronze_cms_ipps_text_lines__row_number",
+     "source_bronze_not_null_bronze_cms_ipps_text_lines__row_number",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
@@ -3250,20 +3166,18 @@
      "assert_staging_unique_grain",
      "int_mup_drg_discharges",
      "not_null_stg_cms_medicare_inpatient_by_drg__member_sha256",
-     "source_not_null_bronze_cms_med_2ef83d71e3068ccab7bae8fefaca3808",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__1b6c6b30859eca75754edfde8aea66c9"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_medicare_inpatient_by_drg__object_key",
-     "source_not_null_bronze_cms_med_3a81e169844b63837b2126820438276d",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__e0ec1da9ecf30b3b02d347bd056bd3de",
      "stg_cms_medicare_inpatient_by_drg"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_medicare_inpatient_by_drg__row_number",
-     "source_not_null_bronze_cms_med_43c6348cdb47e2fa6629332ba6c5068a"
+     "source_bronze_not_null_bronze__57e596138315c40d3972c1c78e0bc30f"
     ],
     "avg_mdcr_pymt_amt": [
      "assert_mup_values_cast",
@@ -3302,20 +3216,18 @@
      "assert_suppressed_values_stay_missing",
      "int_mup_providers",
      "not_null_stg_cms_medicare_inpatient_by_provider__member_sha256",
-     "source_not_null_bronze_cms_med_b4189f9eb663b8cb5639e9984d44a312",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__2e78fc26bc770433a37943e10847089c"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_medicare_inpatient_by_provider__object_key",
-     "source_not_null_bronze_cms_med_df8f959ddcbab5f79e31a5b23aa7e120",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__fbe0f84dc7b1039719d0f3837ac7aa36",
      "stg_cms_medicare_inpatient_by_provider"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_medicare_inpatient_by_provider__row_number",
-     "source_not_null_bronze_cms_med_ba730910802af0585a16ec752657334b"
+     "source_bronze_not_null_bronze__a2215913979db48c6b470548b8edf713"
     ],
     "bene_age_65_74_cnt": [
      "assert_mup_values_cast",
@@ -3587,21 +3499,19 @@
      "assert_staging_unique_grain",
      "int_mmd_prevalence",
      "not_null_stg_cms_mmd_csv__member_sha256",
-     "source_not_null_bronze_cms_mmd_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_cms_mmd_csv__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_mmd_csv__object_key",
-     "source_not_null_bronze_cms_mmd_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_cms_mmd_csv__object_key",
      "stg_cms_mmd_csv"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_mmd_prevalence",
      "not_null_stg_cms_mmd_csv__row_number",
-     "source_not_null_bronze_cms_mmd_csv__row_number"
+     "source_bronze_not_null_bronze_cms_mmd_csv__row_number"
     ],
     "analysis_value": [
      "int_mmd_prevalence"
@@ -3635,22 +3545,20 @@
      "assert_staging_unique_grain",
      "int_occmix_file_rows",
      "not_null_stg_cms_occupational_mix_sheet_rows__member_sha256",
-     "source_not_null_bronze_cms_occ_bb4038ecdde942f29810354b3785205b",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__8da2d0b4706d951ff3dd6f5637d8b8df",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_occupational_mix_sheet_rows__object_key",
-     "source_not_null_bronze_cms_occ_b764c4aa2ae91a35569f80945826278d",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__4830ba6279cd08def7c95cc30ec17905",
      "stg_cms_occupational_mix_sheet_rows"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_cms_occupational_mix_sheet_rows__row_number",
-     "source_not_null_bronze_cms_occ_a7193e6269fe40e943315770541037c5"
+     "source_bronze_not_null_bronze__caafe98f59fc369b6d396738e84cb920"
     ],
     "cells": [
      "int_occmix_file_rows",
@@ -3675,23 +3583,21 @@
      "assert_staging_unique_grain",
      "int_occmix_file_rows",
      "not_null_stg_cms_occupational_mix_text_lines__member_sha256",
-     "source_not_null_bronze_cms_occ_ec69e22c55dd5d53d271f1867a7cd751",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__3597c88b5ada17df56b6791c5e6cfce8",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_occupational_mix_text_lines__object_key",
-     "source_not_null_bronze_cms_occ_a93aff0ec45efa682bd131d086364f23",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__8a8a4559038b1ebc0a2f5e94bc0a9c3e",
      "stg_cms_occupational_mix_text_lines"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_occmix_file_rows",
      "not_null_stg_cms_occupational_mix_text_lines__row_number",
-     "source_not_null_bronze_cms_occ_42316c5e79a226de79dc512edb3cf5b6",
+     "source_bronze_not_null_bronze__b9ca44069573a4297bbbba7ad9b29cc9",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
@@ -3708,23 +3614,21 @@
      "assert_staging_unique_grain",
      "int_occmix_file_rows",
      "not_null_stg_cms_occupational__39d7416b9250ec477653b2f4280abb23",
-     "source_not_null_bronze_cms_occ_14c8564eb25b9eb669f3d239b1e849c6",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__3a5868194d9f9abfe6945545bb02efbc",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_cms_occupational_mix_text_lines_utf16__object_key",
-     "source_not_null_bronze_cms_occ_3a2f163fecce541b9c82cc5a41a2d22a",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__dd754f60cf303ee00e472c6bf3022572",
      "stg_cms_occupational_mix_text_lines_utf16"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_occmix_file_rows",
      "not_null_stg_cms_occupational_mix_text_lines_utf16__row_number",
-     "source_not_null_bronze_cms_occ_4fd12ab459c063e3b76735e4c8bdfcf6",
+     "source_bronze_not_null_bronze__2612fc42bc7f8139d5b10d6977e61e98",
      "stg_bronze__sheet_selection",
      "stg_bronze__twin_comparison"
     ],
@@ -3742,15 +3646,13 @@
      "assert_staging_unique_grain",
      "int_pos_hospital_snapshots",
      "not_null_stg_cms_provider_of_services__member_sha256",
-     "source_not_null_bronze_cms_provider_of_services__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__4f2a96dbed1c38e07426cd5545f19f06"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "int_pos_hospital_snapshots",
      "not_null_stg_cms_provider_of_services__object_key",
-     "source_not_null_bronze_cms_provider_of_services__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__49a9651941f1dd553aefd0de832f0192",
      "stg_cms_provider_of_services"
     ],
     "_row_number": [
@@ -3758,7 +3660,7 @@
      "assert_staging_unique_grain",
      "int_pos_hospital_snapshots",
      "not_null_stg_cms_provider_of_services__row_number",
-     "source_not_null_bronze_cms_provider_of_services__row_number"
+     "source_bronze_not_null_bronze__4539b7c8404a75a787c682370c8af408"
     ],
     "acute_rnl_dlys_srvc_cd": [
      "assert_pos_values_cast",
@@ -3942,7 +3844,7 @@
    "columns": {
     "_object_key": [
      "assert_acs_labels_match_map",
-     "source_not_null_bronze_column_map__object_key"
+     "source_bronze_not_null_bronze_column_map__object_key"
     ],
     "column_name": [
      "assert_acs_labels_match_map"
@@ -3951,7 +3853,7 @@
      "assert_acs_labels_match_map"
     ],
     "table_name": [
-     "source_not_null_bronze_column_map_table_name"
+     "source_bronze_not_null_bronze_column_map_table_name"
     ]
    }
   },
@@ -3961,21 +3863,19 @@
      "assert_staging_unique_grain",
      "int_county_adjacency_edges",
      "not_null_stg_county_adjacency__member_sha256",
-     "source_not_null_bronze_county_adjacency__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_county_adjacency__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_county_adjacency__object_key",
-     "source_not_null_bronze_county_adjacency__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_county_adjacency__object_key",
      "stg_county_adjacency"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_county_adjacency_edges",
      "not_null_stg_county_adjacency__row_number",
-     "source_not_null_bronze_county_adjacency__row_number"
+     "source_bronze_not_null_bronze_county_adjacency__row_number"
     ],
     "county_geoid": [
      "int_county_adjacency_edges"
@@ -4001,14 +3901,12 @@
      "assert_staging_unique_grain",
      "int_county_adjacency_edges",
      "not_null_stg_county_adjacency_2010_text_lines__member_sha256",
-     "source_not_null_bronze_county__cf21973eab4803cb28ed1e2672a11d96",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__81aacb89da26d088adb27ca37b611fc7"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_county_adjacency_2010_text_lines__object_key",
-     "source_not_null_bronze_county__974a72fdc4161b950f1ed1521538454e",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__b103334e1f1d9a384b9f4f88afe230e8",
      "stg_county_adjacency_2010_text_lines"
     ],
     "_row_number": [
@@ -4016,7 +3914,7 @@
      "assert_staging_unique_grain",
      "int_county_adjacency_edges",
      "not_null_stg_county_adjacency_2010_text_lines__row_number",
-     "source_not_null_bronze_county__d960d53e2db7e2e2dde9e27d13d9eb86"
+     "source_bronze_not_null_bronze__0bfc82c4cc47b905094609fc8055c621"
     ],
     "line_text": [
      "assert_geography_values_cast",
@@ -4064,18 +3962,21 @@
     ],
     "generation": [
      "not_null_stg_bronze__metadata_generation",
-     "source_not_null_bronze_file_metadata_generation",
+     "source_bronze_not_null_bronze_file_metadata_generation",
      "stg_bronze__physical_object_index",
      "stg_bronze__release_observations"
     ],
     "kind": [
      "accepted_values_stg_bronze__metadata_kind__object__observation",
      "not_null_stg_bronze__metadata_kind",
-     "source_accepted_values_bronze__2746ddfbc99aaa8e237175ddb17345f5",
-     "source_not_null_bronze_file_metadata_kind",
+     "source_bronze_accepted_values__605fa5f03647edc7bdf042c373981ed8",
+     "source_bronze_not_null_bronze_file_metadata_kind",
      "stg_bronze__metadata",
      "stg_bronze__physical_object_index",
      "stg_bronze__release_observations"
+    ],
+    "load_generation": [
+     "stg_bronze__metadata"
     ],
     "loaded": [
      "stg_bronze__release_observations"
@@ -4161,7 +4062,7 @@
    "columns": {
     "_object_key": [
      "assert_sahie_files_consistent",
-     "source_not_null_bronze_file_preambles__object_key"
+     "source_bronze_not_null_bronze_file_preambles__object_key"
     ],
     "line_text": [
      "assert_sahie_files_consistent"
@@ -4171,35 +4072,31 @@
   "hcai_finance_csv": {
    "columns": {
     "_member_sha256": [
-     "source_not_null_bronze_hcai_finance_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hcai_finance_csv__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
-     "source_not_null_bronze_hcai_finance_csv__object_key",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hcai_finance_csv__object_key"
     ],
     "_row_number": [
-     "source_not_null_bronze_hcai_finance_csv__row_number"
+     "source_bronze_not_null_bronze_hcai_finance_csv__row_number"
     ]
    },
-   "deferred": "stg_hcai_finance_csv is deferred in vars.deferred_models; no silver model reads its columns now, only the lineage readers"
+   "deferred": "stg_hcai_finance_csv is deferred in vars.deferred_models; no silver model reads its columns, only the source and reconciliation tests read its lineage"
   },
   "hcai_util_nonresponse_csv": {
    "columns": {
     "_member_sha256": [
-     "source_not_null_bronze_hcai_util_nonresponse_csv__member_sha256",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__386b1caab0d297f4edac421d772560e2",
      "stg_hcai_util_nonresponse_csv"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
-     "source_not_null_bronze_hcai_util_nonresponse_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__d94a4580620b6ac148cb32b9024d0846",
      "stg_hcai_util_nonresponse_csv"
     ],
     "_row_number": [
-     "source_not_null_bronze_hcai_util_nonresponse_csv__row_number",
+     "source_bronze_not_null_bronze__0729f995198c653a031a137a46a8ce24",
      "stg_hcai_util_nonresponse_csv"
     ],
     "acute_psych_cdrs_alos_cy": [
@@ -4918,18 +4815,16 @@
   "hcai_util_pages_csv": {
    "columns": {
     "_member_sha256": [
-     "source_not_null_bronze_hcai_util_pages_csv__member_sha256",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__96e89037b2466baaabcc484cf6b71ed2",
      "stg_hcai_util_pages_csv"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
-     "source_not_null_bronze_hcai_util_pages_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_hcai_util_pages_csv__object_key",
      "stg_hcai_util_pages_csv"
     ],
     "_row_number": [
-     "source_not_null_bronze_hcai_util_pages_csv__row_number",
+     "source_bronze_not_null_bronze_hcai_util_pages_csv__row_number",
      "stg_hcai_util_pages_csv"
     ],
     "acute_psych_cdrs_alos_cy": [
@@ -5653,14 +5548,12 @@
      "assert_suppressed_values_stay_missing",
      "int_hhs_capacity_weeks",
      "not_null_stg_hhs_capacity_csv__member_sha256",
-     "source_not_null_bronze_hhs_capacity_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hhs_capacity_csv__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_hhs_capacity_csv__object_key",
-     "source_not_null_bronze_hhs_capacity_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_hhs_capacity_csv__object_key",
      "stg_hhs_capacity_csv"
     ],
     "_row_number": [
@@ -5669,7 +5562,7 @@
      "assert_suppressed_values_stay_missing",
      "int_hhs_capacity_weeks",
      "not_null_stg_hhs_capacity_csv__row_number",
-     "source_not_null_bronze_hhs_capacity_csv__row_number"
+     "source_bronze_not_null_bronze_hhs_capacity_csv__row_number"
     ],
     "address": [
      "int_hhs_capacity_weeks"
@@ -6405,21 +6298,19 @@
      "assert_staging_unique_grain",
      "int_hpsa_components",
      "not_null_stg_hrsa_hpsa_detail__member_sha256",
-     "source_not_null_bronze_hrsa_hpsa_detail__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hrsa_hpsa_detail__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_hrsa_hpsa_detail__object_key",
-     "source_not_null_bronze_hrsa_hpsa_detail__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_hrsa_hpsa_detail__object_key",
      "stg_hrsa_hpsa_detail"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_hpsa_components",
      "not_null_stg_hrsa_hpsa_detail__row_number",
-     "source_not_null_bronze_hrsa_hpsa_detail__row_number"
+     "source_bronze_not_null_bronze_hrsa_hpsa_detail__row_number"
     ],
     "designation_type": [
      "int_hpsa_components"
@@ -6477,21 +6368,19 @@
      "assert_staging_unique_grain",
      "int_mua_components",
      "not_null_stg_hrsa_mua_detail__member_sha256",
-     "source_not_null_bronze_hrsa_mua_detail__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hrsa_mua_detail__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_hrsa_mua_detail__object_key",
-     "source_not_null_bronze_hrsa_mua_detail__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_hrsa_mua_detail__object_key",
      "stg_hrsa_mua_detail"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_mua_components",
      "not_null_stg_hrsa_mua_detail__row_number",
-     "source_not_null_bronze_hrsa_mua_detail__row_number"
+     "source_bronze_not_null_bronze_hrsa_mua_detail__row_number"
     ],
     "county_subdivision_fips_code": [
      "int_mua_components"
@@ -6549,14 +6438,12 @@
      "int_hud_zip_county_holds",
      "int_hud_zip_county_quarters",
      "not_null_stg_hud_zip_county__member_sha256",
-     "source_not_null_bronze_hud_zip_county__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_hud_zip_county__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_hud_zip_county__object_key",
-     "source_not_null_bronze_hud_zip_county__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_hud_zip_county__object_key",
      "stg_hud_zip_county"
     ],
     "_row_number": [
@@ -6565,7 +6452,7 @@
      "int_hud_zip_county_holds",
      "int_hud_zip_county_quarters",
      "not_null_stg_hud_zip_county__row_number",
-     "source_not_null_bronze_hud_zip_county__row_number"
+     "source_bronze_not_null_bronze_hud_zip_county__row_number"
     ],
     "bus_ratio": [
      "assert_geography_values_cast",
@@ -6608,38 +6495,34 @@
     "_member_sha256": [
      "assert_staging_unique_grain",
      "not_null_stg_hud_zip_county_sheet_rows__member_sha256",
-     "source_not_null_bronze_hud_zip_county_sheet_rows__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__2fc5e0caf58cadaf26741ecd029b05ad"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_hud_zip_county_sheet_rows__object_key",
-     "source_not_null_bronze_hud_zip_county_sheet_rows__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__e0c218fa9dbfb542fae2be8f1917736f",
      "stg_hud_zip_county_sheet_rows"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_hud_zip_county_sheet_rows__row_number",
-     "source_not_null_bronze_hud_zip_county_sheet_rows__row_number"
+     "source_bronze_not_null_bronze__2e86dee97840c033715a4a74156901f0"
     ]
    }
   },
   "illinois_report_card_csv": {
    "columns": {
     "_member_sha256": [
-     "source_not_null_bronze_illinois_report_card_csv__member_sha256",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__5796135c327b06f6596140b1157f14f8",
      "stg_illinois_report_card_csv"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
-     "source_not_null_bronze_illinois_report_card_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__40b950e01ee9f9fb20884a00248edb1a",
      "stg_illinois_report_card_csv"
     ],
     "_row_number": [
-     "source_not_null_bronze_illinois_report_card_csv__row_number",
+     "source_bronze_not_null_bronze__cdeb017f90f0d3d74e39c46785688864",
      "stg_illinois_report_card_csv"
     ],
     "aha_service_id": [
@@ -6692,21 +6575,19 @@
      "assert_staging_unique_grain",
      "int_onc_attestation_rows",
      "not_null_stg_onc_pi_attestations_csv__member_sha256",
-     "source_not_null_bronze_onc_pi_attestations_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__7a1eeb60569737f8905976eda3cca675"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_onc_pi_attestations_csv__object_key",
-     "source_not_null_bronze_onc_pi_attestations_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__2154b62bc269b02eafe40167f33551b0",
      "stg_onc_pi_attestations_csv"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_onc_attestation_rows",
      "not_null_stg_onc_pi_attestations_csv__row_number",
-     "source_not_null_bronze_onc_pi_attestations_csv__row_number"
+     "source_bronze_not_null_bronze__3ca90f57b77e018a3644b3521dfb1229"
     ],
     "attestation_month": [
      "assert_hhs_onc_values_cast",
@@ -6785,21 +6666,19 @@
      "assert_staging_unique_grain",
      "int_onc_chpl_linkage_rows",
      "not_null_stg_onc_pi_chpl_linkage_csv__member_sha256",
-     "source_not_null_bronze_onc_pi_chpl_linkage_csv__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__b45c3614c8b01fad36fab817734904fd"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_onc_pi_chpl_linkage_csv__object_key",
-     "source_not_null_bronze_onc_pi_chpl_linkage_csv__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__ef74895dce8afa3850edbfd02cbba24a",
      "stg_onc_pi_chpl_linkage_csv"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_onc_chpl_linkage_rows",
      "not_null_stg_onc_pi_chpl_linkage_csv__row_number",
-     "source_not_null_bronze_onc_pi_chpl_linkage_csv__row_number"
+     "source_bronze_not_null_bronze__75f4a61b21b59590989209bf6c2d3cf0"
     ],
     "address": [
      "int_onc_chpl_linkage_rows"
@@ -6864,14 +6743,12 @@
      "assert_suppressed_values_stay_missing",
      "int_places_county_values",
      "not_null_stg_places__member_sha256",
-     "source_not_null_bronze_places__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_places__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_places__object_key",
-     "source_not_null_bronze_places__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_places__object_key",
      "stg_places"
     ],
     "_row_number": [
@@ -6881,7 +6758,7 @@
      "assert_suppressed_values_stay_missing",
      "int_places_county_values",
      "not_null_stg_places__row_number",
-     "source_not_null_bronze_places__row_number"
+     "source_bronze_not_null_bronze_places__row_number"
     ],
     "data_value": [
      "assert_county_health_grain",
@@ -6937,21 +6814,19 @@
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_sheet_rows__member_sha256",
-     "source_not_null_bronze_ruca_sheet_rows__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_ruca_sheet_rows__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_ruca_sheet_rows__object_key",
-     "source_not_null_bronze_ruca_sheet_rows__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_ruca_sheet_rows__object_key",
      "stg_ruca_sheet_rows"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_sheet_rows__row_number",
-     "source_not_null_bronze_ruca_sheet_rows__row_number"
+     "source_bronze_not_null_bronze_ruca_sheet_rows__row_number"
     ],
     "cells": [
      "assert_geography_layouts_known",
@@ -6972,21 +6847,19 @@
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_tracts_2020__member_sha256",
-     "source_not_null_bronze_ruca_tracts_2020__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_ruca_tracts_2020__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_ruca_tracts_2020__object_key",
-     "source_not_null_bronze_ruca_tracts_2020__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_ruca_tracts_2020__object_key",
      "stg_ruca_tracts_2020"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_tracts_2020__row_number",
-     "source_not_null_bronze_ruca_tracts_2020__row_number"
+     "source_bronze_not_null_bronze_ruca_tracts_2020__row_number"
     ],
     "countyfips20": [
      "int_ruca_codes"
@@ -7011,21 +6884,19 @@
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_zip_2010__member_sha256",
-     "source_not_null_bronze_ruca_zip_2010__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_ruca_zip_2010__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_ruca_zip_2010__object_key",
-     "source_not_null_bronze_ruca_zip_2010__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_ruca_zip_2010__object_key",
      "stg_ruca_zip_2010"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_zip_2010__row_number",
-     "source_not_null_bronze_ruca_zip_2010__row_number"
+     "source_bronze_not_null_bronze_ruca_zip_2010__row_number"
     ],
     "ruca1": [
      "int_ruca_codes"
@@ -7050,21 +6921,19 @@
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_zip_2020__member_sha256",
-     "source_not_null_bronze_ruca_zip_2020__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_ruca_zip_2020__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_ruca_zip_2020__object_key",
-     "source_not_null_bronze_ruca_zip_2020__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_ruca_zip_2020__object_key",
      "stg_ruca_zip_2020"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_ruca_codes",
      "not_null_stg_ruca_zip_2020__row_number",
-     "source_not_null_bronze_ruca_zip_2020__row_number"
+     "source_bronze_not_null_bronze_ruca_zip_2020__row_number"
     ],
     "primaryruca": [
      "int_ruca_codes"
@@ -7090,20 +6959,18 @@
      "assert_staging_unique_grain",
      "int_rucc_county_codes",
      "not_null_stg_rucc__member_sha256",
-     "source_not_null_bronze_rucc__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_rucc__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_rucc__object_key",
-     "source_not_null_bronze_rucc__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_rucc__object_key",
      "stg_rucc"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "not_null_stg_rucc__row_number",
-     "source_not_null_bronze_rucc__row_number"
+     "source_bronze_not_null_bronze_rucc__row_number"
     ],
     "attribute": [
      "assert_geography_layouts_known",
@@ -7130,21 +6997,19 @@
      "assert_staging_unique_grain",
      "int_rucc_county_codes",
      "not_null_stg_rucc_sheet_rows__member_sha256",
-     "source_not_null_bronze_rucc_sheet_rows__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_rucc_sheet_rows__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_rucc_sheet_rows__object_key",
-     "source_not_null_bronze_rucc_sheet_rows__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_rucc_sheet_rows__object_key",
      "stg_rucc_sheet_rows"
     ],
     "_row_number": [
      "assert_staging_unique_grain",
      "int_rucc_county_codes",
      "not_null_stg_rucc_sheet_rows__row_number",
-     "source_not_null_bronze_rucc_sheet_rows__row_number"
+     "source_bronze_not_null_bronze_rucc_sheet_rows__row_number"
     ],
     "cells": [
      "assert_geography_layouts_known",
@@ -7166,14 +7031,12 @@
      "assert_staging_unique_grain",
      "int_sahie_county_rows",
      "not_null_stg_sahie__member_sha256",
-     "source_not_null_bronze_sahie__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_sahie__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_sahie__object_key",
-     "source_not_null_bronze_sahie__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_sahie__object_key",
      "stg_sahie"
     ],
     "_row_number": [
@@ -7181,7 +7044,7 @@
      "assert_staging_unique_grain",
      "int_sahie_county_rows",
      "not_null_stg_sahie__row_number",
-     "source_not_null_bronze_sahie__row_number"
+     "source_bronze_not_null_bronze_sahie__row_number"
     ],
     "agecat": [
      "int_sahie_county_rows"
@@ -7276,14 +7139,12 @@
      "assert_staging_unique_grain",
      "int_saipe_county_estimates",
      "not_null_stg_saipe_text_lines__member_sha256",
-     "source_not_null_bronze_saipe_text_lines__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze_saipe_text_lines__member_sha256"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_saipe_text_lines__object_key",
-     "source_not_null_bronze_saipe_text_lines__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze_saipe_text_lines__object_key",
      "stg_saipe_text_lines"
     ],
     "_row_number": [
@@ -7291,7 +7152,7 @@
      "assert_staging_unique_grain",
      "int_saipe_county_estimates",
      "not_null_stg_saipe_text_lines__row_number",
-     "source_not_null_bronze_saipe_text_lines__row_number"
+     "source_bronze_not_null_bronze_saipe_text_lines__row_number"
     ],
     "line_text": [
      "assert_income_labor_values_cast",
@@ -7302,16 +7163,24 @@
   "stored_copies": {
    "columns": {
     "_object_key": [
-     "source_not_null_bronze_stored_copies__object_key"
+     "source_bronze_not_null_bronze_stored_copies__object_key",
+     "stg_bronze__file_copies"
+    ],
+    "checksum_count": [
+     "stg_bronze__file_copies"
     ],
     "loaded": [
-     "source_not_null_bronze_stored_copies_loaded"
+     "source_bronze_not_null_bronze_stored_copies_loaded"
+    ],
+    "row_count": [
+     "stg_bronze__file_copies"
     ],
     "sha256": [
-     "source_not_null_bronze_stored_copies_sha256"
+     "source_bronze_not_null_bronze_stored_copies_sha256"
     ],
     "table_name": [
-     "source_not_null_bronze_stored_copies_table_name"
+     "source_bronze_not_null_bronze_stored_copies_table_name",
+     "stg_bronze__file_copies"
     ]
    }
   },
@@ -7325,14 +7194,12 @@
      "assert_suppressed_values_stay_missing",
      "int_wonder_county_deaths",
      "not_null_stg_wonder_county_mortality__member_sha256",
-     "source_not_null_bronze_wonder_county_mortality__member_sha256",
-     "stg_bronze__file_copies"
+     "source_bronze_not_null_bronze__8415b5c9888ddd9b00390ee3caa5e827"
     ],
     "_object_key": [
      "assert_file_copies_match_bronze_objects",
      "not_null_stg_wonder_county_mortality__object_key",
-     "source_not_null_bronze_wonder_county_mortality__object_key",
-     "stg_bronze__file_copies",
+     "source_bronze_not_null_bronze__dedfb63df39dec63f2f9eca72e2d07db",
      "stg_wonder_county_mortality"
     ],
     "_row_number": [
@@ -7340,7 +7207,7 @@
      "assert_suppressed_values_stay_missing",
      "int_wonder_county_deaths",
      "not_null_stg_wonder_county_mortality__row_number",
-     "source_not_null_bronze_wonder_county_mortality__row_number"
+     "source_bronze_not_null_bronze__ff21b0592174a4092d48d79313051343"
     ],
     "county_code": [
      "int_wonder_county_deaths"

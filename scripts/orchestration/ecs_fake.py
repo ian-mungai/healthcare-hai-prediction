@@ -344,11 +344,21 @@ class FakeS3:
 
 
 class _Body:
+    """A response body that streams its bytes once, as a ``StreamingBody`` does: each read continues where the last one stopped."""
+
     def __init__(self, data: bytes) -> None:
         self.data = data
+        self.position = 0
+        self.closed = False
 
     def read(self, limit: int | None = None) -> bytes:
-        return self.data if limit is None else self.data[:limit]
+        end = len(self.data) if limit is None else self.position + limit
+        chunk = self.data[self.position : end]
+        self.position += len(chunk)
+        return chunk
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _Raw:

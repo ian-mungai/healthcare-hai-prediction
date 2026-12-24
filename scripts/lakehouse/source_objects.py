@@ -1,7 +1,7 @@
 """The inventory of every captured object: ``bronze.source_objects``, one row per S3 object version, delete marker or recorded retirement.
 
     python -m scripts.lakehouse.source_objects inventory --run <bronze run ID> [--namespace bronze|bronze_e2e] [--bucket NAME]
-    python -m scripts.lakehouse.source_objects acceptance-sql
+    python -m scripts.lakehouse.source_objects acceptance-sql [--metadata-snapshot <file_metadata snapshot ID>]
 
 The ECS task starts it through ``scripts.lakehouse.source_objects_run``, which adds the startup check and the engine limits of the task, as ``bronze_run`` does
 for ``bronze``.
@@ -35,6 +35,12 @@ After the commit of a real run the table is registered in the bronze Glue databa
 their columns and inside ``manifest_evidence_json`` and ``retirement_record_json`` (``referenced``), split into those the inventory holds as stored
 (``present``), those it holds as ``retired`` and those that have no inventory row or were deleted with no retirement record (``missing``). It passes when
 ``missing`` is 0 in every row.
+
+The first bronze publish that keeps to the current table map leaves the frozen ``file_metadata`` rows out of the head; the earlier snapshots keep them, and the
+``stored_copies`` rows stay at the head. ``--metadata-snapshot`` names the ``file_metadata`` snapshot to read: the last one before that publish, which the live
+run records with the acceptance counts before that publish. With it, every ``file_metadata`` read of the query is ``FOR VERSION AS OF`` that snapshot and the
+``stored_copies`` read stays at the head. A leaving table with ``stored_copies`` rows and no ``file_metadata`` row in the snapshot read counts as one missing
+reference, so a run that reads a head without the frozen rows fails instead of passing on the copies alone.
 """
 
 from __future__ import annotations
@@ -136,7 +142,9 @@ REFERENCES = {
     ),
     "stored_copies": (("s3_key", "s3_version_id"), ("manifest_key", "manifest_version_id")),
 }
-REFERENCE = "SELECT table_name, {key} AS s3_key, {version} AS s3_version_id FROM {namespace}.{table} WHERE {key} IS NOT NULL"
+REFERENCE = "SELECT table_name, {key} AS s3_key, {version} AS s3_version_id FROM {namespace}.{table}{at} WHERE {key} IS NOT NULL"
+# The time travel clause of the ``file_metadata`` reads, which Spark and Athena both accept; empty at the head.
+METADATA_AT = " FOR VERSION AS OF {snapshot}"
 # The JSON columns are read with regular expressions, the one reading Spark and Athena share. Bronze writes them with sorted keys, so inside one JSON object
 # "key" comes before "version_id" and no brace lies between them. The patterns hold no backslash, which the two engines read differently in a string literal;
 # a value with an escaped character therefore matches no inventory row and counts as missing.
@@ -144,12 +152,17 @@ EVIDENCE_PAIR = '"key": "([^"]*)"[^{{}}]*"version_id": "([^"]*)"'
 # The versions a retirement audit names: the retired object, the record that replaced it, the replacement and the manifest that lists the replacement.
 RETIREMENT_PLACES = ("", "record_", "replacement_", "replacement_manifest_")
 RETIREMENT_VALUE = """nullif(regexp_extract(retirement_record_json, '"{field}": "([^"]*)"', 1), '')"""
-RETIREMENT_REFERENCE = """SELECT table_name, {key}, {version} FROM {namespace}.file_metadata WHERE {key} IS NOT NULL"""
+RETIREMENT_REFERENCE = """SELECT table_name, {key}, {version} FROM {namespace}.file_metadata{at} WHERE {key} IS NOT NULL"""
 EVIDENCE_REFERENCE = """SELECT table_name, element_at(evidence_keys, slot.n), element_at(evidence_versions, slot.n)
 FROM evidence JOIN slot ON slot.n <= cardinality(evidence_keys)"""
 # A manifest with more evidence objects than the query has slots for is counted as one missing reference, never read in part.
 EVIDENCE_LIMIT = 10_000
 EVIDENCE_REFUSAL = """SELECT table_name, 'more evidence objects than the acceptance query reads', '' FROM evidence WHERE cardinality(evidence_keys) > {limit}"""
+# A leaving table with stored copies and no file_metadata row in the snapshot read is counted as one missing reference: its frozen rows were not read.
+METADATA_REFUSAL = """SELECT DISTINCT copies.table_name, 'stored copies and no file_metadata row in the snapshot read', ''
+FROM {namespace}.stored_copies AS copies
+WHERE copies.table_name IN (SELECT table_name FROM leaving)
+    AND NOT EXISTS (SELECT 1 FROM {namespace}.file_metadata{at} AS metadata WHERE metadata.table_name = copies.table_name)"""
 ACCEPTANCE = """WITH leaving AS (SELECT table_name FROM (VALUES {tables}) AS listed (table_name)),
 digit AS (SELECT d FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS digits (d)),
 slot AS (
@@ -160,7 +173,7 @@ evidence AS (
 SELECT DISTINCT table_name,
     regexp_extract_all(manifest_evidence_json, '{pair}', 1) AS evidence_keys,
     regexp_extract_all(manifest_evidence_json, '{pair}', 2) AS evidence_versions
-FROM {namespace}.file_metadata
+FROM {namespace}.file_metadata{at}
 WHERE manifest_evidence_json IS NOT NULL AND table_name IN (SELECT table_name FROM leaving)
 ),
 referenced AS (
@@ -518,17 +531,33 @@ def inventory(spark: Any, client: Any, bucket: str, namespace: str, run: str, pa
     return report
 
 
-def acceptance_sql(namespace: str = REAL_NAMESPACE) -> str:
-    """The acceptance query over the frozen rows of the tables that left the bronze scope, in SQL that Spark and Athena both run."""
+def metadata_snapshot_id(value: str) -> int:
+    """A ``file_metadata`` snapshot ID: a positive integer, refused otherwise."""
+    if not value.isdigit() or int(value) <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive integer snapshot ID")
+    return int(value)
+
+
+def acceptance_sql(namespace: str = REAL_NAMESPACE, metadata_snapshot: int | None = None) -> str:
+    """The acceptance query over the frozen rows of the tables that left the bronze scope, in SQL that Spark and Athena both run. With ``metadata_snapshot``,
+    every ``file_metadata`` read is at that snapshot and ``stored_copies`` is read at the head."""
+    if metadata_snapshot is not None and (type(metadata_snapshot) is not int or metadata_snapshot <= 0):
+        raise InventoryError(f"{metadata_snapshot!r} is not a positive integer snapshot ID")
+    at = "" if metadata_snapshot is None else METADATA_AT.format(snapshot=metadata_snapshot)
     names = sorted(entry["table"] for entry in json.loads(bronze.LEAVING.read_text())["tables"])
     if unsafe := [name for name in names if not glue_mirror.TABLE_NAME.fullmatch(name)]:
         raise InventoryError(f"{unsafe[0]!r} is not a plain table name")
-    references = [REFERENCE.format(key=key, version=version, namespace=namespace, table=table) for table, pairs in REFERENCES.items() for key, version in pairs]
+    references = [
+        REFERENCE.format(key=key, version=version, namespace=namespace, table=table, at=at if table == "file_metadata" else "")
+        for table, pairs in REFERENCES.items()
+        for key, version in pairs
+    ]
     for place in RETIREMENT_PLACES:
         key, version = RETIREMENT_VALUE.format(field=f"{place}key"), RETIREMENT_VALUE.format(field=f"{place}version_id")
-        references.append(RETIREMENT_REFERENCE.format(key=key, version=version, namespace=namespace))
-    references += [EVIDENCE_REFERENCE, EVIDENCE_REFUSAL.format(limit=EVIDENCE_LIMIT)]
+        references.append(RETIREMENT_REFERENCE.format(key=key, version=version, namespace=namespace, at=at))
+    references += [EVIDENCE_REFERENCE, EVIDENCE_REFUSAL.format(limit=EVIDENCE_LIMIT), METADATA_REFUSAL.format(namespace=namespace, at=at)]
     return ACCEPTANCE.format(
+        at=at,
         tables=", ".join(f"('{name}')" for name in names),
         references="\nUNION\n".join(references),
         pair=EVIDENCE_PAIR.format(),
@@ -547,9 +576,10 @@ def main(argv: Sequence[str] | None = None, *, spark: Any = None, glue: Any = No
     parser.add_argument("--namespace", choices=tuple(names[0] for names in NAMESPACES.values()), default=REAL_NAMESPACE)
     parser.add_argument("--bucket", default=os.environ.get("DATA_BUCKET_NAME", ""))
     parser.add_argument("--page-seconds", type=float, default=PAGE_SECONDS, help="the deadline of one listing page")
+    parser.add_argument("--metadata-snapshot", type=metadata_snapshot_id, help="acceptance-sql: the file_metadata snapshot ID to read the frozen rows at")
     args = parser.parse_args(argv)
     if args.command == "acceptance-sql":
-        sys.stdout.write(acceptance_sql() + "\n")
+        sys.stdout.write(acceptance_sql(metadata_snapshot=args.metadata_snapshot) + "\n")
         return 0
     if args.run is None:
         parser.error("inventory needs --run")

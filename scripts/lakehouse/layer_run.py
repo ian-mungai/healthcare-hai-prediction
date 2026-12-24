@@ -78,7 +78,6 @@ import re
 import shutil
 import signal
 import sys
-import tarfile
 import tempfile
 import threading
 import time
@@ -89,12 +88,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orchestration import archive_reader, run_manifest
 from orchestration.pipeline_protocol import PipelineError, digest_file, read_record, seal_copy
 from orchestration.training_contract import CODE_RUN
 from scripts import data_key, phase_failure, resource_peaks, s3_listing
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
-from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, pins, provenance, task_capacity, version_listing
+from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, provenance, task_capacity, version_listing
 from scripts.lakehouse.gold_publish_record import RUN_ID, SHA256, PublishError, accept_consumer
 from scripts.process import TimeoutExpired, run_command
 
@@ -141,7 +141,6 @@ LAUNCH_DEADLINE = "HAI_DEADLINE_UTC"  # the absolute deadline of the launch in e
 EPOCH_SECONDS = re.compile(r"[0-9]{1,12}")  # the form of the launch deadline
 PHASE_DEADLINE = "HAI_PHASE_DEADLINE_EPOCH"  # read by scripts.features.features_build: the time by which the phase must end
 FINGERPRINT = re.compile(r"-?[0-9]{1,38}")  # what the publisher emits: the decimal string of a sum cast to DECIMAL(38, 0)
-BRONZE_TABLES = Path(__file__).resolve().parents[2] / "config/lakehouse/bronze_tables.json"
 INPUT_LAYER = {"silver": "bronze", "gold": "silver", "features": "gold"}  # the layer whose data each layer reads
 LIST_PAGES = 2000  # pages of the input version listing, 1000 versions each: a larger prefix is refused instead of listed in part
 STAGE_PREFIX = "lakehouse/run_stage"
@@ -487,6 +486,23 @@ def check_input_versions(job: Job, bucket: str, client: Any) -> None:
     raise StepError(f"an input version changed during the run: the listing of {recorded['prefix']} differs from the one taken at the pin")
 
 
+def staged_manifest(job: Job) -> run_manifest.RunManifest:
+    """The run manifest of the staged code archive, as unpacked in the code folder: the one input that names the run's pin tables."""
+    try:
+        return run_manifest.read_file(job.code / run_manifest.MANIFEST_NAME)
+    except run_manifest.ManifestError as error:
+        raise StepError(str(error)) from None
+
+
+def staged_declared(job: Job) -> dict[str, Any] | None:
+    """The declared lineage of a silver job from the run manifest of its staged code, never a checkout; None for the other jobs."""
+    if job.layer != "silver" or job.model_set:
+        return None
+    from orchestration import ecs_lineage
+
+    return ecs_lineage.declared_from_manifest("silver", staged_manifest(job))
+
+
 def check_pin_tables(job: Job) -> None:
     """Silver: the pin names exactly the configured bronze tables. Gold and features: the pin step has already read the publish_runs row of the input run and
     pinned its snapshot set, so this compares the pin's table list with the tables of the input layer's publish contract. The publish container holds the
@@ -494,7 +510,7 @@ def check_pin_tables(job: Job) -> None:
     saved records of the input run."""
     if job.layer == "silver":
         pinned = set(json.loads((job.folder / PIN_FILE["silver"]).read_text()))
-        wanted, source = set(pins.mapped_tables(BRONZE_TABLES)), BRONZE_TABLES.name
+        wanted, source = set(staged_manifest(job).pin_tables), run_manifest.MANIFEST_NAME
     elif job.layer == "gold":
         pinned = set(read_record(job.folder, PIN_FILE["gold"])[0].get("snapshot_set", {}))
         wanted, source = set(publish_contract(replace(job, layer="silver")).tables), "the silver publish contract"
@@ -561,15 +577,20 @@ def check_stored_committed_snapshot(job: Job, bucket: str, client: Any) -> None:
 
 
 def bundle(job: Job, archive: Path, code_sha256: str, evidence: dict[str, Any] | None = None) -> None:
-    """Check the archive digest, unpack it, copy the dbt project and packages into the snapshot layout and record the code identity."""
-    if not SHA256.fullmatch(code_sha256) or digest_file(archive) != code_sha256:
+    """Check the archive digest, unpack it, copy the dbt project and packages into the snapshot layout and record the code identity. The archive is read by
+    the one bounded reader (``orchestration/archive_reader.py``) with the checks of the fetch container: its file type and size cap before it is opened
+    (without blocking) and before any byte is read, its deadline, its digest, its commit ID, its run manifest and every expanded byte."""
+    if not SHA256.fullmatch(code_sha256):
         raise StepError("code.tar.gz does not match the expected SHA-256")
     job.code.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tar:
-        revision = str(tar.pax_headers.get("comment", ""))  # git archive records the commit in the pax global header
-        tar.extractall(job.code, filter="data")
-    if not provenance.REVISION.fullmatch(revision):
-        raise StepError("code.tar.gz carries no commit ID (it must come from git archive)")
+    try:
+        revision = archive_reader.unpack_file(archive, job.code, digest=code_sha256)
+    except archive_reader.ArchiveRefused as error:
+        if "does not hash" in str(error):
+            raise StepError("code.tar.gz does not match the expected SHA-256") from None
+        raise StepError(f"code.tar.gz is refused: {error}") from None
+    if staged_manifest(job).git_revision != revision:
+        raise StepError(f"the run manifest of code.tar.gz does not name the archive's revision {revision}")
     snapshot = job.folder / "snapshot"
     shutil.rmtree(snapshot, ignore_errors=True)
     for name, source in (("project", "dbt"), ("packages", "dbt_packages")):
@@ -613,13 +634,13 @@ def check_archive(archive: Path, code_sha256: str) -> None:
     """Refuse an archive the pin cannot use before the run ID is claimed, so a bad artifact does not consume the approved ID."""
     try:
         code_archive.check(archive, expected=code_sha256)
-    except (code_archive.ArchiveError, OSError, tarfile.TarError) as error:
+    except (code_archive.ArchiveError, OSError) as error:
         raise StepError(f"code_archive: {error}") from None
 
 
 def pin(job: Job) -> None:
     if job.layer == "silver":
-        run_module(job, "scripts.lakehouse.pins", ["pin", "--run", job.run])
+        run_module(job, "scripts.lakehouse.pins", ["pin", "--run", job.run, "--manifest", job.code / run_manifest.MANIFEST_NAME])
         return
     record = job.folder / job.pin_name
     common = ["--run", job.run, "--mode", job.mode, "--source-run", job.input_run]
@@ -652,7 +673,7 @@ def pin(job: Job) -> None:
 
 def verify(job: Job) -> None:
     """Silver only: no bronze table moved since the pin."""
-    run_module(job, "scripts.lakehouse.pins", ["verify", "--run", job.run])
+    run_module(job, "scripts.lakehouse.pins", ["verify", "--run", job.run, "--manifest", job.code / run_manifest.MANIFEST_NAME])
 
 
 def link_profile_folder(job: Job) -> None:
@@ -1572,7 +1593,7 @@ def send_lineage(job: Job, phase: str, *, failed: bool, dry: bool) -> None:
                     inputs = inputs_record(job, manifest, None)
                 except FileNotFoundError:  # the only absence: no manifest was built. Any other failure of the read ends the send with its kind named
                     inputs = None
-                return job_lineage.table_lines(run, ended, inputs)
+                return job_lineage.table_lines(run, ended, inputs, declared=staged_declared(job))
 
             job_lineage.emit(what, build, os.environ, seconds)
     except Exception as error:  # the job's work is done or has already failed: no lineage may change its exit code
@@ -1744,7 +1765,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         OSError,
         ValueError,
         KeyError,
-        tarfile.TarError,
     ) as error:
         sys.stderr.write(f"layer_run: step {args.phase} ({args.layer}, run {args.run}) failed: {error}\n")
         send_lineage(job, args.phase, failed=True, dry=dry)

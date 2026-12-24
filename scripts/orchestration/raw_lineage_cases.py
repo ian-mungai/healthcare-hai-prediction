@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from orchestration import airflow_steps, ecs_lineage, job_lineage, raw_lineage
+from orchestration import airflow_steps, ecs_lineage, job_lineage, local_declarations, raw_lineage
 from orchestration.ecs_launch import LaunchRefused, S3LaunchStore
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
@@ -42,6 +42,7 @@ from scripts.orchestration.ecs_launch_cases import BUCKET as BUCKET_LAUNCH
 from scripts.orchestration.ecs_lineage_cases import (
     CREDENTIAL,
     START,
+    declared_today,
     glue,
     invocation,
     operator,
@@ -311,7 +312,7 @@ def layer_evidence_step_sends_the_replay_events() -> None:
     receiver with the bearer credential, so each table keeps exactly its own inputs. Its own record is the one it always gave."""
     rig, found = gold_rig()
     lines = found.table_lines()
-    declared = {job: ecs_lineage.declared_lineage(job) for job in ("silver", "gold", "features")}
+    declared = {job: declared_today(job) for job in ("silver", "gold", "features")}
     wanted = real_edges(declared)["gold"]
     require(len(lines) == 2 * len(wanted), f"{len(lines)} table events for {len(wanted)} tables")
     replayed = [ecs_lineage.canonical(event) for event in found.events()]
@@ -385,7 +386,7 @@ def layer_evidence_step_sends_only_when_http_lineage_is_on_and_the_task_passed()
         require(not receiver.requests, f"a failed run sent {len(receiver.requests)} requests")
         with lineage_environment(http_on(receiver.url)):
             found = run_evidence(rig)
-        declared = {job: ecs_lineage.declared_lineage(job) for job in ("silver", "gold", "features")}
+        declared = {job: declared_today(job) for job in ("silver", "gold", "features")}
         sent = [json.loads(item["body"]) for item in receiver.requests]
         wanted = real_edges(declared)["gold"]
         require(found["job"] == "gold" and len(sent) == 2 * len(wanted), f"a gold run sends a START and a COMPLETE per published table: {len(sent)}")
@@ -514,7 +515,7 @@ def bronze_dictionary_events_fit_both_send_deadlines() -> None:
     """A full bronze run rebuilds the dictionary of every table of the table map and sends a START and a COMPLETE for each. The events fit the evidence step's
     deadline and the job's own at the 0.22 s per event that both deadlines are sized for, for the map as it is and for the 330 tables of the largest full run
     the bronze job is sized for."""
-    tables = sorted(entry["table"] for entry in json.loads((ecs_lineage.ROOT / ecs_lineage.BRONZE_TABLES_FILE).read_text())["tables"])
+    tables = sorted(entry["table"] for entry in json.loads((ecs_lineage.ROOT / local_declarations.BRONZE_TABLES_FILE).read_text())["tables"])
     rig, found = bronze_with_dictionaries(dictionary_record({name: ("51", "71") for name in tables}))
     lines = found.table_lines()
     require(len(tables) > 0 and len(lines) == 2 * len(tables), f"{len(lines)} events for {len(tables)} dictionaries")

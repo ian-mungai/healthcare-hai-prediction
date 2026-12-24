@@ -11,6 +11,7 @@ passed its size limit and its ``code.sha256``. Every run, digest and instance ID
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -29,12 +30,13 @@ from unittest import mock
 
 from botocore.exceptions import ClientError
 
-from orchestration import airflow_steps, layer_report
+from orchestration import airflow_steps, layer_report, run_manifest
 from orchestration.ecs_adapter import FamilyNames, end_reason
 from orchestration.ecs_launch import LaunchUnavailable
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
 from scripts.lakehouse import layer_acceptance as acceptance
+from scripts.lakehouse import manifest_source
 from scripts.lakehouse import run_layer_acceptance_e2e as fixtures
 
 BUCKET = "example-project-data-dev"
@@ -44,19 +46,17 @@ GROUP = "example_project_host_dev"
 OTHER_INSTANCE = "i-0fedcba9876543210"
 UNRESOLVED_INSTANCE = "i-0aaaabbbbccccdddd"
 NAMES = fixtures.NAMES
-ARCHIVE_PATHS = (
-    *acceptance.CONTRACT.values(),
-    acceptance.BRONZE_MAP,
-    str(acceptance.pins.SOURCES),
-)
+ARCHIVE_PATHS = manifest_source.FILES
 
 
 def build_archive(revision: str = fixtures.REVISION, extra: Callable[[tarfile.TarFile], None] | None = None) -> bytes:
     """A ``code.tar.gz`` as ``scripts.lakehouse.code_archive`` writes it for the files this suite needs: the commit ID is the global pax comment."""
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": revision}) as tar:
-        for path in ARCHIVE_PATHS:
-            body = fixtures.frozen_text(path).encode()
+        texts = {path: fixtures.pins_code(False) if path == fixtures.PINS_FILE else fixtures.frozen_text(path) for path in ARCHIVE_PATHS}
+        texts[run_manifest.MANIFEST_NAME] = manifest_source.from_texts(revision, texts).to_bytes().decode()
+        for path, text in texts.items():
+            body = text.encode()
             info = tarfile.TarInfo(path)
             info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
@@ -861,9 +861,14 @@ def archive_cases(work: Path) -> dict[str, bool]:
     with mock.patch.object(acceptance, "UNPACKED_LIMIT", bound):
         crossing = run_with(tail_archive, "tail", bound=True)
     checks["an archive whose last member ends above the unpacked limit is refused"] = crossing[0] == "error" and "too large" in str(crossing[1])
-    with mock.patch.object(acceptance, "UNPACKED_LIMIT", starts[0] + 600_000 + 2048):
+    # Every expanded byte counts, the tar's end blocks and its record padding included, so the limit that reads the archive is its whole expanded size.
+    expanded = len(gzip.decompress(tail_archive))
+    with mock.patch.object(acceptance, "UNPACKED_LIMIT", expanded):
         inside = run_with(tail_archive, "tail_inside", bound=True)
-    checks["an archive whose last member ends inside the unpacked limit is read"] = inside[0] == "ok"
+    checks["an archive whose last member ends inside the unpacked limit is read"] = inside[0] == "ok" and expanded > starts[0] + 600_000
+    with mock.patch.object(acceptance, "UNPACKED_LIMIT", expanded - 1):
+        short = run_with(tail_archive, "tail_padding", bound=True)
+    checks["an archive whose end blocks pass the unpacked limit is refused"] = short[0] == "error" and "too large" in str(short[1])
     box = sandbox(work, "archive_nothing_written")
     env = make(work, "archive_nothing_written_run", "silver")
     stage(box, env, ARCHIVE)

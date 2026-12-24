@@ -4,63 +4,80 @@
 trim(replace(regexp_replace(trim(coalesce({{ field }}, '')), '^"(.*)"$', '\1'), '""', '"'))
 {%- endmacro %}
 
+{% macro plain_text(cleaned) -%}
+{#- A cleaned field's text without $ and thousands separators, as a text twin displays numbers [189]. -#}
+replace(replace({{ cleaned }}, '$', ''), ',', '')
+{%- endmacro %}
+
 {% macro plain_number(field) -%}
-{#- The field's text without $ and thousands separators, as a text twin displays numbers [189]. -#}
-replace(replace({{ clean_field(field) }}, '$', ''), ',', '')
+{{ plain_text(clean_field(field)) }}
 {%- endmacro %}
 
-{% macro field_number(field) -%}
-{#- The field as a number; a percentage is divided by 100 [191]. -#}
+{% macro plain_to_number(plain) -%}
+{#- The plain text as a number; a percentage is divided by 100 [191]. -#}
 case
-    when ends_with({{ plain_number(field) }}, '%') then try_cast(rtrim({{ plain_number(field) }}, '%') as double) / 100
-    else try_cast({{ plain_number(field) }} as double)
+    when ends_with({{ plain }}, '%') then try_cast(rtrim({{ plain }}, '%') as double) / 100
+    else try_cast({{ plain }} as double)
 end
 {%- endmacro %}
 
-{% macro field_decimals(field) -%}
+{% macro plain_decimals(plain) -%}
 {#- Decimals the text displays; two more for a percentage [191]. -#}
-length(regexp_extract(rtrim({{ plain_number(field) }}, '%'), '\.(\d+)$', 1))
-    + case when ends_with({{ plain_number(field) }}, '%') then 2 else 0 end
+length(regexp_extract(rtrim({{ plain }}, '%'), '\.(\d+)$', 1))
+    + case when ends_with({{ plain }}, '%') then 2 else 0 end
 {%- endmacro %}
 
-{% macro field_matches(text_field, workbook_field) -%}
-{#- A text number with d decimals matches a workbook number within half a unit in the d-th decimal, plus 1e-13 of the
-    workbook value for floating-point error [189] [192]; other fields must be equal once cleaned. -#}
-case
-    when {{ field_number(text_field) }} is not null and {{ field_number(workbook_field) }} is not null
-        then abs({{ field_number(text_field) }} - {{ field_number(workbook_field) }})
-            <= 0.5 * pow(10, -({{ field_decimals(text_field) }})) + 1e-9 + abs({{ field_number(workbook_field) }}) * 1e-13
-    -- A text date (m/d/yyyy) matches the same date in the workbook, as an ISO value or an Excel serial number [202].
-    when {{ text_date(text_field) }} is not null and {{ workbook_date(workbook_field) }} is not null
-        then {{ text_date(text_field) }} = {{ workbook_date(workbook_field) }}
-    else {{ clean_field(text_field) }} = {{ clean_field(workbook_field) }}
-end
+{% macro cleaned_text_date(cleaned) -%}
+try_strptime({{ cleaned }}, '%m/%d/%Y')::date
 {%- endmacro %}
 
-{% macro text_date(field) -%}
-try_strptime({{ clean_field(field) }}, '%m/%d/%Y')::date
-{%- endmacro %}
-
-{% macro workbook_date(field) -%}
+{% macro cleaned_workbook_date(cleaned) -%}
 {#- An Excel serial number counts days after Dec 30 1899 (the 1900 date system); otherwise an ISO date or timestamp. -#}
 case
-    when try_cast({{ clean_field(field) }} as double) between 1 and 2958465
-        then date '1899-12-30' + cast(floor(try_cast({{ clean_field(field) }} as double)) as integer)
-    else try_cast({{ clean_field(field) }} as timestamp)::date
+    when try_cast({{ cleaned }} as double) between 1 and 2958465
+        then date '1899-12-30' + cast(floor(try_cast({{ cleaned }} as double)) as integer)
+    else try_cast({{ cleaned }} as timestamp)::date
 end
 {%- endmacro %}
 
 {% macro fields_match(text_fields, workbook_fields) -%}
-{#- True when every position matches; a missing trailing field reads as empty. -#}
+{#- True when every position matches; a missing trailing field reads as empty. A text number with d decimals matches a workbook number within half a unit in the
+    d-th decimal, plus 1e-13 of the workbook value for floating-point error [189] [192]; a text date (m/d/yyyy) matches the same date in the workbook, as an ISO
+    value or an Excel serial number [202]; other fields must be equal once cleaned. DuckDB does not share a repeated expression inside a lambda, so each
+    stage keeps what the next one reads: a field is cleaned once and a number, a decimal count and a date are worked out once per position. -#}
 list_bool_and(list_transform(
-    range(1, greatest(len({{ text_fields }}), len({{ workbook_fields }})) + 1),
-    lambda i: {{ field_matches(text_fields ~ '[i]', workbook_fields ~ '[i]') }}
+    list_transform(
+        list_transform(
+            range(1, greatest(len({{ text_fields }}), len({{ workbook_fields }})) + 1),
+            lambda i: {'text': {{ clean_field(text_fields ~ '[i]') }}, 'workbook': {{ clean_field(workbook_fields ~ '[i]') }}}
+        ),
+        lambda cleaned: {
+            'text': cleaned.text,
+            'workbook': cleaned.workbook,
+            'text_number': {{ plain_to_number(plain_text('cleaned.text')) }},
+            'workbook_number': {{ plain_to_number(plain_text('cleaned.workbook')) }},
+            'text_decimals': {{ plain_decimals(plain_text('cleaned.text')) }},
+            'text_date': {{ cleaned_text_date('cleaned.text') }},
+            'workbook_date': {{ cleaned_workbook_date('cleaned.workbook') }}
+        }
+    ),
+    lambda field: case
+        when field.text_number is not null and field.workbook_number is not null
+            then abs(field.text_number - field.workbook_number)
+                <= 0.5 * pow(10, -(field.text_decimals)) + 1e-9 + abs(field.workbook_number) * 1e-13
+        when field.text_date is not null and field.workbook_date is not null
+            then field.text_date = field.workbook_date
+        else field.text = field.workbook
+    end
 ))
 {%- endmacro %}
 
 {% macro row_has_number(fields) -%}
-{#- True when any field is a number: such a row is a data row [185]. -#}
-coalesce(list_bool_or(list_transform({{ fields }}, lambda f: {{ field_number('f') }} is not null)), false)
+{#- True when any field is a number: such a row is a data row [185]. A field is cleaned once. -#}
+coalesce(list_bool_or(list_transform(
+    list_transform({{ fields }}, lambda f: {{ plain_number('f') }}),
+    lambda plain: {{ plain_to_number('plain') }} is not null
+)), false)
 {%- endmacro %}
 
 {% macro twin_parsed_rows(text_shas, workbook_shas) -%}

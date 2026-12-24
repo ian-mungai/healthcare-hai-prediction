@@ -27,6 +27,7 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Callable
+from contextlib import redirect_stderr
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
@@ -1534,6 +1535,29 @@ def copies_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch: Path
         and {row["file_name"] for row in same_rows} == {"scores.csv", "scores_again.csv", "scores_retired.csv"}
     )
     results["retired_copy_listed_not_loaded"] = [(row["loaded"], row["retired"]) for row in rows if row["file_name"] == "scores_retired.csv"] == [(False, True)]
+    # [206] Each loaded copy carries the rows and the distinct file checksums that its object holds in the table, so silver need not scan the table; a copy that
+    # holds no rows has none.
+    counted = {row["_object_key"]: (row.asDict().get("row_count"), row.asDict().get("checksum_count")) for row in rows if row["loaded"]}
+    wanted_counts = {item["object_key"]: (2 if item["sha256"] == same_sha else 1, 1) for item in inputs}
+    results["copies_carry_the_counts_of_their_objects"] = counted == wanted_counts and all(
+        row.asDict().get("row_count") is None and row.asDict().get("checksum_count") is None for row in rows if not row["loaded"]
+    )
+    # The counts that the copies table takes are the ones the verification uses: it reports the same result with them as it finds without.
+    counts = bronze.object_counts(spark, "bronze", ["copy_scores"])
+    results["verification_with_counts_equals_verification_without"] = bronze.verify(spark, config, inputs, "bronze", counts) == bronze.verify(
+        spark, config, inputs, "bronze"
+    )
+
+    # A loaded copy that its table holds no row of is counted 0 and 0, and one whose table does not exist is not counted: a null count always means an upgrade
+    # left the copy out, which silver refuses to read.
+    def loaded_counts(counted_tables: dict[str, dict[str, tuple[int, int]]]) -> set[tuple[Any, Any]]:
+        bronze.write_copies(spark, "bronze", ["copy_scores"], inputs, unselected, counted_tables)
+        loaded_rows = spark.table("bronze.stored_copies").where("table_name = 'copy_scores' AND loaded").collect()
+        return {(row["row_count"], row["checksum_count"]) for row in loaded_rows}
+
+    results["a_loaded_copy_without_rows_is_counted_zero"] = loaded_counts({"copy_scores": {}}) == {(0, 0)}
+    results["a_loaded_copy_of_a_missing_table_is_not_counted"] = loaded_counts({}) == {(None, None)}
+    bronze.write_copies(spark, "bronze", ["copy_scores"], inputs, unselected)
     # [207] Verification checks the copies against the loaded rows.
     check = bronze.verify(spark, config, inputs, "bronze")["copy_scores"]
     results["verification_checks_copies"] = check["passed"] and check["one_loaded_copy_per_file"] and check["loaded_copies_match_rows"]
@@ -1557,6 +1581,20 @@ def copies_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch: Path
     bronze.prune(spark, config, ["copy_scores"], inputs, "shared")
     after = {row["_object_key"] for row in spark.table("shared.column_map").collect()}
     results["prune_removes_orphaned_side_rows"] = after == {item["object_key"] for item in inputs}
+    # A copies table that an earlier loader wrote has no counts: it is reported as not counted, the next write adds the columns, and then it is counted.
+    legacy = bronze.COPIES_SCHEMA.replace(", row_count BIGINT, checksum_count BIGINT, counted_snapshot STRING", "")
+    if legacy == bronze.COPIES_SCHEMA:
+        raise AssertionError("the copies schema no longer ends with the count columns this case removes")
+    spark.sql(f"CREATE TABLE shared.stored_copies ({legacy}) USING iceberg PARTITIONED BY (table_name) TBLPROPERTIES ('format-version'='2')")
+    before_columns = spark.table("shared.stored_copies").columns
+    not_counted_before = not bronze.counts_recorded(spark, "shared", ["copy_scores"])
+    bronze.write_copies(spark, "shared", ["copy_scores"], inputs, unselected)
+    results["a_copies_table_without_counts_is_migrated_and_counted"] = (
+        "row_count" not in before_columns
+        and not_counted_before
+        and bronze.counts_recorded(spark, "shared", ["copy_scores"])
+        and {row["_object_key"] for row in spark.table("shared.stored_copies").where("loaded").collect()} == {item["object_key"] for item in inputs}
+    )
     return results
 
 
@@ -1774,7 +1812,7 @@ def atomic_metadata_scenarios(spark: Any, root: Path, storage: FakeStorage) -> d
     physical = json.loads(storage.get(BUCKET, first_key, first_version))["objects"][0]["object"]
     names = ["atomic_files"]
     inputs, excluded = bronze.discover(storage, BUCKET, config, names)
-    original = bronze_metadata.build(names, inputs, excluded, [], names)
+    original = stamped(bronze_metadata.build(names, inputs, excluded, [], names))
     namespace = "metadata_atomic"
     bronze_metadata.publish(spark, namespace, original)
     table_name = namespace + ".file_metadata"
@@ -1795,7 +1833,7 @@ def atomic_metadata_scenarios(spark: Any, root: Path, storage: FakeStorage) -> d
     unfrozen, _ = bronze.discover(storage, BUCKET, config, names)
     results["failing_first_unfrozen_discovery_changes_canonical_key"] = unfrozen[0]["object_key"] < original[0]["canonical_object_key"]
     inputs, excluded = bronze.discover(storage, BUCKET, config, names, canonical_keys=canonical_keys, canonical_observations=canonical_observations)
-    updated = bronze_metadata.build(names, inputs, excluded, original, names)
+    updated = stamped(bronze_metadata.build(names, inputs, excluded, original, names))
     bronze_metadata.publish(spark, namespace, updated)
     pinned = {row["generation"] for row in bronze_metadata.read(spark, namespace, int(snapshot))}
     current = bronze_metadata.read(spark, namespace)
@@ -1946,7 +1984,7 @@ def metadata_commit_scenarios(spark: Any, original: list[dict], updated: list[di
     else:
         results["stale_writer_refused_before_commit"] = False
     results["stale_writer_preserves_newer_observations"] = content(reader(spark, stale_namespace)) == content(updated)
-    with patch.object(bronze_metadata, "validate_successor", lambda _old, _new: None):
+    with patch.object(bronze_metadata, "validate_successor", lambda _old, _new, _leaving=(): None):
         bronze_metadata.publish(spark, stale_namespace, left)
     results["failing_first_unguarded_stale_writer_loses_newer_generation"] = content(reader(spark, stale_namespace)) == content(left)
 
@@ -2035,6 +2073,7 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         before_downloads = len(storage.downloads)
         codes.append(bronze.main())
         first_metadata = bronze_metadata.snapshot(spark, namespace)
+        first_rows = bronze_metadata.read(spark, namespace)
         first = {name: spark.table(f"{namespace}.{name}").orderBy("_object_key", "_row_number").collect() for name in names}
         codes.append(bronze.main())
         repeat = {name: spark.table(f"{namespace}.{name}").orderBy("_object_key", "_row_number").collect() for name in names}
@@ -2042,6 +2081,11 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     rows = bronze_metadata.read(spark, namespace)
     reports = [json.loads(path.read_text()) for path in report_root.glob("report_*.json")]
     expected_keys = {item["object_key"] for item in inputs if item["table"] != "retained"}
+
+    def content(generation: list[dict[str, Any]]) -> list[str]:
+        return sorted(json.dumps({key: value for key, value in row.items() if key != "load_generation"}, sort_keys=True, default=str) for row in generation)
+
+    first_loads, repeat_loads = bronze_metadata.table_loads(first_rows), bronze_metadata.table_loads(rows)
     return {
         "native_bootstrap_repair_creates_first_full_generation": codes == [0, 0]
         and {row["table_name"] for row in rows} == set(names)
@@ -2053,7 +2097,11 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         and {row["_object_key"] for row in first["repair_first"]} == {item["object_key"] for item in inputs if item["table"] == "repair_first"}
         and sorted(row["value"] for row in first["repair_first"]) == ["missing", "repair_first"],
         "native_bootstrap_repair_preserves_untouched_snapshot": spark.sql(retained_refs).collect()[0]["snapshot_id"] == retained_snapshot,
-        "native_bootstrap_repair_repeat_has_equal_rows_and_metadata": first == repeat and bronze_metadata.snapshot(spark, namespace) == first_metadata,
+        # A repeated repair rewrites the copies of the repaired tables under its own load generation, so its metadata names that generation (silver refuses
+        # copies that the metadata does not name) and keeps every other field of the first repair's metadata.
+        "native_bootstrap_repair_repeat_has_equal_rows_and_metadata": first == repeat
+        and content(rows) == content(first_rows)
+        and all(repeat_loads.get(name) not in (None, first_loads.get(name)) for name in ("repair_first", "repair_second")),
         "native_bootstrap_repair_checks_all_tables": bool(reports)
         and all(set(report["checks"]) == set(names) and report["passed"] and not report["pruned"] for report in reports),
         "native_bootstrap_repair_dictionary_scope": all(set(report["dictionaries"]) == set(names[:2]) for report in reports),
@@ -2062,6 +2110,44 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
 
 
 LEFT_ENVELOPE = {"generation", "generation_row_count", "generation_object_count"}
+SETUP_LOAD = "e" * 32  # the load generation of a scenario's setup, which writes its copies and publishes its metadata without bronze.main
+
+
+def stamped(rows: list[dict[str, Any]], load: str = SETUP_LOAD) -> list[dict[str, Any]]:
+    """A generation as a load attempt publishes it: every row names the attempt's load generation (publish refuses a row that names none)."""
+    return [{**row, "load_generation": load} for row in rows]
+
+
+def silver_guards_pass(copies: list[dict[str, Any]], metadata: list[dict[str, Any]], tables: list[str]) -> bool:
+    """Whether silver's two load-generation guards (``require_copy_counts`` and ``assert_file_metadata_generation``) accept the stored copies and the file
+    metadata rows of a build that reads ``tables``: every loaded copy carries its counts, the metadata rows of each table name one load generation and
+    every copy of a table names that one. The rule is the SQL's (a test compares the two over the states a failed or partial load leaves); the pinned
+    snapshots and the completeness of the generation are not read here: a scenario's loads publish through ``bronze.main``, which validates both."""
+    for table in tables:
+        stamps = {row["load_generation"] for row in metadata if row["table_name"] == table}
+        named = sum(row["table_name"] == table for row in metadata) == sum(
+            row["table_name"] == table and row["load_generation"] is not None for row in metadata
+        )
+        load = next(iter(stamps)) if len(stamps) == 1 and named else None
+        if stamps and load is None:
+            return False
+        for copy in (row for row in copies if row["table_name"] == table):
+            if copy["loaded"] and None in (copy["row_count"], copy["checksum_count"], copy["counted_snapshot"]):
+                return False
+            if copy["generation"] is None or copy["generation"] != load:
+                return False
+    return True
+
+
+def publish_legacy(spark: Any, namespace: str, rows: list[dict[str, Any]]) -> None:
+    """Write ``rows`` as the first metadata generation of ``namespace`` the way a load before load generations left it: the table has no load generation
+    column, so no row names one. Only a scenario's setup writes it so; publish refuses such rows, and adds the column to such a table first."""
+    bronze_metadata.validate(rows)
+    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
+    fields = [field for field in bronze_metadata.FIELDS if field != "load_generation"]
+    schema = ", ".join(column for column in bronze_metadata.SCHEMA.split(", ") if column.split()[0] in fields)
+    frame = spark.createDataFrame([tuple(row[field] for field in fields) for row in rows], schema)
+    frame.writeTo(f"{namespace}.{bronze_metadata.TABLE}").using("iceberg").tableProperty("format-version", "2").create()
 
 
 def left_scope_record(root: Path, label: str, names: list[str]) -> Path:
@@ -2099,7 +2185,9 @@ def leaving_scope_run(
 
 
 def leaving_scope_scenarios(spark: Any, root: Path) -> dict[str, bool]:
-    """A table that left the bronze scope stays as it was through bronze.main: a new retained capture, and a first publication over a shared checksum."""
+    """A table that left the bronze scope keeps its data, dictionary, side rows and stored copies through bronze.main, and its metadata rows leave the
+    generation: a new retained capture loaded from a catalog published before load generations (one load upgrades it), and a first publication over a
+    shared checksum."""
     namespace = "leaving_scope"
     storage = FakeStorage()
     tables: list[dict[str, Any]] = [
@@ -2115,7 +2203,7 @@ def leaving_scope_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     bronze.load_objects(spark, inputs, storage, namespace, root / "leaving_scope_first_scratch")
     bronze.write_copies(spark, namespace, names, inputs, excluded)
     dictionary.build(spark, both, names, namespace)
-    bronze_metadata.publish(spark, namespace, bronze_metadata.build(names, inputs, excluded, [], names))
+    publish_legacy(spark, namespace, bronze_metadata.build(names, inputs, excluded, [], names))
 
     def frozen(rows: list[Any]) -> list[str]:
         return sorted(json.dumps(row.asDict(True) if hasattr(row, "asDict") else row, sort_keys=True, default=str) for row in rows)
@@ -2155,7 +2243,12 @@ def leaving_scope_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         and gone_after["dictionary_snapshot"] == gone_before["dictionary_snapshot"],
         "leaving_scope_side_table_rows_unchanged": gone_after["column_map"] == gone_before["column_map"] != []
         and gone_after["stored_copies"] == gone_before["stored_copies"],
-        "leaving_scope_metadata_rows_unchanged": gone_after["metadata"] == gone_before["metadata"] != [],
+        "leaving_scope_metadata_rows_leave_the_generation": gone_before["metadata"] != [] and gone_after["metadata"] == [],
+        "leaving_scope_legacy_catalog_upgrades_in_one_load": code == 0
+        and {row["table_name"] for row in bronze_metadata.read(spark, namespace)} == {"scope_kept"}
+        and {row["load_generation"] for row in bronze_metadata.read(spark, namespace)}
+        == {row["generation"] for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'scope_kept'").collect()}
+        and None not in {row["load_generation"] for row in bronze_metadata.read(spark, namespace)},
         "leaving_scope_report_names_only_the_retained_table": set(report.get("checks", {})) == {"scope_kept"}
         and set(report.get("snapshots", {})) == {"scope_kept"}
         and set(report.get("dictionaries", {})) == {"scope_kept"},
@@ -2267,6 +2360,237 @@ def dictionary_lineage_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     return results
 
 
+def partial_upgrade_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """A copies table without counts is upgraded by a run that selects one table: every loaded copy of the map is counted, and a counted table is left alone."""
+    namespace = "partial_upgrade"
+    storage = FakeStorage()
+    tables: list[dict[str, Any]] = [
+        {"table": name, "collection": "synthetic/" + name, "format": "csv", "encodings": ["utf-8"], "roles": ["data"], "dataset_ids": [name]}
+        for name in ("upgrade_selected", "upgrade_skipped")
+    ]
+    names = [table["table"] for table in tables]
+    for name, rows in zip(names, ([["a"], ["b"]], [["c"]]), strict=True):
+        store(storage, "synthetic/" + name, name, f"capture_{name}", [(None, "data.csv", csv_bytes(["value"], rows))])
+    config = {"namespace": namespace, "tables": tables}
+    inputs, excluded = bronze.discover(storage, BUCKET, config, names)
+    bronze.load_objects(spark, inputs, storage, namespace, root / "partial_upgrade_scratch")
+    bronze.write_copies(spark, namespace, names, inputs, excluded)
+    dictionary.build(spark, config, names, namespace)
+    publish_legacy(spark, namespace, bronze_metadata.build(names, inputs, excluded, [], names))
+    # The sources then gain a capture the published metadata lacks, so the load that follows changes it (the sources differ from the catalog's generation).
+    store(
+        storage, "synthetic/upgrade_selected", "upgrade_selected", "capture_two", [(None, "more.csv", csv_bytes(["value"], [["later"]]))], release="2026-02-01"
+    )
+    newer, _unselected = bronze.discover(storage, BUCKET, config, names)
+    sizes = {hashlib.sha256(csv_bytes(["value"], rows)).hexdigest(): len(rows) for rows in ([["a"], ["b"]], [["c"]], [["later"]])}
+    wanted = {item["object_key"]: (item["table"], sizes[item["sha256"]]) for item in newer}
+    # Metadata published before load generations: a load of one table would publish the other without one, so it is refused before it writes anything. The
+    # refusal names the table and why and prints no command; the full table-map load that the Bronze runbook documents upgrades the catalog in one load, and
+    # silver's two guards pass after it.
+    heads = {name: bronze.latest_snapshot(spark, namespace, name) for name in [*names, "stored_copies", bronze_metadata.TABLE]}
+    legacy_columns = spark.table(f"{namespace}.{bronze_metadata.TABLE}").columns
+    refusal = io.StringIO()
+    with redirect_stderr(refusal):
+        code, _report = leaving_scope_run(spark, root, "partial_upgrade_legacy", storage, config, [], ["--tables", "upgrade_selected"])
+    refused = refusal.getvalue()
+    results = {
+        "partial_upgrade_legacy_catalog_has_no_load_generation_column": "load_generation" not in legacy_columns,
+        "partial_upgrade_sources_hold_a_capture_the_catalog_lacks": {item["object_key"] for item in newer} > {item["object_key"] for item in inputs},
+        "partial_upgrade_legacy_partial_load_refused_before_any_write": code == 1
+        and heads == {name: bronze.latest_snapshot(spark, namespace, name) for name in heads},
+        "partial_upgrade_legacy_refusal_names_the_table_and_points_to_the_runbook": "upgrade_skipped: not selected by this load" in refused
+        and bronze.RECOVERY_SECTION in refused
+        and "--tables" not in refused
+        and "--bootstrap-all" not in refused,
+    }
+    # The load the runbook documents for sources that hold a newer capture: every table of the map.
+    code, _report = leaving_scope_run(spark, root, "partial_upgrade_full_map_load", storage, config, [], ["--tables", ",".join(names)])
+    published = bronze_metadata.read(spark, namespace)
+    copies = spark.table(f"{namespace}.stored_copies").collect()
+    results["partial_upgrade_full_map_load_upgrades_a_legacy_catalog"] = (
+        code == 0
+        and "load_generation" in spark.table(f"{namespace}.{bronze_metadata.TABLE}").columns
+        and None not in {row["load_generation"] for row in published}
+        and len({row["load_generation"] for row in published}) == 1
+        and {row["generation"] for row in copies} == {row["load_generation"] for row in published}
+    )
+    results["partial_upgrade_both_silver_guards_pass_after_the_documented_load"] = silver_guards_pass([row.asDict() for row in copies], published, names)
+
+    def counted() -> dict[str, tuple[str, Any]]:
+        loaded = spark.table(f"{namespace}.stored_copies").where("loaded").collect()
+        return {row["_object_key"]: (row["table_name"], row["row_count"]) for row in loaded}
+
+    # The copies table as an earlier loader left it: no count columns.
+    for column in bronze.COUNT_COLUMNS:
+        spark.sql(f"ALTER TABLE {namespace}.stored_copies DROP COLUMN {column}")
+    legacy_columns = spark.table(f"{namespace}.stored_copies").columns
+    code, report = leaving_scope_run(spark, root, "partial_upgrade_first", storage, config, [], ["--tables", "upgrade_selected"])
+    results["partial_upgrade_run_passes_from_a_copies_table_without_counts"] = (
+        code == 0 and not set(bronze.COUNT_COLUMNS) & set(legacy_columns) and report["passed"]
+    )
+    results["partial_upgrade_counts_every_table_not_only_the_selected_one"] = counted() == wanted
+    # A table that is uncounted although the selected table is counted, as a failed earlier upgrade leaves it: the next run counts it and writes no other row.
+    spark.sql("UPDATE partial_upgrade.stored_copies SET row_count = NULL, checksum_count = NULL WHERE table_name = 'upgrade_skipped'")
+    selected_rows = sorted(
+        json.dumps(row.asDict(), sort_keys=True) for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'upgrade_selected'").collect()
+    )
+    code, _report = leaving_scope_run(spark, root, "partial_upgrade_second", storage, config, [], ["--tables", "upgrade_selected"])
+    results["partial_upgrade_counts_an_uncounted_table_on_an_unchanged_retry"] = code == 0 and counted() == wanted
+    results["partial_upgrade_leaves_the_selected_rows_as_they_were"] = selected_rows == sorted(
+        json.dumps(row.asDict(), sort_keys=True) for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'upgrade_selected'").collect()
+    )
+    # Every copy is counted now: a retry writes nothing to the copies table.
+    snapshot = bronze.latest_snapshot(spark, namespace, "stored_copies")
+    code, _report = leaving_scope_run(spark, root, "partial_upgrade_third", storage, config, [], ["--tables", "upgrade_selected"])
+    results["partial_upgrade_counted_retry_writes_nothing"] = code == 0 and bronze.latest_snapshot(spark, namespace, "stored_copies") == snapshot
+    return results
+
+
+def uncounted_copy_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """One predicate says which copies are uncounted, and a retry for a table with no bronze table writes nothing new."""
+    namespace = "uncounted_copies"
+    storage = FakeStorage()
+    tables: list[dict[str, Any]] = [
+        {"table": name, "collection": "synthetic/" + name, "format": "csv", "encodings": ["utf-8"], "roles": ["data"], "dataset_ids": [name]}
+        for name in ("counted_table", "absent_table")
+    ]
+    names = [table["table"] for table in tables]
+    for name, rows in zip(names, ([["a"], ["b"]], [["c"]]), strict=True):
+        store(storage, "synthetic/" + name, name, f"capture_{name}", [(None, "data.csv", csv_bytes(["value"], rows))])
+    config = {"namespace": namespace, "tables": tables}
+    inputs, excluded = bronze.discover(storage, BUCKET, config, names)
+    bronze.load_objects(spark, [item for item in inputs if item["table"] == "counted_table"], storage, namespace, root / "uncounted_copies_scratch")
+    bronze.write_copies(spark, namespace, names, inputs, excluded)
+
+    def counted_rows() -> set[tuple[Any, Any]]:
+        return {
+            (row["row_count"], row["checksum_count"])
+            for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'counted_table' AND loaded").collect()
+        }
+
+    # A copy that has its rows but not its file checksums is uncounted like one that has neither: the check and the backfill both say so.
+    spark.sql("UPDATE uncounted_copies.stored_copies SET checksum_count = NULL WHERE table_name = 'counted_table'")
+    results = {"a_copy_with_rows_and_no_checksum_count_is_not_counted": not bronze.counts_recorded(spark, namespace, ["counted_table"])}
+    written = bronze.backfill_counts(spark, namespace, ["counted_table"], {})
+    results["a_copy_with_rows_and_no_checksum_count_is_backfilled"] = (
+        written == 1 and counted_rows() == {(2, 1)} and bronze.counts_recorded(spark, namespace, ["counted_table"])
+    )
+    # A table with no bronze table has no counts to obtain: it is written once, so silver names it, and a retry makes no new copies snapshot.
+    first = bronze.latest_snapshot(spark, namespace, "stored_copies")
+    bronze.write_copies(spark, namespace, ["absent_table"], inputs, excluded)
+    bronze.backfill_counts(spark, namespace, names, {})
+    results["a_retry_for_a_table_without_a_bronze_table_writes_no_snapshot"] = bronze.latest_snapshot(spark, namespace, "stored_copies") == first
+    results["a_table_without_a_bronze_table_leaves_the_copies_table_recorded_for_an_unchanged_retry"] = bronze.counts_recorded(spark, namespace, names)
+    absent = spark.table(f"{namespace}.stored_copies").where("table_name = 'absent_table'").collect()
+    results["a_table_without_a_bronze_table_stays_uncounted_for_silver_to_name"] = bool(absent) and all(
+        row["loaded"] and row["row_count"] is None and row["checksum_count"] is None for row in absent
+    )
+    results.update(interrupted_rewrite_scenarios(spark, namespace, counted_rows))
+    results.update(generation_stamp_scenarios(spark, namespace, names))
+    return results
+
+
+def generation_stamp_scenarios(spark: Any, namespace: str, names: list[str]) -> dict[str, bool]:
+    """The backfill counts the copies of a table whose counts are missing or of another snapshot, and stamps only those rows with the load generation of
+    the attempt that counts them, which that attempt publishes only for the tables it wrote and verified: every other table's copies keep their counts and
+    the load generation of the load that wrote them, so a recount never makes another table readable. A backfill with nothing to count writes no snapshot.
+    """
+    attempt = "d" * 32
+
+    def stamped() -> set[tuple[Any, Any]]:
+        return {(row["table_name"], row["generation"]) for row in spark.table(f"{namespace}.stored_copies").collect()}
+
+    before, first = stamped(), bronze.latest_snapshot(spark, namespace, "stored_copies")
+    written = bronze.backfill_counts(spark, namespace, names, {}, attempt)
+    results = {
+        "a_backfill_with_nothing_to_count_writes_no_snapshot_and_stamps_nothing": written == 0
+        and bronze.latest_snapshot(spark, namespace, "stored_copies") == first
+        and stamped() == before
+    }
+    rows = spark.table(f"{namespace}.counted_table").limit(1).collect()
+    spark.createDataFrame(rows, spark.table(f"{namespace}.counted_table").schema).writeTo(f"{namespace}.counted_table").append()
+    written = bronze.backfill_counts(spark, namespace, names, {}, attempt)
+    after = stamped()
+    results["the_backfill_stamps_only_the_copies_of_the_table_it_counts"] = (
+        written > 0
+        and {generation for table, generation in after if table == "counted_table"} == {attempt}
+        and {pair for pair in after if pair[0] != "counted_table"} == {pair for pair in before if pair[0] != "counted_table"} != set()
+    )
+    second = bronze.latest_snapshot(spark, namespace, "stored_copies")
+    bronze.backfill_counts(spark, namespace, names, {}, attempt)
+    results["a_retry_of_the_backfill_writes_no_copies_snapshot"] = bronze.latest_snapshot(spark, namespace, "stored_copies") == second
+    return results
+
+
+def interrupted_rewrite_scenarios(spark: Any, namespace: str, counted_rows: Callable[[], set[tuple[Any, Any]]]) -> dict[str, bool]:
+    """A load stopped between a table's rewrite and the copies write leaves the counts of the snapshot before the rewrite: they name that snapshot, so the
+    copies table is not counted for an unchanged retry and the next load counts the table again at its new snapshot."""
+
+    def counted_snapshots() -> set[Any]:
+        return {row["counted_snapshot"] for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'counted_table' AND loaded").collect()}
+
+    before = bronze.main_snapshot(spark, namespace, "counted_table")
+    named_before = counted_snapshots()
+    rows = spark.table(f"{namespace}.counted_table").limit(1).collect()
+    spark.createDataFrame(rows, spark.table(f"{namespace}.counted_table").schema).writeTo(f"{namespace}.counted_table").append()
+    after = bronze.main_snapshot(spark, namespace, "counted_table")
+    results = {
+        "counts_name_the_main_snapshot_they_were_taken_at": named_before == {before} and before is not None,
+        "an_interrupted_rewrite_leaves_counts_that_are_not_recorded_for_a_retry": after != before
+        and not bronze.counts_recorded(spark, namespace, ["counted_table"])
+        and counted_rows() == {(2, 1)},
+    }
+    # The counts are read at the snapshot that they name, not at the head: a commit after the snapshot is looked up leaves them as they were at it.
+    with patch.object(bronze, "main_snapshot", return_value=before):
+        pinned = bronze.object_counts(spark, namespace, ["counted_table"])["counted_table"]
+    results["counts_are_read_at_the_snapshot_they_name"] = (
+        isinstance(pinned, bronze.TableCounts) and pinned.snapshot == before and set(pinned.values()) == {(2, 1)}
+    )
+    written = bronze.backfill_counts(spark, namespace, ["counted_table"], {})
+    results["the_next_load_counts_the_rewritten_table_at_its_new_snapshot"] = (
+        written == 1 and counted_rows() == {(3, 1)} and counted_snapshots() == {after} and bronze.counts_recorded(spark, namespace, ["counted_table"])
+    )
+    return results
+
+
+def empty_copies_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """An identical empty copies write makes no snapshot, and the first one and the one that clears stale rows still do."""
+    namespace = "empty_copies"
+    storage = FakeStorage()
+    tables: list[dict[str, Any]] = [
+        {"table": name, "collection": "synthetic/" + name, "format": "csv", "encodings": ["utf-8"], "roles": ["data"], "dataset_ids": [name]}
+        for name in ("held_table", "empty_table")
+    ]
+    names = [table["table"] for table in tables]
+    store(storage, "synthetic/held_table", "held_table", "capture_held", [(None, "data.csv", csv_bytes(["value"], [["a"], ["b"]]))])
+    config = {"namespace": namespace, "tables": tables}
+    inputs, excluded = bronze.discover(storage, BUCKET, config, ["held_table"])
+    bronze.load_objects(spark, inputs, storage, namespace, root / "empty_copies_scratch")
+
+    def snapshots() -> list[int]:
+        return sorted(int(row["snapshot_id"]) for row in spark.table(f"{namespace}.stored_copies.snapshots").collect())
+
+    def held_rows() -> int:
+        return spark.table(f"{namespace}.stored_copies").where("table_name = 'held_table'").count()
+
+    # No copy for a table, and no copies table yet: the write still makes the table and its first snapshot, which the run's pin needs.
+    written = bronze.write_copies(spark, namespace, ["empty_table"], [], [])
+    first = snapshots()
+    results = {"empty_copies_first_write_makes_the_initial_snapshot": written == 0 and len(first) == 1}
+    bronze.write_copies(spark, namespace, ["empty_table"], [], [])
+    results["empty_copies_identical_write_makes_no_snapshot"] = snapshots() == first
+    bronze.write_copies(spark, namespace, ["empty_table", "held_table"], inputs, excluded)
+    held = snapshots()
+    results["empty_copies_write_with_copies_makes_a_snapshot_and_the_rows"] = len(held) == len(first) + 1 and held_rows() == len(inputs) > 0
+    # Rows that no copy backs any more are cleared by the empty write, and only the empty table's partition stays untouched.
+    bronze.write_copies(spark, namespace, names, [], [])
+    cleared = snapshots()
+    results["empty_copies_write_over_stale_rows_clears_them"] = held_rows() == 0 and len(cleared) == len(held) + 1
+    bronze.write_copies(spark, namespace, names, [], [])
+    results["empty_copies_identical_write_after_the_clearing_makes_no_snapshot"] = snapshots() == cleared
+    return results
+
+
 PERSON_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"synthetic bronze e2e person key").digest()).decode()
 PERSON_TABLE = "cms_hospital_owners"
 DROPPED_HEADERS = frozenset({"FIRST NAME - OWNER", "MIDDLE NAME - OWNER", "LAST NAME - OWNER", "TITLE - OWNER"})
@@ -2342,6 +2666,9 @@ def main() -> int:
         results.update(leaving_scope_scenarios(spark, root))
         results.update(source_objects_cases.scenarios(spark, root / "warehouse"))
         results.update(dictionary_lineage_scenarios(spark, root))
+        results.update(partial_upgrade_scenarios(spark, root))
+        results.update(uncounted_copy_scenarios(spark, root))
+        results.update(empty_copies_scenarios(spark, root))
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)

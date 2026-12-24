@@ -108,10 +108,13 @@ class RevisionEcs(FakeEcs):
 class _Body:
     def __init__(self, data: bytes) -> None:
         self.data = data
+        self.offset = 0
 
     def read(self, amt: int | None = None) -> bytes:
-        """As botocore's ``StreamingBody.read``: at most ``amt`` bytes, or all of them."""
-        return self.data if amt is None else self.data[:amt]
+        """As botocore's ``StreamingBody.read``: the next ``amt`` bytes, or all the rest, and nothing at the end."""
+        end = len(self.data) if amt is None else self.offset + amt
+        chunk, self.offset = self.data[self.offset : end], min(end, len(self.data))
+        return chunk
 
 
 class FakeLaunchBucket:

@@ -1286,11 +1286,11 @@ run "container_definitions_match_the_approved_versions" {
 
   assert {
     condition = output.execution_digests == {
-      "airflow_apiserver/airflow_apiserver"         = "eed61892bcfe6b2b35b33371491d39d7a7d071bef2ae5030db1c850ccd053dd7"
+      "airflow_apiserver/airflow_apiserver"         = "3e51b9539ab50392dcd9f046779a9d65d43a3725c369ca4ad691ecaf858bedf3"
       "airflow_apiserver/airflow_migrate"           = "32e271a2080bfeab725cac504dc44fd4f8d4eaf79a5fa4d4ddbd0fb1cfcdd47c"
-      "airflow_dag_processor/airflow_dag_processor" = "d68ee559bb67b7b198e294f2e922a11733374c05ce9ec4c95ec7b854aa91ed80"
-      "airflow_scheduler/airflow_scheduler"         = "e3d72d2561ead2a90b6b00c453e944e96198803601f6aedf5df2da47be5dfe15"
-      "airflow_triggerer/airflow_triggerer"         = "d5454f2c39b7aa44cabf92e87b5b6f69462e04bc1279c0ddb033b8c9309024bf"
+      "airflow_dag_processor/airflow_dag_processor" = "98dba19c9ed60760fb0a97e3efab43d45fc14139b538ab1cb6e6f16c62ee4699"
+      "airflow_scheduler/airflow_scheduler"         = "a37a2480b84cfa11fac95e620c6468dac5f64fe5e72c38bd3c63361522420048"
+      "airflow_triggerer/airflow_triggerer"         = "f0e3c06dd02948068086cd3070c6706fac7d91a396aa21bf5c254bfb5eac7180"
       "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
       "polaris/polaris"                             = "313dcd43710a25f90d64389be4ac93ca6a2fdda5d4335ff4db92cf6adaa865c8"
       "polaris_bootstrap/polaris_bootstrap"         = "04b507146928d2ff715597bac458162038e76f8b825dba11e122433255346425"

@@ -52,6 +52,7 @@ from unittest import mock
 
 from orchestration import launcher
 from scripts.lakehouse import (
+    bronze,
     bronze_metadata,
     catalog,
     dbt_disabled_nodes,
@@ -4864,7 +4865,8 @@ def fixture_metadata(objects: Iterable[Stored]) -> list[dict[str, Any]]:
         },
     ]
     names = {row["table"] for row in items}
-    return bronze_metadata.build(names, [row for row in items if row["loaded"]], [{"copy": row} for row in items if not row["loaded"]], [], names)
+    rows = bronze_metadata.build(names, [row for row in items if row["loaded"]], [{"copy": row} for row in items if not row["loaded"]], [], names)
+    return [{**row, "load_generation": FIXTURE_LOAD} for row in rows]  # the load attempt that publishes the generation names it, as bronze.main does
 
 
 def fixture_csv(objects: Iterable[Stored]) -> str:
@@ -5853,6 +5855,86 @@ def fixture_project(case_dir: Path, objects: tuple[Stored, ...], unlabelled: fro
     (project / "seeds/state_facility_ccn_matches.csv").write_text(STATE_CCN_MATCHES)
 
 
+FIXTURE_LOAD = "fixture_load_generation"
+COUNT_TABLE_SQL = "SELECT '{table}' AS table_name, _object_key, count(*) AS n, count(DISTINCT _member_sha256) AS s FROM bronze.{table} GROUP BY _object_key"
+COUNT_COLUMNS_SQL = """
+ALTER TABLE bronze.stored_copies ADD COLUMN row_count BIGINT;
+ALTER TABLE bronze.stored_copies ADD COLUMN checksum_count BIGINT;
+ALTER TABLE bronze.stored_copies ADD COLUMN counted_snapshot VARCHAR;
+ALTER TABLE bronze.stored_copies ADD COLUMN generation VARCHAR;
+UPDATE bronze.stored_copies SET row_count = 0, checksum_count = 0, counted_snapshot = 'fixture' WHERE loaded;
+UPDATE bronze.stored_copies SET generation = m.load_generation
+    FROM (SELECT table_name, min(load_generation) AS load_generation FROM bronze.file_metadata GROUP BY table_name) AS m
+    WHERE stored_copies.table_name = m.table_name;
+UPDATE bronze.stored_copies SET row_count = g.n, checksum_count = g.s
+    FROM ({counted}) AS g WHERE stored_copies.table_name = g.table_name AND stored_copies._object_key = g._object_key;
+"""
+
+
+# The copies table after an upgrade that left it wrong. Each case builds on the fixture counted as the bronze load counts it, then breaks the counts; the
+# copies model must refuse to build and name the cause, not read the missing counts as no rows (a partial upgrade counted only the selected table, and a
+# copies table that no load has upgraded has no count columns). case -> (SQL after the counts, the words the refusal must hold)
+COPY_COUNT_REFUSALS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "copy_counts_missing_for_one_table": (
+        "UPDATE bronze.stored_copies SET row_count = NULL, checksum_count = NULL WHERE table_name = 'cms_cc_hospital_general_information';",
+        ("cms_cc_hospital_general_information (5 loaded copies)", "without their row and checksum counts", "run the bronze load"),
+    ),
+    "copy_counts_checksum_missing": (
+        "UPDATE bronze.stored_copies SET checksum_count = NULL WHERE table_name = 'cms_cc_hospital_general_information';",
+        ("cms_cc_hospital_general_information (5 loaded copies)", "without their row and checksum counts", "run the bronze load"),
+    ),
+    "copy_counts_columns_missing": (
+        "ALTER TABLE bronze.stored_copies DROP COLUMN row_count;\nALTER TABLE bronze.stored_copies DROP COLUMN checksum_count;",
+        ("bronze.stored_copies has no row_count and checksum_count column", "run the bronze load"),
+    ),
+    # A bronze load attempt that stopped or failed after its copies and before its metadata: the copies name its load generation, the metadata the one
+    # before, with the same content digest. The refusal names the mismatch and the count, never the stored value.
+    "copy_generation_ahead_of_metadata": (
+        "UPDATE bronze.stored_copies SET generation = 'next_load_generation';",
+        ("copies written by another bronze load generation than the one bronze.file_metadata names", "run the bronze load"),
+    ),
+}
+COPY_COUNT_NODE = "stg_bronze__file_copies"
+
+
+def fixture_bronze_sql(variables: str, rewrite: str = "", broken: str = "") -> str:
+    """The SQL that makes a fixture bronze database as the bronze load leaves it, the one every producer of a fixture case writes: ``variables`` (the
+    case's file paths), the tables, ``rewrite`` (a case's change to the loaded tables), the copies counted and stamped as the load counts and stamps them,
+    then ``broken`` (a case's damage after the load)."""
+    return variables + FIXTURE_SQL + rewrite + object_counts_sql() + broken
+
+
+def object_counts_sql() -> str:
+    """The statements that give the fixture's copies table the counts the bronze load records: per copy table and object key, the rows and the distinct file
+    checksums that the table holds after the case's rewrite, as ``bronze.object_counts`` counts them; a loaded copy the table holds no row of has 0 and 0."""
+    tables = importlib.import_module("yaml").safe_load((REPO_ROOT / "dbt/dbt_project.yml").read_text())["vars"]["copy_tables"]
+    counted = " UNION ALL ".join(COUNT_TABLE_SQL.replace("{table}", table) for table in tables)
+    return COUNT_COLUMNS_SQL.replace("{counted}", counted)
+
+
+# The twin comparison and the sheet selection clean a field once where they read it: the text rows and the sheet rows to find the data rows, and the text
+# field and the workbook field of each compared position. DuckDB does not share a repeated expression inside a lambda, so a model that cleans a field again
+# for each test of it (the form before this check) repeats the cleaning's regular expression many times in its compiled query.
+TWIN_FIELD_CLEANINGS = 4
+TWIN_MODELS = ("stg_bronze__twin_comparison", "stg_bronze__sheet_selection")
+
+
+def compiled_query(case: str, model: str) -> str:
+    """A fixture case's compiled query of a model."""
+    return next((CASES / case / "target/compiled").rglob(f"{model}.sql")).read_text()
+
+
+def compiled_cleanings(case: str, model: str) -> int:
+    """The number of field cleanings (regular-expression replaces) in a fixture case's compiled query of a model."""
+    return compiled_query(case, model).count("regexp_replace(")
+
+
+def file_copies_reads(case: str) -> list[str]:
+    """The bronze relations that the copies model of a fixture case's compiled query reads, comments left out: the copies table alone once the load counts the
+    objects. Its declared parents stay every copy table, so the manifest cannot answer this."""
+    return sorted(set(re.findall(r'\bbronze"?\."?(\w+)', re.sub(r"--[^\n]*", "", compiled_query(case, "stg_bronze__file_copies")))))
+
+
 def run_fixture(case: str, objects: tuple[Stored, ...], unlabelled: frozenset[str] = frozenset()) -> tuple[int, dict[str, str]]:
     """Write a case's fixture bronze database and project copy and build the models against them."""
     case_dir = CASES / case
@@ -5880,7 +5962,8 @@ def run_fixture(case: str, objects: tuple[Stored, ...], unlabelled: frozenset[st
     variables += f"SET VARIABLE file_preambles_csv = '{CONTAINER_OUT}/e2e/{case}/file_preambles.csv';\n"
     variables += f"SET VARIABLE column_map_csv = '{CONTAINER_OUT}/e2e/{case}/column_map.csv';\n"
     rewrite = BRONZE_SHAPES[case][1] + "\n" if case in BRONZE_SHAPES else GLOBAL_CHECKS[case][1] + "\n" if case in GLOBAL_CHECKS else ""
-    (case_dir / "bronze.sql").write_text(variables + FIXTURE_SQL + rewrite)
+    broken = COPY_COUNT_REFUSALS[case][0] + "\n" if case in COPY_COUNT_REFUSALS else ""
+    (case_dir / "bronze.sql").write_text(fixture_bronze_sql(variables, rewrite, broken))
     database = f"{CONTAINER_OUT}/e2e/{case}/fixture_lakehouse.duckdb"
     params = {**case_paths(case), "database": database, "sql_file": f"{CONTAINER_OUT}/e2e/{case}/bronze.sql"}
     result = launch("fixture_init", f"init-{case}", [], params, case)
@@ -6753,6 +6836,7 @@ def _fixture_jobs() -> list[tuple[str, tuple[Stored, ...], frozenset[str]]]:
     jobs += [(case, objects, unlabelled) for case, (_test, objects, unlabelled) in FAILING.items()]
     jobs += [(case, objects, frozenset()) for case, (objects, _sql, _view) in BRONZE_SHAPES.items()]
     jobs += [(case, BASE, frozenset()) for case in GLOBAL_CHECKS]
+    jobs += [(case, BASE, frozenset()) for case in COPY_COUNT_REFUSALS]
     jobs += [(COUNT_OFF_BY_ONE, BASE, frozenset())]
     return jobs
 
@@ -7420,6 +7504,12 @@ def _failure_checks(results: FixtureResults) -> dict[str, bool]:
     # dbt disables a test whose ref names a missing model. It writes only a warning and no skipped result.
     base_manifest = case_manifest("base")
     checks["base_build_disables_no_node"] = dbt_disabled_nodes.disabled_nodes(base_manifest) == []
+    # The bronze load counts each object's rows and checksums into its copies table, so the copies model scans no bronze table.
+    checks["file_copies_reads_the_load_counts_and_no_bronze_table"] = file_copies_reads("base") == ["stored_copies"]
+    # The bronze load and the copies model refuse the same copies: both hold one definition of an uncounted copy.
+    predicate = re.search(r"macro uncounted_copy_predicate\(\) %\}(.*?)\{% endmacro", (REPO_ROOT / "dbt/macros/copy_counts.sql").read_text())
+    checks["bronze_and_silver_share_the_uncounted_copy_predicate"] = predicate is not None and predicate.group(1) == bronze.UNCOUNTED_COPY
+    checks["twin_models_clean_each_field_once"] = all(compiled_cleanings("base", model) <= TWIN_FIELD_CLEANINGS for model in TWIN_MODELS)
     checks["global_staging_tests_ran_in_the_base_build"] = all(node_passes(name, built(results, "base")[1].get(name, "")) for name in GLOBAL_STAGING_TESTS)
     for case, (test, _sql) in GLOBAL_CHECKS.items():
         result = results[case]
@@ -7444,6 +7534,15 @@ def _bronze_shape_checks(results: FixtureResults) -> dict[str, bool]:
         message = model_message(case, view)
         checks[f"{case}_refused_by_name"] = (
             not isinstance(result, BaseException) and result[0] != 0 and result[1].get(view) == "error" and all(part in message for part in fragments)
+        )
+    for case, (_sql, fragments) in COPY_COUNT_REFUSALS.items():
+        result = results[case]
+        message = model_message(case, COPY_COUNT_NODE)
+        checks[f"{case}_refused_by_name"] = (
+            not isinstance(result, BaseException)
+            and result[0] != 0
+            and result[1].get(COPY_COUNT_NODE) == "error"
+            and all(part in message for part in fragments)
         )
     return checks
 

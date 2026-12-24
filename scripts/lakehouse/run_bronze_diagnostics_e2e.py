@@ -319,7 +319,7 @@ def publish_command(
         seen["load"] += [entry["table"] for entry in inputs]
         return {}
 
-    def verify(_spark: Any, table_map: dict[str, Any], _inputs: list[dict[str, Any]], _namespace: str) -> dict[str, dict[str, Any]]:
+    def verify(_spark: Any, table_map: dict[str, Any], *_args: Any) -> dict[str, dict[str, Any]]:
         seen["verify"] += [table["table"] for table in table_map["tables"]]
         return {table["table"]: {"passed": True} for table in table_map["tables"]}
 
@@ -331,7 +331,7 @@ def publish_command(
         seen["dictionary"] += names
         return dict.fromkeys(names, 1)
 
-    def publish(_spark: Any, _namespace: str, rows: list[dict[str, Any]]) -> str:
+    def publish(_spark: Any, _namespace: str, rows: list[dict[str, Any]], *_args: Any) -> str:
         published.append(rows)
         return str(rows[0]["generation"])
 
@@ -339,7 +339,7 @@ def publish_command(
         seen["prune"] += names
         return {}
 
-    def copies(_spark: Any, _namespace: str, names: list[str], *_args: Any) -> int:
+    def copies(_spark: Any, _namespace: str, names: list[str], *_args: Any, **_kwargs: Any) -> int:
         seen["copies"] += names
         return 0
 
@@ -363,7 +363,9 @@ def publish_command(
         patch.setattr(dictionary, "build", build_dictionary)
         patch.setattr(bronze, "load_objects", load)
         patch.setattr(bronze, "prune", prune)
+        patch.setattr(bronze, "object_counts", lambda *_args: {})
         patch.setattr(bronze, "write_copies", copies)
+        patch.setattr(bronze, "backfill_counts", lambda *_args, **_kwargs: 0)
         patch.setattr(bronze, "verify", verify)
         patch.setattr(bronze, "table_snapshots", snapshots)
         patch.setattr(bronze_mirror, "mirror_after_load", mirror)
@@ -375,7 +377,8 @@ def publish_command(
 
 
 def leaving_scope_command_cases(root: Path) -> dict[str, bool]:
-    """A table that left the bronze scope goes through ``bronze.main`` untouched: first publication, and a new retained capture over published rows."""
+    """A table that left the bronze scope goes through ``bronze.main`` untouched, and its rows leave the metadata: first publication, and a new retained
+    capture over published rows."""
     config, documents, ownership, inputs = ownership_fixture(root, 2)
     retained = {**config, "tables": [table for table in config["tables"] if table["table"] == "named_files"]}
     both = [candidate["table"] for candidate in inputs]
@@ -407,7 +410,8 @@ def leaving_scope_command_cases(root: Path) -> dict[str, bool]:
         and bool(later_rows)
         and later_rows[0]["generation"] != published[0]["generation"],
         "leaving command: new capture adds a retained observation": retained_observations(later_rows) == retained_observations(published) + 1,
-        "leaving command: leaving table rows are published as they were": held(later_rows) == held(published) != [],
+        "leaving command: leaving table rows leave the generation": held(published) != [] and held(later_rows) == [],
+        "leaving command: every published row names a load generation": bool(later_rows) and None not in {row["load_generation"] for row in later_rows},
         "leaving command: no step loads, copies, verifies, snapshots, documents or mirrors the leaving table": all(
             "legacy_files" not in names for case in (first, later) for names in case["seen"].values()
         )
@@ -416,7 +420,8 @@ def leaving_scope_command_cases(root: Path) -> dict[str, bool]:
 
 
 def leaving_alias_command_cases(root: Path) -> dict[str, bool]:
-    """A retained owner that appears over a published alias of a table that left the scope must not change the alias row: the command refuses to publish."""
+    """A retained owner that appears over a published alias of a table that left the scope publishes, and the alias row leaves the generation with its
+    table (it is no longer frozen in the metadata)."""
     config, documents, ownership, inputs = ownership_fixture(root, 2)
     retained = {**config, "tables": [table for table in config["tables"] if table["table"] == "named_files"]}
     other = manifest("other", "cms/synthetic/datasets/named_files/release_date=2026-02-01/" + "b" * 64 + "/file.csv", "version_other")
@@ -448,7 +453,9 @@ def leaving_alias_command_cases(root: Path) -> dict[str, bool]:
         and moved[0]["canonical_object_key"] is not None,
         "leaving alias: the previous generation holds the departed alias with no canonical reference": len(held) == 1
         and held[0]["canonical_object_key"] is None,
-        "leaving alias: a retained owner that would change the alias row publishes nothing": later["code"] not in (0, None) and later["published"] is None,
+        "leaving alias: a retained owner over the departed alias publishes without the alias row": later["code"] == 0
+        and bool(later["published"])
+        and {row["table_name"] for row in later["published"] or []} == {"named_files"},
     }
 
 
@@ -862,7 +869,7 @@ def bootstrap_repair_case(
         events.append(("prune", []))
         raise AssertionError("bootstrap repair pruned rows")
 
-    def copies(_spark: Any, _namespace: Any, chosen: Any, *_args: Any) -> int:
+    def copies(_spark: Any, _namespace: Any, chosen: Any, *_args: Any, **_kwargs: Any) -> int:
         events.append(("copies", list(chosen)))
         return len(chosen)
 
@@ -878,7 +885,7 @@ def bootstrap_repair_case(
     def snapshots(_spark: Any, _namespace: Any, chosen: Any) -> dict[str, int]:
         return {name: SNAPSHOT_BASE + number for number, name in enumerate(chosen)}
 
-    def publish(_spark: Any, _namespace: Any, rows: Any) -> str:
+    def publish(_spark: Any, _namespace: Any, rows: Any, *_args: Any) -> str:
         bronze_metadata.validate(rows)
         events.append(("publish", sorted({row["table_name"] for row in rows})))
         return "synthetic-generation"
@@ -898,7 +905,9 @@ def bootstrap_repair_case(
         patch.setattr(bronze_metadata, "build", build)
         patch.setattr(bronze, "load_objects", load)
         patch.setattr(bronze, "prune", prune)
+        patch.setattr(bronze, "object_counts", lambda *_args: {})
         patch.setattr(bronze, "write_copies", copies)
+        patch.setattr(bronze, "backfill_counts", lambda *_args, **_kwargs: 0)
         patch.setattr(bronze, "verify", verify)
         patch.setattr(bronze, "table_snapshots", snapshots)
         patch.setattr(dictionary, "build", dictionaries)

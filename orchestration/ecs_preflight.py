@@ -26,6 +26,7 @@ from typing import Any, Protocol
 from botocore.exceptions import BotoCoreError, ClientError
 from jsonschema import Draft202012Validator
 
+from orchestration import archive_reader, run_manifest
 from orchestration.ecs_adapter import SendWithheld, TaskRefused, TaskUnavailable, end_reason
 from orchestration.ecs_launch import RETRYABLE_CODES, JobSpec, LaunchRefused, LaunchStore, LaunchUnavailable, Resources, data_key_arguments
 from orchestration.ecs_lineage import invocation_text
@@ -111,6 +112,9 @@ HEADROOM_PERCENT = 6
 SIBLING_RESERVE_MIB = 256
 # The layer jobs run a guard container beside each phase (infra/jobs/layers.tf), so their engines also leave the guard its reserve.
 GUARDED_JOBS = frozenset({"silver", "gold", "features"})
+# The jobs whose staged code archive must hold a valid run manifest before the launch: the preflight reads the archive that the code digest binds, so an
+# archive staged before run manifests never runs (``drain it``), rather than being refused only after it published (``ecs_lineage.run_declared``).
+MANIFEST_JOBS = frozenset({"silver"})
 GATE = "@gate"
 CHAIN = "chain"
 CHAIN_LAYERS = ("silver", "gold", "features")
@@ -256,14 +260,55 @@ def s3_digest_reader(s3: S3Reader, bucket: str) -> Callable[[str], str]:
     return read
 
 
-def bronze_request_reader(s3: S3Reader, bucket: str, collections: Mapping[str, str]) -> Callable[[str], dict[str, str]]:
+def s3_manifest_reader(s3: S3Reader, bucket: str) -> Callable[[str, str], str]:
+    """Read the run manifest of a code run's staged ``code.tar.gz`` through the one bounded reader (``orchestration/archive_reader.py``): the archive must
+    hash to the digest that the launch binds, hold a valid manifest of its own revision (``run_manifest.of_archive``) and is closed on every exit. Returns
+    the manifest's digest. An archive that is not staged yet is retryable; an archive without a valid manifest is refused with the drain instruction."""
+
+    def read(code_run: str, digest: str) -> str:
+        key = f"lakehouse/run_stage/{code_run}/inputs/code.tar.gz"
+        try:
+            body = s3.get_object(Bucket=bucket, Key=key)["Body"]
+            found = archive_reader.read_archive(body, {run_manifest.MANIFEST_NAME}, digest=digest)
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "NoSuchKey":
+                raise TaskUnavailable("code_archive_not_staged") from None
+            raise TaskUnavailable("code_archive_unreadable") from None
+        except BotoCoreError:
+            raise TaskUnavailable("code_archive_unreadable") from None
+        except archive_reader.ArchiveRefused as error:
+            raise TaskRefused(f"code_archive_refused: {key}: {error}") from None
+        held = found.files.get(run_manifest.MANIFEST_NAME)
+        try:
+            run_manifest.of_archive(found.commit, held, f"the staged code archive of {code_run}")
+        except run_manifest.ManifestError as error:
+            raise TaskRefused(f"code_manifest_refused: {error}") from None
+        return run_manifest.digest(held or b"")
+
+    return read
+
+
+def table_map_collections(root: Path) -> Callable[[], dict[str, str]]:
+    """The collection of each table of the bronze table map under ``root``, read when a bronze request is handled, never when the launch services are built:
+    a step of any other job reads no table map (``scripts/quality/manifest_reads.py``)."""
+
+    def read() -> dict[str, str]:
+        try:
+            return {entry["table"]: entry["collection"] for entry in json.loads((root / TABLE_MAP_FILE).read_text())["tables"]}
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise TaskRefused(f"bronze_table_map_unreadable: {type(error).__name__}") from None
+
+    return read
+
+
+def bronze_request_reader(s3: S3Reader, bucket: str, collections: Mapping[str, str] | Callable[[], Mapping[str, str]]) -> Callable[[str], dict[str, str]]:
     """Read and check the run's staged ``bronze_request.json`` and return the values of the bronze containers.
 
     The file holds exactly ``tables`` (a list of table names), ``target`` (``real`` or ``qualify``), ``dry_run`` (true or false),
     ``inventory_sha256`` (the digest of the staged source inventory) and ``skipped_tables`` (the tables of the map that the stage left out for lack of a
-    source object: distinct, not requested, none for a qualification run). The tables must be
-    in the table map (``collections`` maps each table to its collection) and a qualification run takes the tables of one collection. A file that is not
-    staged yet is retryable, a file that fails a check is refused. The request's digest, which every phase checks, covers the skipped list, and the pin
+    source object: distinct, not requested, none for a qualification run). The tables must be in the table map (``collections`` maps each table to its
+    collection, or reads that map when a request is handled) and a qualification run takes the tables of one collection. A file that is not staged yet is
+    retryable, a file that fails a check is refused. The request's digest, which every phase checks, covers the skipped list, and the pin
     lists the sources of the skipped tables again before it binds the run.
 
     The tables are not passed to the containers: a full run names 330 of them (about 10 KB) and a RunTask call takes at most 8192 characters of overrides for
@@ -300,9 +345,10 @@ def bronze_request_reader(s3: S3Reader, bucket: str, collections: Mapping[str, s
             or not DIGEST.fullmatch(inventory)
         ):
             raise TaskRefused("bronze_request_has_wrong_types")
+        mapped = collections() if callable(collections) else collections
         try:
-            check_dispatch(tables, target, collections)
-            check_skipped(document["skipped_tables"], tables, target, collections)
+            check_dispatch(tables, target, mapped)
+            check_skipped(document["skipped_tables"], tables, target, mapped)
         except DispatchError as error:
             raise TaskRefused(f"bronze_request_refused: {error}") from None
         values = {"BRONZE_TABLES": "", "BRONZE_TARGET": target, "BRONZE_DRY_RUN": "1" if dry_run else ""}
@@ -715,6 +761,7 @@ class Preflight:
         bronze_request: Callable[[str], dict[str, str]] | None = None,
         current_code_run: Callable[[], str | None] | None = None,
         read_record: Callable[[str], bytes | None] | None = None,
+        code_manifest: Callable[[str, str], str] | None = None,
     ) -> None:
         self.jobs: Mapping[str, Any] = table["jobs"]
         self.steps: Mapping[str, str | None] = table["steps"]
@@ -731,6 +778,7 @@ class Preflight:
         self.host_job_cap = host_job_cap
         self.host_launch_hold = host_launch_hold
         self.read_record = read_record
+        self.code_manifest = code_manifest
 
     def containers(self, job: str) -> tuple[dict[str, list[str]], str]:
         """The containers of the job's host task definition and the one whose log is read: the host table's where it names them, else the job table's."""
@@ -811,6 +859,7 @@ class Preflight:
         if research_code is None and (row.get("needs_bronze_request") or row.get("needs_bronze_code")):
             research_code, bind = self.bronze_code_run(request.run_id)
         spec = self.spec(request, job, research_code, publication_base)
+        self.require_manifest(job, spec)
         revision, job_memory = self.checked_revision(job, cap)
         if research_code is not None and bind:  # the only write of a job step, after every refusal
             self.code_runs.bind(request.run_id, research_code)
@@ -822,6 +871,18 @@ class Preflight:
         # reserve, its own memory for a family that reserves its own size. The fit probe gives no more than the host job cap.
         need = replace(spec.need, memory_mib=job_memory)
         return replace(spec, task_definition=revision, need=need)
+
+    def require_manifest(self, job: str, spec: JobSpec) -> None:
+        """A job of ``MANIFEST_JOBS`` launches only the staged archive that holds a valid run manifest: the archive that the launch binds (its code run and
+        code digest) is read and judged before the run's code-run binding, the only write of a job step, and before any task starts."""
+        if str(self.host["jobs"].get(job, {}).get("like") or job) not in MANIFEST_JOBS:
+            return
+        if self.code_manifest is None:
+            raise LaunchRefused(f"the {job} job needs the run manifest of its staged code, and this preflight has no reader of it")
+        code_runs = {values["CODE_RUN_ID"] for values in spec.environment.values() if "CODE_RUN_ID" in values}
+        if len(code_runs) != 1:
+            raise LaunchRefused(f"the {job} job does not name one code run in its containers: {sorted(code_runs)}")
+        self.read(self.code_manifest, code_runs.pop(), str(spec.bound["code_digest"]))
 
     def research_code_run(self, request: SubmissionRequest) -> tuple[str, bool]:
         """The code run of a research run and whether the run still needs binding to it.

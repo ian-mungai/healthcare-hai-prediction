@@ -104,7 +104,7 @@ def deferred_tables(project: Mapping[str, Any]) -> dict[str, str]:
     staged = set(deferred_models.staged_tables(project))
     deferred = deferred_models.deferred_names(project)
     return {
-        table: f"stg_{table} is deferred in vars.deferred_models; no silver model reads its columns now, only the lineage readers"
+        table: f"stg_{table} is deferred in vars.deferred_models; no silver model reads its columns, only the source and reconciliation tests read its lineage"
         for table in project["vars"]["copy_tables"]
         if table not in staged and f"{deferred_models.STAGING_PREFIX}{table}" in deferred
     }

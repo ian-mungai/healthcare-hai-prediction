@@ -14,7 +14,7 @@ preambles as (
     select
         _object_key as object_key,
         trim(line_text) as line_text
-    from {{ source('bronze', 'file_preambles') }}
+    from {{ pinned_bronze_source('file_preambles') }}
 ),
 
 definitions as (

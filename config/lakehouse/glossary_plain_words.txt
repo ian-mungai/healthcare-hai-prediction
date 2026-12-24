@@ -166,6 +166,7 @@ corrected
 cost
 costs
 count
+counted
 county
 coverage
 covering
@@ -376,6 +377,7 @@ list
 listed
 lists
 live
+load
 loaded
 loans
 location

@@ -27,10 +27,11 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
-from orchestration import graph, launcher, online_store, pipeline_protocol, pipeline_render
+from orchestration import graph, launcher, online_store, pipeline_protocol, pipeline_render, run_manifest
 from orchestration.interface import SubmissionRequest
 from orchestration.pipeline_session import CLASS_ROLE, RoleSession
 from scripts import data_key
+from scripts.lakehouse import manifest_source
 from scripts.orchestration.ledger import schema_validator
 from scripts.process import run_command
 
@@ -44,7 +45,7 @@ BASE_DAG = FEATURES_DAG
 REGISTRY_ID = "0a1b2c3d-1111-4222-8333-444455556666"
 ONLINE_NETWORK = "hai-0a1b2c3d-online-store"
 SHA = {name: character * 64 for name, character in (("source", "a"), ("bronze", "b"), ("silver_pin", "c"), ("silver_input", "d"))}
-SHA.update({"gold_pin": "e" * 64, "gold_input": "f" * 64, "sealed": "1" * 64})
+SHA.update({"gold_pin": "e" * 64, "gold_input": "f" * 64, "sealed": "1" * 64, "manifest": "2" * 64})
 FAKE_VALUES = {
     "AWS_REGION": "us-test-1",
     "POLARIS_READER_CLIENT_ID": "reader-id-fake",
@@ -127,6 +128,7 @@ class Fixture:
             "registry_kind": "test" if mode == "publish_fixture" else "real",
             "source_sha256": SHA["source"],
             "bronze_sha256": SHA["bronze"],
+            "manifest_sha256": SHA["manifest"],
             "silver_pin": {"sha256": SHA["silver_pin"]},
             "silver_input": {"sha256": SHA["silver_input"], "pins_sha256": SHA["silver_pin"]},
             "gold_pin": {"sha256": SHA["gold_pin"]},
@@ -192,8 +194,8 @@ SILVER_GOLD_JOBS: tuple[tuple[str, dict[str, Any]], ...] = (
 
 
 def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
-    """R1: every silver and gold job renders as the base revision's renderer renders it (same class and value names), but for gold's suites and
-    the data key of a real catalog job."""
+    """R1: every silver and gold job renders as the base revision's renderer renders it (same class and value names), but for gold's suites,
+    the data key of a real catalog job and the run manifest: a silver publication reads its frozen settings there and a bronze pin its tables."""
     base = base_module("pipeline_render_base", "orchestration/pipeline_render.py", scratch)
     checks: Checks = {}
     for mode in ("publish_fixture", "real"):
@@ -209,6 +211,14 @@ def case_render_regression(fixture: Fixture, scratch: Path) -> Checks:
                     "arguments": [*old["arguments"], "--suites", suites],
                     "mounts": [*old["mounts"], (str(ROOT / "data_contracts/great_expectations"), suites, True)],
                 }
+            if params.get("job") in ("pin_silver", "record_silver_snapshot") or (template, params.get("layer")) == ("pipeline_publish", "silver"):
+                # A silver publication reads the settings frozen in the run manifest, whose digest the launcher recorded.
+                arguments, end = list(old["arguments"]), len(old["arguments"]) - (2 if mode == "publish_fixture" else 0)
+                frozen = ["--manifest", "/workspace/out/run_manifest.json", "--manifest-sha256", SHA["manifest"]]
+                old = {**old, "arguments": [*arguments[:end], *frozen, *arguments[end:]]}
+            if params.get("job") in ("pin_bronze", "verify_bronze"):
+                # The pin tables are those of the run manifest in the run folder, so no declaration folder is mounted.
+                old = {**old, "mounts": [mount for mount in old["mounts"] if mount[1] != "/workspace/config/lakehouse"]}
             if mode == "real" and template != "pipeline_dbt" and new["network_class"] != "offline":
                 # A real job that opens the catalog also gets the caller's data key.
                 old = {**old, "environment": {**old["environment"], data_key.VARIABLE: DATA_KEY_ARN}}
@@ -633,6 +643,9 @@ def case_launcher_gold(fixture: Fixture, scratch: Path) -> Checks:
     checks: Checks = {}
     gold = contract_tables("gold_contract.json")
     state = launcher_state("publish_fixture")
+    frozen = manifest_source.from_checkout(ROOT, "a" * 40).to_bytes()
+    (fixture.folder / run_manifest.MANIFEST_NAME).write_bytes(frozen)
+    state["runs"][RUN]["manifest_sha256"] = run_manifest.digest(frozen)
     pins = fixture.folder / "gold_pins.json"
     pins.unlink(missing_ok=True)
     digest = write_json(pins, pin_record("publish_fixture", "gold_e2e", gold), 0o644)

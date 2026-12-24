@@ -70,12 +70,13 @@ from orchestration import (
     pipeline_protocol,
     pipeline_render,
     pipeline_session,
+    run_manifest,
     training_contract,
     training_render,
 )
 from scripts import data_key
 from scripts.infrastructure import secret_store
-from scripts.lakehouse import dbt_package_archive, gold_publish_record, memory_budget, pins, run_lock
+from scripts.lakehouse import dbt_package_archive, gold_publish_record, manifest_source, memory_budget, pins, run_lock
 from scripts.lakehouse import provenance as build_provenance
 from scripts.process import ProcessGroupSurvived, TimeoutExpired, run_command
 
@@ -96,10 +97,10 @@ LABEL_PROBE = "hai.probe"
 LABEL_SERVICE = "hai.service"
 LABEL_STACK = "hai.stack"
 LABEL_ORCH_SERVICE = "hai.orch_service"
-# The committed layers a pipeline run pins as its source: the pin record and the contract that lists its publication tables (design 1.1 steps 4 to 6).
+# The committed layers a pipeline run pins as its source: the pin record (the publication tables are those of the run manifest).
 PIPELINE_SOURCES = {
-    "silver": {"pin_record": "silver_pins.json", "contract": "silver_publish.json"},
-    "gold": {"pin_record": "gold_pins.json", "contract": "gold_contract.json"},
+    "silver": {"pin_record": "silver_pins.json"},
+    "gold": {"pin_record": "gold_pins.json"},
 }
 ORCHESTRATION_STACK = "orchestration"
 ORCHESTRATION_OWNER = "stack:orchestration"
@@ -1346,7 +1347,6 @@ SPARK_JOBS: dict[str, dict[str, Any]] = {
         "template": "pin_read",
         "module": "scripts.lakehouse.pins",
         "writes": (),
-        "contract_files": ("dbt/models/silver/staging/_bronze__sources.yml",),
         "aws": True,
         "grammar": {"pin": None, "verify": None, "--run": "value"},
     },
@@ -1390,8 +1390,9 @@ SPARK_JOBS: dict[str, dict[str, Any]] = {
         "template": "spark_e2e",
         "module": "scripts.lakehouse.run_pins_e2e",
         "writes": ("data/e2e/pins",),
-        "contract_files": ("dbt/models/silver/staging/_bronze__sources.yml",),
         "aws": False,
+        # The case of the committed table map reads the silver sources file; a real pin job reads the run manifest instead.
+        "contract_files": ("dbt/models/silver/staging/_bronze__sources.yml",),
         "grammar": {},
     },
     # The offline gold publish: the cases and the single steps run on a local file-based Iceberg catalog (no Polaris, no S3, network none).
@@ -1692,14 +1693,20 @@ def within_prefix(path: str, prefix: str) -> bool:
     return run_lock.covers(prefix, path)
 
 
-def publish_contract_problem(layer: str, mode: str, checkout: Path) -> str | None:
-    """What refuses a publish render, or None: the checkout's contract for the layer must send the run's mode to that mode's prefix."""
+def publish_contract_problem(layer: str, mode: str, checkout: Path, manifest: run_manifest.RunManifest | None = None) -> str | None:
+    """What refuses a publish render, or None: the layer's publish settings must send the run's mode to that mode's prefix. A silver publication judges the
+    settings frozen in its run manifest (``manifest``) and reads no contract of the checkout; gold and features read the checkout's contract."""
     wanted = LAYER_WRITE_PREFIX[layer].get(mode)
     if wanted is None:
         return f"run mode {mode!r} has no {layer} write prefix"
-    contract = LAYER_CONTRACT[layer]
+    contract = "the silver publish settings of the run manifest" if layer == "silver" else LAYER_CONTRACT[layer]
     try:
-        namespace = json.loads((checkout / contract).read_text())["publish"]["namespaces"][mode]
+        if layer == "silver":
+            if manifest is None:
+                return str(run_manifest.missing("the silver publication's run"))
+            namespace = manifest.silver_publish["namespaces"][mode]
+        else:
+            namespace = json.loads((checkout / contract).read_text())["publish"]["namespaces"][mode]
     except (OSError, ValueError, KeyError, TypeError):
         return f"{contract} names no {layer} namespace for mode {mode}"
     if f"lakehouse/{namespace}/" != wanted:
@@ -2564,7 +2571,8 @@ class Renderer:
         except pipeline_protocol.PipelineError as error:
             raise LauncherError(f"pipeline specification refused: {type(error).__name__}: {error}", "spec") from None
         if inp.template == "pipeline_publish" and inp.params.get("layer") in LAYER_WRITE_PREFIX:
-            problem = publish_contract_problem(str(inp.params["layer"]), inp.run_mode, self.checkout)
+            layer = str(inp.params["layer"])
+            problem = publish_contract_problem(layer, inp.run_mode, self.checkout, self.frozen_manifest(inp) if layer == "silver" else None)
             if problem:
                 raise LauncherError(problem, "spec")
         try:
@@ -2616,6 +2624,17 @@ class Renderer:
             networks = inp.pipeline["network"]["names"]
             self.attach_networks(rendered, {networks[role]: ["polaris"] for role in network_policy.CLASSES})
         return rendered
+
+    @staticmethod
+    def frozen_manifest(inp: RenderInput) -> run_manifest.RunManifest:
+        """The run manifest of the run being rendered, read from its run folder and checked against the digest that the launcher recorded at submit."""
+        recorded = str(inp.pipeline.get("manifest_sha256", ""))
+        if inp.run_folder is None or not recorded:
+            raise LauncherError(str(run_manifest.missing("the silver publication's run")), "spec")
+        try:
+            return run_manifest.read_file(inp.run_folder / run_manifest.MANIFEST_NAME, recorded)
+        except run_manifest.ManifestError as error:
+            raise LauncherError(f"the run manifest of the silver publication is refused: {error}", "spec") from None
 
     def render_training(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
         """Render one training action without a writable alias of its code or unrelated inputs."""
@@ -3105,22 +3124,58 @@ def run_file_sha256(folder: Path, name: str, limit: int = 1 << 20) -> str:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def admitted_manifest(run: Mapping[str, Any]) -> run_manifest.RunManifest:
+    """The run manifest that the launcher recorded for ``run`` at submit, read from its run folder through the provenance safe read and checked against the
+    recorded digest, with the pins and the snapshot bound to it: the pins were accepted under this manifest, and the snapshot copy's silver sources file is
+    byte for byte the one the manifest froze, so every source keeps the relation (database, schema, identifier) the pins were taken for, not only its name.
+    A run without a manifest started before run manifests and is refused with the drain instruction; nothing falls back to a checkout."""
+    from scripts.lakehouse import provenance
+
+    run_id = str(run.get("run_id") or "")
+    recorded = run.get("manifest_sha256")
+    if not isinstance(recorded, str) or not SHA256_HEX.fullmatch(recorded):
+        raise provenance.ProvenanceError(str(run_manifest.missing(f"run {run_id}")))
+    root = provenance.runs_root(run)
+    try:
+        data = provenance.read_run_file(root, run_id, (run_manifest.MANIFEST_NAME,), run_manifest.MANIFEST_LIMIT + 1)
+    except provenance.ProvenanceError as error:
+        raise provenance.ProvenanceError(f"{run_manifest.missing(f'run {run_id}')} ({error})") from None
+    if run_manifest.digest(data) != recorded:
+        raise provenance.ProvenanceError(f"the run manifest of run {run_id} is not the one recorded at submit (its bytes changed)")
+    if run.get("pins_manifest_sha256") != recorded:
+        raise provenance.ProvenanceError(f"the pins of run {run_id} were not accepted under the run manifest: {run_manifest.DRAIN}")
+    provenance.copy_record(run)  # the run has a complete snapshot copy, which the build compiles
+    pointer = str(run["snapshot"])
+    try:
+        manifest = run_manifest.parse(data)
+        sources = provenance.read_run_file(root, run_id, ("snapshots", pointer, *provenance.SNAPSHOT_SOURCES))
+    except run_manifest.ManifestError as error:
+        raise provenance.ProvenanceError(f"the run manifest of run {run_id} is refused: {error}") from None
+    if run_manifest.digest(sources) != manifest.silver_sources_sha256:
+        raise provenance.ProvenanceError(f"the snapshot of run {run_id} does not declare exactly the silver sources of its run manifest (byte for byte)")
+    return manifest
+
+
 def provenance_vars(run: Mapping[str, Any]) -> dict[str, str]:
-    """The provenance variables a ``real_dbt`` launch of ``run`` carries; a missing or unrecorded value refuses."""
+    """The provenance variables a ``real_dbt`` launch of ``run`` carries, bound to the run's manifest: the accepted pins must be its pin
+    tables, the snapshot must declare its silver sources and the build revision is the one it names. A missing or unrecorded value refuses."""
     from scripts.lakehouse import provenance
 
     try:
-        return provenance.variables(run)
+        manifest = admitted_manifest(run)
+        return provenance.variables(run, manifest.pin_tables, manifest.git_revision)
     except provenance.ProvenanceError as error:
         raise LauncherError(f"real_dbt is refused for run {run.get('run_id')}: {error}", "provenance") from error
 
 
 def seal(run: Mapping[str, Any]) -> dict[str, Any]:
-    """Make the sealed copy of a gold-eligible build of ``run`` and return its completion record."""
+    """Make the sealed copy of a gold-eligible build of ``run`` and return its completion record, bound to the run's manifest as the
+    build's admission was (``admitted_manifest``)."""
     from scripts.lakehouse import provenance
 
     try:
-        return provenance.seal_build(run)
+        manifest = admitted_manifest(run)
+        return provenance.seal_build(run, manifest.pin_tables, manifest.git_revision)
     except provenance.ProvenanceError as error:
         raise LauncherError(f"run {run.get('run_id')} cannot be sealed: {error}", "provenance") from error
 
@@ -3354,6 +3409,77 @@ def finite_attempt(attempt: Mapping[str, Any]) -> bool:
     if attempt["template"] == "orchestration_service":
         return attempt["params"].get("service") in ORCHESTRATION_FINITE
     return TEMPLATES[attempt["template"]].finite or (attempt["template"] == "catalog_service" and attempt["params"].get("service") in FINITE_SERVICES)
+
+
+def is_pin_attempt(template: str, args: Sequence[str], params: Mapping[str, Any]) -> bool:
+    """True for the two attempts that write a bronze ``pins.json``: the ``pin`` command of ``pin_read`` and the ``pin_bronze`` job of ``pipeline_spark``."""
+    return (template == "pin_read" and list(args[:1]) == ["pin"]) or (template == "pipeline_spark" and params.get("job") == "pin_bronze")
+
+
+def needs_manifest(template: str, args: Sequence[str], params: Mapping[str, Any]) -> bool:
+    """True for the attempts that read the run manifest: the bronze pin writers, the producers of the silver and gold pins that pin acceptance judges, and the
+    local silver publication (its steps and its snapshot record), which reads the frozen publish settings."""
+    return (
+        is_pin_attempt(template, args, params)
+        or (template == "pipeline_spark" and params.get("job") in ("pin_silver", "pin_gold", "record_silver_snapshot"))
+        or (template == "pipeline_publish" and params.get("layer") == "silver")
+    )
+
+
+def held_manifest(folder: Path) -> bytes | None:
+    """The bytes of the run manifest that the run folder already holds (a regular file, no link followed), or None when it holds none. A file that is not a
+    valid manifest is a ``ManifestError``."""
+    try:
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            handle = os.open(run_manifest.MANIFEST_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+        except FileNotFoundError:
+            return None
+        try:
+            held = run_manifest.held_bytes(handle, f"{run_manifest.MANIFEST_NAME} of the run folder")
+        finally:
+            os.close(handle)
+    finally:
+        os.close(descriptor)
+    run_manifest.parse(held)
+    return held
+
+
+def run_manifest_bytes(folder: Path, manifest: run_manifest.RunManifest) -> bytes:
+    """Publish ``manifest`` into the run folder once and atomically, and return the bytes the folder holds: the bytes go to a new temporary file that is
+    written in full and fsynced, and only then linked to its name (create-only, no link followed), so a failed write publishes nothing. A manifest that is
+    already there is adopted when it is valid, so a submit that is repeated after an uncommitted transaction keeps the first one."""
+    data = manifest.to_bytes()
+    folder.mkdir(parents=True, exist_ok=True)  # the render makes the run folder the same way, at the first container: the manifest comes before it
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    temporary = f".{run_manifest.MANIFEST_NAME}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    try:
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=descriptor)
+        try:
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(handle, view) :]
+                os.fsync(handle)
+            finally:
+                os.close(handle)
+            try:
+                os.link(temporary, run_manifest.MANIFEST_NAME, src_dir_fd=descriptor, dst_dir_fd=descriptor, follow_symlinks=False)
+            except FileExistsError:
+                held = held_manifest(folder)
+                if held is None:
+                    raise run_manifest.ManifestError(f"{run_manifest.MANIFEST_NAME} of the run folder vanished while it was published") from None
+                return held
+            os.fsync(descriptor)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=descriptor)
+    finally:
+        os.close(descriptor)
+    return data
 
 
 def is_open(attempt: Mapping[str, Any]) -> bool:
@@ -4397,8 +4523,49 @@ class Launcher:
             "created_at": utc_now(),
             "ended_at": None,
         }
+        if needs_manifest(template, args, params):
+            self.freeze_manifest(state, owner, Path(checkout))
         state["attempts"][attempt_id] = attempt
         return attempt
+
+    def freeze_manifest(self, state: dict[str, Any], owner: str, checkout: Path) -> None:
+        """Make the run's one manifest at the first submit of an attempt that needs it, from the declaration files of ``checkout``, and record its digest on
+        the run. Every later reader (the pin writer, the completion check, pin acceptance) reads that manifest and no declaration file. A manifest the run
+        folder already holds (a submit whose transaction did not commit) is read first and adopted if it is valid, before any file of the checkout is read.
+        Every failure is a refusal."""
+        kind, _, ident = owner.partition(":")
+        run = state["runs"].get(ident) if kind == "run" else None
+        if run is None:
+            raise LauncherError("a pin attempt must belong to a run, which holds its manifest", "refused")
+        if run.get("manifest_sha256"):
+            return
+        if run.get("pins_sha256"):
+            raise LauncherError(f"the run's pins were accepted before the run had a manifest, so no manifest can bind them: {run_manifest.DRAIN}", "refused")
+        folder = self.cfg.runs_root / ident
+        try:
+            data = held_manifest(folder)  # a submit repeated after an uncommitted transaction adopts the file it wrote, and reads no checkout
+            if data is None:
+                data = run_manifest_bytes(folder, manifest_source.from_checkout(checkout, build_provenance.git_revision(str(checkout))))
+            run_manifest.parse(data)
+        except (run_manifest.ManifestError, build_provenance.ProvenanceError, OSError) as error:
+            raise LauncherError(f"the run manifest cannot be made: {error}", "refused") from None
+        run["manifest_sha256"] = run_manifest.digest(data)
+
+    def run_manifest_of(self, run_id: str, run: Mapping[str, Any]) -> run_manifest.RunManifest:
+        """The manifest of a run, read from its run folder and checked against the digest recorded at submit. A run without one is refused with the drain
+        instruction. Every failure is a ``LauncherError``."""
+        recorded = run.get("manifest_sha256")
+        if not recorded:
+            raise LauncherError(str(run_manifest.missing(f"run {run_id}")), "refused")
+        try:
+            data = self.safe_read(run_id, run_manifest.MANIFEST_NAME, run_manifest.MANIFEST_LIMIT + 1)
+            if run_manifest.digest(data) != recorded:
+                raise run_manifest.ManifestError(f"the run manifest of {run_id} is not the one recorded at submit (its bytes changed)")
+            return run_manifest.parse(data)
+        except FileNotFoundError:
+            raise LauncherError(str(run_manifest.missing(f"run {run_id}")), "refused") from None
+        except (run_manifest.ManifestError, OSError) as error:
+            raise LauncherError(f"the run manifest of {run_id} cannot be read: {error}", "refused") from None
 
     @staticmethod
     def owner_generation(state: Mapping[str, Any], owner: str) -> int:
@@ -5542,14 +5709,7 @@ class Launcher:
                 return
             if value:
                 self.finish_attempt(state, a, self.intent_reason(a), str(a.get("start_error", "")))
-                if (
-                    a["reason"] == "exited"
-                    and a.get("exit_code") == 0
-                    and (
-                        (a["template"] == "pin_read" and a["args"][:1] == ["pin"])
-                        or (a["template"] == "pipeline_spark" and a["params"].get("job") == "pin_bronze")
-                    )
-                ):
+                if a["reason"] == "exited" and a.get("exit_code") == 0 and is_pin_attempt(a["template"], a["args"], a["params"]):
                     self.record_pins(state, a)
                 if a["reason"] == "exited" and a.get("exit_code") == 0 and a["template"] == "real_dbt" and build_provenance.is_full_build(a["args"]):
                     self.begin_seal(state, a)
@@ -5680,21 +5840,25 @@ class Launcher:
         problem = ""
         try:
             data = self.safe_read(run_id, "pins.json")
-            written = json.loads((Path(a["log_tail"]).parent / "stdout.txt").read_text().strip().splitlines()[-1])["sha256"]
+            printed = json.loads((Path(a["log_tail"]).parent / "stdout.txt").read_text().strip().splitlines()[-1])
+            written = printed["sha256"]
             digest = hashlib.sha256(data).hexdigest()
             document = json.loads(data)
-            expected = set(pins.mapped_tables(Path(a["checkout"]) / pins.TABLE_MAP))
+            expected = set(self.run_manifest_of(run_id, run).pin_tables)  # the run's one manifest, never a list on the attempt or a file of the checkout
+            if printed.get("manifest_sha256") != run["manifest_sha256"]:
+                raise LauncherError("the pin writer did not read the run's manifest", "refused")
             if digest != written:
                 problem = "the pins file differs from the digest its writer printed"
             elif not isinstance(document, dict) or set(document) != expected or not all(isinstance(v, str) and v.isdigit() for v in document.values()):
                 problem = "the pins file does not hold the mapped table set with snapshot IDs"
         except (OSError, ValueError, KeyError, IndexError, LauncherError, pins.PinError) as error:
-            problem = f"pins could not be read: {type(error).__name__}"
+            problem = f"pins could not be read: {error}" if isinstance(error, LauncherError) else f"pins could not be read: {type(error).__name__}"
         if problem:
             run["pins_error"] = problem
             return
         run.pop("pins_error", None)
         run["pins_sha256"] = digest
+        run["pins_manifest_sha256"] = run["manifest_sha256"]  # dbt admission and the seal accept these pins only under this manifest
         run["pins_attempt"] = a["id"]
 
     def pins_unchanged(self, run_id: str) -> bool:
@@ -7065,6 +7229,7 @@ class Launcher:
             "layer_completions": run.get("layer_completions", {}),
             "layer_exports": run.get("layer_exports", {}),
             "local_catalog": run.get("local_catalog", ""),
+            "manifest_sha256": run.get("manifest_sha256", ""),
             "network": run.get("pipeline_network", {}),
             "online_store": {"phase": self.online_record(state).get("phase", "down"), "network": online_store.network_name(self.registry_id)},
             "training": run.get("training", {}),
@@ -7466,8 +7631,8 @@ class Launcher:
             record, digest = pipeline_protocol.read_record(self.cfg.runs_root / run["run_id"], settings["pin_record"])
             if pipeline_protocol.output_record(attempt).get("sha256") != digest:
                 raise pipeline_protocol.PipelineError(f"the {source} pin differs from its successful producer output")
-            contract = json.loads((Path(attempt["checkout"]) / "data_contracts/lakehouse" / settings["contract"]).read_text())
-            pipeline_protocol.check_pin(record, run["run_id"], run["mode"], set(contract["publish"]["tables"]), source=source)
+            tables = set(self.run_manifest_of(run["run_id"], run).publish_contracts[source])
+            pipeline_protocol.check_pin(record, run["run_id"], run["mode"], tables, source=source)
             selected = attempt["params"].get("source_run")
             if selected not in (None, "latest", record["source_run_id"]):
                 raise pipeline_protocol.PipelineError("the pin producer selected another source run")

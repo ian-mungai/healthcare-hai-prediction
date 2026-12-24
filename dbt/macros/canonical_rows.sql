@@ -3,7 +3,7 @@
 with
 
 bronze as (
-    select * from {{ source('bronze', table) }}
+    select * from {{ pinned_bronze_source(table) }}
 ),
 
 files as (

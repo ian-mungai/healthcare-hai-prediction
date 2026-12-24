@@ -272,6 +272,7 @@ class Rig:
             task_definition=self.adapter.task_definition,
             host_job_cap=self.read_host_cap,
             read_record=steps.object_reader(self.stage, BUCKET),
+            code_manifest=self.read_manifest,
         )
         self.preflight.host_launch_hold = lambda: "clear"  # no services apply is running; held_rig puts the production hold reader here
         self.services = steps.LaunchServices(
@@ -295,9 +296,16 @@ class Rig:
         )
         self.reports: list[str] = []
         self.airflow_runs: dict[tuple[str, str], dict[str, Any]] = {}  # the DAG runs Airflow holds from before the case's worlds, with their settings
+        self.manifest_reads: list[tuple[str, str]] = []
         self.stage_runs(
             BRONZE_RUN, SILVER_RUN, GOLD_RUN, FEATURES_RUN, SET_FEATURES_RUN, PROMOTE_RUN, DRIFT_RUN, SERVE_RUN, PUBLISHER_RUN, str(TRAIN_PARAMS["run_id"])
         )
+
+    def read_manifest(self, code_run: str, digest: str) -> str:
+        """The stand-in of the preflight's manifest reader: the rig binds a digest that no archive has. The cases of ``silver_archive_cases`` install the real
+        reader (``ecs_preflight.s3_manifest_reader``) over staged archives."""
+        self.manifest_reads.append((code_run, digest))
+        return "0" * 64
 
     def read_host_cap(self) -> str | None:
         """The stand-in of the host job cap reader: the value the services stack renders into the environment."""
@@ -1334,8 +1342,9 @@ class RecordingSsm:
         raise client_error("AccessDeniedException", "GetParameter", f"the launch role may not read {request.get('Name')}")
 
 
-def production_services(ssm: Any, environment: dict[str, str]) -> Any:
-    """The launch services that ``airflow_steps.services()`` builds from ``environment`` with a stand-in boto3 session whose SSM client is ``ssm``."""
+def production_services(ssm: Any, environment: dict[str, str], s3: Any = None) -> Any:
+    """The launch services that ``airflow_steps.services()`` builds from ``environment`` with a stand-in boto3 session whose SSM client is ``ssm`` and whose S3
+    client is ``s3`` (a new stand-in when None)."""
     steps = importlib.import_module("orchestration.airflow_steps")
 
     class Session:
@@ -1343,7 +1352,9 @@ def production_services(ssm: Any, environment: dict[str, str]) -> Any:
             self.region = region_name
 
         def client(self, name: str, config: Any = None) -> Any:
-            return ssm if name == "ssm" else FakeEcs() if name == "ecs" else FakeLogs() if name == "logs" else FakeS3()
+            return (
+                ssm if name == "ssm" else FakeEcs() if name == "ecs" else FakeLogs() if name == "logs" else s3 if s3 is not None and name == "s3" else FakeS3()
+            )
 
     provider = SimpleNamespace(BrokerlessEcsRunTaskOperator=StandInLaunchOperator)
     with (
@@ -4253,17 +4264,37 @@ def job_task_hands_the_listener_its_lineage() -> None:
     from dataclasses import replace
 
     from orchestration import ecs_lineage
+    from scripts.lakehouse import manifest_source
     from scripts.orchestration.ecs_lineage_cases import RUN_OF, template_bucket
 
     run = RUN_OF["silver"]
     steps = importlib.import_module("orchestration.airflow_steps")
     params = {"run_id": run, "mode": "real"}
 
+    def staged(_evidence: Any, _code_run: str, _digest: str) -> Any:
+        """The staged archive's manifest of the run, made from the declaration files of this checkout under the revision the run's identity record names (the
+        rig's launch binds a digest that no archive has; the archive's own checks are the lineage cases')."""
+        return manifest_source.from_checkout(ROOT, "a" * 40)
+
     def run_dag(rig: Rig, mode: str = "real") -> tuple[dict[str, Any], Any]:
         rig.stage_runs(run)
-        evidence = ecs_lineage.S3Evidence(template_bucket(), BUCKET)
+        bucket = template_bucket()
+        identity = {
+            "run_id": run,
+            "layer": "silver",
+            "mode": "real",
+            "code_run": "bronze_abcdef10",
+            "code_sha256": DIGEST,
+            "git_revision": "a" * 40,
+        }
+        bucket.objects[f"lakehouse/layer_runs/silver/{run}/layer_run.json"] = json.dumps(identity).encode()
+        evidence = ecs_lineage.S3Evidence(bucket, BUCKET)
         rig.services = replace(rig.services, lineage=steps.lineage_factory(evidence, rig.launcher.store))
-        with mock.patch.dict("os.environ", HTTP_LINEAGE), world(rig, "silver_transform_dag", {**params, "mode": mode}) as current:
+        with (
+            mock.patch.object(ecs_lineage, "staged_manifest", staged),
+            mock.patch.dict("os.environ", HTTP_LINEAGE),
+            world(rig, "silver_transform_dag", {**params, "mode": mode}) as current,
+        ):
             current.run_dag("silver_transform_dag.py")
             nodes = {node.task_id: node for node in current.built}
             instance = current.context["ti"]
@@ -4406,7 +4437,92 @@ def model_set_lineage_reads_the_base_pins_and_its_scoped_table() -> None:
         require(len(replayed) == 2 + 2 * len(outputs), f"the replay of model set {model} rebuilt {len(replayed)} events")
 
 
+# --- the launch judges a silver archive by its run manifest; service construction reads no declaration ---
+
+SILVER_REQUEST = SubmissionRequest("pin_bronze", SILVER_RUN, "real", 1, "silver_transform_dag", "job", "manual__test")
+
+
+def silver_archive(manifest: bytes | None, commit: str = "a" * 40) -> bytes:
+    """A staged code archive of ``commit``: the dbt project and, when given, the run manifest."""
+    import io
+    import tarfile
+
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tar:
+        for name, body in {"dbt/dbt_project.yml": b"name: hai\n", **({"run_manifest.json": manifest} if manifest is not None else {})}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    return stream.getvalue()
+
+
+def manifest_rig(archive: bytes, digest: str | None = None) -> Rig:
+    """A rig whose preflight reads the run manifest with the production reader over ``archive``, staged for the silver run with its digest."""
+    preflight = importlib.import_module("orchestration.ecs_preflight")
+    rig = Rig()
+    rig.preflight.code_manifest = preflight.s3_manifest_reader(rig.stage, BUCKET)
+    rig.stage.objects[RUN_KEY.format(run=SILVER_RUN, name="code.tar.gz")] = archive
+    rig.stage.objects[RUN_KEY.format(run=SILVER_RUN, name="code.sha256")] = (digest or hashlib.sha256(archive).hexdigest()).encode() + b"\n"
+    return rig
+
+
+def a_silver_archive_without_a_valid_run_manifest_never_launches() -> None:
+    """The preflight reads the archive that the launch binds and refuses it before any task starts or any binding is written, unless it holds a valid run
+    manifest of its own revision: an archive staged before run manifests is refused with the drain instruction, not after it published."""
+    from scripts.lakehouse import manifest_source
+
+    good = manifest_source.from_checkout(ROOT, "a" * 40).to_bytes()
+    other = manifest_source.from_checkout(ROOT, "b" * 40).to_bytes()
+    for label, archive, wanted in (
+        ("no manifest", silver_archive(None), "drain it"),
+        ("a manifest that is not JSON", silver_archive(b"{"), "not JSON"),
+        ("a manifest of another revision", silver_archive(other), "names revision"),
+    ):
+        rig = manifest_rig(archive)
+        error = refuses(LaunchRefused, partial(rig.preflight.prepare, SILVER_REQUEST))
+        require(wanted in str(error), f"an archive with {label} was refused for another reason: {error}")
+        require(rig.tasks_started() == 0 and not rig.stage.puts, f"an archive with {label} started a task or wrote a binding")
+        with world(rig, "silver_transform_dag", {"run_id": SILVER_RUN, "mode": "real"}) as current:
+            refused = refuses(LaunchRefused, lambda current=current: current.step("pin_bronze"))
+        require(wanted in str(refused) and rig.tasks_started() == 0, f"the DAG step of an archive with {label} did not refuse before any task: {refused}")
+    archive = silver_archive(good)
+    rig = manifest_rig(archive, "d" * 64)
+    error = refuses(LaunchRefused, partial(rig.preflight.prepare, SILVER_REQUEST))
+    require("digest that the launch bound" in str(error), f"an archive that is not the bound one was not refused by its digest: {error}")
+    rig = manifest_rig(archive)
+    spec = rig.preflight.prepare(SILVER_REQUEST)
+    require(spec is not None and spec.bound["code_digest"] == hashlib.sha256(archive).hexdigest(), "the archive with a valid manifest does not launch")
+    other_job = Rig()
+    other_job.preflight.code_manifest = None
+    refused = refuses(LaunchRefused, partial(other_job.preflight.prepare, SILVER_REQUEST))
+    require("needs the run manifest" in str(refused), f"a preflight with no manifest reader launched a silver job: {refused}")
+
+
+def production_launch_services_read_no_declaration_and_bind_the_manifest_reader() -> None:
+    """Building the Airflow launch services reads no declaration file (the bronze table map is read when a bronze request is handled), and their preflight
+    reads the run manifest of a silver archive with the production reader."""
+    from scripts.orchestration.ecs_lineage_cases import no_declaration_reads
+
+    stage = StageBucket()
+    with tempfile.TemporaryDirectory() as scratch, no_declaration_reads() as paths:
+        built = production_services(RecordingSsm(), launch_environment(scratch, str(JOB_MEMORY)), stage)
+    require(paths == [], f"building the launch services read the declaration files {paths}")
+    reader = built.preflight.code_manifest
+    require(reader is not None and reader.__qualname__.startswith("s3_manifest_reader"), f"the production preflight reads no run manifest: {reader}")
+    pair, _ = table_pair()
+    stage.stage(BRONZE_RUN, "bronze_request.json", bronze_request(pair))
+    values = built.preflight.bronze_request(BRONZE_RUN)
+    require(values["BRONZE_TARGET"] == "real", f"the bronze request was not read against the table map when it was handled: {values}")
+    archive = silver_archive(None)
+    stage.objects[RUN_KEY.format(run=SILVER_RUN, name="code.tar.gz")] = archive
+    preflight = importlib.import_module("orchestration.ecs_preflight")
+    refused = refuses(preflight.TaskRefused, partial(reader, SILVER_RUN, hashlib.sha256(archive).hexdigest()))
+    require("drain it" in str(refused), f"the production reader admitted an archive without a manifest: {refused}")
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "a_silver_archive_without_a_valid_run_manifest_never_launches": a_silver_archive_without_a_valid_run_manifest_never_launches,
+    "production_launch_services_read_no_declaration_and_bind_the_manifest_reader": production_launch_services_read_no_declaration_and_bind_the_manifest_reader,
     "model_set_lineage_reads_the_base_pins_and_its_scoped_table": model_set_lineage_reads_the_base_pins_and_its_scoped_table,
     "job_task_hands_the_listener_its_lineage": job_task_hands_the_listener_its_lineage,
     "model_set_jobs_hand_over_the_lineage_of_the_features_layer": model_set_jobs_hand_over_the_lineage_of_the_features_layer,

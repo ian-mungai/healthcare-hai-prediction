@@ -6,7 +6,8 @@ step runs only on the exact output of the step before:
 - the export (``scripts/lakehouse/gold_export.py``, the consumer): it hashes the mounted sealed copy inside the container, refuses when the digest
   differs from the expected one and otherwise writes one Parquet file per gold table and a manifest (the quality image, network none). The launcher
   accepts its result by ``accept_consumer`` and records the digest of that exact result; every step below runs only against that digest.
-- ``candidates``: one Iceberg branch per table and run; ``MERGE INTO`` the export on the branch. Nothing changes on ``main``.
+- ``candidates``: one Iceberg branch per table and run; the export is written to the branch (``INSERT`` into an empty one, otherwise ``MERGE INTO``).
+  Nothing changes on ``main``.
 - ``reconcile``: rows and a content fingerprint of exactly the candidate snapshot IDs against the export.
 - ``backup``: the catalog state written under a repeatable name and read back.
 - ``commit``: set ``main`` of each table to its reconciled candidate in one compare-and-swap commit, then write the ``publish_runs`` row last.
@@ -85,6 +86,8 @@ CREATE_BRANCH = "ALTER TABLE {table} CREATE BRANCH {branch}"
 FINGERPRINT = "SELECT count(*) AS n, CAST(coalesce(sum(CAST(xxhash64({columns}, {flags}) AS DECIMAL(38, 0))), 0) AS STRING) AS fp FROM {source}"
 MERGE = "MERGE INTO {table}.branch_{branch} AS t USING {view} AS s ON {on} {matched}WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE"
 MERGE_MATCHED = "WHEN MATCHED AND NOT ({same}) THEN UPDATE SET * "
+# The same rows as a MERGE into a branch that holds none: every export row is unmatched and nothing is matched or deleted, so the join is skipped.
+INSERT = "INSERT INTO {table}.branch_{branch} ({names}) SELECT {names} FROM {view}"
 RUNS_COLUMNS = (
     ("run_id", "STRING"),
     ("mode", "STRING"),
@@ -222,8 +225,11 @@ class Plan:
 
 def load_plan(path: Path = CONTRACT) -> Plan:
     """Read the ``publish`` entry of the gold contract."""
-    document = json.loads(path.read_text())
-    entry = document["publish"]
+    return plan_from(json.loads(path.read_text())["publish"])
+
+
+def plan_from(entry: Mapping[str, Any]) -> Plan:
+    """The plan of a contract's ``publish`` entry, read from a file or frozen in a run manifest (``orchestration/run_manifest.py``)."""
     tables = {name: tuple(ident(column) for column in item["merge_key"]) for name, item in sorted(entry["tables"].items())}
     for name in tables:
         ident(name)
@@ -683,15 +689,21 @@ def merge_statement(ctx: Context, name: str, view: str, columns: Sequence[Sequen
     return MERGE.format(table=ctx.fq(name), branch=ctx.branch, view=view, on=on, matched=matched)
 
 
+def insert_statement(ctx: Context, name: str, view: str, columns: Sequence[Sequence[str]]) -> str:
+    names = ", ".join(quote(str(column[0])) for column in columns)
+    return INSERT.format(table=ctx.fq(name), branch=ctx.branch, view=view, names=names)
+
+
 def publish_candidates(ctx: Context) -> dict[str, Any]:
     """Write every table to the run's branch and record the candidate snapshot IDs. Nothing becomes visible on ``main``.
 
     A rerun republishes into the same branches: a table whose branch already holds the export's rows and fingerprint is left as it is, so a
-    retry creates no second snapshot. A run that is already committed refuses. The scan reads the branch head by the snapshot ID that it read first, so a
+    retry creates no second snapshot. A branch that holds no rows takes the export by INSERT and any other changed branch by MERGE. A run that is already
+    committed refuses. The scan reads the branch head by the snapshot ID that it read first, so a
     fingerprint always belongs to its ID. A snapshot that predates a column of the export is merged, never scanned, and a head that still lacks the column is
     refused. A rerun over the branch that the last run left writes that run's table entries again. Each table's entry records the export's fingerprint and,
-    when that snapshot is still the candidate (no MERGE wrote and the branch did not move), its ID and fingerprint, so the reconcile step scans only the
-    snapshots that a MERGE wrote or another writer left. A record
+    when that snapshot is still the candidate (this step wrote nothing and the branch did not move), its ID and fingerprint, so the reconcile step scans only
+    the snapshots that a write of this step or another writer left. A record
     of another fingerprint version keeps its base snapshots and none of its table entries.
 
     The columns of every existing table are checked before the first write: a removed or retyped committed column is refused, and a column that an earlier
@@ -745,12 +757,12 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         branch_rows: int | None = None
         branch_hash: str | None = None
         if predates:
-            merged = True
+            written = True
         else:
             branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
-            merged = (branch_rows, branch_hash) != (export_rows, export_hash)
-        if merged:
-            ctx.spark.sql(merge_statement(ctx, name, view, columns, item["merge_key"]))
+            written = (branch_rows, branch_hash) != (export_rows, export_hash)
+        if written:
+            ctx.spark.sql(insert_statement(ctx, name, view, columns) if branch_rows == 0 else merge_statement(ctx, name, view, columns, item["merge_key"]))
         ctx.faults.hit(f"candidates:after_merge:{name}")
         head = table_refs(ctx, name)[ctx.branch]
         if predates or head != before:
@@ -764,9 +776,9 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
             "fingerprinted_snapshot_id": None,
         }
         kept = candidates.get(name)
-        if kept is not None and not merged and kept.get("candidate_snapshot_id") == head:
+        if kept is not None and not written and kept.get("candidate_snapshot_id") == head:
             entry = kept  # a rerun over the branch that the last run left writes that run's entry again
-        elif not merged and head == before:
+        elif not written and head == before:
             entry |= {"fingerprinted_snapshot_id": head, "snapshot_rows": branch_rows, "snapshot_fingerprint": branch_hash}
         candidates[name] = entry
         write_record(record_path, document)
@@ -799,8 +811,8 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
     A candidate with a column that a later run dropped is refused before its fingerprint is read or taken from the record (``require_live_columns``).
 
     The export's fingerprint comes from the candidates record: the export files are bound by the manifest's hashes (``verified_export``) and the record by
-    the digest in the step chain. A snapshot that the candidates step fingerprinted by ID is not scanned again; every other candidate snapshot (a MERGE
-    wrote it, or the record names another one) is scanned once.
+    the digest in the step chain. A snapshot that the candidates step fingerprinted by ID is not scanned again; every other candidate snapshot (the
+    candidates step wrote it, or the record names another one) is scanned once.
     """
     manifest, manifest_sha, _ = verified_export(ctx)
     candidates, candidates_sha = verified_candidates(ctx, manifest_sha)

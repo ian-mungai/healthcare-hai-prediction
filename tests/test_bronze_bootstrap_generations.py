@@ -93,7 +93,7 @@ def step(
         previous_observations=[row for row in previous if row["kind"] == "observation"],
     )
     rows = bronze_metadata.build(list(chosen), inputs, unselected, previous, NAMES, leaving=leaving)
-    bronze_metadata.validate_successor(previous, rows)
+    bronze_metadata.validate_successor(previous, rows, leaving)
     return inputs, unselected, rows
 
 
@@ -497,7 +497,7 @@ def reviewed_owner(world: Published, monkeypatch: pytest.MonkeyPatch, tmp_path: 
     return old
 
 
-def test_changed_bytes_for_a_reviewed_owner_retire_its_input_while_the_frozen_alias_of_a_departed_table_keeps_its_checksum_resolution(
+def test_changed_bytes_for_a_reviewed_owner_retire_its_input_while_the_alias_of_a_departed_table_leaves_the_generation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
@@ -515,12 +515,10 @@ def test_changed_bytes_for_a_reviewed_owner_retire_its_input_while_the_frozen_al
     new = world.replace([("data", "data.csv", ROWS_NEW)], retrieved=OLD)
     inputs, _, rows = world.run(framed, leaving=("departed_alias",))
     check(data_inputs(inputs)[0]["key"] == new["objects"][0]["key"], "the owner loads the changed bytes")
-    frozen = next(row for row in rows if row["observation_id"] == "f" * 64)
+    check(not any(row["table_name"] == alias["table_name"] for row in rows), "the alias of the table that left the scope leaves the generation")
     check(
-        all(
-            frozen[field] == alias[field] for field in bronze_metadata.FIELDS if field not in {"generation", "generation_row_count", "generation_object_count"}
-        ),
-        "the alias stays as published",
+        any(row["kind"] == "observation" and row["observation_id"] == old["observation_id"] and row["retired"] for row in rows),
+        "the owner's earlier observation stays, retired",
     )
     bronze_metadata.validate(rows)
 

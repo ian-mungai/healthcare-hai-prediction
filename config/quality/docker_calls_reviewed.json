@@ -388,7 +388,7 @@
       "file_sha256": "a3de6825bb3a694b1c86edd9ce4d5c89d939fa9d3ff5c07c0500ead5870b4d17",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:de5d29f885508371c7fca6391a7b6350eb177c42ee511bbea0d13b9ba5edf2ae",
-        "orchestration/ecs_preflight.py": "sha256:efa1ba84740f3cd5fcf592e805e694a30df1d083b0eca5a4dfc0808804ba9672",
+        "orchestration/ecs_preflight.py": "sha256:49afd8563e00d9b180fc9f82bf6722f703c94062dd4c07a6835eae63529a5b37",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
         "scripts/infrastructure/host_session.py": "sha256:77285d9817b05761be47d5a3c3230aebb619e810a6f8d30cf3b79c616b9216dc",
@@ -409,9 +409,9 @@
       "occurrences": 1,
       "file_sha256": "d547b79c86f6289fd1042d2242e8fba40e7c004ccf49649682341b92ce34a6bb",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:72998ab7557787a41eda8ffcdb4023eb3f641f935cb65ad417307ec6422a399d",
+        "orchestration/launcher.py": "sha256:e63f6c285194fa45f031a0029dae871457f92c5827beb00b411a7fe96ff7309e",
         "scripts/infrastructure/secret_store.py": "sha256:eb3a6b0b0477522d30a692e0ad44174574852799c41c029ee8470f2ff0d8c775",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
         "scripts/lakehouse/catalog.py": "sha256:34bc0a675cedb85e79f45020ef019ac30838252686975f01d44ed8c47eac7d2a",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -430,9 +430,9 @@
       "occurrences": 1,
       "file_sha256": "d547b79c86f6289fd1042d2242e8fba40e7c004ccf49649682341b92ce34a6bb",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:72998ab7557787a41eda8ffcdb4023eb3f641f935cb65ad417307ec6422a399d",
+        "orchestration/launcher.py": "sha256:e63f6c285194fa45f031a0029dae871457f92c5827beb00b411a7fe96ff7309e",
         "scripts/infrastructure/secret_store.py": "sha256:eb3a6b0b0477522d30a692e0ad44174574852799c41c029ee8470f2ff0d8c775",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
         "scripts/lakehouse/catalog.py": "sha256:34bc0a675cedb85e79f45020ef019ac30838252686975f01d44ed8c47eac7d2a",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -451,9 +451,9 @@
       "occurrences": 1,
       "file_sha256": "d547b79c86f6289fd1042d2242e8fba40e7c004ccf49649682341b92ce34a6bb",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:72998ab7557787a41eda8ffcdb4023eb3f641f935cb65ad417307ec6422a399d",
+        "orchestration/launcher.py": "sha256:e63f6c285194fa45f031a0029dae871457f92c5827beb00b411a7fe96ff7309e",
         "scripts/infrastructure/secret_store.py": "sha256:eb3a6b0b0477522d30a692e0ad44174574852799c41c029ee8470f2ff0d8c775",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
         "scripts/lakehouse/catalog.py": "sha256:34bc0a675cedb85e79f45020ef019ac30838252686975f01d44ed8c47eac7d2a",
         "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -466,18 +466,19 @@
     },
     {
       "path": "scripts/lakehouse/run_launcher_e2e.py",
-      "line": 2746,
+      "line": 2745,
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "a66e59c6c2adc499717fe773dfdb8fd8ffb2a2740cc300cf0f09d05522ab58f2",
+      "file_sha256": "72b2bfe7212f6ca2e5876213db22b8555cd7cc5513951c2153871ddb68fb2374",
       "dependencies": {
         "orchestration/code_digest.py": "sha256:82ff99594992447fcf22996d8fbd5ae59fa709a0761bb08bff87dcd881f0c417",
-        "orchestration/launcher.py": "sha256:72998ab7557787a41eda8ffcdb4023eb3f641f935cb65ad417307ec6422a399d",
+        "orchestration/launcher.py": "sha256:e63f6c285194fa45f031a0029dae871457f92c5827beb00b411a7fe96ff7309e",
         "orchestration/mlflow_service.py": "sha256:c8deda541320708c44e84df9c2a2751d2d35aa8ddeb41b1fcbe663af9d277712",
         "orchestration/network_policy.py": "sha256:9c0812ce8df6116d1a8b1162ede82a8fb86dea495a346b19fab973a3dd24794a",
         "orchestration/online_store.py": "sha256:e846532a2d31d56d455d210679e9b49943246b09969e09adcc719c30e6f0bf45",
         "orchestration/pipeline_session.py": "sha256:2d3f02af924d814ab3a3987c8bb2be185f9feefd7e4ab5a7aadb8b5df6a11376",
+        "orchestration/run_manifest.py": "sha256:b4d8fef731e93dc0c892de75d5790e7a93fb4795c1c43d88fdb4e1fd634c8de9",
         "orchestration/training_contract.py": "sha256:c145ea45f90919fd770309b01b508ce3418f282ccf911aaecb7c0358e491990b",
         "scripts/data_key.py": "sha256:c3513071a38a41037e5088a2eab4a8519c6e59d721a15ea3f03e3b7998380c66",
         "scripts/infrastructure/postgres_backup_fakes.py": "sha256:995b23280565eedb5443ee0832f1989dc557527f3f12194beb7621f1fdaa8689",
@@ -488,12 +489,12 @@
         "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
         "scripts/lakehouse/fake_docker.py": "sha256:520a8ed8139603ab5577f49d9f8c2a21fdf0507db3ee4713b74a2783b01d38d2",
         "scripts/lakehouse/launcher_cleanup.py": "sha256:271cbf7f0a014802fb8d517775b145de61c0a19473c49e6cfde8be0add9bce68",
-        "scripts/lakehouse/package_fixture.py": "sha256:8c59389957cc35b8187f70b5de53bd014e706755e3db21693d04b83b070fa223",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/package_fixture.py": "sha256:d793bd98eb7a1f4a3c790725e7f9626242f38614bb2c76d6cf7edfba25c527f0",
         "scripts/lakehouse/run_lock.py": "sha256:4a82b9979aa675b0bda8112fc012e611211f0628a9a29237f8b52e1608560e57",
         "scripts/lakehouse/run_package_fixture_e2e.py": "sha256:8deb10a2c9c52c02d2074f5e0ea05b21321de3536de9e4771c55144c90e52992",
         "scripts/lakehouse/run_silver_e2e.py": "sha256:ac181bb6a9dfc7a0af7c52e321f7167bd047fe9eb4de62820c8ef0b39afa213d",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/silver.py": "sha256:3c0ccf906b134cbc4ddb4c97fe70b9b1275775c7616d3a5963f9e534e4344469",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/docker_calls.py": "sha256:40871b115a4a118e212e1597ac12e32ab6a040a3d466aeb39c4463d273cacde4",
@@ -514,8 +515,8 @@
       "occurrences": 1,
       "file_sha256": "ac3d1e8fb11a07f2486e8883ddf64cf2e73c031b5a2dcaca0b4fa0f30d33ee97",
       "dependencies": {
-        "orchestration/launcher.py": "sha256:72998ab7557787a41eda8ffcdb4023eb3f641f935cb65ad417307ec6422a399d",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:a66e59c6c2adc499717fe773dfdb8fd8ffb2a2740cc300cf0f09d05522ab58f2",
+        "orchestration/launcher.py": "sha256:e63f6c285194fa45f031a0029dae871457f92c5827beb00b411a7fe96ff7309e",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:72b2bfe7212f6ca2e5876213db22b8555cd7cc5513951c2153871ddb68fb2374",
         "scripts/lakehouse/run_lock.py": "sha256:4a82b9979aa675b0bda8112fc012e611211f0628a9a29237f8b52e1608560e57",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
@@ -535,17 +536,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 109,
       "lines": [
         109
@@ -565,17 +567,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 110,
       "lines": [
         110
@@ -595,17 +598,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 114,
       "lines": [
         114
@@ -625,17 +629,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 729,
       "lines": [
         718,
@@ -656,17 +661,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 732,
       "lines": [
         721
@@ -686,17 +692,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 783,
       "lines": [
         772
@@ -716,17 +723,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 785,
       "lines": [
         774
@@ -746,17 +754,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 788,
       "lines": [
         777
@@ -776,17 +785,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 799,
       "lines": [
         786
@@ -806,17 +816,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 801,
       "lines": [
         788
@@ -836,18 +847,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 946,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 947,
       "lines": [
         834
       ],
@@ -866,17 +878,18 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
       "line": 1030,
       "lines": [
         918
@@ -896,18 +909,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1056,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1067,
       "lines": [
         944
       ],
@@ -926,18 +940,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1059,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1070,
       "lines": [
         947
       ],
@@ -956,18 +971,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1088,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1104,
       "lines": [
         976
       ],
@@ -986,18 +1002,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1123,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1139,
       "lines": [
         1011,
         1193,
@@ -1018,18 +1035,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1204,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1220,
       "lines": [
         1092
       ],
@@ -1048,18 +1066,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1213,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1229,
       "lines": [
         1101
       ],
@@ -1078,18 +1097,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1314,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1330,
       "lines": [
         1202
       ],
@@ -1108,18 +1128,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1404,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1424,
       "lines": [
         1292
       ],
@@ -1138,18 +1159,19 @@
         "scripts/acquisition/tests/test_capture.py": "sha256:d0ca2f6fd338ce5fde8edd2444cf6529822e38345312927ee6a83343e02ec690",
         "scripts/acquisition/tests/test_s3_store.py": "sha256:6957c4c3760ee07b2fb7269022c9a1f6422ce9057889ee72edb60f30844eeb84",
         "scripts/acquisition/transport.py": "sha256:a48ac3b0b6ca435625e533de5915e81b3a0d161fc524dfd2faa33e4d1478f49c",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze.py": "sha256:c7ffe730eb9e7180a41827c5a53d549b894ecbc7e667c8952c1ebcfd1008358d",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/dictionary.py": "sha256:b1f09b6d540c170a6a5babb91bf9c9eec2348bbce89f80101eafab397553c25f",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/lakehouse/ipps_file_labels.py": "sha256:5da81f7ef711f72f155fef387dbb70072c56d927a6c280944a060468f745bff4",
-        "scripts/lakehouse/pins.py": "sha256:08c91269c689696f9286b87b03c98c0ffb2c2e618a3fc754b633611714640591",
-        "scripts/lakehouse/run_staging_e2e.py": "sha256:c8cb3c9fb8505b5bc2e187ff56f4bd7fa288411960c5c2e14043b758cb2ee072",
+        "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
+        "scripts/lakehouse/pins.py": "sha256:188a8bf68c5688a535407c7cab1fd808657e9918b87db28fad3ca022cd3dce00",
+        "scripts/lakehouse/run_staging_e2e.py": "sha256:f938a7ff6d90214ca5fb5fcbff05b4a3d073bc9752e04cc6d38a0e5f48580e22",
         "scripts/lakehouse/storage_metadata_comparison.py": "sha256:941b546b2ce852d72b28255c0403d444d9fdb098220de062a910034c1d10ecf6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "file_sha256": "8a0f68b01b855390982aa688839c7d21f45a8af9acae5e339ac58655cdba1605",
-      "line": 1405,
+      "file_sha256": "6aebbf74142af0cc0638818e2a671cd06f68a49057e2f6252d61d5674a352d79",
+      "line": 1425,
       "lines": [
         1293
       ],
@@ -1161,7 +1183,7 @@
     {
       "code_sha256": "bda28cce200d242000652fedd4ca25c9dab3401e2e861f1c109e2aa53398ed07",
       "dependencies": {
-        "scripts/lakehouse/bronze_metadata.py": "sha256:90f620a4b62a703911b113a715c81375fa0ab246f02d81dcbe145bd19b7b4ac1",
+        "scripts/lakehouse/bronze_metadata.py": "sha256:5516983b39fd2b2beed1f007978c0bf49fe44d295f3e8d3454bc5a35eac825e0",
         "scripts/lakehouse/duckdb_cli.py": "sha256:50fd99992af8982ef6bdaf83556c15f55d3f66b0132bd98b05cb1badfb30b538",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
@@ -1216,7 +1238,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint, named from config/quality_tools.json) with its version flag"
     },
@@ -1230,7 +1252,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs a declared shell interpreter (sh, bash, dash, zsh or ksh only, from the source's shebang or extension) with -n to check syntax"
     },
@@ -1244,7 +1266,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned SQLFluff from .tools/sqlfluff/bin with lint arguments"
     },
@@ -1258,7 +1280,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "two calls whose first line is the same code: line 258 runs pinned dbt from .tools/sqlfluff/bin with parse to read the macro call graph; line 327 runs pinned SQLFluff from .tools/sqlfluff/bin on temporary masked copies of DuckDB CLI scripts"
     },
@@ -1272,7 +1294,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs gofmt from the folder of the verified Go 1.27.3 program with -l"
     },
@@ -1286,7 +1308,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
     },
@@ -1300,7 +1322,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint on the selected sources"
     },
@@ -1314,7 +1336,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint) on the selected sources"
     },
@@ -1328,7 +1350,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
     },
@@ -1342,7 +1364,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned .tools/bin/tflint with the project's .tflint.hcl over one Terraform folder"
     },
@@ -1356,7 +1378,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned trivy config scan over infra/ with its skip flags and a throwaway cache"
     },
@@ -1370,7 +1392,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned OSV-Scanner over the tracked requirements files"
     },
@@ -1384,7 +1406,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned zizmor in offline mode over .github/workflows"
     },
@@ -1398,7 +1420,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned import-linter with .importlinter"
     },
@@ -1412,7 +1434,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned typos with _typos.toml over the given files"
     },
@@ -1426,7 +1448,7 @@
       "dependencies": {
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:6fb9bf5f999d3f986f6a36bdf6d39d160ca2ce608c576a44d12a7ebe2e0793bf",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153"
       },
       "reason": "runs the pinned check-jsonschema over mapped files"
     },
@@ -1472,7 +1494,7 @@
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "c237ebe9cbcefca8ed1b05b462baeb0abea07b847fc032b484a6390843d43b3c",
+      "file_sha256": "95ad79382e45a99496e2014e559cc87977f11126f2e7208782df73bdbcf6428e",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:80c3836b742fac83cff421cf41502b3b794babc62dcf98af432027186b8ef704",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",
@@ -1483,7 +1505,7 @@
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
         "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2",
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153",
         "scripts/quality/run_checks_e2e.py": "sha256:9626cea11911f8fe671369004a8fd3c72f438ddb0f06386d79a7a5f19755f8fe",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
         "scripts/quality/scratch_marker.py": "sha256:79a0ce7d5cdad4c208a592d9b66553ae03cb2b96e8362fc6ea56b194fc04a278",
@@ -1498,7 +1520,7 @@
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "c237ebe9cbcefca8ed1b05b462baeb0abea07b847fc032b484a6390843d43b3c",
+      "file_sha256": "95ad79382e45a99496e2014e559cc87977f11126f2e7208782df73bdbcf6428e",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:80c3836b742fac83cff421cf41502b3b794babc62dcf98af432027186b8ef704",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",
@@ -1509,7 +1531,7 @@
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:192fd078a42da8a983706fc57e017b776201b381cad65a9a24c6b30ff80394ea",
         "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2",
+        "scripts/quality/repo_checks.py": "sha256:5b9131e65c5bb3edc0590544bc0bb0e7a0d5984439daf598d6ef54a95c4d1153",
         "scripts/quality/run_checks_e2e.py": "sha256:9626cea11911f8fe671369004a8fd3c72f438ddb0f06386d79a7a5f19755f8fe",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
         "scripts/quality/scratch_marker.py": "sha256:79a0ce7d5cdad4c208a592d9b66553ae03cb2b96e8362fc6ea56b194fc04a278",

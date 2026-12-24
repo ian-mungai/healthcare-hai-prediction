@@ -17,15 +17,18 @@
 
 {% macro bronze_shape(table, required) %}
 {#- 'present' when the bronze table has every column in required (a table without rows is present and reads as empty); 'empty' when it lacks a column and has no
-    row; otherwise a refusal that names the table and the columns. Nothing is read when the project is only parsed or compiled for linting (target lint has no
+    row; otherwise a refusal that names the table and the columns. The columns and the rows are those of the snapshot the build reads (pinned_bronze_source), never
+    those of the table as it is now; a table that is absent stops the build with the engine's error naming it. Nothing is read when the project is only parsed or compiled for linting (target lint has no
     catalog). -#}
 {%- if not execute or target.name == 'lint' -%}
     {{ return('present') }}
 {%- endif -%}
-{%- set relation = source('bronze', table) -%}
-{%- set found = adapter.get_columns_in_relation(relation) | map(attribute='name') | list -%}
+{%- set found = [] -%}
+{%- for column in run_query('select column_name from (describe select * from ' ~ pinned_bronze_source(table) ~ ')').rows -%}
+    {%- do found.append(column[0]) -%}
+{%- endfor -%}
 {%- if found | length == 0 -%}
-    {{ exceptions.raise_compiler_error('bronze table ' ~ table ~ ' is absent from the catalog or has no columns, and the silver view reads it') }}
+    {{ exceptions.raise_compiler_error('bronze table ' ~ table ~ ' has no columns at the snapshot the build reads, and the silver view reads it') }}
 {%- endif -%}
 {%- set missing = [] -%}
 {%- for name in required -%}
@@ -36,7 +39,7 @@
 {%- if missing | length == 0 -%}
     {{ return('present') }}
 {%- endif -%}
-{%- set counted = run_query('select count(*) from ' ~ relation) -%}
+{%- set counted = run_query('select count(*) from ' ~ pinned_bronze_source(table)) -%}
 {%- set count = counted.rows[0][0] -%}
 {%- if count == 0 -%}
     {{ return('empty') }}
@@ -58,6 +61,6 @@ select
     {%- endfor %}
 where false
 {%- else -%}
-select * from {{ source('bronze', table) }}
+select * from {{ pinned_bronze_source(table) }}
 {%- endif -%}
 {%- endmacro %}

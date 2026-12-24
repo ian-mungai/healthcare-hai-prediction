@@ -40,8 +40,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration import launcher
-from scripts.lakehouse import pins as pins_module
-from scripts.lakehouse import run_lock
+from scripts.lakehouse import manifest_source, run_lock
 from scripts.lakehouse.run_launcher_e2e import (
     PIN_SUBMIT,
     PINS_RUN,
@@ -147,7 +146,7 @@ class Fakes:
 
     def __init__(self, env: Env) -> None:
         self.env = env
-        self.tables = pins_module.mapped_tables(ROOT / pins_module.TABLE_MAP)
+        self.tables = manifest_source.mapped_tables(ROOT / manifest_source.TABLE_MAP)
         self.builds: list[dict[str, Any]] = []
         self.started: list[dict[str, Any]] = []
         self.consumer: dict[str, Any] = {"proceed": threading.Event(), "attached": threading.Event(), "marker": "good", "hold": False}
@@ -191,7 +190,9 @@ class Fakes:
         written = {table: str(1000 + index) for index, table in enumerate(self.tables)}
         text = json.dumps(written, indent=2, sort_keys=True) + "\n"
         (Path(source) / "pins.json").write_text(text)
-        container["_out"] = json.dumps({"pinned": len(self.tables), "path": "x", "sha256": hashlib.sha256(text.encode()).hexdigest()}) + "\n"
+        manifest = hashlib.sha256((Path(source) / "run_manifest.json").read_bytes()).hexdigest()  # the real writer reads the run's manifest and says which
+        printed = {"pinned": len(self.tables), "path": "x", "sha256": hashlib.sha256(text.encode()).hexdigest(), "manifest_sha256": manifest}
+        container["_out"] = json.dumps(printed) + "\n"
 
     def dbt(self, container: dict[str, Any]) -> None:
         """A fake dbt launch: the build file and the artifacts the command writes (a run of tasks writes both; ``compile`` only the manifest; ``debug`` and
@@ -319,6 +320,15 @@ class Fakes:
             self.env.daemon.finish(container, 0 if result["matched"] and result["marker"]["matched"] else 3)
 
         threading.Thread(target=check, name="fake-consumer", daemon=True).start()
+
+
+def admit(entry: dict[str, Any]) -> dict[str, str]:
+    """The provenance variables of a run as the launcher admits it: the run manifest recorded at submit binds the pin tables, the snapshot's sources and the
+    revision (``launcher.admitted_manifest``), and the module computes the rest."""
+    from orchestration import launcher
+
+    manifest = launcher.admitted_manifest(entry)
+    return dict(provenance().variables(entry, manifest.pin_tables, manifest.git_revision))
 
 
 def prepare(
@@ -460,7 +470,6 @@ def provenance_values(env: Env) -> dict[str, bool]:
     env.wait_ended(reply["attempt_id"], 30)
     body = next(iter(creates(env, "-b1-")), None)
     sent = fakes.started[0]["env"] if fakes.started else {}
-    module = provenance()
     wanted = {
         "HAI_BUILD_RUN_ID": PINS_RUN,
         "HAI_BUILD_DBT_TREE_SHA256": tree_digest_independent(Path(copy["folder"])),
@@ -478,7 +487,7 @@ def provenance_values(env: Env) -> dict[str, bool]:
         "a container was created for the launch": body is not None,
         "the container carries the six variables with the independent values": {k: v for k, v in sent.items() if k in wanted} == wanted,
         "the container carries no other build variable": {k for k in sent if k.startswith(("HAI_BUILD", "HAI_PROVENANCE"))} == set(wanted),
-        "the module's variables equal the same values": module.variables(entry) == wanted,
+        "the module's variables equal the same values": admit(entry) == wanted,
         "the pins digest equals the registry's record": sent.get("HAI_BUILD_PINS_SHA256") == entry["pins_sha256"],
         "the tree hash equals the copy record": sent.get("HAI_BUILD_DBT_TREE_SHA256") == copy["dbt_tree_sha256"],
         "a dbt option that sets variables ends the attempt without a container": ended_args["reason"] == "create_failed" and not creates(env, "-b2-"),
@@ -511,10 +520,10 @@ def provenance_refusals(env: Env) -> dict[str, bool]:
     entry = run_record(env)
     folder = Path(env.state()["copies"][entry["snapshot"]]["folder"])
     runs = run_folder(env)
-    checks: dict[str, bool] = {"the recorded run is accepted": raises(lambda: module.variables(entry)) is None}
+    checks: dict[str, bool] = {"the recorded run is accepted": raises(lambda: admit(entry)) is None}
 
     def refusal(label: str, text: str, mapping: dict[str, Any] | None = None) -> None:
-        checks[label] = has(raises(lambda: module.variables(mapping if mapping is not None else entry)), text)
+        checks[label] = has(raises(lambda: admit(mapping if mapping is not None else entry)), text)
 
     target = next(path for path in sorted((folder / "project").rglob("*.sql")))
     original = target.read_bytes()
@@ -523,7 +532,7 @@ def provenance_refusals(env: Env) -> dict[str, bool]:
     refusal("a snapshot file changed after the copy refuses", "changed after it was copied")
     with writable(target):
         target.write_bytes(original)
-    checks["the restored snapshot is accepted again"] = raises(lambda: module.variables(entry)) is None
+    checks["the restored snapshot is accepted again"] = raises(lambda: admit(entry)) is None
     added = folder / "project" / "added_after_copy.sql"
     with writable(folder / "project"):
         added.write_text("select 1")
@@ -553,7 +562,7 @@ def provenance_refusals(env: Env) -> dict[str, bool]:
     refusal("a link as the run folder refuses", "without following links")
     runs.unlink()
     aside.rename(runs)
-    checks["the restored files are accepted again"] = raises(lambda: module.variables(entry)) is None
+    checks["the restored files are accepted again"] = raises(lambda: admit(entry)) is None
     refusal("no recorded pins refuse", "no recorded pins", {k: v for k, v in entry.items() if k != "pins_sha256"})
     refusal("no snapshot pointer refuses", "no complete snapshot", {**entry, "snapshot": None})
     refusal("a fixture run refuses", "not a real transform run", {**entry, "mode": "fixture"})
@@ -571,16 +580,20 @@ def provenance_refusals(env: Env) -> dict[str, bool]:
     refusal("a missing copy record refuses", "has no record", {**entry, "registry_path": str(clone)})
     nogit = env.temp / "nogit"
     nogit.mkdir()
-    refusal("a checkout without a Git revision refuses", "Git revision", {**entry, "checkout": str(nogit)})
+    # The build revision is the one the run manifest names (made from the checkout's commit at submit), never the checkout's now: the checkout's Git
+    # files are read only when the manifest is made (``provenance.git_revision``).
+    admitted = raises(lambda: admit({**entry, "checkout": str(nogit)}))
+    checks["a checkout without a Git revision after the submit does not change the admitted revision"] = admitted is None
+    checks["a checkout without a Git revision refuses when the manifest is made"] = has(raises(lambda: module.git_revision(str(nogit))), "Git revision")
     (nogit / ".git").mkdir()
     (nogit / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    refusal("a branch that names no commit refuses", "Git revision", {**entry, "checkout": str(nogit)})
+    checks["a branch that names no commit refuses"] = has(raises(lambda: module.git_revision(str(nogit))), "Git revision")
     (nogit / ".git" / "HEAD").write_text("unrecorded\n")
-    refusal("a revision that is the word unrecorded refuses", "Git revision", {**entry, "checkout": str(nogit)})
+    checks["a revision that is the word unrecorded refuses"] = has(raises(lambda: module.git_revision(str(nogit))), "Git revision")
     commit = "a" * 40
     (nogit / ".git" / "packed-refs").write_text(f"# pack-refs\n{commit} refs/heads/main\n")
     (nogit / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    checks["a packed ref is read"] = raises(lambda: module.variables({**entry, "checkout": str(nogit)})) is None
+    checks["a packed ref is read"] = module.git_revision(str(nogit)) == commit
     with writable(pins):
         pins.write_text(json.dumps({"x": "1"}))
     submit_error = expect_error(lambda: dbt_submit(env, run, "bad", ["build"]))
@@ -944,11 +957,10 @@ def snapshot_link_swap(env: Env) -> dict[str, bool]:
     """921 and 920: the snapshot is read through held directory descriptors, so a folder replaced by a link
     after the walk is not followed."""
     run, fakes = prepare(env)
-    module = provenance()
     entry = run_record(env)
     folder = Path(env.state()["copies"][entry["snapshot"]]["folder"])
     project = folder / "project"
-    control = module.variables(entry)
+    control = admit(entry)
     files = [path for path in sorted(project.rglob("*")) if path.is_file() and path.parent != project]
     names = [path.name for path in sorted(folder.rglob("*")) if path.is_file()]
     nested = next(path for path in files if names.count(path.name) == 1)
@@ -969,7 +981,7 @@ def snapshot_link_swap(env: Env) -> dict[str, bool]:
     try:
         with traced_paths(*prefixes, before=swap) as calls:
             try:
-                outcome = module.variables(entry)
+                outcome = admit(entry)
             except provenance().ProvenanceError as error:
                 refusal = str(error)
     finally:
@@ -983,13 +995,13 @@ def snapshot_link_swap(env: Env) -> dict[str, bool]:
         "the folder was replaced by a link while the snapshot was read": bool(swapped),
         "every component of the snapshot was opened relative to a held descriptor": not named,
         "the values are the control's or the read refused": refusal is not None or outcome == control,
-        "the restored snapshot is accepted again": raises(lambda: module.variables(entry)) is None,
+        "the restored snapshot is accepted again": raises(lambda: admit(entry)) is None,
     }
     with writable(project):
         directory.rename(moved)
         directory.symlink_to(moved.name)
     try:
-        checks["a folder that is already a link refuses"] = has(raises(lambda: module.variables(entry)), "link")
+        checks["a folder that is already a link refuses"] = has(raises(lambda: admit(entry)), "link")
     finally:
         with writable(project):
             directory.unlink()
@@ -2401,10 +2413,13 @@ def marker_project_compile(env: Env) -> dict[str, bool]:
         )
         return completed.returncode, completed.stdout + completed.stderr
 
-    code, _ = compile_marker(Dbt.VALID)
+    # A real build reads every bronze table through its pin and refuses one it lacks, so the values pin each table of this revision's manifest.
+    pinned = json.dumps(dict.fromkeys(manifest_source.from_checkout(ROOT, "c" * 40).pin_tables, "1"), indent=2, sort_keys=True) + "\n"
+    valid = {**Dbt.VALID, "HAI_BUILD_PINS_JSON": pinned}
+    code, _ = compile_marker(valid)
     compiled = next((folder / "target" / "compiled").rglob("int_silver_build_marker.sql"), None)
     text = compiled.read_text() if compiled else ""
-    stopped, output = compile_marker({k: v for k, v in Dbt.VALID.items() if k != "HAI_BUILD_DBT_TREE_SHA256"})
+    stopped, output = compile_marker({k: v for k, v in valid.items() if k != "HAI_BUILD_DBT_TREE_SHA256"})
     plain, _ = compile_marker({})
     return {
         "the project compiles the marker with the values": code == 0 and "'" + PINS_RUN + "' as run_id" in text,

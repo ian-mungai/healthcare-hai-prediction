@@ -4823,6 +4823,15 @@ def layer_glossary() -> list[Finding]:
     return [Finding(location, problem, rule, fix) for location, problem in glossary.problems(Path.cwd())]
 
 
+def manifest_reads() -> list[Finding]:
+    """No module on a pinned silver path opens a declaration file: the run manifest is the only input (scripts/quality/manifest_reads.py)."""
+    from scripts.quality import manifest_reads as reads
+
+    rule = "scripts/quality/manifest_reads.py: the pin writer, launcher, Airflow steps, replay and acceptance of a silver run read its run manifest only"
+    fix = "read the value from the run manifest (orchestration/run_manifest.py); only scripts/lakehouse/manifest_source.py reads declaration files, to make it"
+    return [Finding(item.split(": ", 1)[0], item.split(": ", 1)[1], rule, fix) for item in reads.findings()]
+
+
 def warn(findings: list[Finding]) -> int:
     """Report findings without failing: the warn period before a check blocks."""
     for finding in findings:
@@ -4845,7 +4854,7 @@ def main() -> int:
         "command-modules",
     ]
     checks += ["unused-code", "unused-dependencies", "orphan-files", "terraform-unused", "temporary-code", "collector-code-versions", "launcher-list"]
-    checks += ["layer-glossary", "name-order"]
+    checks += ["layer-glossary", "name-order", "manifest-reads"]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "check", choices=[*checks, "commit-msg", "commit-range", "privacy-scan", "writing-check", "front-matter", "docs-references", "markdown-links"]
@@ -4915,6 +4924,7 @@ def run(args: argparse.Namespace) -> int:
         "launcher-list": launcher_list,
         "layer-glossary": layer_glossary,
         "name-order": name_order,
+        "manifest-reads": manifest_reads,
         "front-matter": front_matter,
         "docs-references": docs_references,
         "markdown-links": link_findings,

@@ -25,7 +25,7 @@ from scripts.acquisition.source_registry import canonical_hash
 from scripts.acquisition.tests.test_capture import Opener, Response, setup_capture
 from scripts.acquisition.tests.test_s3_store import OUTPUTS, FakeS3
 from scripts.acquisition.transport import CaptureError
-from scripts.lakehouse import bronze, bronze_metadata, ipps_file_labels, pins, storage_metadata_comparison
+from scripts.lakehouse import bronze, bronze_metadata, ipps_file_labels, manifest_source, pins, storage_metadata_comparison
 from scripts.lakehouse.duckdb_cli import duckdb_binary
 from scripts.process import run_command
 
@@ -801,14 +801,15 @@ def metadata_scope() -> dict[str, bool]:
         "later_group_reload_preserves_untouched_table_bytes": original[0]["generation"] != updated[0]["generation"]
         and json.dumps(untouched_before, sort_keys=True) == json.dumps(untouched_after, sort_keys=True),
         "generation_that_loses_table_fails_closed": refuses_loss,
-        "backing_metadata_is_in_pin_set": "file_metadata" in pins.mapped_tables(),
+        "backing_metadata_is_in_pin_set": "file_metadata" in manifest_source.mapped_tables(),
         "backing_generation_covers_full_committed_map": {row["table_name"] for row in complete if row["kind"] == "observation"} == set(committed),
         "physical_index_covers_full_committed_map": {row["table_name"] for row in complete if row["kind"] == "object"} == set(committed),
     }
 
 
 def metadata_leaving() -> dict[str, bool]:
-    """A table that left the bronze scope keeps its published rows untouched, is never loaded again and is never dropped; a mapped table cannot leave."""
+    """A table that left the bronze scope is never loaded again and is never dropped, and its rows leave the metadata generation, only with the record of
+    the departure; a mapped table cannot leave."""
     first, second = synthetic_metadata_item("first"), synthetic_metadata_item("second")
     generation = bronze_metadata.build(["first", "second"], [first, second], [], [], all_tables=["first", "second"])
     envelope = {"generation", "generation_row_count", "generation_object_count"}
@@ -825,19 +826,19 @@ def metadata_leaving() -> dict[str, bool]:
 
     without = refused(lambda: bronze_metadata.build(["first"], [first], [], generation, all_tables=["first"]))
     after = bronze_metadata.build(["first"], [first], [], generation, all_tables=["first"], leaving=["second"])
-    bronze_metadata.validate_successor(generation, after)
+    bronze_metadata.validate_successor(generation, after, ["second"])
     fresh = bronze_metadata.build(["first"], [first], [], [], all_tables=["first"], leaving=["second"])
     mapped_and_leaving = refused(lambda: bronze_metadata.build(["first"], [first], [], generation, all_tables=["first", "second"], leaving=["second"]))
-    dropped_rows = [row for row in after if row["table_name"] != "second"]
     config = bronze.load_table_map()
     removed = bronze.load_removed(bronze.REMOVED, config)
     leaving = bronze.load_leaving(bronze.LEAVING, config, removed)
     return {
         "leaving_table_without_record_is_refused_as_undeclared": without,
-        "leaving_table_rows_stay_byte_for_byte": held(after) == held(generation) != "[]",
+        "leaving_table_rows_leave_the_generation": held(generation) != "[]" and held(after) == "[]",
         "leaving_table_is_not_in_the_generation_of_a_first_build": {row["table_name"] for row in fresh} == {"first"},
         "mapped_table_cannot_also_leave": mapped_and_leaving,
-        "leaving_table_rows_cannot_be_lost_later": refused(lambda: bronze_metadata.validate_successor(after, dropped_rows)),
+        "leaving_table_rows_leave_only_with_the_record": refused(lambda: bronze_metadata.validate_successor(generation, after)),
+        "leaving_table_rows_cannot_stay_in_a_successor": refused(lambda: bronze_metadata.validate_successor(generation, generation, ["second"])),
         "committed_leaving_record_is_disjoint_from_the_map_and_the_removed_list": bool(leaving)
         and not set(leaving) & {row["table"] for row in config["tables"]}
         and not set(leaving) & set(removed),
@@ -883,7 +884,7 @@ def metadata_boundary_group() -> dict[str, bool]:
         first = bronze_metadata.build(["kept"], [kept], [], [], all_tables=["kept"], leaving=["gone"])
         published = bronze_metadata.build(["kept", "gone"], [kept, gone], [], [], all_tables=["kept", "gone"])
         carried = bronze_metadata.build(["kept"], [kept], [], published, all_tables=["kept"], leaving=["gone"])
-        bronze_metadata.validate_successor(published, carried)
+        bronze_metadata.validate_successor(published, carried, ["gone"])
         held = [json.dumps({k: v for k, v in row.items() if k != "generation"}, sort_keys=True) for row in published if row["table_name"] == "gone"]
         after = [json.dumps({k: v for k, v in row.items() if k != "generation"}, sort_keys=True) for row in carried if row["table_name"] == "gone"]
         reviewed(gone, other)
@@ -899,7 +900,7 @@ def metadata_boundary_group() -> dict[str, bool]:
     return {
         "boundary_group_first_publication_keeps_retained_owner": {row["table_name"] for row in first} == {"kept"}
         and sum(row["kind"] == "object" for row in first) == 1,
-        "boundary_group_carried_generation_keeps_leaving_rows": held == after != [] and {row["table_name"] for row in carried} == {"kept", "gone"},
+        "boundary_group_successor_drops_the_leaving_rows": held != [] and after == [] and {row["table_name"] for row in carried} == {"kept"},
         "boundary_group_in_scope_observation_missing_is_refused": missing,
         "boundary_group_two_in_scope_tables_publish_with_one_leaving": {row["table_name"] for row in both} == {"kept", "other"},
         "boundary_group_in_scope_identity_change_is_refused": altered,
@@ -1025,8 +1026,7 @@ def fixture_generation(root: Path) -> bool:
     metadata = root / "metadata.json"
     metadata.write_text(json.dumps(rows))
     variables.append(f"SET VARIABLE metadata_json = '{metadata}';")
-    query = "{variables}\n{fixture}\nselect * from bronze.file_metadata;"
-    sql = query.format(variables="\n".join(variables), fixture=staging.FIXTURE_SQL)
+    sql = staging.fixture_bronze_sql("\n".join(variables) + "\n") + "\nselect * from bronze.file_metadata;"
     result = run_command(str(duckdb_binary()), [":memory:", "-json", "-init", "/dev/null", "-c", sql], timeout=30, check=True)
     stored = json.loads(result.stdout)
     bronze_metadata.validate(stored)
@@ -1037,20 +1037,31 @@ def fixture_generation(root: Path) -> bool:
     )
 
 
+def stamped(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The generation as its load attempt publishes it, for a gate whose stand-in reads one file as both the metadata and the stored copies: the load
+    generation is the value of the rows' ``generation`` field, which the stand-in copies then carry."""
+    return [{**row, "load_generation": row["generation"]} for row in rows]
+
+
 def observation_only_sql_guard(root: Path) -> dict[str, bool]:
     """The actual dbt generation gate accepts retired history and refuses a missing live-object kind."""
     item = {**synthetic_metadata_item("history"), "retired": True}
-    rows = bronze_metadata.build(["history"], [], [{"copy": item}], [], ["history"])
+    rows = stamped(bronze_metadata.build(["history"], [], [{"copy": item}], [], ["history"]))
     metadata = root / "history.json"
     metadata.write_text(json.dumps(rows))
     macro = (Path(__file__).resolve().parents[2] / "dbt/macros/file_metadata.sql").read_text()
-    template = Environment(autoescape=select_autoescape(default_for_string=False)).from_string(macro + "{{ assert_file_metadata_generation() }}")
+    template = Environment(autoescape=select_autoescape(default_for_string=False), extensions=["jinja2.ext.do"]).from_string(
+        macro + "{{ assert_file_metadata_generation() }}"
+    )
     source = "read_json_auto('{path}')"
     context = {
         "target": SimpleNamespace(name="fixture"),
         "env_var": lambda _key, default="": default,
+        "var": lambda name, default=None: {"history": "fam"} if name == "copy_tables" else default,
         "fromjson": json.loads,
         "source": lambda *_args: source.format(path=metadata),
+        "execute": False,
+        "hai_provenance_required": lambda: False,
     }
     query = template.render(**context)
     accepted = run_command(str(duckdb_binary()), [":memory:", "-json", "-init", "/dev/null", "-c", query], timeout=30, check=True)
@@ -1067,16 +1078,21 @@ def null_generation_sql_guard(root: Path) -> dict[str, bool]:
     """The actual dbt generation gate accepts the builder's complete generation and refuses a NULL in any of six fields of its second observation."""
     live = synthetic_metadata_item("live")
     alias = {**live, "observation_id": "live-alias", "manifest_key": "live/alias-manifest.json"}
-    rows = bronze_metadata.build(["live"], [live], [{"copy": alias}], [], ["live"])
+    rows = stamped(bronze_metadata.build(["live"], [live], [{"copy": alias}], [], ["live"]))
     bronze_metadata.validate(rows)
     metadata = root / "null_guard.json"
     macro = (Path(__file__).resolve().parents[2] / "dbt/macros/file_metadata.sql").read_text()
-    template = Environment(autoescape=select_autoescape(default_for_string=False)).from_string(macro + "{{ assert_file_metadata_generation() }}")
+    template = Environment(autoescape=select_autoescape(default_for_string=False), extensions=["jinja2.ext.do"]).from_string(
+        macro + "{{ assert_file_metadata_generation() }}"
+    )
     context = {
         "target": SimpleNamespace(name="fixture"),
         "env_var": lambda _key, default="": default,
+        "var": lambda name, default=None: {"live": "fam"} if name == "copy_tables" else default,
         "fromjson": json.loads,
         "source": lambda *_args: f"read_json_auto('{metadata}')",
+        "execute": False,
+        "hai_provenance_required": lambda: False,
     }
     query = template.render(**context)
 
@@ -1318,13 +1334,14 @@ def family_scope_guard(root: Path, frozen: bool) -> dict[str, bool]:
 
 
 def metadata_pin_source() -> dict[str, bool]:
-    """Require a backing snapshot on every lakehouse target and render its exact version in the dbt source."""
+    """Require a backing snapshot on every real build (a profile the layer build selects, or a launch with provenance values) and render its exact version."""
     project = Path(__file__).resolve().parents[2]
-    environment = Environment(undefined=StrictUndefined, autoescape=select_autoescape(default_for_string=False))
+    environment = Environment(undefined=StrictUndefined, autoescape=select_autoescape(default_for_string=False), extensions=["jinja2.ext.do"])
     template = environment.from_string((project / "dbt/macros/file_metadata.sql").read_text())
 
     def compile_source(target_name: str, snapshots: dict[str, str], required: str = "0") -> str:
         values = {"HAI_BUILD_PINS_JSON": json.dumps(snapshots), "HAI_PROVENANCE_REQUIRED": required}
+        variables = {"pinned_bronze_reads": target_name == "real"}
 
         def fail(message: str) -> None:
             raise ValueError(message)
@@ -1334,15 +1351,18 @@ def metadata_pin_source() -> dict[str, bool]:
                 "target": SimpleNamespace(name=target_name),
                 "env_var": lambda name, default="": values.get(name, default),
                 "fromjson": json.loads,
+                "var": lambda name, default=None: variables.get(name, default),
                 "source": lambda _schema, _table: "lakehouse.bronze.file_metadata",
                 "exceptions": SimpleNamespace(raise_compiler_error=fail),
+                "execute": False,
+                "hai_provenance_required": lambda: target_name == "lakehouse" or values.get("HAI_PROVENANCE_REQUIRED", "") == "1",
             }
         )
         return str(module.file_metadata_source()).strip()
 
     results = {}
     for name, target_name, required in (
-        ("lakehouse_target_without_metadata_pin_fails_closed", "lakehouse", "0"),
+        ("real_build_without_metadata_pin_fails_closed", "real", "0"),
         ("provenance_required_without_metadata_pin_fails_closed", "fixture", "1"),
     ):
         try:
@@ -1351,7 +1371,7 @@ def metadata_pin_source() -> dict[str, bool]:
             results[name] = True
         else:
             results[name] = False
-    results["lakehouse_metadata_source_uses_exact_pinned_snapshot"] = "at (version => 173)" in compile_source("lakehouse", {"file_metadata": "173"})
+    results["real_build_metadata_source_uses_exact_pinned_snapshot"] = "at (version => 173)" in compile_source("real", {"file_metadata": "173"})
     results["synthetic_fixture_without_catalog_pin_is_allowed"] = compile_source("fixture", {}) == "lakehouse.bronze.file_metadata"
     return results
 
@@ -1373,7 +1393,7 @@ def label_binding() -> dict[str, bool]:
 def label_reader_guards() -> dict[str, bool]:
     """Run the dbt seed guard and observation join with duplicate and conflicting synthetic seed rows."""
     root = Path(__file__).resolve().parents[2]
-    environment = Environment(undefined=StrictUndefined, autoescape=select_autoescape(default_for_string=False))
+    environment = Environment(undefined=StrictUndefined, autoescape=select_autoescape(default_for_string=False), extensions=["jinja2.ext.do"])
     module: Any = environment.from_string((root / "dbt/macros/file_metadata.sql").read_text()).make_module({"ref": lambda _name: "seed_labels"})
     guard = str(module.assert_original_label_keys())
     model = environment.from_string((root / "dbt/models/silver/staging/stg_bronze__file_labels.sql").read_text()).render(
@@ -1448,8 +1468,8 @@ def main() -> int:
 
                 patch.setattr(bronze_metadata, "build", partial_build)
             if args.mutant == "missing_metadata_pin":
-                original_tables = pins.mapped_tables
-                patch.setattr(pins, "mapped_tables", lambda: [name for name in original_tables() if name != "file_metadata"])
+                original_tables = manifest_source.mapped_tables
+                patch.setattr(manifest_source, "mapped_tables", lambda: [name for name in original_tables() if name != "file_metadata"])
             if args.mutant == "lost_table_allowed":
                 patch.setattr(bronze_metadata, "validate_successor", lambda _previous, _rows: None)
             results = {"manifest_aliases_preserved": observation_aliases(root), "cross_release_payload_reused": cross_release_reuse(root)}
@@ -1503,6 +1523,7 @@ def main() -> int:
                 Path(bronze_metadata.__file__),
                 Path(ipps_file_labels.__file__),
                 Path(pins.__file__),
+                Path(manifest_source.__file__),
                 Path(storage_metadata_comparison.__file__),
                 Path(__file__).with_name("duckdb_cli.py"),
                 Path(__file__).with_name("run_staging_e2e.py"),

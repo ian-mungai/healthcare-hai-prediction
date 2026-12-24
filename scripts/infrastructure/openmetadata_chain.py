@@ -21,6 +21,7 @@ from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
 
 RUN_ID = re.compile(RUN_ID_PATTERN)
 STORED_RUN = re.compile(STORED_RUN_PATTERN)  # the runs that stored pins and launch claims name, the stamp form of before the run ID redesign too
+CODE_DIGEST = re.compile(r"[0-9a-f]{64}")  # the SHA-256 of a staged code archive, as a launch claim binds it
 PIN_KEYS = {"schema", "run_id", "mode", "namespace", "source_run_id", "snapshot_set"}
 PIN_KEY = "lakehouse/layer_runs/{layer}/{run}/{name}"
 PIN_BYTES = 2 * 1024**2
@@ -72,9 +73,14 @@ def source_run(s3: Any, bucket: str, layer: str, run: str, name: str, namespace:
 
 
 def bronze_run(s3: Any, bucket: str, silver_run: str) -> str | None:
-    """The bronze run that the silver run was bound to: the input run in the silver job's launch claim. ``latest`` (silver was started without naming a
-    bronze run) names none, so the result is None and the caller says so. A claim that is missing, of another run or job, or bound to anything else that
-    is not a run ID stops the chain with its key."""
+    """The bronze run that the silver run was bound to: the input run in the silver job's launch claim (``silver_claim``)."""
+    return silver_claim(s3, bucket, silver_run)[0]
+
+
+def silver_claim(s3: Any, bucket: str, silver_run: str) -> tuple[str | None, str]:
+    """What the silver job's launch claim bound, read once: the bronze run (the input run; ``latest``, silver started without naming a bronze run, names
+    none, so it is None and the caller says so) and the code digest of the staged code that the run's manifest is read from (``code_digest``, 64 hex
+    characters). A claim that is missing, of another run or job, bound to an input that is not a run ID or to no code digest stops the chain with its key."""
     key = f"{json.loads(LAUNCH_FILE.read_text())['record_prefix']}{silver_run}/silver/claim.json"
     try:
         body = s3.get_object(Bucket=bucket, Key=key)["Body"].read(PIN_BYTES + 1)
@@ -93,12 +99,15 @@ def bronze_run(s3: Any, bucket: str, silver_run: str) -> str | None:
         raise ChainError(f"{key}: belongs to another run ({claim.get('run_id')!r})")
     if claim.get("job") != "silver":
         raise ChainError(f"{key}: belongs to another job ({claim.get('job')!r})")
+    digest = claim["bound"].get("code_digest")
+    if not isinstance(digest, str) or not CODE_DIGEST.fullmatch(digest):
+        raise ChainError(f"{key}: binds no code digest of 64 hex characters ({digest!r})")
     bound = claim["bound"].get("input_run")
     if bound == "latest":
-        return None
+        return None, digest
     if not isinstance(bound, str) or not STORED_RUN.fullmatch(bound):
         raise ChainError(f"{key}: binds {bound!r}, which is not a run ID")
-    return bound
+    return bound, digest
 
 
 def layer_runs(s3: Any, bucket: str, features_run: str) -> dict[str, str]:

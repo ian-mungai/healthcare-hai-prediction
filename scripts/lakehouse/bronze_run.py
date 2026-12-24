@@ -45,7 +45,6 @@ import json
 import os
 import re
 import sys
-import tarfile
 import tempfile
 import time
 from collections.abc import Sequence
@@ -54,12 +53,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from orchestration import ingestion_schedule
+from orchestration import archive_reader, ingestion_schedule
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, compose_run_id, run_id_parts, run_id_pattern
 from scripts import data_key, metrics_push, phase_failure, resource_peaks, s3_listing
 from scripts.acquisition import publisher_calendar
 from scripts.infrastructure import startup_check
-from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, provenance, task_capacity
+from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, task_capacity
 from scripts.lakehouse.bronze_dispatch import NAMESPACES, SKIPPED_REASON, DispatchError, check_dispatch, check_skipped
 from scripts.process import TimeoutExpired, run_command
 
@@ -174,14 +173,17 @@ def collections_of(config: dict[str, Any]) -> dict[str, str]:
 
 
 def archive_revision(archive: Path, code_sha256: str) -> str:
-    """Check the archive digest again and return the commit the archive records."""
-    if not SHA256.fullmatch(code_sha256) or bronze.sha256_file(archive)[0] != code_sha256:
+    """Check the archive digest again and return the commit the archive records, read by the one bounded reader (``orchestration/archive_reader.py``)
+    with every check of the fetch container: its file type and size cap before it is opened (without blocking) and before any byte is read, its
+    deadline, its digest, its commit ID, its run manifest and every expanded byte."""
+    if not SHA256.fullmatch(code_sha256):
         raise StepError("code.tar.gz does not match the expected SHA-256")
-    with tarfile.open(archive) as tar:
-        revision = str(tar.pax_headers.get("comment", ""))
-    if not provenance.REVISION.fullmatch(revision):
-        raise StepError("code.tar.gz carries no commit ID (it must come from git archive)")
-    return revision
+    try:
+        return archive_reader.revision_of_file(archive, digest=code_sha256)
+    except archive_reader.ArchiveRefused as error:
+        if "does not hash" in str(error):
+            raise StepError("code.tar.gz does not match the expected SHA-256") from None
+        raise StepError(f"code.tar.gz is refused: {error}") from None
 
 
 def recorded(job: Job) -> dict[str, Any]:
@@ -528,7 +530,7 @@ def send_dictionary_lineage(job: Job, body: bytes) -> None:
     if not text:
         return
     try:
-        from orchestration import job_lineage
+        from orchestration import ecs_lineage, job_lineage
 
         run = job_lineage.job_run(text, "bronze", job.run, "", job.folder, datetime.now(UTC).isoformat())
         deadline = os.environ.get("HAI_DEADLINE_UTC", "")
@@ -537,7 +539,7 @@ def send_dictionary_lineage(job: Job, body: bytes) -> None:
         if not seconds:
             job_lineage.note("dictionary events", f"not sent: {why}")
             return
-        job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body), os.environ, seconds)
+        job_lineage.emit("dictionary events", lambda: job_lineage.dictionary_lines(run, body, ecs_lineage.declared_lineage("bronze")), os.environ, seconds)
     except Exception as error:  # the load is committed and checked: no lineage may change the phase's exit code
         sys.stderr.write(f"bronze_run: the lineage of the data dictionaries was not sent: {type(error).__name__}\n")
 
@@ -943,7 +945,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         OSError,
         ValueError,
         KeyError,
-        tarfile.TarError,
     ) as error:
         sys.stderr.write(f"bronze_run: step {args.phase} (run {args.run}) failed: {error}\n")
         phase_failure.emit_error(args.phase, error)

@@ -88,6 +88,7 @@ def main(
     run = ingest.run_workflow if workflow is None else workflow
     layers: dict[str, str] = {}
     bronze: str | None = None
+    silver_digest: str | None = None  # the code digest the silver launch claim bound: the dictionary acceptance reads silver's manifest by it
     if "dbt" in options.sources or {RAW_FILES, DICTIONARY_EDGES, LINEAGE_CHECK} & set(options.sources):
         # The dbt source ingests the copies of the three layer runs of the chain that FEATURES_RUN records, the raw files source writes the files of the
         # bronze run that the chain's silver run was bound to and the lineage check reads back what that chain published. There is no latest and no fixed key.
@@ -106,7 +107,7 @@ def main(
         try:
             layers = chain.layer_runs(client, environment.get("DATA_BUCKET_NAME", ""), features_run)
             if {RAW_FILES, DICTIONARY_EDGES} & set(options.sources):
-                bronze = chain.bronze_run(client, environment.get("DATA_BUCKET_NAME", ""), layers["silver"])
+                bronze, silver_digest = chain.silver_claim(client, environment.get("DATA_BUCKET_NAME", ""), layers["silver"])
         except chain.ChainError as error:
             sys.stderr.write(f"openmetadata_host_ingest: {error}\n")
             return 1
@@ -144,7 +145,9 @@ def main(
             from scripts.infrastructure import openmetadata_dictionary_edges as dictionary_edges
             from scripts.infrastructure import openmetadata_raw_files as raw_files
 
-            missing_edges = dictionary_edges.run(api, token, environment, raw_files.http_request if http is None else http, client, layers, bronze)
+            missing_edges = dictionary_edges.run(
+                api, token, environment, raw_files.http_request if http is None else http, client, layers, bronze, silver_digest
+            )
             continue
         if source == LINEAGE_CHECK:
             from scripts.infrastructure import openmetadata_lineage_check as lineage_check

@@ -41,7 +41,7 @@ import duckdb
 from orchestration.training_contract import MODEL_NAMES
 from scripts import data_key
 from scripts.features import feature_sets, features_input, features_publish
-from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, pins
+from scripts.lakehouse import catalog_setup_stand_in, code_archive, layer_run, manifest_source
 from scripts.lakehouse.layer_run import Job, StepError
 from scripts.process import run_command
 
@@ -225,7 +225,7 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
     step = str(arguments[0]) if arguments else ""
     if name == "pins":
         if step == "pin":
-            tables = pins.mapped_tables(pins_table_map())
+            tables = manifest_source.mapped_tables(pins_table_map())
             if "pin_tables" in DEFECTS:
                 tables = tables[1:]
             snapshot = model("bronze_snapshot.json", "11")
@@ -718,8 +718,7 @@ def commit_repository(folder: Path) -> Path:
     (source / "dbt/package-lock.yml").write_text("packages:\n  - name: dbt_utils\n    package: dbt-labs/dbt_utils\n    version: 1.4.1\nsha1_hash: x\n")
     repository = Path(__file__).resolve().parents[2]
     for relative in (
-        "data_contracts/lakehouse/gold_contract.json",
-        "data_contracts/lakehouse/features_publish.json",
+        *manifest_source.FILES,
         "data_contracts/features/feature_schema.json",
     ):
         (source / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -1558,7 +1557,7 @@ def case_pin_table_list_must_match_the_bronze_config(case: Case) -> None:
     DEFECTS.add("pin_tables")
     for phase in ("pin", "build", "validate", "verify", "export"):
         require(case.phase("silver", phase) == 0, case.err)
-    require(case.phase("silver", "publish") != 0 and "pin" in case.err and "bronze_tables" in case.err, case.err)
+    require(case.phase("silver", "publish") != 0 and "pin" in case.err and "run_manifest" in case.err, case.err)
     require(writes() == [], "a pin that misses a configured bronze table stops publish before any catalog write")
 
 

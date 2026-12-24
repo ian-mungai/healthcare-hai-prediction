@@ -16,7 +16,6 @@ Each launch operator gets the lineage source of its step (``orchestration/ecs_li
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
@@ -47,7 +46,6 @@ from orchestration.ecs_lineage import (
 from orchestration.ecs_preflight import (
     GATE,
     HOST_JOB_CAP_SETTING,
-    TABLE_MAP_FILE,
     HeldCapProbe,
     InputNotReady,
     Preflight,
@@ -58,8 +56,10 @@ from orchestration.ecs_preflight import (
     host_cap_reader,
     load_tables,
     s3_digest_reader,
+    s3_manifest_reader,
     ssm_current_code_run_reader,
     ssm_launch_hold_reader,
+    table_map_collections,
 )
 from orchestration.interface import SubmissionRequest
 from orchestration.training_contract import training_family
@@ -165,7 +165,6 @@ def services() -> LaunchServices:
         send_check=probe.authorize,
     )
     bucket = values["HAI_LAUNCH_BUCKET"]
-    collections = {entry["table"]: entry["collection"] for entry in json.loads((ROOT / TABLE_MAP_FILE).read_text())["tables"]}
     preflight = Preflight(
         table=table,
         host=host,
@@ -174,7 +173,7 @@ def services() -> LaunchServices:
         store=store,
         code_runs=S3CodeRuns(s3, bucket),
         clock=clock.wall,
-        bronze_request=bronze_request_reader(s3, bucket, collections),
+        bronze_request=bronze_request_reader(s3, bucket, table_map_collections(ROOT)),  # the map is read for a bronze request, never here
         current_code_run=ssm_current_code_run_reader(
             ssm, values["HAI_LAUNCH_CURRENT_CODE_RUN_PARAMETER"], required=os.environ.get("HAI_ENVIRONMENT") == "prod"
         ),
@@ -183,6 +182,7 @@ def services() -> LaunchServices:
         host_job_cap=cap,
         host_launch_hold=hold,
         read_record=object_reader(s3, bucket),
+        code_manifest=s3_manifest_reader(s3, bucket),
     )
     evidence = S3Evidence(s3, bucket)
     return LaunchServices(
@@ -261,7 +261,7 @@ def send_job_table_events(found: LaunchServices, request: SubmissionRequest, job
         if found.evidence is None:
             return
         invocation = step_invocation(replace(request, task_id=JOB_TASK, attempt=attempt).as_dict())
-        declared = declared_lineage(job)
+        declared = partial(declared_lineage, job)  # evaluated only for a job that has no run manifest: a silver run is declared by its own staged code
         send_table_events(LineageSource(job, request.run_id, attempt, invocation, declared, found.evidence, found.preflight.store))
     except Exception as error:  # the job already succeeded: no lineage of it may fail the step
         LOG.warning("%s table lineage events of %s were not delivered: %s", job, request.run_id, type(error).__name__)
@@ -273,7 +273,7 @@ def lineage_factory(evidence: S3Evidence, store: S3LaunchStore) -> Callable[[Sub
 
     def lineage(request: SubmissionRequest, spec: JobSpec) -> Callable[[bool], Mapping[str, Any]]:
         def facets(complete: bool) -> Mapping[str, Any]:
-            declared = declared_lineage(spec.job)
+            declared = partial(declared_lineage, spec.job)  # evaluated only for a job that has no run manifest
             return LineageSource(spec.job, spec.run_id, spec.attempt, step_invocation(request.as_dict()), declared, evidence, store).facets(complete)
 
         return facets
