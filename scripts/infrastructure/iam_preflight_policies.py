@@ -489,6 +489,7 @@ NOT_UPLOADED = {
     "feast_materialize.json": "features layer",
     "baselines.json": "a quality input the task reads",
     "fixture_baselines.json": "a quality input the task reads",
+    "run_manifest.json": "read from the staged code root, outside the run folder that the upload traverses",
     "mirror.json": "the Glue mirror covers gold only",
     "workspace/out/silver_snapshot.json": "the default of an option that layer_run replaces with the run folder",
 }
