@@ -619,7 +619,7 @@
     },
     "configuration_pytest_policy": {
       "job": "Core Configuration Pytest Policy Checks",
-      "minutes": 90,
+      "minutes": 141,
       "cores": 2
     },
     "configuration_pytest_glossary": {

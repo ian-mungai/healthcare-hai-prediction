@@ -551,6 +551,8 @@ class Handler(BaseHTTPRequestHandler):
     refusal = ""
     action = ""
     status = 0
+    # The role, kind, key and query of the request in hand, None once it is recorded.
+    unrecorded: tuple[str, str, str, tuple[str, ...]] | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -563,8 +565,17 @@ class Handler(BaseHTTPRequestHandler):
         match = SIGNING_KEY.search(self.headers.get("Authorization", ""))
         return self.bucket.roles.get(match.group(1), "unknown") if match else "anonymous"
 
+    def record_once(self) -> None:
+        """Record the request in hand with the status chosen for it. It runs before the answer leaves, so a client that has its answer finds the record."""
+        if self.unrecorded is None:
+            return
+        request, self.unrecorded = self.unrecorded, None
+        refusal = self.refusal or ("" if self.status else "NoAnswer: the stand-in raised before it chose an answer")
+        self.bucket.record(Seen(*request, self.status), refusal)
+
     def reply(self, status: int, body: bytes = b"", content_type: str = XML, headers: dict[str, str] | None = None) -> int:
         self.status = status
+        self.record_once()
         if self.refusal and self.action in self.bucket.faults.broken_answer_once:
             self.bucket.faults.broken_answer_once.discard(self.action)
             raise BrokenPipeError(f"the answer to {self.action} was lost")
@@ -599,8 +610,8 @@ class Handler(BaseHTTPRequestHandler):
         """Route one request by its parsed fields: the SSM parameter by its target, the EC2 offerings and STS by the single ``Action`` of a form body, every
         other form body with an ``Action`` or a ``Version`` field as IAM (which refuses an envelope that is not one ``Action`` and the one IAM ``Version``),
         everything else as S3. Every request is recorded with its role, the status that the stand-in chose and, when it refused the request, the reason. The
-        record is written whatever happens to the answer: a write that breaks loses no refusal, and a request that the stand-in answered with no status (it
-        raised before its answer) is recorded as refused."""
+        record is written before the answer (``record_once``): a write that breaks loses no refusal, and a request that the stand-in answered with no status
+        (it raised before its answer) is recorded as refused."""
         parts = urlsplit(self.path)
         query = parse_qs(parts.query, keep_blank_values=True)
         role, method, target = self.role(), self.command, self.headers.get("X-Amz-Target")
@@ -624,6 +635,7 @@ class Handler(BaseHTTPRequestHandler):
             kind, seen_key, seen_query = "IAM", names[0] if len(names) == 1 else "", tuple(actions)
         else:
             kind, seen_key, seen_query = method, key, tuple(sorted(query))
+        self.unrecorded = (role, kind, seen_key, seen_query)
         try:
             if kind == "READ":
                 self.public_read(sent, pairs)
@@ -649,8 +661,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.dispatch(role, method, name, key, query)
         finally:
-            refusal = self.refusal or ("" if self.status else "NoAnswer: the stand-in raised before it chose an answer")
-            self.bucket.record(Seen(role, kind, seen_key, seen_query, self.status), refusal)
+            self.record_once()
 
     def iam_call(self, role: str, pairs: list[tuple[str, str]]) -> int:
         """One IAM call of the role apply. The body decodes into the input of its operation in the installed IAM model and must meet every constraint that
@@ -932,8 +943,9 @@ class Handler(BaseHTTPRequestHandler):
                     headers["x-amz-server-side-encryption"] = stored_encryption
                 if stored_key is not None:
                     headers["x-amz-server-side-encryption-aws-kms-key-id"] = stored_key
-                # The answer is written here and not through reply, so the status is chosen here: the record of the request reads it.
+                # The answer is written here and not through reply, so the status is chosen and recorded here.
                 self.status = 200
+                self.record_once()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 for header, value in headers.items():
@@ -1058,7 +1070,8 @@ class StateBucket:
         # cutover's stages are modelled: DescribeKey and GetKeyPolicy.
         self.kms_keys: dict[str, str] = {}
         self.kms_denied: set[str] = set()
-        self.guard = threading.Lock()
+        # An IAM call holds the guard while it answers, and the answer records the request under the same guard.
+        self.guard = threading.RLock()
         self.server = Server(("127.0.0.1", 0), Handler)
         self.server.stand_in = self
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

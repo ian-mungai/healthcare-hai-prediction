@@ -33,6 +33,7 @@ import re
 import shlex
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
@@ -40,6 +41,7 @@ from operator import itemgetter
 from pathlib import Path
 from threading import Barrier
 from typing import Any
+from unittest import mock
 from urllib.parse import urlencode, urlsplit
 
 import boto3
@@ -1095,11 +1097,22 @@ def with_constant(document: dict[str, Any], constant: str) -> str:
     return json.dumps({**document, "Statement": [statement]}).replace('"CONSTANT"', constant)
 
 
+def slow_record(record: Callable[..., None]) -> Callable[..., None]:
+    """``record`` after a wait that is longer than a loopback client needs to read an answer and ask for the refusals."""
+
+    def slowed(*fields: Any) -> None:
+        time.sleep(0.05)
+        record(*fields)
+
+    return slowed
+
+
 def refusals_are_recorded_before_the_answer(problems: list[str]) -> None:
     """Kms12: the stand-in records a refusal before it writes the answer, so a refusal whose answer is lost still fails the case (m1). A malformed IAM
     envelope and an issuer that does not parse are recorded IAM refusals, never an S3 answer or an error of the stand-in (m2). A policy with a bare NaN,
-    Infinity or -Infinity is refused in each document kind and on each path that stores one (m3). Each is followed by a corrected retry that passes."""
-    with StateBucket(KEYS, IDENTITIES) as bucket:
+    Infinity or -Infinity is refused in each document kind and on each path that stores one (m3). Each is followed by a corrected retry that passes. Each
+    record is slowed down, so an answer that leaves before its record fails the case on every run."""
+    with StateBucket(KEYS, IDENTITIES) as bucket, mock.patch.object(bucket, "record", slow_record(bucket.record)):
         iam, s3 = stand_in_client("iam", bucket), stand_in_client("s3", bucket, "project")
         # An object read that the stand-in answers is no refusal: each answer records the status it chose, also where it writes the object itself.
         key = bucket.data_key = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"

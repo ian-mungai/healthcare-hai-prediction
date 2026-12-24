@@ -367,7 +367,7 @@ jobs:
             timeout: 78  # wall time 35 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that
           - part: core_configuration_pytest_policy
             title: Core Configuration Pytest Policy Checks
-            timeout: 90  # wall time 41 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,822 s for the 710 tests of this job that it reached and the same mean for the other 125, so about 2,140 s, plus about 5 minutes of setup and gates; 2.2 times that
+            timeout: 141  # wall time 64.3 min: hosted run 51453669621 (Dec 23 2026); hosted run 51475849627 took 64.0 and hosted run 51424023238 took 39.8; 2.2 times the longest
           - part: core_configuration_pytest_glossary
             title: Core Configuration Pytest Glossary Checks
             timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that
@@ -506,7 +506,7 @@ jobs:
   secret_metadata:
     name: Secret Metadata E2E (Shard ${{ matrix.shard }} of 4)
     runs-on: ubuntu-24.04
-    # Estimate (no hosted run yet): 16 minutes, a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) plus about 2.5 minutes for the setup and the provider.
+    # Hosted run 51475849627 (Dec 24 2026): 13.4 to 17.8 minutes.
     timeout-minutes: 41
     strategy:
       fail-fast: false
@@ -577,7 +577,7 @@ jobs:
     # Runs after a failed shard too, so that the failure shows here and a skipped gate never counts as a pass; a cancelled run needs no verdict.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # Estimate (no hosted run yet): the same steps took 0.7 and 0.9 minutes in the combining jobs of the samples and of the script defects on hosted run 51424023238 (Dec 23 2026).
+    # Hosted run 51475849627 (Dec 24 2026): 0.6 minutes.
     timeout-minutes: 5
     steps:
       - name: Require every shard job to have succeeded

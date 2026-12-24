@@ -605,6 +605,7 @@ def install_retries_through_the_production_call_site(tools: ModuleType, policy: 
     check(run.installed == {}, "install() published bytes after a hash mismatch")
     run = install_through_loopback(tools, {"gitleaks": [("status", 404)]}, ["gitleaks"], settings)
     check(isinstance(run.error, urllib.error.HTTPError) and run.error.code == 404 and run.requests["gitleaks"] == 1, "install() retried a 404")
+    check(tools.failure_text(run.error) == "error_type=HTTPError status=404", "the failure line of a permanent answer does not name its status")
     for scheme in ("http", "https"):
         run = install_through_loopback(tools, {"gitleaks": [("archive", None)]}, ["gitleaks"], tools.DOWNLOADS, scheme)
         check(

@@ -409,6 +409,12 @@ def contained(path: Path, root: Path) -> bool:
     return Path(os.path.realpath(path)).is_relative_to(Path(os.path.realpath(root)))
 
 
+def failure_text(error: BaseException) -> str:
+    """The class of a permanent failure and, for an HTTP answer, its status. The URL and the message stay out of the log."""
+    status = f" status={error.code}" if isinstance(error, urllib.error.HTTPError) else ""
+    return f"error_type={type(error).__name__}{status}"
+
+
 def main() -> None:
     """Install approved project-scoped tools, with sanitized failure diagnostics. A linked worktree installs nothing into the shared ``.tools``: its
     destination, resolved to its real path, must lie inside the worktree, and ``.tools`` there links to the owner checkout's."""
@@ -430,7 +436,7 @@ def main() -> None:
         LOGGER.error("event=quality_install status=failed error_type=DownloadFailed %s", error)
         raise SystemExit(1) from None
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile, urllib.error.URLError) as error:
-        LOGGER.error("event=quality_install status=failed error_type=%s", type(error).__name__)
+        LOGGER.error("event=quality_install status=failed %s", failure_text(error))
         raise SystemExit(1) from None
     LOGGER.info("event=quality_install status=verified")
 

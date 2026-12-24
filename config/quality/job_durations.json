@@ -130,9 +130,9 @@
     },
     {
       "job": "Core Configuration Pytest Policy Checks",
-      "measured_minutes": 41,
-      "timeout_minutes": 90,
-      "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,822 s for the 710 tests of this job that it reached and the same mean for the other 125, so about 2,140 s, plus about 5 minutes of setup and gates; 2.2 times that"
+      "measured_minutes": 64.3,
+      "timeout_minutes": 141,
+      "basis": "measured on hosted run 51453669621 (Dec 23 2026); hosted run 51475849627 took 64.0 and hosted run 51424023238 took 39.8 minutes; 2.2 times the longest"
     },
     {
       "job": "Core Configuration Pytest Glossary Checks",
@@ -142,33 +142,33 @@
     },
     {
       "job": "Secret Metadata E2E (Shard 1 of 4)",
-      "measured_minutes": 16.0,
+      "measured_minutes": 17.8,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
     },
     {
       "job": "Secret Metadata E2E (Shard 2 of 4)",
-      "measured_minutes": 16.0,
+      "measured_minutes": 17.8,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
     },
     {
       "job": "Secret Metadata E2E (Shard 3 of 4)",
-      "measured_minutes": 16.0,
+      "measured_minutes": 17.8,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
     },
     {
       "job": "Secret Metadata E2E (Shard 4 of 4)",
-      "measured_minutes": 16.0,
+      "measured_minutes": 17.8,
       "timeout_minutes": 41,
-      "basis": "estimate, no hosted run yet: a quarter of the 3,216 s of the unsplit E2E on hosted run 51424023238 (Dec 23 2026) is 13.4 minutes, plus about 2.5 minutes for the setup and the provider download"
+      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
     },
     {
       "job": "Secret Metadata E2E",
-      "measured_minutes": 1,
+      "measured_minutes": 0.6,
       "timeout_minutes": 5,
-      "basis": "estimate, no hosted run yet: the same steps took 0.7 minutes (Repository Hooks (samples)) and 0.9 minutes (Policy Script Defects) on hosted run 51424023238 (Dec 23 2026)"
+      "basis": "measured on hosted run 51475849627 (Dec 24 2026)"
     },
     {
       "job": "Policy Script Defects (Shard 1 of 2)",
