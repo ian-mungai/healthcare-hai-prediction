@@ -314,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--combine", type=int, metavar="N", help="run nothing: require the manifests of N shards under --out to hold every name once")
     parser.add_argument("--plugin-dir", type=Path, help="a folder with the pinned provider package (a filesystem mirror or a plugin cache) for every init")
     arguments = parser.parse_args(argv)
+    # Terraform starts in a private folder of its own, so a relative run folder would name another place there.
+    arguments.out = arguments.out.resolve()
     if arguments.plugin_dir is not None:
         if not arguments.plugin_dir.is_dir():
             sys.stderr.write(f"{arguments.plugin_dir} is no folder\n")
