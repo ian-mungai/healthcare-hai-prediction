@@ -110,12 +110,15 @@ jobs:
           path: data/analytics/dbt/package_archive
           key: dbt-archive-${{ hashFiles('config/lakehouse/dbt_package_archive.json', 'dbt/package-lock.yml') }}
 
+      # Only the job CI Gate Stage E2E saves this cache, after it filled and checked the folder: GitHub keeps the first save of a key, and most jobs run no Terraform,
+      # so a save at the end of any job would store an empty folder.
       - &setup_tf_cache
         name: Restore the Terraform provider cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tf_providers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.terraform.d/plugin-cache
-          key: terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/.terraform.lock.hcl', 'infra/iam/.terraform.lock.hcl') }}
+          key: terraform-providers-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/.terraform.lock.hcl', 'infra/*/.terraform.lock.hcl') }}
 
       - &setup_env_cache
         name: Restore the wheel cache
@@ -1126,6 +1129,21 @@ jobs:
       - *setup_deps
 
       - *save_env_cache
+
+      # The one save of the provider cache of the shared setup. A registry failure or a provider that differs from its lock file stops the job before the save, so the next run tries again.
+      - name: Fill and check the Terraform provider cache
+        if: ${{ steps.tf_providers.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        shell: bash
+        run: |
+          .venv/bin/python -m scripts.infrastructure.provider_cache fill --cache "$TF_PLUGIN_CACHE_DIR" --deadline 240
+          .venv/bin/python -m scripts.infrastructure.provider_cache verify --cache "$TF_PLUGIN_CACHE_DIR"
+
+      - name: Save the Terraform provider cache
+        if: ${{ steps.tf_providers.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: ${{ steps.tf_providers.outputs.cache-primary-key }}
 
       - name: Run the CI groups gate stage and launcher shard E2Es
         env:

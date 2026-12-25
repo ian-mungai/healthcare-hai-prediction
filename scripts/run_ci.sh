@@ -852,122 +852,6 @@ if [[ "${CI_ADMISSION_ONLY:-0}" == "1" ]]; then
   ci_finished=1
   exit 0
 fi
-# Fill a cold or h1-mismatched shared Terraform provider cache once serially in local runs before the scheduler admits any worker that runs terraform init:
-# Terraform does not lock TF_PLUGIN_CACHE_DIR, so concurrent inits into an empty or partial cache can race or leave a partly written provider. Reuses
-# TERRAFORM_DEADLINE and the lock file and package hash functions from scripts/quality/worktree_setup.py, terraform_eval.environment/first_lines and scripts/process.py (bounded session stop).
-terraform_cache_fill_step='import platform, shutil, sys
-from pathlib import Path
-
-repo = Path(sys.argv[1])
-cache = Path(sys.argv[2]).resolve()
-scratch = Path(sys.argv[3])
-marker = Path(sys.argv[4])
-sys.path.insert(0, str(repo))
-from scripts.infrastructure.terraform_eval import environment, first_lines
-from scripts.process import LaunchesNotStopped, ProcessGroupSurvived, TimeoutExpired, UNCONFIRMED_EXIT_STATUS, run_command
-from scripts.quality.worktree_setup import TERRAFORM_DEADLINE, locked_packages, package_digests, package_h1
-
-limit = float(sys.argv[5]) if sys.argv[5] else float(TERRAFORM_DEADLINE)
-locks = [path for path in [repo / "infra/.terraform.lock.hcl", *sorted((repo / "infra").glob("*/.terraform.lock.hcl"))] if path.is_file()]
-if not locks:
-    sys.stderr.write("Local CI: Terraform provider cache fill found no .terraform.lock.hcl under infra/.\n")
-    sys.exit(1)
-os_name = platform.system().lower()
-machine = platform.machine().lower()
-arch_name = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(machine, machine)
-plat = f"{os_name}_{arch_name}"
-
-def parse_lock(lock_path):
-    try:
-        entries = locked_packages(lock_path)
-    except ValueError as error:
-        sys.stderr.write(f"Local CI: Terraform provider cache fill found {error} in {lock_path.relative_to(repo)}.\n")
-        sys.exit(1)
-    if not entries:
-        sys.stderr.write(f"Local CI: Terraform provider cache fill found no locked provider in {lock_path.relative_to(repo)}.\n")
-        sys.exit(1)
-    return entries
-
-def provider_folder(provider, version):
-    parts = provider.split("/")
-    if len(parts) != 3 or any(p in ("", ".", "..") or "/" in p or "\\" in p for p in (*parts, version, plat)):
-        sys.stderr.write(f"Local CI: Terraform provider cache fill refused unsafe provider path {provider} {version}.\n")
-        sys.exit(1)
-    host, namespace, name = parts
-    folder = cache
-    for part in (host, namespace, name, version, plat):
-        folder = folder / part
-        if folder.is_symlink():
-            sys.stderr.write(f"Local CI: Terraform provider cache fill refused a symlink inside the cache at {folder}: remove it and rerun.\n")
-            sys.exit(1)
-    if folder.exists() and not folder.resolve().is_relative_to(cache):
-        sys.stderr.write(f"Local CI: Terraform provider cache fill refused {folder}: it resolves outside the cache {cache}.\n")
-        sys.exit(1)
-    return folder
-
-def missing(lock_path):
-    need = []
-    for provider, version, h1_hashes in parse_lock(lock_path):
-        digests = package_digests(provider_folder(provider, version))
-        if not digests or package_h1(digests) not in h1_hashes:
-            need.append((provider, version))
-    return need
-
-needed = {}
-for lock_path in locks:
-    gap = tuple(sorted(set(missing(lock_path))))
-    if gap and gap not in needed:
-        needed[gap] = lock_path
-if not needed:
-    sys.exit(0)
-cache.mkdir(parents=True, exist_ok=True)
-env = {**environment(), "TF_PLUGIN_CACHE_DIR": str(cache)}
-for index, (gap, lock_path) in enumerate(needed.items(), start=1):
-    for provider, version in gap:
-        folder = provider_folder(provider, version)
-        if folder.is_dir():
-            shutil.rmtree(folder)
-        elif folder.exists():
-            folder.unlink()
-    stack = lock_path.parent.relative_to(repo).as_posix()
-    work = scratch / f"stack_{index}"
-    work.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(lock_path, work / ".terraform.lock.hcl")
-    versions = lock_path.parent / "versions.tf"
-    if not versions.is_file():
-        sys.stderr.write(f"Local CI: Terraform provider cache fill failed: {stack}/versions.tf is missing.\n")
-        sys.exit(1)
-    shutil.copy2(versions, work / "versions.tf")
-    sys.stdout.write(f"Local CI: filling Terraform provider cache in {cache} from {stack} (deadline {int(limit)} s).\n")
-    sys.stdout.flush()
-    try:
-        result = run_command(
-            "terraform",
-            [f"-chdir={work}", "init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"],
-            cwd=work,
-            env=env,
-            timeout=limit,
-            errors="replace",
-        )
-    except (ProcessGroupSurvived, LaunchesNotStopped) as error:
-        sys.stderr.write(f"Local CI: Terraform provider cache fill stop is not confirmed: {error}\n")
-        sys.exit(UNCONFIRMED_EXIT_STATUS)
-    except TimeoutExpired:
-        sys.stderr.write(f"Local CI: Terraform provider cache fill ran past its deadline of {int(limit)} s (stack {stack}): stopped.\n")
-        sys.exit(1)
-    except OSError as error:
-        sys.stderr.write(f"Local CI: Terraform provider cache fill failed: terraform cannot start: {error}\n")
-        sys.exit(1)
-    if result.returncode != 0:
-        detail = first_lines(result.stderr or result.stdout)
-        sys.stderr.write(f"Local CI: Terraform provider cache fill failed for {stack} (exit {result.returncode}): {detail}\n")
-        sys.exit(1)
-    still = missing(lock_path)
-    if still:
-        names = ", ".join(f"{provider} {version}" for provider, version in still)
-        sys.stderr.write(f"Local CI: Terraform provider cache fill finished for {stack} but {cache} still lacks {names}.\n")
-        sys.exit(1)
-marker.write_text("filled\n", encoding="utf-8")'
 needs_terraform_provider_cache() {
   if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then return 1; fi
   if [[ -z "${TF_PLUGIN_CACHE_DIR:-}" ]]; then return 1; fi
@@ -978,9 +862,9 @@ needs_terraform_provider_cache() {
   return 1
 }
 fill_terraform_provider_cache() {
-  local started=$SECONDS status=0 marker="$scratch/tf_cache_filled"
-  rm -f "$marker"
-  "$python_bin" -c "$terraform_cache_fill_step" "$repo_root" "$TF_PLUGIN_CACHE_DIR" "$scratch/tf_cache_fill" "$marker" "${worker_override:-}" || status=$?
+  local started=$SECONDS status=0 marker="$scratch/tf_cache_filled" fill=(fill --cache "$TF_PLUGIN_CACHE_DIR" --marker "$scratch/tf_cache_filled")
+  if [[ -n "$worker_override" ]]; then fill+=(--deadline "$worker_override"); fi
+  "$python_bin" -m scripts.infrastructure.provider_cache "${fill[@]}" || status=$?
   if ((status == unconfirmed_status)); then
     ci_unconfirmed=1
     exit "$unconfirmed_status"

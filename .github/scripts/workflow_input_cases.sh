@@ -97,8 +97,8 @@ check "the core job runs each Go test file of services/hai with its program" go_
 # --- the hosted caches: keys and paths -----------------------------------------------------------------------------------------------------------------
 # The hosted caches (the pip and npm caches of the setup steps, the dbt package archive and the Terraform providers) cannot be tried on this machine, and a bad key
 # fails quietly: a hashFiles over a file that does not exist hashes nothing, so the key never changes and an old entry is restored for ever. These cases read the
-# workflow for what a local run can prove: every key input is a tracked file, no cache has a constant key, the provider key follows every lock file and the cache
-# paths are the folders the jobs read. A hosted run proves the rest (see "first hosted run" in the issue register): the first run on main saves each entry, the next
+# workflow for what a local run can prove: every key input is a tracked file, no cache has a constant key, the provider key names every lock file, the cache
+# paths are the folders the jobs read and the providers are saved only after a checked fill. A hosted run proves the rest (see "first hosted run" in the issue register): the first run on main saves each entry, the next
 # run restores it (a hit), and a changed lock file misses.
 tracked() { git ls-files --error-unmatch -- "$1" > /dev/null 2>&1; }
 key_inputs() { grep -oE "hashFiles\([^)]*\)" "$1" | grep -oE "'[^']+'" | tr -d "'" | sort -u; }
@@ -111,29 +111,21 @@ every_key_input_is_tracked() {
   done < <(key_inputs "$1"; dependency_paths "$1")
   [[ $count -ge 4 ]]
 }
-# The key line of each actions/cache step: the first key after the step's uses line.
-cache_keys() { awk '/uses: actions\/cache@/ {on = 1; next} on && /^ +key:/ {print; on = 0}' "$1"; }
+# The key line of each step that restores a cache: the first key after the step's uses line.
+cache_keys() { awk '/uses: actions\/cache(\/restore)?@/ {on = 1; next} on && /^ +key:/ {print; on = 0}' "$1"; }
 no_cache_has_a_constant_key() {
   local keys
   keys="$(cache_keys "$1")"
   [[ -n "$keys" && "$(grep -c 'hashFiles(' <<< "$keys")" -eq "$(grep -c '' <<< "$keys")" ]]
 }
 lock_files() { if [[ -n "${CACHE_LOCK_FILES:-}" ]]; then tr ' ' '\n' <<< "$CACHE_LOCK_FILES"; else git ls-files '*.terraform.lock.hcl'; fi; }
-# The provider key names some lock files. Another stack's lock file may stand outside the key only when it is byte for byte equal to one the key names, since the
-# stacks then need the same providers.
-provider_key_follows_every_lock_file() {
-  local key named file same
-  key="$(cache_keys "$1" | grep 'terraform-providers')"
-  named="$(grep -oE "'[^']+'" <<< "$key" | tr -d "'" | grep 'terraform.lock.hcl' || true)"
-  [[ -n "$named" ]] || return 1
-  while IFS= read -r file; do
-    grep -qxF "$file" <<< "$named" && continue
-    same=0
-    while IFS= read -r other; do
-      cmp -s "$file" "$other" && same=1
-    done <<< "$named"
-    [[ $same -eq 1 ]] || return 1
-  done < <(lock_files)
+# The key's patterns are read as GitHub reads them: a star stays in its folder.
+provider_key_names_every_lock_file() {
+  local named patterns=()
+  while IFS= read -r named; do
+    patterns+=(":(glob)$named")
+  done < <(cache_keys "$1" | grep 'terraform-providers' | grep -oE "'[^']+terraform\.lock\.hcl'" | tr -d "'")
+  [[ ${#patterns[@]} -gt 0 && "$(git ls-files -- "${patterns[@]}" | sort)" == "$(lock_files | sort)" ]]
 }
 # terraform init -lockfile=readonly needs the h1 hash of the host's own provider package, and a lock file does not say which host an h1 belongs to. So each provider of
 # each lock file must hold one h1 for each supported host: macOS on Apple silicon and on Intel, Linux on x86_64 and on arm64 (Windows runs the Linux one in WSL 2).
@@ -165,13 +157,55 @@ dbt_cache_path_is_the_archive_folder() {
   cached="$(grep -A5 'name: Restore the dbt package archive' "$1" | grep -oE 'path: .*' | sed -E 's/^path: //')"
   [[ -n "$cached" ]] && grep -qF "Path(\"$cached\")" scripts/lakehouse/dbt_package_archive.py
 }
+# GitHub keeps the first save of a key and a hit never saves again, so one save of an empty folder leaves every later run without providers. So every job only restores
+# the provider folder, and one job saves it, on a miss: right after a step that fills the folder and checks it against every lock file, under the same condition.
+providers_are_saved_only_after_a_checked_fill() {
+  "${python_bin:-.venv/bin/python}" - "$1" << 'PYTHON'
+import sys
+
+import yaml
+
+FOLDER = "~/.terraform.d/plugin-cache"
+CONDITION = "${{ steps.tf_providers.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') }}"
+FILL = '.venv/bin/python -m scripts.infrastructure.provider_cache fill --cache "$TF_PLUGIN_CACHE_DIR"'
+VERIFY = '.venv/bin/python -m scripts.infrastructure.provider_cache verify --cache "$TF_PLUGIN_CACHE_DIR"'
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    jobs = yaml.safe_load(handle)["jobs"]
+problems, saves = [], 0
+for job, body in jobs.items():
+    restored, before = False, {}
+    for step in body.get("steps", []):
+        uses, inputs = str(step.get("uses", "")), step.get("with", {})
+        if inputs.get("path") == FOLDER:
+            if uses.startswith("actions/cache/restore@"):
+                restored = step.get("id") == "tf_providers"
+            elif uses.startswith("actions/cache/save@"):
+                saves += 1
+                lines = str(before.get("run", "")).splitlines()
+                filled = len(lines) == 2 and lines[0].startswith(FILL) and lines[1] == VERIFY
+                if not restored or not filled or before.get("if") != CONDITION or "continue-on-error" in before or before.get("shell") != "bash":
+                    problems.append(f"job {job} saves the providers without a restore and a checked fill right before")
+                if step.get("if") != CONDITION or inputs.get("key") != "${{ steps.tf_providers.outputs.cache-primary-key }}":
+                    problems.append(f"job {job} saves the providers under another condition or key")
+            else:
+                problems.append(f"job {job} restores and saves the providers in one step: {uses}")
+        before = step
+if saves != 1:
+    problems.append(f"{saves} steps save the providers, not one")
+for problem in problems:
+    print(problem, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PYTHON
+}
 
 check "every key input and cache dependency path of the workflow is a tracked file" every_key_input_is_tracked "$workflow"
 check "no hosted cache has a constant key" no_cache_has_a_constant_key "$workflow"
-check "the Terraform provider key follows every lock file" provider_key_follows_every_lock_file "$workflow"
+check "the Terraform provider key names every lock file" provider_key_names_every_lock_file "$workflow"
 check "every lock file holds a provider hash for every supported host" every_lock_file_covers_every_host
 check "the Terraform cache path is the folder the setup step exports" terraform_cache_path_is_the_one_exported "$workflow"
 check "the dbt cache path is the folder of the package archive" dbt_cache_path_is_the_archive_folder "$workflow"
+check "the Terraform providers are saved once, only after a fill that was checked" providers_are_saved_only_after_a_checked_fill "$workflow"
 
 # A YAML alias cannot reach into another file, so the image workflow holds its own copy of the shared setup steps. Each copy must stay the step that ci.yml anchors,
 # so the checks above hold for both files. The two files are parsed and the steps compared as YAML nodes, key for key, each value by its type and its spelling: a
@@ -271,11 +305,17 @@ plant "s#TF_PLUGIN_CACHE_DIR=\\\$HOME/.terraform.d/plugin-cache#TF_PLUGIN_CACHE_
 check "a Terraform cache path that the setup step does not export is refused" refuses terraform_cache_path_is_the_one_exported
 plant "s#path: data/analytics/dbt/package_archive#path: data/analytics/dbt/archive#"
 check "a dbt cache path that is not the archive folder is refused" refuses dbt_cache_path_is_the_archive_folder
-printf 'one\n' > "$planted_dir/a.lock.hcl"
-printf 'two\n' > "$planted_dir/b.lock.hcl"
-plant "s#hashFiles\\('infra/.terraform.lock.hcl', 'infra/iam/.terraform.lock.hcl'\\)#hashFiles('infra/.terraform.lock.hcl')#"
-different_lock_outside_the_key() { CACHE_LOCK_FILES="infra/.terraform.lock.hcl $planted_dir/b.lock.hcl" provider_key_follows_every_lock_file "$1"; }
-check "a lock file that differs from the ones the provider key names is refused" refuses different_lock_outside_the_key
+plant "s#'infra/\*/.terraform.lock.hcl'#'infra/iam/.terraform.lock.hcl'#"
+check "a provider key that leaves out a tracked lock file is refused" refuses provider_key_names_every_lock_file
+save_refused_for() { ! providers_are_saved_only_after_a_checked_fill "$planted_dir/ci.yml" 2> "$planted_dir/reason" && grep -qF -- "$1" "$planted_dir/reason"; }
+awk '/name: Restore the Terraform provider cache/ {on = 1} on && sub(/actions\/cache\/restore@/, "actions/cache@") {on = 0} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a shared provider step that also saves at the end of a job is refused" save_refused_for "restores and saves the providers in one step"
+awk '/^      - name: Fill and check the Terraform provider cache$/ {skip = 1; next} skip && /^      - / {skip = 0} !skip {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a save of the providers with no fill before it is refused" save_refused_for "without a restore and a checked fill"
+plant '/provider_cache verify/d'
+check "a save of providers that no check read is refused" save_refused_for "without a restore and a checked fill"
+awk '/^      - name: Save the Terraform provider cache$/ {on = 1} on && /^        if: / {print "        if: ${{ always() }}"; on = 0; next} {print}' "$workflow" > "$planted_dir/ci.yml"
+check "a save of the providers after a failed fill is refused" save_refused_for "under another condition or key"
 lock_without_one_host() { CACHE_LOCK_FILES="infra/.terraform.lock.hcl $planted_dir/host.lock.hcl" every_lock_file_covers_every_host 2> /dev/null; }
 awk '/"h1:/ && !done {done = 1; next} {print}' infra/.terraform.lock.hcl > "$planted_dir/host.lock.hcl"
 check "a lock file without the provider hash of one host is refused" refuses lock_without_one_host

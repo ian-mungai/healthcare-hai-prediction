@@ -163,6 +163,7 @@ COPIED = (
     # Files that copied checks read: the Docker-call entries bind these sources, the name-order hook reads its exception list and the shard
     # cases read the saved costs.
     "scripts/infrastructure/host_session.py",
+    "scripts/infrastructure/provider_cache.py",
     "scripts/infrastructure/services_apply.py",
     "scripts/infrastructure/aws_tasks.py",
     "scripts/infrastructure/ecs_answers.py",
@@ -840,6 +841,7 @@ if [[ "$mode" == "bad_hash" ]]; then
 else
   printf 'stub-provider-binary\n' >"$target/terraform-provider-aws_v6.66.0_x5"
 fi
+if [[ "$mode" != "no_execute" ]]; then chmod +x "$target/terraform-provider-aws_v6.66.0_x5"; fi
 printf 'fill_end %s %s\n' "$(stamp)" "$*" >>"@LOG@"
 """
 PROVIDER_CACHE_TIMING = """#!/usr/bin/env bash
@@ -935,6 +937,21 @@ def provider_cache_events(path: Path) -> list[tuple[str, float, str]]:
     return rows
 
 
+def write_terraform_stand_in(bin_dir: Path, events: Path, mode: str, alive_pipe: Path | None = None) -> None:
+    """Write the recording ``terraform`` stand-in into ``bin_dir``."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    terraform_bin = bin_dir / "terraform"
+    terraform_bin.write_text(
+        PROVIDER_CACHE_STUB.replace("@LOG@", str(events))
+        .replace("@ALIVE_PIPE@", str(alive_pipe or ""))
+        .replace("@MODE@", mode)
+        .replace("@SLEEP@", PROVIDER_CACHE_SLEEP)
+        .replace("@PLATFORM@", terraform_platform()),
+        encoding="utf-8",
+    )
+    terraform_bin.chmod(0o755)
+
+
 def run_provider_cache_probe(
     work: Path,
     out: Path,
@@ -950,17 +967,7 @@ def run_provider_cache_probe(
     events = probe_dir / "events.log"
     events.unlink(missing_ok=True)
     bin_dir = probe_dir / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    terraform_bin = bin_dir / "terraform"
-    terraform_bin.write_text(
-        PROVIDER_CACHE_STUB.replace("@LOG@", str(events))
-        .replace("@ALIVE_PIPE@", str(alive_pipe or ""))
-        .replace("@MODE@", mode)
-        .replace("@SLEEP@", PROVIDER_CACHE_SLEEP)
-        .replace("@PLATFORM@", terraform_platform()),
-        encoding="utf-8",
-    )
-    terraform_bin.chmod(0o755)
+    write_terraform_stand_in(bin_dir, events, mode, alive_pipe)
     python_wrapper = probe_dir / "python_bin"
     python_wrapper.write_text(
         f'#!/usr/bin/env bash\ncase "$*" in\n  *"-m orchestration.launcher docker-release"*) exit 0 ;;\nesac\nexec {shlex.quote(str(PYTHON))} "$@"\n',
@@ -984,6 +991,97 @@ def run_provider_cache_probe(
     return code, log, time.monotonic() - started, provider_cache_events(events)
 
 
+def provider_cache_command_case(work: Path, out: Path) -> dict[str, Any]:
+    """The two commands of the hosted job that saves the provider cache: ``verify`` refuses an empty folder, a changed file and a gap in one lock file,
+    ``fill`` makes the folder pass and a failed or wrong download ends ``fill`` with an error, so the job stops before the save. ``fill`` passes only a folder
+    that serves every lock file, also when two of them name other hashes for one provider. A provider that cannot run does not count as present. Both refuse a
+    lock file that names no provider or that Terraform did not write."""
+    probe = out / "provider_cache_commands"
+    probe.mkdir(parents=True, exist_ok=True)
+    plat_rel = Path("registry.terraform.io/hashicorp/aws/6.66.0") / terraform_platform()
+
+    def command(action: str, cache: Path, mode: str = "fill") -> tuple[int, str]:
+        write_terraform_stand_in(probe / mode, probe / f"{mode}.log", mode)
+        done = run_command(
+            str(PYTHON),
+            ["-m", "scripts.infrastructure.provider_cache", action, "--cache", str(cache)],
+            cwd=work,
+            env={**os.environ, "PATH": f"{probe / mode}:{os.environ.get('PATH', '')}"},
+            timeout=120,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    stub_h1 = dirhash_h1_of_bytes({PROVIDER_CACHE_BINARY: PROVIDER_CACHE_STUB_CONTENT})
+    prepare_stub_lockfiles(work, stub_h1)
+    try:
+        good, empty = probe / "good", probe / "empty"
+        for folder in (good, empty):
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
+        empty_code, empty_text = command("verify", empty)
+        fill_code, _ = command("fill", good)
+        good_code, good_text = command("verify", good)
+        failed_code, failed_text = command("fill", empty, "fail")
+        wrong_code, wrong_text = command("fill", empty, "bad_hash")
+        after_wrong_code, _ = command("verify", empty)
+        (good / plat_rel / PROVIDER_CACHE_BINARY).write_bytes(b"changed")
+        changed_code, changed_text = command("verify", good)
+        command("fill", good)
+        last_lock = sorted((work / "infra").glob("*/.terraform.lock.hcl"))[-1]
+        last_lock.write_text(last_lock.read_text(encoding="utf-8").replace('"h1:', '"h1:other'), encoding="utf-8")
+        other_code, other_text = command("verify", good)
+        unserved, shared = probe / "unserved", probe / "shared"
+        for folder in (unserved, shared):
+            shutil.rmtree(folder, ignore_errors=True)
+        unserved_code, unserved_text = command("fill", unserved)
+        prepare_stub_lockfiles(work, stub_h1)
+        last_lock.write_text(last_lock.read_text(encoding="utf-8").replace(f'"{stub_h1}"', f'"h1:other",\n    "{stub_h1}"'), encoding="utf-8")
+        shared_code, _ = command("fill", shared)
+        shared_verify_code, _ = command("verify", shared)
+        prepare_stub_lockfiles(work, stub_h1)
+        (good / plat_rel / PROVIDER_CACHE_BINARY).chmod(0o644)
+        no_execute_code, no_execute_text = command("verify", good)
+        refill_code, _ = command("fill", good)
+        refilled = os.access(good / plat_rel / PROVIDER_CACHE_BINARY, os.X_OK)
+        no_execute_fill_code, no_execute_fill_text = command("fill", empty, "no_execute")
+        lock = last_lock.read_text(encoding="utf-8")
+        provider, hashes = "registry.terraform.io/hashicorp/aws", f'    "{stub_h1}",\n'
+        refused_locks = {
+            "no_provider": ('# This file is maintained automatically by "terraform init".\n', "found no locked provider in"),
+            "incomplete_block": (re.sub(r"  version .*\n", "", lock), "terraform init writes"),
+            "hash_in_a_comment": (lock.replace(hashes, f"    // {hashes.strip()}\n"), "terraform init writes"),
+            "unsafe_name": (lock.replace(provider, "registry.terraform.io/../aws"), "terraform init writes"),
+        }
+        lock_answers: dict[str, bool] = {}
+        for name, (text, reason) in refused_locks.items():
+            last_lock.write_text(text, encoding="utf-8")
+            for action in ("verify", "fill"):
+                code, answer = command(action, good)
+                named = reason in answer and last_lock.relative_to(work).as_posix() in answer
+                lock_answers[f"{action}_{name}"] = text != lock and code == 1 and named and "Traceback" not in answer
+    finally:
+        restore(work)
+    checks = {
+        "empty_folder_refused": empty_code == 1 and "Terraform provider cache verify failed" in empty_text and "6.66.0" in empty_text,
+        "verify_starts_no_terraform": len(provider_cache_events(probe / "fill.log")) == 2 * 5,
+        "filled_folder_accepted": fill_code == 0 and good_code == 0 and good_text == "",
+        "failed_download_ends_fill": failed_code == 1 and "planted provider registry failure" in failed_text,
+        "wrong_download_ends_fill": wrong_code == 1
+        and "Terraform provider cache fill failed" in wrong_text
+        and "lacks" in wrong_text
+        and after_wrong_code == 1,
+        "changed_file_refused": changed_code == 1 and "lacks" in changed_text,
+        "every_lock_file_counts": other_code == 1 and last_lock.relative_to(work).as_posix() in other_text,
+        "fill_names_a_lock_file_that_it_does_not_serve": unserved_code == 1 and last_lock.relative_to(work).as_posix() in unserved_text,
+        "fill_serves_lock_files_with_other_hashes": shared_code == 0 and shared_verify_code == 0,
+        "provider_that_cannot_run_refused": no_execute_code == 1 and "cannot run" in no_execute_text,
+        "provider_that_cannot_run_filled_again": refill_code == 0 and refilled,
+        "download_that_cannot_run_ends_fill": no_execute_fill_code == 1 and "cannot run" in no_execute_fill_text,
+        **lock_answers,
+    }
+    return {"case": "terraform_provider_cache_commands_refuse_what_the_lock_files_do_not_name", "passed": all(checks.values()), "checks": checks}
+
+
 def terraform_provider_cache_cases(work: Path, out: Path) -> list[dict[str, Any]]:
     """Before starting any Terraform worker in a local run, ``scripts/run_ci.sh`` verifies ``TF_PLUGIN_CACHE_DIR`` against each lock file's ``h1:`` hashes,
     refills a cold or mismatched platform folder once serially with a deadline, skips when the folder matches ``h1:`` or on hosted CI, and stops without
@@ -994,7 +1092,7 @@ def terraform_provider_cache_cases(work: Path, out: Path) -> list[dict[str, Any]
     other_plat_rel = Path("registry.terraform.io/hashicorp/aws/6.66.0") / other_plat
     binary_rel = plat_rel / PROVIDER_CACHE_BINARY
     stub_h1 = dirhash_h1_of_bytes({PROVIDER_CACHE_BINARY: PROVIDER_CACHE_STUB_CONTENT})
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = [provider_cache_command_case(work, out)]
 
     cold = out / "tf_cache_cold"
     code, log, _, events = run_provider_cache_probe(work, out, "tf_cache_cold_fill", cold, mode="fill")
@@ -1067,7 +1165,7 @@ def terraform_provider_cache_cases(work: Path, out: Path) -> list[dict[str, Any]
     bad_checks = {
         "exit_nonzero": bad_code != 0,
         "fill_ran_once": len(bad_fills) == 1,
-        "post_fill_mismatch_reported": "still lacks" in bad_log,
+        "post_fill_mismatch_reported": "Terraform provider cache fill failed" in bad_log and "lacks" in bad_log,
         "no_worker_admitted": "Local CI: admitted " not in bad_log and not any(row[0] == "worker" for row in bad_events),
         "no_pass_line": PASS_LINES["core"] not in bad_log,
     }
