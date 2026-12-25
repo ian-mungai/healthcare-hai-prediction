@@ -177,8 +177,8 @@ def feature_list_document(suite: ModelSuite) -> dict[str, Any]:
     check read. They are empty for a model that cannot be registered. ``fitted_slot``, ``kept_references`` and ``kept_columns`` describe the model this run
     fitted, registrable or not: its slot (None when the run fitted none) and the sources of its final fitted design, in list order. A source counts when a
     value, category or shared missing indicator column of it survives the selector, the constant check and the dependent-column removal. The ownership column
-    of the mixed model is added, because that model groups its rows by it instead of entering it in the fixed part. The ownership class is
-    not added, because that model never reads it. The drift baseline monitors exactly the kept columns.
+    of the mixed model is added, because that model groups its rows by it instead of entering it in the fixed part. The ownership class
+    and the cost report's type of control are not added, because that model never reads them. The drift baseline monitors exactly the kept columns.
     """
     candidate = suite.candidate
     registry = suite.request.features_for(candidate) if candidate is not None else ()

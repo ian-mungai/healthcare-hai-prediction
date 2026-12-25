@@ -161,9 +161,11 @@ def no_ownership_effect(rows: list[dict[str, Any]], label: str = "hai_1__sir__nu
 
 
 def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
-    """``request`` with the ten ownership codes, the class computed from each code and a predictor that shares the class's missing rows, in every full list.
+    """``request`` with the ten ownership codes, the class computed from each code, the cost report's own control code and a predictor that shares the
+    class's missing rows, in every full list.
 
-    The outcome differs by ``class_effect`` between the classes and by nothing else about ownership. One hospital's code belongs to no class."""
+    The outcome differs by ``class_effect`` between the classes and by nothing else about ownership. One hospital's code belongs to no class. The cost report
+    names the ownership code of its own year, which differs for one hospital in ten."""
     from scripts.training.models.common import Dataset, Feature
 
     base = request(hospitals=hospitals)
@@ -182,6 +184,7 @@ def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
                 **row,
                 "control_type_code": code,
                 "ownership_class": found,
+                "c002__value__category": code if number % 10 else "13",
                 "shared_gap": None if found is None else float(rng.normal()),
                 "hai_1__sir__number": float(outcome),
             }
@@ -189,6 +192,7 @@ def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
     extra = (
         Feature("feature_matrix_hospital_window:control_type_code", "category", family="hospital_window"),
         Feature("feature_matrix_hospital_window:ownership_class", "category", family="hospital_window"),
+        Feature("feature_matrix_hospital:c002__value__category", "category", family="hospital"),
         Feature("feature_matrix_hospital:shared_gap", "number", family="hospital"),
     )
     features = (*base.data.features, *extra)
@@ -4174,19 +4178,24 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
 
         changed = ownership_class_request(0.6)
         group, owner_class = (f"feature_matrix_hospital_window:{name}" for name in ("control_type_code", "ownership_class"))
+        report_code = "feature_matrix_hospital:c002__value__category"
         fitted = fitted_model_suite("m3", changed)
-        details = fitted.slots["m3_mixed"].details
+        mixed = fitted.slots["m3_mixed"]
+        require(mixed.status == "fitted", f"m3 did not fit: {mixed.reason}")
+        details = mixed.details
         fixed = ["intercept", "process", "cmi", "extra", "shared_gap", "shared_gap__missing"]
         require(list(details["coefficients"]) == fixed, f"the fixed columns of m3: {list(details['coefficients'])}")
         recorded = {key: value for key, value in details.items() if key != "excluded_fixed_references"}
-        require("ownership_class" not in json.dumps(recorded), "the run record of m3 still uses the ownership class")
-        require(details["excluded_fixed_references"] == [group, owner_class], f"excluded columns: {details['excluded_fixed_references']}")
+        for column in ("ownership_class", "c002__value__category"):
+            require(column not in json.dumps(recorded), f"the run record of m3 still uses {column}")
+        require(details["excluded_fixed_references"] == [group, owner_class, report_code], f"excluded columns: {details['excluded_fixed_references']}")
         kept = bundle.feature_list_document(fitted)["kept_references"]
-        require(group in kept and owner_class not in kept, f"the kept list must hold the grouping column and not the class: {kept}")
+        require(group in kept and not {owner_class, report_code} & set(kept), f"the kept list must hold the grouping column and no other form of it: {kept}")
         with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
             for slot in ("m2_elastic_net", "m4_boosting", "m5_spatial", "m6_fixed_effects"):
                 other = suite.fit_slot(changed, slot)
-                require(other.status == "fitted" and owner_class in other.details["selected_references"], f"{slot} lost the ownership class: {other.reason}")
+                selected = set(other.details["selected_references"]) if other.status == "fitted" else set()
+                require({owner_class, report_code} <= selected, f"{slot} lost an ownership column: {other.reason}")
                 require("excluded_fixed_references" not in other.details, f"{slot} records an excluded column")
 
     def missing_ownership_policy() -> None:

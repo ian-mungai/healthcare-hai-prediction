@@ -45,10 +45,10 @@ LIKELIHOOD_SLOTS = frozenset(("m1_ols", "m3_mixed", "m5_spatial", "m6_fixed_effe
 # The slots that tune on time-ordered folds, with the fewest fitting years a fold may train on. The Elastic Net needs one year to fit a cross-section.
 # The panel needs three, by its own estimability rule.
 TIME_ORDERED_MINIMUM = {"m2_elastic_net": 1, "m6_fixed_effects": MINIMUM_FITTING_YEARS}
-# The mixed model groups its rows by the ownership code. The ownership class is computed from that code, so as a fixed column it would absorb the ownership
-# variance that the model tests.
+# The mixed model groups its rows by the ownership code. The ownership class is computed from that code, and the cost report's type of control (C002) states
+# the same fact, so as fixed columns they would absorb the ownership variance that the model tests.
 OWNERSHIP_GROUP = "control_type_code"
-MIXED_EXCLUDED = (OWNERSHIP_GROUP, "ownership_class")
+MIXED_EXCLUDED = (OWNERSHIP_GROUP, "ownership_class", "c002__value__category")
 
 
 def folds_for(data: Dataset, config: Mapping[str, Any], seed: int) -> list[tuple[Any, Any]]:
