@@ -11,11 +11,14 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
+import boto3
 import pytest
 
 from scripts.orchestration import offline_checks, real_image_dags
@@ -278,6 +281,80 @@ def test_every_group_training_step_follows_the_reserved_flow_and_readies_its_res
                 check(problem is None, f"{name}: research readiness refuses: {problem}")
                 check(not chain.base_publication_problems(rig.preflight.store, wanted["base_run"]), f"{name}: the base is not published for research")
     check(checked == 17, f"{checked} group training steps were checked, not 17")
+
+
+class StandInBag:
+    """The DagBag of a step without Airflow: ``test`` runs the shipped DAG file over the stand-in scheduler (``airflow_mode_cases.World``) and answers with the
+    run and task states that ``real_image_dags.run_step`` reads. A mapped trigger with no request ends skipped, as in Airflow."""
+
+    def __init__(self, world: Any) -> None:
+        self.world = world
+
+    def get_dag(self, _dag_id: str) -> StandInBag:
+        return self
+
+    def test(self, run_conf: dict[str, Any]) -> SimpleNamespace:
+        world = self.world
+        world.params = run_conf
+        states = world.run_dag(f"{world.dag_id}.py")
+        followed = {before.task_id for node in world.built for before in node.upstream}
+        for node in world.built:
+            if node.function is None and states[node.task_id] == "success" and world.results[node.upstream[0].task_id] == []:
+                states[node.task_id] = "skipped"
+        ended = "failed" if {states[name] for name in set(states) - followed} & {"failed", "upstream_failed"} else "success"
+        return SimpleNamespace(state=ended, get_task_instances=lambda: [SimpleNamespace(task_id=name, state=state) for name, state in states.items()])
+
+
+def _run_without_airflow(scenario: real_image_dags.Scenario, scratch: Path) -> None:
+    """Run every step of ``scenario`` through ``real_image_dags.run_step`` with the launch services that production builds: real boto3 clients that reach the
+    rig only through the bridge, in the environment that the rig sets. Only the Airflow SDK, its scheduler and the Amazon provider are stand-ins."""
+    steps = importlib.import_module("orchestration.airflow_steps")
+    operator = importlib.import_module("scripts.orchestration.ecs_launch_operator_cases").StandInLaunchOperator
+    provider: dict[str, Any] = {
+        "orchestration.ecs_launch_provider": SimpleNamespace(BrokerlessEcsRunTaskOperator=operator),
+        "airflow.providers.amazon.aws.hooks.s3": SimpleNamespace(S3Hook=lambda **_: SimpleNamespace(get_conn=lambda: boto3.session.Session().client("s3"))),
+    }
+    cases, services, rig = real_image_dags.rig_modules().cases, steps.services, scenario.rig()
+    for step in scenario.steps:
+        with cases.world(rig, step.dag_id, {}) as current:
+            importlib.reload(current.runtime)  # the runtime's own Airflow API calls, which reach the API stand-in of the step
+            with (
+                mock.patch.object(current.runtime, "get_current_context", lambda current=current: current.context),
+                mock.patch.object(steps, "services", services),
+                mock.patch.dict(sys.modules, provider),
+            ):
+                real_image_dags.run_step(StandInBag(current), rig, step, str(scratch))
+    if scenario.after is not None:
+        scenario.after(rig)
+
+
+LAUNCHING = [name for name, scenario in real_image_dags.cases_catalog().items() if scenario.steps and not name.startswith("the_first_dag_")]
+
+
+SHELL_NAMES = {"HOME", "PATH", "PYTHONPATH", "TMPDIR", "USER"}
+
+
+def _forget_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave only the basic names: an inherited cloud address would lead a client past the bridge, and an inherited setting would hide a missing one."""
+    for name in set(os.environ) - SHELL_NAMES:
+        monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize("name", LAUNCHING)
+def test_the_rig_holds_every_object_and_setting_that_the_production_launch_reads(name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An object that the rig does not stage, a key that the bridge does not serve or a setting that the rig does not give fails here, without the image. The
+    scenarios of the first DAG alone launch no job: ``pipeline_cases`` runs them without the image."""
+    _forget_the_shell(monkeypatch)
+    scenario = real_image_dags.cases_catalog()[name]
+    if name == "training_dag_starts_the_research_for_its_base":  # its last check reads the run that Airflow's own trigger writes to the metadata database
+        scenario = replace(scenario, steps=tuple(replace(step, after=None) for step in scenario.steps))
+    _run_without_airflow(scenario, tmp_path)
+
+
+def test_a_cloud_address_of_the_shell_does_not_lead_the_launch_past_the_bridge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:9")  # a service-specific address wins over the AWS_ENDPOINT_URL of the rig
+    _forget_the_shell(monkeypatch)
+    _run_without_airflow(real_image_dags.cases_catalog()[LAUNCHING[0]], tmp_path)
 
 
 def test_training_steps_explicitly_clear_the_previous_research_base() -> None:

@@ -46,7 +46,8 @@ SUBSTITUTIONS = (
     "the free space of the scratch volume: shutil.disk_usage answers 400 GiB, because the host's scratch volume is not in the container",
     "airflow_steps.UNAVAILABLE_SECONDS is 1 second: a staged input that is not there yet is waited for one second, not ten minutes",
     "the layer acceptance report (orchestration/layer_report.py): its listing, closing evidence and acceptance functions are replaced by the stand-ins of the "
-    "airflow_mode_cases rig, because they read the S3 object versions, the ECS hosts and the staged code archive, which the bridge does not model",
+    "airflow_mode_cases rig, because they read the S3 object versions and the ECS hosts, which the bridge does not model, and the staged code archive, which "
+    "the rig does not stage",
     "the fake task ends at its first status read (finish_after 1) and its exit codes are planned by the scenario",
     "USER is set when the environment has none: the check runs python without the image entrypoint that adds the passwd entry for the user id",
     "the Airflow metadata database is SQLite in a temporary folder and DAG.test() runs the tasks in process (no scheduler, no API server)",
@@ -129,7 +130,8 @@ class Step:
     ``states`` maps task ids to the states they must end in (``None`` means every task of the DAG ends in ``success``), ``starts`` is the number of RunTask
     calls the run sends, and ``family`` the host task definition family they name. ``reason`` is text each failing task's error must contain, ``skipped`` the
     tasks that must end skipped (a mapped trigger with no request, a research run that waits), ``plan`` the exit code per container of the task, ``sent`` a
-    check of the environment of each container of the first RunTask call and ``after`` a check of the rig once the run ended. Every task of a run runs: no
+    check of the environment of each container of the first RunTask call and ``after`` a check of the rig once the run ended. ``prepare`` stages the inputs of
+    the run and launches the earlier runs it needs, in the environment of the Airflow service (``launch_environment``). Every task of a run runs: no
     task is ever marked passed without running. A task that calls the Airflow REST API (the first DAG's) gets ``api``, which builds the in-memory API of the
     step from the rig, and ``api_after`` checks that API once the run ended."""
 
@@ -333,17 +335,18 @@ def run_step(bag: Any, rig: Any, step: Step, scratch: str) -> dict[str, Any]:
     """Run one DAG of a scenario in the image and check it against its step. Returns the facts of the run."""
     from orchestration import airflow_steps
 
-    if step.prepare is not None:
-        step.prepare(rig)
-    rig.ecs.plan = dict(step.plan or {})
-    started = len([name for name, _ in rig.ecs.calls if name == "run_task"])
-    sent = len(rig.ecs.sent)
     observer = Observer()
     dag = bag.get_dag(step.dag_id)
     require(dag is not None, f"{step.dag_id} is not in the DAG folder")
-    api = step.api(rig) if step.api is not None else None
     with make_bridge(rig) as bridge, contextlib.ExitStack() as served:
         environment = launch_environment(rig, bridge.endpoint, scratch) | dict(step.environment)
+        if step.prepare is not None:
+            with mock.patch.dict(os.environ, environment):
+                step.prepare(rig)
+        rig.ecs.plan = dict(step.plan or {})
+        started = len([name for name, _ in rig.ecs.calls if name == "run_task"])
+        sent = len(rig.ecs.sent)
+        api = step.api(rig) if step.api is not None else None
         if api is not None:
             from scripts.orchestration.airflow_api_fake import ApiServer
 
