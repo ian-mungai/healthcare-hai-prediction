@@ -164,15 +164,140 @@ def case_a_missing_login_parameter_skips_the_step() -> dict[str, bool]:
     }
 
 
-def case_a_model_not_registered_yet_is_pending() -> dict[str, bool]:
-    server = stand_in()
+def untrained(**changes: Any) -> MlflowAuthStandIn:
+    """The stand-in before the first training run: no registered model and no experiment."""
+    server = stand_in(**changes)
     server.models, server.experiments = set(), {}
+    return server
+
+
+def case_a_type_before_its_first_training_run_is_readable_from_its_first_model() -> dict[str, bool]:
+    server = untrained()
+    script = load()
+    with server:
+        code, output = run(server, Parameters())
+        identifier = server.experiments.get("hai_training_HAI_1", ("", ""))[0]
+        created_with = [names for path, _, names in server.bodies if path.endswith("/experiments/create")]
+        granted = {READ_MODEL: "READ", (USER_NAME, "experiment", identifier): "READ"}
+        first = dict(server.grants)
+        no_model = server.models == set()
+        calls = len(server.log)
+        second_code, second = run(server, Parameters())
+        quiet = posts(server, calls) == []
+        server.models.add("hai_model_HAI_1")  # what the first promotion does, with no step run after it
+        held = script.permission_of(server.url, ("admin", ADMIN), USER_NAME, "registered_model", "hai_model_HAI_1", "the model", time.monotonic() + 30)
+        last_code, last = run(server, Parameters())
+    return {
+        "the exit code is 0 and the account is ready": code == 0 and "mlflow_user: ready" in output,
+        "READ is stored for the model that does not exist yet and for the created experiment": bool(identifier) and first == granted,
+        "the experiment is created with its name alone, as a training run creates it": created_with == [("name",)],
+        "no empty registered model is created": no_model,
+        "nothing is left pending": "pending" not in output,
+        "a second run exits 0, writes nothing and says already": second_code == 0 and quiet and second.count("already") == 2,
+        "the first model is readable without another run of the step": held == "READ",
+        "a run after the first model writes nothing": last_code == 0 and posts(server, calls) == [] and last.count("already") == 2,
+    }
+
+
+def case_an_experiment_that_a_training_run_creates_at_the_same_moment_is_granted() -> dict[str, bool]:
+    server = untrained(parallel_create=True)
+    code, output = run(server, Parameters())
+    identifier = server.experiments.get("hai_training_HAI_1", ("", ""))[0]
+    return {
+        "the exit code is 0 and the account is ready": code == 0 and "mlflow_user: ready" in output,
+        "the experiment of the other client is granted": server.grants.get((USER_NAME, "experiment", identifier)) == "READ",
+        "the step does not say that it created the experiment": not server.created_experiments and "hai_training_HAI_1 created" not in output,
+    }
+
+
+def case_a_refused_create_fails_by_name() -> dict[str, bool]:
+    server = untrained(refuse_create=True)
     code, output = run(server, Parameters())
     return {
-        "the exit code is 0": code == 0,
-        "the user is still created": server.users.get(USER_NAME) == USER_VALUE,
-        "no grant is written": not server.grants,
-        "the output says pending for the model and the experiment": output.count("pending") >= 2,
+        "the exit code is 1": code == 1,
+        "the output names the create, the experiment and the status": "creating the experiment hai_training_HAI_1 failed (HTTP 500)" in output,
+        "nothing is reported ready": "mlflow_user: ready" not in output,
+    }
+
+
+def case_a_stored_permission_on_a_model_not_registered_yet_is_respected() -> dict[str, bool]:
+    results: dict[str, bool] = {}
+    for held, exit_code, said in (("DENY", 1, "DENY"), ("NO_PERMISSIONS", 1, "granting READ"), ("MANAGE", 0, "kept"), ("READ", 0, "already")):
+        server = untrained()
+        server.users[USER_NAME] = USER_VALUE
+        server.grants[READ_MODEL] = held
+        code, output = run(server, Parameters())
+        results[f"a stored {held}: exit {exit_code}, reported, unchanged"] = (
+            code == exit_code and said in output and server.grants[READ_MODEL] == held and ("mlflow_user: ready" in output) == (exit_code == 0)
+        )
+    server = untrained()
+    server.users[USER_NAME] = USER_VALUE
+    server.grants |= {(USER_NAME, "registered_model", "hai_model_HAI_2"): "READ", (USER_NAME, "experiment", "hai_model_HAI_1"): "READ"}
+    run(server, Parameters())
+    results["a row for another model or another kind of object does not count"] = server.grants.get(READ_MODEL) == "READ"
+    return results
+
+
+def role_row(permission: Any, pattern: str = "hai_model_HAI_1", kind: str = "registered_model", workspace: str = "default") -> dict[str, Any]:
+    """One row of the list route with every field that MLflow's ``_UserRolePermissionRow`` has."""
+    fields = {"permission": permission, "resource_pattern": pattern, "resource_type": kind, "workspace": workspace}
+    return {"role_id": 7, "role_name": "another_role", **fields}
+
+
+def case_the_rows_of_other_roles_count_as_the_server_counts_them() -> dict[str, bool]:
+    """A model that is not registered yet: MANAGE of the workspace that holds the project's resources comes first, then a DENY on the name or ``*``."""
+    results: dict[str, bool] = {}
+    refused: tuple[tuple[str, list[Any], str], ...] = (
+        ("a DENY on every model", [role_row("DENY", "*")], "holds DENY"),
+        ("a DENY on every model beside a READ on the name", [role_row("READ"), role_row("DENY", "*")], "holds DENY"),
+        ("a DENY on the name beside a USE of the workspace", [role_row("USE", "*", "workspace"), role_row("DENY")], "holds DENY"),
+        ("a permission without a value", [role_row(None)], "another form"),
+        ("a permission that MLflow does not have", [role_row("SEE")], "another form"),
+        ("a row without a workspace", [{key: value for key, value in role_row("READ").items() if key != "workspace"}], "another form"),
+        ("a row that is no object", ["READ"], "another form"),
+    )
+    for label, rows, said in refused:
+        server = untrained(role_rows=rows)
+        code, output = run(server, Parameters())
+        results[f"{label}: exit 1, the reason named, no grant, never ready"] = (
+            code == 1 and said in output and READ_MODEL not in server.grants and "mlflow_user: ready" not in output
+        )
+    granted = (
+        ("a READ on the name in another workspace", [role_row("READ", workspace="other")]),
+        ("a DENY on every model in another workspace", [role_row("DENY", "*", workspace="other")]),
+        ("a DENY on every object of another kind", [role_row("DENY", "*", "scorer")]),
+    )
+    script = load()
+    for label, rows in granted:
+        server = untrained(role_rows=rows)
+        with server:
+            code, output = run(server, Parameters())
+            server.models.add("hai_model_HAI_1")
+            held = script.permission_of(server.url, ("admin", ADMIN), USER_NAME, "registered_model", "hai_model_HAI_1", "the model", time.monotonic() + 30)
+        results[f"{label}: READ is stored and holds for the first model"] = code == 0 and server.grants.get(READ_MODEL) == "READ" and held == "READ"
+    admin, deny = role_row("MANAGE", "*", "workspace"), role_row("DENY", "*")
+    for label, rows in (("a workspace MANAGE before a DENY", [admin, deny]), ("a workspace MANAGE after a DENY", [deny, admin])):
+        server = untrained(role_rows=rows)
+        with server:
+            code, output = run(server, Parameters())
+            server.models.add("hai_model_HAI_1")
+            held = script.permission_of(server.url, ("admin", ADMIN), USER_NAME, "registered_model", "hai_model_HAI_1", "the model", time.monotonic() + 30)
+        results[f"{label}: MANAGE is kept and holds for the first model"] = (
+            code == 0 and "MANAGE on registered model" in output and READ_MODEL not in server.grants and held == "MANAGE"
+        )
+    server = untrained(role_rows=[role_row("NO_PERMISSIONS"), role_row("USE", "*"), role_row("READ")])
+    code, output = run(server, Parameters())
+    results["the strongest row counts, so a USE on every model is kept"] = code == 0 and "USE on registered model" in output and READ_MODEL not in server.grants
+    return results
+
+
+def case_an_unknown_permission_of_a_registered_model_is_refused() -> dict[str, bool]:
+    server = stand_in(default_permission="SEE")
+    code, output = run(server, Parameters())
+    return {
+        "the exit code is 1": code == 1,
+        "the output names the reading of the permission": "reading the permission on registered model hai_model_HAI_1 failed" in output,
+        "nothing is granted or reported ready": not server.grants and "mlflow_user: ready" not in output,
     }
 
 
@@ -344,15 +469,20 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "a_deny_grant_is_refused_and_never_reported_ready": case_a_deny_grant_is_refused_and_never_reported_ready,
     "a_deny_on_an_experiment_in_the_trash_is_refused": case_a_deny_on_an_experiment_in_the_trash_is_refused,
     "a_missing_login_parameter_skips_the_step": case_a_missing_login_parameter_skips_the_step,
-    "a_model_not_registered_yet_is_pending": case_a_model_not_registered_yet_is_pending,
     "a_refused_administrator_login_fails_before_any_write": case_a_refused_administrator_login_fails_before_any_write,
+    "a_refused_create_fails_by_name": case_a_refused_create_fails_by_name,
     "a_rerun_changes_nothing": case_a_rerun_changes_nothing,
     "a_server_default_of_read_needs_no_write": case_a_server_default_of_read_needs_no_write,
     "a_slow_answer_body_stops_at_the_run_deadline": case_a_slow_answer_body_stops_at_the_run_deadline,
     "a_stalled_closing_response_stops_at_the_run_deadline": case_a_stalled_closing_response_stops_at_the_run_deadline,
+    "a_stored_permission_on_a_model_not_registered_yet_is_respected": case_a_stored_permission_on_a_model_not_registered_yet_is_respected,
     "a_stronger_grant_is_reported_and_kept": case_a_stronger_grant_is_reported_and_kept,
+    "a_type_before_its_first_training_run_is_readable_from_its_first_model": case_a_type_before_its_first_training_run_is_readable_from_its_first_model,
     "a_user_with_another_password_is_never_overwritten": case_a_user_with_another_password_is_never_overwritten,
+    "an_unknown_permission_of_a_registered_model_is_refused": case_an_unknown_permission_of_a_registered_model_is_refused,
+    "the_rows_of_other_roles_count_as_the_server_counts_them": case_the_rows_of_other_roles_count_as_the_server_counts_them,
     "an_experiment_in_the_trash_is_pending": case_an_experiment_in_the_trash_is_pending,
+    "an_experiment_that_a_training_run_creates_at_the_same_moment_is_granted": case_an_experiment_that_a_training_run_creates_at_the_same_moment_is_granted,
     "an_expired_deadline_sends_no_request": case_an_expired_deadline_sends_no_request,
     "an_explicit_no_permission_row_is_refused": case_an_explicit_no_permission_row_is_refused,
     "an_unsupported_type_is_refused_before_any_request": case_an_unsupported_type_is_refused_before_any_request,

@@ -9,9 +9,11 @@ the project creates the user, checks its login or grants it a permission.
 when that fails (an existing user with another password is never overwritten and the step fails by name). It grants the user READ, and only READ, on
 the registered model ``hai_model_<type>`` and the experiment ``hai_training_<type>`` of each served type. A grant of USE, EDIT or MANAGE is reported
 and kept. A DENY, or a NO_PERMISSIONS row that a grant cannot replace, is a refusal: the account is never reported ready while it cannot read a served
-object. A model or experiment that does not exist yet is reported as pending: run the step again after a training run. An experiment in the trash is
-reported as pending too, but its permission is read like any other and a DENY on it is a refusal (it is never restored). A login that is not stored yet
-skips the step: the task exits with ``SKIPPED`` (3), never 0, so that no caller reports an account that was not checked as ready.
+object. A type needs no training run first. READ on a model that is not registered yet is stored by the model's name and holds from its first version on.
+The model itself is never created here: the metadata connector fails on a registered model without a version. A grant names an experiment by its ID, so an
+experiment that does not exist yet is created empty, with its name alone, as a training run creates it. An experiment in the trash is reported as pending,
+but its permission is read like any other and a DENY on it is a refusal (it is never restored). A login that is not stored yet skips the step: the task
+exits with ``SKIPPED`` (3), never 0, so that no caller reports an account that was not checked as ready.
 
 Every HTTP call, its connection, its headers and the reading of its body end at one absolute run deadline (``RUN_SECONDS`` from the start of the run):
 a watchdog shuts the connection's own socket at the deadline (the socket is kept across the hand-over to the response, which a closing response takes) and
@@ -35,8 +37,13 @@ MLflow 3.17.2 routes, read from the wheel (``mlflow/server/auth/routes.py`` and 
 (``/api/3.0/mlflow``, the grant call inserts one row and answers ``RESOURCE_ALREADY_EXISTS`` for a user that already has a row, so it never changes a
 permission), the registered model get, the experiment get-by-name (an experiment is named by its ID in a grant) and the registered model and
 experiment searches that any logged-in user may call. The per-object permission routes under ``registered-models/permissions`` and
-``experiments/permissions`` were removed in 3.17.2 and are never called. The routes are proven against the loopback stand-in
-``scripts/infrastructure/mlflow_auth_stand_in.py`` only, not against a live server.
+``experiments/permissions`` were removed in 3.17.2 and are never called.
+
+MLflow 3.18.0, read from its source: ``users/permissions/grant`` stores the row without a check that the resource exists (``server/auth/__init__.py:8271``).
+With workspaces on, ``users/permissions/get`` answers NO_PERMISSIONS for a model that does not exist, whatever is stored (:1112-1120), so the stored row is
+read with ``users/permissions/list`` (:8178), which returns the rows of every role in every workspace to the administrator. ``experiments/create`` answers
+RESOURCE_ALREADY_EXISTS for a name that is taken, also by an experiment in the trash (``store/tracking/sqlalchemy_store.py:677``). The cases use the loopback
+stand-in ``scripts/infrastructure/mlflow_auth_stand_in.py``.
 """
 
 from __future__ import annotations
@@ -58,6 +65,9 @@ from typing import Any
 
 SECONDS = 30
 RUN_SECONDS = 120
+# The permissions that a grant can hold beside DENY, weakest first, and the workspace that holds the project's models (the server's default workspace).
+LEVELS = ("NO_PERMISSIONS", "READ", "USE", "EDIT", "MANAGE")
+WORKSPACE = "default"
 SKIPPED = 3
 MAX_BYTES = 1024 * 1024
 CHUNK_BYTES = 8192
@@ -201,16 +211,48 @@ def permission_of(url: str, admin: tuple[str, str], user: str, kind: str, identi
     query = urllib.parse.urlencode({"username": user, "resource_type": kind, "resource_id": identifier})
     status, held = call(url, "GET", f"/api/3.0/mlflow/users/permissions/get?{query}", admin, deadline)
     have = held.get("permission") if status == 200 and isinstance(held, dict) else None
-    if not isinstance(have, str) or not have:
+    if have not in (*LEVELS, "DENY"):
         raise Refused(f"reading the permission on {label} failed (HTTP {status})")
+    if have == "DENY":
+        raise Refused(f"{user} holds DENY on {label}, which blocks the model API; left unchanged")
+    return str(have)
+
+
+def combined_permission(rows: list[tuple[str, str, str]], model: str) -> str:
+    """What the stored rows of one workspace (type, pattern, permission) give on a registered model, by the server's own order: MANAGE of the workspace, then a
+    DENY on the name or ``*``, then the strongest of those rows, else NO_PERMISSIONS (``server/auth/__init__.py:1083`` and ``requirements.py:139-163``)."""
+    if ("workspace", "*", "MANAGE") in rows:
+        return "MANAGE"
+    held = [permission for kind, pattern, permission in rows if kind == "registered_model" and pattern in (model, "*")]
+    return "DENY" if "DENY" in held else max(held, key=LEVELS.index, default="NO_PERMISSIONS")
+
+
+def stored_permission(url: str, admin: tuple[str, str], user: str, model: str, label: str, deadline: float) -> str:
+    """The user's permission on a registered model that does not exist yet, from the stored rows of all its roles; ``permission_of`` sees none before the
+    model exists. A DENY is refused by name, and so is a row of another form."""
+    status, held = call(url, "GET", f"/api/3.0/mlflow/users/permissions/list?{urllib.parse.urlencode({'username': user})}", admin, deadline)
+    listed = held.get("permissions") if status == 200 and isinstance(held, dict) else None
+    if not isinstance(listed, list):
+        raise Refused(f"reading the stored permission on {label} failed (HTTP {status})")
+    rows: list[tuple[str, str, str]] = []
+    for row in listed:
+        values = [row.get(name) for name in ("workspace", "resource_type", "resource_pattern", "permission")] if isinstance(row, dict) else []
+        fields = [value for value in values if isinstance(value, str)]
+        if len(fields) != 4 or fields[3] not in (*LEVELS, "DENY"):
+            raise Refused(f"a stored permission row of {user} has another form, so the permission on {label} is not known")
+        if fields[0] == WORKSPACE:
+            rows.append((fields[1], fields[2], fields[3]))
+    have = combined_permission(rows, model)
     if have == "DENY":
         raise Refused(f"{user} holds DENY on {label}, which blocks the model API; left unchanged")
     return have
 
 
-def ensure_read(url: str, admin: tuple[str, str], user: str, kind: str, identifier: str, label: str, deadline: float) -> None:
-    """READ on one resource for the user: granted when there is none, kept when it is READ or stronger, refused when it is DENY."""
-    have = permission_of(url, admin, user, kind, identifier, label, deadline)
+def ensure_read(url: str, admin: tuple[str, str], user: str, kind: str, identifier: str, label: str, deadline: float, exists: bool = True) -> None:
+    """READ on one resource for the user: granted when there is none, kept when it is READ or stronger, refused when it is DENY. ``exists`` is false for a
+    registered model that is not registered yet."""
+    lookup = (url, admin, user)
+    have = permission_of(*lookup, kind, identifier, label, deadline) if exists else stored_permission(*lookup, identifier, label, deadline)
     if have == "READ":
         sys.stdout.write(f"mlflow_user: READ on {label} already\n")
     elif have != "NO_PERMISSIONS":
@@ -221,6 +263,24 @@ def ensure_read(url: str, admin: tuple[str, str], user: str, kind: str, identifi
         if status != 200:
             raise Refused(f"granting READ on {label} failed (HTTP {status}); {user} holds NO_PERMISSIONS there")
         sys.stdout.write(f"mlflow_user: READ on {label} granted\n")
+
+
+def experiment_record(url: str, admin: tuple[str, str], name: str, deadline: float) -> dict[str, Any]:
+    """The experiment, in every lifecycle stage; one that does not exist is created empty. After the create it is read again, whatever the create answered,
+    because a training run may have created it at the same moment."""
+    path = f"/api/2.0/mlflow/experiments/get-by-name?{urllib.parse.urlencode({'experiment_name': name})}"
+    status, found = call(url, "GET", path, admin, deadline)
+    if status == 404:
+        made, _ = call(url, "POST", "/api/2.0/mlflow/experiments/create", admin, deadline, {"name": name})
+        status, found = call(url, "GET", path, admin, deadline)
+        if status == 404:
+            raise Refused(f"creating the experiment {name} failed (HTTP {made})")
+        if made == 200:
+            sys.stdout.write(f"mlflow_user: experiment {name} created\n")
+    record = found.get("experiment") if status == 200 and isinstance(found, dict) else None
+    if not isinstance(record, dict) or not re.fullmatch(r"[0-9]+", str(record.get("experiment_id", ""))):
+        raise Refused(f"reading the experiment {name} failed (HTTP {status})")
+    return record
 
 
 def ensure_account(url: str, admin: tuple[str, str], user: str, credential: str, types: tuple[str, ...], deadline: float) -> None:
@@ -242,26 +302,21 @@ def ensure_account(url: str, admin: tuple[str, str], user: str, credential: str,
         if status == 200:
             ensure_read(url, admin, user, "registered_model", model, f"registered model {model}", deadline)
         elif status == 404:
-            sys.stdout.write(f"mlflow_user: registered model {model} pending: not registered yet\n")
+            ensure_read(url, admin, user, "registered_model", model, f"registered model {model} (not registered yet)", deadline, exists=False)
         else:
             raise Refused(f"reading the registered model {model} failed (HTTP {status})")
-        status, found = call(url, "GET", f"/api/2.0/mlflow/experiments/get-by-name?{urllib.parse.urlencode({'experiment_name': experiment})}", admin, deadline)
-        record = ((found or {}).get("experiment") or {}) if status == 200 and isinstance(found, dict) else {}
-        identifier = str(record.get("experiment_id", ""))
-        if status == 200 and re.fullmatch(r"[0-9]+", identifier) and record.get("lifecycle_stage") == "deleted":
+        record = experiment_record(url, admin, experiment, deadline)
+        identifier = str(record["experiment_id"])
+        if record.get("lifecycle_stage") == "deleted":
             permission_of(url, admin, user, "experiment", identifier, f"experiment {experiment} (in the trash)", deadline)
             sys.stdout.write(f"mlflow_user: experiment {experiment} pending: in the trash\n")
-        elif status == 200 and re.fullmatch(r"[0-9]+", identifier):
-            ensure_read(url, admin, user, "experiment", identifier, f"experiment {experiment}", deadline)
-        elif status == 404:
-            sys.stdout.write(f"mlflow_user: experiment {experiment} pending: not created yet\n")
         else:
-            raise Refused(f"reading the experiment {experiment} failed (HTTP {status})")
+            ensure_read(url, admin, user, "experiment", identifier, f"experiment {experiment}", deadline)
     sys.stdout.write("mlflow_user: ready\n")
 
 
 def run(environment: Mapping[str, str], ssm: Any, run_seconds: float = RUN_SECONDS) -> int:
-    """Run the step once; returns 0 (also when something is pending), ``SKIPPED`` when no login is stored, or 1 with the reason on standard error."""
+    """Run the step once; returns 0 (also with an experiment in the trash), ``SKIPPED`` when no login is stored, or 1 with the reason on standard error."""
     deadline = time.monotonic() + run_seconds
     url = environment.get("MLFLOW_URL", "")
     types = tuple(environment.get("MODEL_API_HAI_TYPES", "HAI_1").split(","))

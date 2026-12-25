@@ -111,6 +111,8 @@ def case_statuses(c: Checker) -> None:
         c.check(f"{name}: a visible notice with a title and text", shown.level in ("error", "warning") and bool(shown.title) and bool(shown.text))
         if kind == "unexpected_status":
             c.check(f"{name}: the notice names the status", str(status) in shown.text)
+        if kind == "unavailable":
+            c.check(f"{name}: the notice says that the type may have no deployed model yet", "no deployed model yet" in shown.text)
         if wait is not None:
             c.check(f"{name}: the notice names the wait", f"{wait:g} seconds" in shown.text)
         if kind in ("rate_limited", "unavailable") and wait is None:

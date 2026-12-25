@@ -64,7 +64,8 @@ def notice(failure: Failure) -> Notice:
         "unavailable": (
             "warning",
             "The API cannot serve the request now",
-            f"The API answered {status}: its feature store may be loading, or the service is busy. {retry_hint(failure.retry_after)}",
+            f"The API answered {status}. This infection type may have no deployed model yet, the feature store may be loading or the service may be busy. "
+            f"{retry_hint(failure.retry_after)}",
         ),
         "timeout": (
             "error",

@@ -1669,6 +1669,7 @@ def serving_secrets_mlflow(root: Path) -> dict[str, bool]:
     served = "model_api"
     model_1, model_2, experiment_1, experiment_2 = "hai_model_HAI_1", "hai_model_HAI_2", "hai_training_HAI_1", "hai_training_HAI_2"
     grant_model_1, grant_experiment_1 = (served, "registered_model", model_1), (served, "experiment", "7")
+    grant_model_2 = (served, "registered_model", model_2)
     routes = {
         ("GET", "/api/2.0/mlflow/experiments/search"),
         ("GET", "/api/2.0/mlflow/users/get"),
@@ -1677,6 +1678,7 @@ def serving_secrets_mlflow(root: Path) -> dict[str, bool]:
         ("GET", "/api/2.0/mlflow/registered-models/get"),
         ("GET", "/api/2.0/mlflow/experiments/get-by-name"),
         ("GET", "/api/3.0/mlflow/users/permissions/get"),
+        ("GET", "/api/3.0/mlflow/users/permissions/list"),
         ("POST", "/api/3.0/mlflow/users/permissions/grant"),
     }
     with (
@@ -1698,7 +1700,7 @@ def serving_secrets_mlflow(root: Path) -> dict[str, bool]:
         server.models.add(model_2)
         server.experiments[experiment_2] = ("8", "active")
         third_code, third = captured(lambda: tool.run(root, store.endpoint, server.url, types))
-        later_grants = {(served, "registered_model", model_2), (served, "experiment", "8")}
+        later_grants = {(served, "experiment", "8")}
         late_ok = third_code == 0 and later_grants <= set(server.grants) and {key for key in server.grants if key not in later_grants} == set(first_grants)
         server.grants[grant_model_1] = "EDIT"
         edit_before = dict(server.grants)
@@ -1881,9 +1883,9 @@ def serving_secrets_mlflow(root: Path) -> dict[str, bool]:
         and first_users == [served]
         and bool(credential)
         and password_sent,
-        "READ is granted on each existing served model and experiment, the experiment by its ID": first_grants
-        == {grant_model_1: "READ", grant_experiment_1: "READ"},
-        "a model or experiment that does not exist, or is deleted, is reported pending": all(f"{name} pending" in first for name in (model_2, experiment_2)),
+        "READ is granted on each served model, also before it is registered, and on each active experiment by its ID": first_grants
+        == {grant_model_1: "READ", grant_model_2: "READ", grant_experiment_1: "READ"},
+        "only an experiment in the trash is reported pending": first.count("pending") == 1 and f"{experiment_2} pending" in first,
         "the output names each granted object and ends with ready": f"READ on registered model {model_1} granted" in first
         and f"READ on experiment {experiment_1} granted" in first
         and "mlflow_user: ready" in first,
@@ -1898,7 +1900,7 @@ def serving_secrets_mlflow(root: Path) -> dict[str, bool]:
         and rerun_quiet
         and f"user current {served}" in second
         and f"READ on registered model {model_1} already" in second,
-        "after the first training run a rerun grants the missing objects and leaves the first grants": late_ok,
+        "after an experiment left the trash a rerun grants it and leaves the first grants": late_ok,
         "an existing grant of another permission is reported and left unchanged, with exit 0": edit_code == 0
         and edit_kept
         and f"EDIT on registered model {model_1} kept" in edit,

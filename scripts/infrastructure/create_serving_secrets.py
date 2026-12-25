@@ -15,8 +15,8 @@ loopback address)::
    reads the administrator password from ``mlflow_admin_password`` into memory only and calls ``ensure_account`` of ``infra/services/scripts/mlflow_user.py``,
    the one owner of the model API account: that check creates the MLflow user (the credential travels in a JSON body, never in an address or the command
    line), logs in with the stored credential and refuses a user that has another password, grants READ on registered model ``hai_model_<T>`` and experiment
-   ``hai_training_<T>`` of each served type and refuses a DENY. The restore task (``mlflow_user``) runs the same check after every host start. This tool holds
-   no account or grant logic of its own.
+   ``hai_training_<T>`` of each served type, also before its first training run, and refuses a DENY. The restore task (``mlflow_user``) runs the same check
+   after every host start. This tool holds no account or grant logic of its own.
 
 The served types come from ``--hai-types`` (the ``MODEL_API_HAI_TYPES`` text), else ``--preparation-inputs`` (the reviewed services input file: the setting
 ``model_api_hai_types`` sits under its ``variables`` object, as ``data_contracts/infrastructure/services_preparation.schema.json`` defines; a file without
