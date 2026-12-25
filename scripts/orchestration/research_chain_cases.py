@@ -419,7 +419,7 @@ def one_type_failing_stops_only_its_chain() -> None:
 
 
 def a_failed_release_or_rollout_is_announced_as_not_rolled_out() -> None:
-    """A promotion that the API never serves is never announced as promoted: a failed release stops the rollout, a failed rollout is reported, and both
+    """A promotion that was not rolled out is never announced as promoted: a failed release stops the rollout, a failed rollout is reported, and both
     notices say the promotion did not roll out."""
     recorder = Recorder({"HAI_1": CHALLENGER}, failing=(("release_online", "HAI_1"),))
     failures = recorder.run()

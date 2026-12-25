@@ -300,17 +300,18 @@ FIRST_CHAMPION = (
 def notice_detail(record: Mapping[str, Any], canary: Mapping[str, Any] | None, outcome: str) -> str:
     """What the owner reads about a type's challenger: the model and version, for a hold the failed checks of the canary, why its replay stopped and its
     counts, or that no result was stored, and for a promotion of a first champion (a record whose ``production_version`` is None) that it went without a
-    canary under the owner's one-time exception."""
+    canary under the owner's one-time exception. No text says which version the API serves, because nothing asks the API after the rollout."""
     challenger = record["promotion"]["challenger"]
     candidate = f"{owner_notice.model_name(challenger['model'])} version {challenger['version']}"
     first = FIRST_CHAMPION if "production_version" in record["promotion"] and record["promotion"]["production_version"] is None else ""
     if outcome == "promoted":
-        return f"{candidate} is the Production model and the API serves it alone.{first}"
+        asked = "After the rollout, the chain did not ask the API which version it serves."
+        return f"{candidate} is the Production model and the deployment record names it alone. {asked}{first}"
     if outcome == "promoted_not_rolled_out":
-        served = "the API serves no model of this type yet" if first else "the API still serves the earlier deployment"
+        served = "the API may serve no model of this type yet" if first else "the API may still serve the earlier deployment"
         return f"{candidate} is the Production model, but its release or rollout failed, so {served}.{first}"
     if outcome == "rolled_back":
-        return f"The promotion of {candidate} was reversed. Check the promotion record for the serving version and the reason."
+        return f"The promotion of {candidate} was reversed. Check the promotion record for the Production version and the reason."
     failed = " and ".join(f"{CHECK_NAMES.get(key, key)} ({key})" for key in canary["failed"]) if canary is not None else ""
     reason = "no canary result was stored" if canary is None else f"the canary failed because {failed}" if canary["failed"] else "the canary passed"
     return f"{candidate} stays a challenger: {reason}.{replay_detail(canary)}"
@@ -353,7 +354,7 @@ OUTCOME_NOTICES = {
     "promoted_not_rolled_out": (
         "Model promoted but not rolled out for {name}",
         "The challenger model of {name} was promoted, but not rolled out.",
-        "The Production model of {name} changed. The API may not serve it everywhere yet.",
+        "The Production model of {name} changed. The API may not serve it yet.",
         f"Open the research run in Airflow and read the log of the step that failed.\n{AIRFLOW}",
     ),
     "held": (

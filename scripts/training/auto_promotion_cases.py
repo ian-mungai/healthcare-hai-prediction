@@ -501,13 +501,17 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
         require(len(sent) == 1, "a refused notice was sent")
 
     def notice_says_what_happened() -> None:
-        """Each outcome has its own words: promoted means promoted and rolled out, and a promotion whose release or rollout failed never reads as promoted."""
+        """Each outcome has its own words: promoted means promoted and rolled out, and a promotion whose release or rollout failed never reads as promoted. The
+        chain wrote the deployment record and does not ask the API after the rollout, so no text says which version the API serves."""
         canary = {"failed": ["within_time_limit"]}
         unknown = {**RESEARCH, "promotion": {key: value for key, value in RESEARCH["promotion"].items() if key != "production_version"}}
         said = {outcome: auto_promotion.notice_detail(unknown, canary, outcome) for outcome in training_contract.PROMOTION_OUTCOMES}
-        require("serves it alone" in said["promoted"], f"promoted: {said['promoted']}")
-        require("failed" in said["promoted_not_rolled_out"] and "earlier deployment" in said["promoted_not_rolled_out"], f"not rolled out: {said}")
+        record_text = "the deployment record names it alone. After the rollout, the chain did not ask the API which version it serves."
+        require(said["promoted"].endswith(record_text), f"promoted: {said['promoted']}")
+        require("failed" in said["promoted_not_rolled_out"], f"not rolled out: {said}")
+        require(said["promoted_not_rolled_out"].endswith("so the API may still serve the earlier deployment."), f"not rolled out: {said}")
         require("stays a challenger" in said["held"] and "within_time_limit" in said["held"], f"held: {said['held']}")
+        require("the promotion record for the Production version" in said["rolled_back"], f"rolled back: {said['rolled_back']}")
         require(said["promoted"] != said["promoted_not_rolled_out"], "a failed rollout reads as a completed one")
         require(auto_promotion.notice_detail(RESEARCH, {"failed": []}, "held").endswith("the canary passed."), "a result without counts broke the notice")
         for reason, name in auto_promotion.STOP_NAMES.items():
@@ -521,6 +525,8 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
             require(
                 "first champion" in text and "without a canary" in text and "one-time exception" in text, f"a first champion ({outcome}) is not said: {text}"
             )
+            expected = record_text if outcome == "promoted" else "so the API may serve no model of this type yet."
+            require(expected in text, f"the notice of a first champion ({outcome}) says more than the record shows: {text}")
             require(
                 "first champion"
                 not in auto_promotion.notice_detail({**RESEARCH, "promotion": {**RESEARCH["promotion"], "production_version": "3"}}, canary, outcome),
